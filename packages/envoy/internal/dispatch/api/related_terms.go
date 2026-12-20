@@ -506,7 +506,7 @@ type relatedTerm struct {
 	Surface string
 	DF      int
 	// IDF is the lexeme's idf as the picker weighed it, and its weight in the check's keyword
-	// rank (relatedCoordinationRank); Score is the text's tf of it times IDF.
+	// rank (relatedKeywordCoordination); Score is the text's tf of it times IDF.
 	IDF   float64
 	Score float64
 }
@@ -915,7 +915,15 @@ func (s *server) readRelatedTermCounts(
 	if err != nil {
 		return 0, nil, err
 	}
-	rows, err := tx.Query(ctx, relatedTermSetSQL, relatedTermSetArguments(project, lexemes, exclude, who, viewer, queued, live)...)
+	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for
+	// its values on every run. A connection's prepared statement may run a generic plan from its
+	// sixth run, and Postgres takes that plan once the queued items make each plan for the values
+	// cost more than the generic plan's estimate. It cannot hash $1, an array whose length it does
+	// not know, so it tests each lexeme of every replaced, hidden and owned row against $1 one
+	// element at a time: on the production-sized seed, the slowest pick's set statement took
+	// 3,937.6 ms under it against 62.0 ms for its values.
+	arguments := relatedTermSetArguments(project, lexemes, exclude, who, viewer, queued, live)
+	rows, err := tx.Query(ctx, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
 	if err != nil {
 		return 0, nil, err
 	}

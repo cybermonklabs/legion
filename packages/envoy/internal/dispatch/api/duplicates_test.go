@@ -919,6 +919,46 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 	}
 }
 
+// TestANearCopyInAListedProjectWithinTheBoundIsRefused: the kept counts of a project back on the
+// counts' list (store.RecountSearchWordCounts) do not answer for it, so the gate's pick counts the
+// project's rows of search_items live (relatedTermCountsSQL). The project holds one issue and its
+// spec, a count that ends far inside production's duplicateGateTimeout, and a near copy of that
+// issue gets 409 naming it. The server's process runs the search items worker as production's does
+// (searchItemsWorkerRuns), the worker runs beside the case (startSearchItemsWorker), and the copy
+// is sent once the worker has taken the issue, so the live count reads the issue's row. Nothing
+// walks the list in the case, and the case reads the project still on it after the create. A pick
+// that gave up on a listed project without counting, as one past the bound does, lets the copy in
+// unchecked.
+func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := nearCopyVerdictOptions(t)
+	options.searchItemsWorkerRuns = true
+	handler, database, _ := newTestServer(t, options)
+	startSearchItemsWorker(t, database)
+	createDuplicateTestProject(t, handler, "LISTED")
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("LISTED")))
+	testwait.Until(t, "the search items worker to take "+original.Key, func() (string, bool) {
+		queued, indexed := searchItemsWorkerState(t, database, original.Key)
+		return fmt.Sprintf("queued=%t, in search_items=%t", queued, indexed), !queued && indexed
+	})
+	if err := database.RecountSearchWordCounts(ctx, "LISTED"); err != nil {
+		t.Fatalf("put LISTED back on the counts' list: %v", err)
+	}
+
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("LISTED")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != original.Key {
+		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, original.Key)
+	}
+	var listed bool
+	if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, "LISTED").Scan(&listed); err != nil {
+		t.Fatalf("read whether LISTED is on the counts' list: %v", err)
+	}
+	if !listed {
+		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
+	}
+}
+
 // duplicateCopyBody is an exact copy of the astrolabe issue in project.
 func duplicateCopyBody(project string) map[string]any {
 	return map[string]any{

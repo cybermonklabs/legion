@@ -82,8 +82,8 @@ const (
 	// keptCountsBoundStep is the longest a gate step its bound ended may take: the bound
 	// (duplicateGateTimeout) and the rollback after it.
 	keptCountsBoundStep = 2200 * time.Millisecond
-	// keptCountsCommitAfterGate is the longest from the end of a create's gate step to its write's
-	// commit.
+	// keptCountsCommitAfterGate is the longest the median of a step's creates may take from the end
+	// of a create's gate step to its write's commit.
 	keptCountsCommitAfterGate = 250 * time.Millisecond
 	// keptCountsLockText is the search items lock's statement (store's lockSearchItemsQuery), which
 	// each batch of the walk takes before it reads anything.
@@ -303,18 +303,23 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // Then it prints the curve of the backlog against each step's time and the queue's growth
 // (logKeptCountsQueueGrowth), the load's creates, what the server's pool ran for them and what the
 // backends were doing, as TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase prints them, and
-// each near-copy step (logKeptCountsNearCopies). Last, with the worker running, it puts the largest
-// and the smallest project back on the counts' list and sends a step to each
-// (keptCountsListedSteps), and leaves both on the list. Both the measured creates' server and the
-// load's have the embedder of TestRelatedTermsPickTimingOnTheSeededDatabase (relatedPacedEmbedder),
-// so every check runs its meaning stage as production's does.
+// each near-copy step (logKeptCountsNearCopies) with each create's row of near_copy_checks, and how
+// many runs of each measured statement Postgres planned for its values and how many under the
+// generic plan, on the measured creates' pool and the server's (logRelatedPlanChoices). Last, with
+// the worker running, it puts the largest and the smallest project back on the counts' list and
+// sends a step to each (keptCountsListedSteps), and leaves both on the list. Both the measured
+// creates' server and the load's have the embedder of TestRelatedTermsPickTimingOnTheSeededDatabase
+// (relatedPacedEmbedder), so every check runs its meaning stage as production's does.
 //
 // It fails where that backlog is under keptCountsBacklogLeast rows or was not reached; where a near
-// copy sent at no more than half that backlog, or to the smallest listed project, is not refused
-// 409 naming the issue it copies (requireRefused); and where one sent at 1.5 times it, or to the
-// largest listed project, is not let in 201 by a gate step its bound ended within
-// keptCountsBoundStep, the one at 1.5 times it also with its write committed within
-// keptCountsCommitAfterGate of that step's end (requireLetIn).
+// copy sent at no more than half that backlog is not refused 409 naming the issue it copies
+// (requireRefused); where one sent at 1.5 times it, or to the largest listed project, is not let in
+// 201 by a gate step its bound ended within keptCountsBoundStep, the step at 1.5 times it also with
+// the median of its writes' commits within keptCountsCommitAfterGate of their gate step's end
+// (requireLetIn), since a listed project's live count reads the whole of search_items, which has
+// no index on the project; and where one sent to the smallest listed project answers otherwise
+// than its gate's recorded step says (requireAnsweredAsRecorded). The side of a listed project
+// whose live count stays within the bound is TestANearCopyInAListedProjectWithinTheBoundIsRefused.
 //
 // A queue row names only its item's kind and id, so a pick reads every queued item's live row to
 // find those of its project: the backlog is the queue's rows and its distinct items, whichever
@@ -339,7 +344,8 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	creates := relatedPickTimingCreates(t, ctx, runner.Conn(), database.Pool, project)
 	srv := relatedTimingServer(database, embedder)
 	serverClock := &keptCountsStatementClock{}
-	handler, createLines := keptCountsServer(t, keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock), embedder)
+	serverStore := keptCountsStore(t, benchtime.OpenStore(t, databaseURL), keptCountsServerName, serverClock)
+	handler, createLines := keptCountsServer(t, serverStore, embedder)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 	load.makeDocuments(t)
 	drainForRelatedPickTiming(t, ctx, database)
@@ -426,6 +432,10 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		steps = append(steps, *past)
 	}
 	logKeptCountsNearCopies(t, "with the worker stopped under the load", steps)
+	t.Log("the measured creates' pool, after the backlog run:")
+	logRelatedPlanChoices(t, ctx, database.Pool)
+	t.Log("the server's pool, after the backlog run:")
+	logRelatedPlanChoices(t, ctx, serverStore.Pool)
 	largest, smallest := keptCountsListedSteps(t, ctx, database, load, createLines, project)
 	logKeptCountsNearCopies(t, "with the worker running and both projects on the counts' list", []keptCountsNearCopyStep{largest, smallest})
 	embedder.logDrawn(t)
@@ -455,7 +465,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		past.requireLetIn(t, true)
 	}
 	largest.requireLetIn(t, false)
-	smallest.requireRefused(t)
+	smallest.requireAnsweredAsRecorded(t)
 }
 
 // requireKeptCountsCommitTimestamps fails the test where the server keeps no commit timestamps,
@@ -1126,8 +1136,8 @@ func logKeptCountsQueueGrowth(
 
 // keptCountsNearCopy is one near-copy create of a step (keptCountsLoad.nearCopies): the user agent
 // it was sent under, when it was sent, its answer (its status, a 409's code and the keys it named,
-// a 201's key, and the start of any other answer's body), its access-log line, and for a 201 the
-// commit timestamp of its issue's row.
+// a 201's key, and the start of any other answer's body), its access-log line, its row of
+// near_copy_checks, and for a 201 the commit timestamp of its issue's row.
 type keptCountsNearCopy struct {
 	agent  string
 	sent   time.Time
@@ -1137,8 +1147,14 @@ type keptCountsNearCopy struct {
 	key    string
 	other  string
 	line   map[string]string
+	check  keptCountsNearCopyCheck
 	commit time.Time
 }
+
+// keptCountsNearCopyCheck is a near-copy create's row of near_copy_checks: what the gate answered,
+// why it made no check where it made none, the stage its read ended at and how long the read took,
+// and the candidates it read at or above the nudge bar with their scores.
+type keptCountsNearCopyCheck struct{ outcome, reason, stage, readMS, candidates string }
 
 // took is the line's field name read as milliseconds, false where the line holds none.
 func (c keptCountsNearCopy) took(name string) (time.Duration, bool) {
@@ -1170,11 +1186,13 @@ type keptCountsNearCopyStep struct {
 // forced, with a title of plain words and a spec of the load's texts, and calls settle, where it is
 // not nil, once that create has answered. Then it sends keptCountsNearCopies unforced creates, one
 // at a time, each under a user agent of its own whose line keptCountsAccessLog keeps, with the
-// copied issue's spec and its title but its last word: every word of such a text is a word of the
-// copied issue, so the gate scores it 1 against that issue wherever its read answers, and the title
-// names no issue key, which would leave the copied issue out of the gate's candidates
-// (duplicateNamesAnotherIssue). After the creates it reads each one's line and, for each 201, the
-// commit timestamp of its issue's row, which needs track_commit_timestamp on.
+// copied issue's title and spec: an exact copy, which the gate refuses wherever its read answers,
+// whether it scores the text or, for a text that gives it too few terms to score, compares its
+// words (duplicateEqualLexemesQuery), and whose title names no issue key, which would leave the
+// copied issue out of the gate's candidates (duplicateNamesAnotherIssue). After the creates it
+// reads each one's line and its row of near_copy_checks, which it matches to the creates in their
+// order, and, for each 201, the commit timestamp of its issue's row, which needs
+// track_commit_timestamp on.
 func (l *keptCountsLoad) nearCopies(
 	t *testing.T, ctx context.Context, pool *store.Pool, lines *keptCountsCreateLines, project, name string, settle func(),
 ) keptCountsNearCopyStep {
@@ -1207,7 +1225,7 @@ func (l *keptCountsLoad) nearCopies(
 	for index := range keptCountsNearCopies {
 		create := keptCountsNearCopy{agent: fmt.Sprintf("%s/%d", agent, index+1), sent: time.Now()}
 		create.status, body, err = l.sendAs(create.agent, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": strings.Join(words[:5], " "), "spec": spec,
+			"project": project, "title": title, "spec": spec,
 		})
 		if err != nil {
 			t.Fatalf("%s: send near copy %d of %s: %v", name, index+1, step.target, err)
@@ -1229,9 +1247,17 @@ func (l *keptCountsLoad) nearCopies(
 		step.creates = append(step.creates, create)
 	}
 	step.after = readKeptCountsBacklog(t, ctx, pool)
+	checks := readKeptCountsNearCopyChecks(t, ctx, pool, project, title)
+	if len(checks) != len(step.creates) {
+		t.Errorf("%s: near_copy_checks holds %d rows of the step's unforced creates, want one for each of its %d", name, len(checks), len(step.creates))
+		checks = nil
+	}
 	for index := range step.creates {
 		create := &step.creates[index]
 		create.line = lines.of(create.agent)
+		if checks != nil {
+			create.check = checks[index]
+		}
 		if create.status != http.StatusCreated || create.key == "" {
 			continue
 		}
@@ -1244,6 +1270,30 @@ func (l *keptCountsLoad) nearCopies(
 		}
 	}
 	return step
+}
+
+// readKeptCountsNearCopyChecks reads the rows of near_copy_checks that the unforced creates of
+// title in project wrote, in the order they were written.
+func readKeptCountsNearCopyChecks(t *testing.T, ctx context.Context, pool *store.Pool, project, title string) []keptCountsNearCopyCheck {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select outcome, coalesce(reason, '-'), coalesce(read_stage, '-'), coalesce(read_ms::text, '-'),
+		       coalesce((select string_agg(c->>'key' || ' ' || round((c->>'score')::numeric, 3), ', ') from jsonb_array_elements(candidates) c), '-')
+		  from near_copy_checks
+		 where project_key = $1 and title = $2 and not force
+		 order by created_at, id`, project, title)
+	if err != nil {
+		t.Fatalf("read the near-copy creates' rows of near_copy_checks: %v", err)
+	}
+	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCountsNearCopyCheck, error) {
+		var check keptCountsNearCopyCheck
+		err := row.Scan(&check.outcome, &check.reason, &check.stage, &check.readMS, &check.candidates)
+		return check, err
+	})
+	if err != nil {
+		t.Fatalf("read the near-copy creates' rows of near_copy_checks: %v", err)
+	}
+	return checks
 }
 
 // requireRefused fails the test unless each create of the step answered 409 POSSIBLE_DUPLICATE
@@ -1262,9 +1312,12 @@ func (s keptCountsNearCopyStep) requireRefused(t *testing.T) {
 
 // requireLetIn fails the test unless each create of the step answered 201 after a gate step that its
 // bound ended (accesslog.CreateStepBound) within keptCountsBoundStep, and, where committed says
-// so, unless its write committed within keptCountsCommitAfterGate of that step's end (afterGate).
+// so, unless the median over its creates of the time from that step's end to the write's commit
+// (afterGate) is within keptCountsCommitAfterGate: a create held after its gate moves the median,
+// and one commit that waited on the disk under the load's writes does not.
 func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, committed bool) {
 	t.Helper()
+	var commits []time.Duration
 	for _, create := range s.creates {
 		gate, timed := create.took("near_copy_ms")
 		if step := create.line["near_copy_step"]; step != accesslog.CreateStepBound || !timed || gate > keptCountsBoundStep {
@@ -1276,12 +1329,36 @@ func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, committed bool) {
 				cmp.Or(create.code, "-"), create.other, http.StatusCreated)
 			continue
 		}
-		if !committed {
-			continue
+		if after, read := create.afterGate(); read {
+			commits = append(commits, after)
+		} else if committed {
+			t.Errorf("%s: the near copy sent as %s, %s, has no commit or gate time to read its commit after the gate by", s.name, create.agent, create.key)
 		}
-		if after, read := create.afterGate(); !read || after > keptCountsCommitAfterGate {
-			t.Errorf("%s: the near copy sent as %s, %s, committed %v after its gate step ended (read: %t), not within %v",
-				s.name, create.agent, create.key, after, read, keptCountsCommitAfterGate)
+	}
+	if !committed || len(commits) == 0 {
+		return
+	}
+	if median := relatedSpreadOf(commits).p50; median > keptCountsCommitAfterGate {
+		t.Errorf("%s: the median of %d creates' commits after their gate step ended is %v, not within %v",
+			s.name, len(commits), relatedTimingRound(median), keptCountsCommitAfterGate)
+	}
+}
+
+// requireAnsweredAsRecorded fails the test unless each create of the step answered as its gate's
+// step says: 201 after a gate step its bound ended within keptCountsBoundStep, or 409
+// POSSIBLE_DUPLICATE naming the issue it copies after a gate read that answered.
+func (s keptCountsNearCopyStep) requireAnsweredAsRecorded(t *testing.T) {
+	t.Helper()
+	code := apicode.PossibleDuplicate.V1Name()
+	for _, create := range s.creates {
+		gate, timed := create.took("near_copy_ms")
+		switch step := create.line["near_copy_step"]; {
+		case step == accesslog.CreateStepBound && timed && gate <= keptCountsBoundStep && create.status == http.StatusCreated:
+		case step == accesslog.CreateStepRan && create.status == http.StatusConflict && create.code == code && slices.Contains(create.named, s.target):
+		default:
+			t.Errorf("%s: the near copy sent as %s recorded its gate step %q in %s ms and answered %d %s naming %v %s, not %q within %v with 201, nor %q with %d %s naming %s",
+				s.name, create.agent, step, cmp.Or(create.line["near_copy_ms"], "-"), create.status, cmp.Or(create.code, "-"), create.named, create.other,
+				accesslog.CreateStepBound, keptCountsBoundStep, accesslog.CreateStepRan, http.StatusConflict, code, s.target)
 		}
 	}
 }
@@ -1356,18 +1433,20 @@ func logKeptCountsNearCopies(t *testing.T, when string, steps []keptCountsNearCo
 	var creates strings.Builder
 	columns := tabwriter.NewWriter(&creates, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(columns, "step\tproject\tqueue rows\tcopies\tcreate\tstatus\tcode\tnamed it\tnear_copy_step\tnear_copy_ms\t"+
-		"related_check_step\trelated_check_ms\telapsed_ms\tcommit after the gate step")
+		"related_check_step\trelated_check_ms\telapsed_ms\tcommit after the gate step\tcheck outcome\treason\tread stage\tread_ms\tcandidates")
 	for _, step := range steps {
 		for _, create := range step.creates {
 			after := "-"
 			if took, read := create.afterGate(); read {
 				after = took.Round(time.Millisecond).String()
 			}
-			_, _ = fmt.Fprintf(columns, "%s\t%s\t%d-%d\t%s\t%s\t%d\t%s\t%t\t%s\t%s\t%s\t%s\t%s\t%s\n", step.name, step.project,
+			check := create.check
+			_, _ = fmt.Fprintf(columns, "%s\t%s\t%d-%d\t%s\t%s\t%d\t%s\t%t\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", step.name, step.project,
 				step.before.rows, step.after.rows, step.target, strings.TrimPrefix(create.agent, keptCountsAgent), create.status,
 				cmp.Or(create.code, "-"), slices.Contains(create.named, step.target), field(create, "near_copy_step"),
 				field(create, "near_copy_ms"), field(create, "related_check_step"), field(create, "related_check_ms"),
-				field(create, "elapsed_ms"), after)
+				field(create, "elapsed_ms"), after, cmp.Or(check.outcome, "-"), cmp.Or(check.reason, "-"), cmp.Or(check.stage, "-"),
+				cmp.Or(check.readMS, "-"), cmp.Or(check.candidates, "-"))
 		}
 	}
 	if err := columns.Flush(); err != nil {

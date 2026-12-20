@@ -514,8 +514,7 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 	createSuggestionProject(t, handler, "RWIN")
 	// The keeper is filed first, so it is the oldest of the issues that tie on anything, and it
 	// holds one of the query's rare words where each excluded issue holds two: every excluded
-	// issue outranks it by idf-weighted coordination (relatedCoordinationRank), whatever the
-	// snippet density of either adds.
+	// issue outranks it by idf-weighted coordination (relatedKeywordCoordination).
 	const keeperWord = "zymurgy"
 	keeper := createSearchIssue(t, handler, "RWIN", "Ledger totals in "+keeperWord, "")
 	words := []string{keeperWord}

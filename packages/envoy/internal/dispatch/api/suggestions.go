@@ -1078,7 +1078,14 @@ func relatedMatchKeywords(
 	if err := requireSearchViewer(viewer); err != nil {
 		return relatedMatches{}, err
 	}
-	rows, err := q.Query(ctx, relatedKeywordMatchesQuery, relatedMatchArguments(project, viewer, picked)...)
+	// The match goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for its values
+	// on every run. A connection's prepared statement may run a generic plan from its sixth run,
+	// and that plan does not know the project: it reads the whole of search_items and tests each of
+	// the project's rows against each lexeme's tsquery, where the plan for the values probes the GIN
+	// index once for each lexeme. On the production-sized seed the median create's match took
+	// 3,288.4 ms under the generic plan against 68.7 ms for its values.
+	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
+		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
 	if err != nil {
 		return relatedMatches{}, err
 	}

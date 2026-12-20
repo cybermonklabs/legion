@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,11 +41,12 @@ func nearCopyPlanWordSQL(k string) string {
 // prices a project it is not told of at a sixty-first of the issues, about 59, where GATE holds
 // 3,000. Each issue has a spec, and each of its title and spec holds two words of a vocabulary of
 // 60, so each word is in about 300 of GATE's 6,000 rows of search_items, a share the picker keeps.
-// Each spec carries 40 words of its own besides, which keeps a row of search_items about a kilobyte
-// and a half wide and inline, so a read of the whole table costs its pages, as on the seed. The
-// statistics are read once the corpus is in search_items, with autovacuum off on its tables, so
-// every plan the test reads is priced on the same ones.
-func seedNearCopyPlanCorpus(t *testing.T, database *store.Store) {
+// Each spec carries filler words of its own besides, which set how wide a row of search_items is
+// and so how many rows a page holds: the gate's 40 keep a row about a kilobyte and a half wide and
+// inline, so a read of the whole table costs its pages, as on the seed. The statistics are read
+// once the corpus is in search_items, with autovacuum off on its tables, so every plan the test
+// reads is priced on the same ones.
+func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
 		seedExec(t, database, "hold "+table+"'s statistics still",
@@ -64,7 +67,7 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store) {
 			  from issues i where i.project_key = 'GATE' or i.project_key like 'OTH%'`},
 		{"the specs' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
 			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
-			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, 40) f) || chr(10), '[]'
+			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
 	} {
 		seedExec(t, database, step.what, step.statement)
@@ -72,18 +75,19 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store) {
 	drainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
-// nearCopyScorePlans keeps the plans auto_explain reports of duplicateScoreQuery as notices on
-// the connections it is the notice handler of. A plan it cannot read is kept as a fault, which
-// take fails the test on, since a notice handler runs inside pgx's read of the connection.
-type nearCopyScorePlans struct {
-	mu     sync.Mutex
-	plans  []json.RawMessage
-	faults []string
+// reportedPlans keeps the plans auto_explain reports of statement as notices on the connections
+// it is the notice handler of. A plan it cannot read is kept as a fault, which take fails the test
+// on, since a notice handler runs inside pgx's read of the connection.
+type reportedPlans struct {
+	statement string
+	mu        sync.Mutex
+	plans     []json.RawMessage
+	faults    []string
 }
 
-// notice keeps the plan of a notice that reports duplicateScoreQuery: `duration: <ms> ms  plan:`
-// and, under auto_explain.log_format = json, one object holding the statement's text and its plan.
-func (p *nearCopyScorePlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+// notice keeps the plan of a notice that reports p's statement: `duration: <ms> ms  plan:` and,
+// under auto_explain.log_format = json, one object holding the statement's text and its plan.
+func (p *reportedPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	_, plan, found := strings.Cut(notice.Message, " plan:\n")
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
 		return
@@ -98,13 +102,13 @@ func (p *nearCopyScorePlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if explained.Text == duplicateScoreQuery {
+	if explained.Text == p.statement {
 		p.plans = append(p.plans, explained.Plan)
 	}
 }
 
 // take answers the plans reported since the last take.
-func (p *nearCopyScorePlans) take(t *testing.T) []json.RawMessage {
+func (p *reportedPlans) take(t *testing.T) []json.RawMessage {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -116,13 +120,42 @@ func (p *nearCopyScorePlans) take(t *testing.T) []json.RawMessage {
 	return plans
 }
 
-// requireScoringReadsTheWordIndex holds plan, a plan of duplicateScoreQuery, to what the plan for
-// the statement's values does on a project of many open issues: it reads search_items by a probe
-// of search_items_search for each picked term, and reads none of its rows any other way. The
-// generic plan, which knows neither how many terms were picked nor how many open issues the
-// project holds, reads them another way: it drives from the project's issues and reads each one's
-// row by its key, testing `@@` on it as a join filter, or reads the table whole.
-func requireScoringReadsTheWordIndex(t testing.TB, what string, plan json.RawMessage) {
+// explainedStore is database reopened on one connection that reports the plan of each statement it
+// runs to plans (reportedPlans), as Postgres ran it, with settings set on it after auto_explain's
+// own, so reading a plan adds no run and changes no plan choice.
+func explainedStore(t *testing.T, ctx context.Context, database *store.Store, plans *reportedPlans, settings ...string) *store.Store {
+	t.Helper()
+	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.OnNotice = plans.notice
+	})
+	conn, err := explaining.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the connection the plans are read on: %v", err)
+	}
+	defer conn.Release()
+	for _, statement := range append([]string{
+		"load 'auto_explain'",
+		"set auto_explain.log_min_duration = 0",
+		"set auto_explain.log_analyze = on",
+		"set auto_explain.log_timing = off",
+		"set auto_explain.log_format = json",
+		"set auto_explain.log_level = notice",
+	}, settings...) {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		}
+	}
+	return explaining
+}
+
+// requireSearchItemsReadByWordProbes holds plan, a plan of a statement that reads search_items for
+// a set of terms, to what the plan for the statement's values does on a project of many rows: it
+// reads search_items only by probes of search_items_search, and reads none of its rows any other
+// way. The generic plan, which knows neither how many terms there are nor the project, reads them
+// another way: it drives from the project's rows, or the project's issues, and tests `@@` on each
+// as a join filter, or reads the table whole.
+func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()
 	probes := 0
 	var others []string
@@ -161,7 +194,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, deps := newTestServer(t, testServerOptions{})
-	seedNearCopyPlanCorpus(t, database)
+	seedNearCopyPlanCorpus(t, database, 40)
 	title := nearCopyPlanWord(0) + " " + nearCopyPlanWord(1)
 	spec := nearCopyPlanWord(2) + " " + nearCopyPlanWord(3) + "."
 
@@ -197,13 +230,13 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		t.Fatalf("explain the scoring statement with its values: %v", err)
 	}
 	valued := explaintest.OnePlan(t, raw)
-	requireScoringReadsTheWordIndex(t, "the corpus's plan for the values", valued)
+	requireSearchItemsReadByWordProbes(t, "the corpus's plan for the values", valued)
 	types, literals := statementLiterals(t, connection, duplicateScoreQuery, arguments)
 	generic := explaintest.GenericPlan(t, ctx, connection, "near_copy_score_generic", duplicateScoreQuery, types, literals)
 	connection.Release()
 	explaintest.RequireControlFails(t, "the scoring statement's generic plan on this corpus", "the control",
 		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
-			requireScoringReadsTheWordIndex(tb, "the generic plan", generic)
+			requireSearchItemsReadByWordProbes(tb, "the generic plan", generic)
 		})
 
 	for _, held := range []struct {
@@ -215,31 +248,9 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		{"a connection whose cached plans are generic", []string{"set plan_cache_mode = force_generic_plan"}, 2},
 	} {
 		t.Run(held.name, func(t *testing.T) {
-			plans := &nearCopyScorePlans{}
-			explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-				config.ConnConfig.OnNotice = plans.notice
-			})
-			conn, err := explaining.Pool.Acquire(ctx)
-			if err != nil {
-				t.Fatalf("take the connection the plans are read on: %v", err)
-			}
-			for _, statement := range append([]string{
-				"load 'auto_explain'",
-				"set auto_explain.log_min_duration = 0",
-				"set auto_explain.log_analyze = on",
-				"set auto_explain.log_timing = off",
-				"set auto_explain.log_format = json",
-				"set auto_explain.log_level = notice",
-			}, held.settings...) {
-				if _, err := conn.Exec(ctx, statement); err != nil {
-					conn.Release()
-					t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
-				}
-			}
-			conn.Release()
+			plans := &reportedPlans{statement: duplicateScoreQuery}
 			heldDeps := deps
-			heldDeps.Store = explaining
+			heldDeps.Store = explainedStore(t, ctx, database, plans, held.settings...)
 			gate := directServer(heldDeps)
 			for run := 1; run <= held.runs; run++ {
 				if _, err := gate.readDuplicateCandidates(ctx, model.Actor{}, everyProjectViewer, nearCopyPlanProject, title, spec,
@@ -250,8 +261,92 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 				if len(reported) != 1 {
 					t.Fatalf("run %d reported %d plans of the scoring statement, want the one it ran", run, len(reported))
 				}
-				requireScoringReadsTheWordIndex(t, fmt.Sprintf("%s, run %d of the scoring statement", held.name, run), reported[0])
+				requireSearchItemsReadByWordProbes(t, fmt.Sprintf("%s, run %d of the scoring statement", held.name, run), reported[0])
 			}
 		})
+	}
+}
+
+// lexemeTestPattern matches a plan's test of a row's lexeme against the pick's lexemes and the
+// array it reads: the values written into the plan, or a parameter.
+var lexemeTestPattern = regexp.MustCompile(`lexeme = ANY \(([^)]*)\)`)
+
+// requireLexemeTestsReadTheirValues holds plan, a plan of relatedTermSetSQL, to what the plan for
+// its values does: each test of a row's lexeme against the pick's (`c.lexeme = any($1::text[])`)
+// reads the lexemes written into the plan, an array Postgres hashes once and probes for each row.
+// The generic plan reads them as the parameter $1, whose length it does not know, and tests each
+// row's lexeme against it element by element.
+func requireLexemeTestsReadTheirValues(t testing.TB, what string, plan json.RawMessage) {
+	t.Helper()
+	var tests, parameters []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		for _, expression := range []string{node.Filter, node.JoinFilter} {
+			for _, test := range lexemeTestPattern.FindAllStringSubmatch(expression, -1) {
+				tests = append(tests, test[0])
+				if strings.HasPrefix(test[1], "$") {
+					parameters = append(parameters, node.String()+": "+test[0])
+				}
+			}
+		}
+	}
+	if len(tests) == 0 || len(parameters) > 0 {
+		t.Errorf("%s tests a row's lexeme against the pick's %d times, %d of them against a parameter %v, want each against the values written into the plan:\n%s",
+			what, len(tests), len(parameters), parameters, explaintest.Outline(t, plan))
+	}
+}
+
+// TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun runs a pick as a create's gate and
+// check run it (pickRelatedTerms on the server's pool) seven times on one connection, over a queue
+// that names each of the plan corpus's rows of GATE (seedNearCopyPlanCorpus), which search_items
+// also holds, so the set statement (relatedTermSetSQL) reads each one as live and as replaced. It
+// holds the set statement's plan on every run to what the plan for its values does
+// (requireLexemeTestsReadTheirValues). The pool prepares every statement it sends, and Postgres may
+// run a prepared statement's sixth and later runs under the generic plan it keeps, which it takes
+// where arrays as long as this queue's make each plan for the values cost more than the generic
+// plan's estimate. The control is that generic plan, which a connection that keeps generic plans
+// (plan_cache_mode = force_generic_plan) runs: it must fail the check, or the check could not tell
+// a run planned for its values from one that is not.
+func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	seedNearCopyPlanCorpus(t, database, 40)
+	seedExec(t, database, "queue the project's rows again",
+		`insert into search_items_queue (kind, item_id) select kind, id from search_items where project_key = $1`, nearCopyPlanProject)
+	words := make([]string, 0, 12)
+	for k := range 12 {
+		words = append(words, nearCopyPlanWord(k))
+	}
+	title, text := strings.Join(words[:2], " "), strings.Join(words, " ")
+
+	// picks runs the pick runs times on a connection that holds settings, and answers the plan of
+	// the set statement each run reported.
+	picks := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
+		t.Helper()
+		plans := &reportedPlans{statement: relatedTermSetSQL}
+		heldDeps := deps
+		heldDeps.Store = explainedStore(t, ctx, database, plans, settings...)
+		served := directServer(heldDeps)
+		ran := make([]json.RawMessage, 0, runs)
+		for run := 1; run <= runs; run++ {
+			if _, err := served.pickRelatedTerms(ctx, heldDeps.Store.Pool, nearCopyPlanProject, text, title, relatedExclusion{},
+				model.Actor{}, everyProjectViewer, priceUnheldTerms); err != nil {
+				t.Fatalf("run %d of the pick: %v", run, err)
+			}
+			reported := plans.take(t)
+			if len(reported) != 1 {
+				t.Fatalf("run %d reported %d plans of the set statement, want the one it ran", run, len(reported))
+			}
+			ran = append(ran, reported[0])
+		}
+		return ran
+	}
+	generic := picks(t, 1, "set plan_cache_mode = force_generic_plan")[0]
+	explaintest.RequireControlFails(t, "the set statement's generic plan on this corpus", "the control",
+		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
+			requireLexemeTestsReadTheirValues(tb, "the generic plan", generic)
+		})
+	for run, plan := range picks(t, 7) {
+		requireLexemeTestsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
 	}
 }

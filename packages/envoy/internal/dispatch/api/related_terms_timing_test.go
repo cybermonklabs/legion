@@ -1674,9 +1674,9 @@ func logRelatedGateArms(t *testing.T, name string, explanation relatedExplanatio
 
 // logRelatedKeywordMatches prints the rows of the check's keyword_matches statement
 // (relatedKeywordMatchesQuery). From each plan: the rows its scans of search_items read and kept,
-// its GIN probes, the SubPlans it runs for the rows it keeps (relatedCoordinationRank's) with
-// their loops and time, and the blocks of search_items' TOAST the reading read. From count
-// statements on conn: the rows the probe hands its filters, by kind and project
+// its GIN probes, the SubPlans it runs for the rows it keeps with their loops and time, and the
+// blocks of search_items' TOAST the reading read. From count statements on conn: the rows the
+// probe hands its filters, by kind and project
 // (relatedProbeRowsSQL); and the rows it keeps, by kind, with those whose vector is held out of
 // line in TOAST and the chunks those vectors fill (logRelatedKeptVectors).
 func logRelatedKeywordMatches(

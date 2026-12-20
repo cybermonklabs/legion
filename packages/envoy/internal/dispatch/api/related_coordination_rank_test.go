@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -10,20 +11,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// relatedRankOracleQuery is the check's keyword match as it ranked when the rank read each kept
-// row's vector out of search_items once for each chosen lexeme: term_weights written once into
-// the rank's subquery, where Postgres builds each lexeme's tsquery again for each row it reads it
-// for, and the subquery and ts_rank_cd testing the row's own stored vector. It keeps the rows by
-// the same tests as relatedKeywordMatches, whose fragments it takes from the package, so the two
-// differ in the rank alone. Its parameters are relatedKeywordMatchesQuery's (relatedMatchArguments).
+// relatedRankOracleQuery is the check's keyword match with its rank read from each kept row's
+// stored vector: the coordination, the sum in term_weights' order of the idf of each chosen
+// lexeme the row's own vector holds, each tested with @@ against that vector. It keeps the rows
+// by the same tests as relatedKeywordMatches, whose fragments it takes from the package, so the
+// two differ in how the rank is read alone. Its parameters are relatedKeywordMatchesQuery's
+// (relatedMatchArguments).
 var relatedRankOracleQuery = `
 with q as (select $1::tsquery as tsq, $6::jsonb as viewer),
 term_weights as (
-  select quote_literal(w.lexeme)::tsquery as tq, w.idf from unnest($3::text[], $4::float8[]) w(lexeme, idf)
+  select quote_literal(w.lexeme)::tsquery as tq, w.idf, w.at from unnest($3::text[], $4::float8[]) with ordinality w(lexeme, idf, at)
 )
-select s.kind, s.id, ((select sum(w.idf) from term_weights w where s.search @@ w.tq) + 0.001 * ts_rank_cd(s.search, q.tsq, 32)) as r
+select s.kind, s.id, (select sum(w.idf order by w.at) from term_weights w where s.search @@ w.tq) as r
   from search_items s, q
  where ` + searchBM25Label(searchOneProject) + ` and s.search @@ q.tsq
    and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
@@ -35,9 +37,8 @@ func relatedRankTerm(k int) string { return fmt.Sprintf("rq%c%cz", 'a'+k%26, 'a'
 
 // relatedRankSpec is a spec of filler words of its own, as many as filler, with the chosen words
 // of terms written into it, each at the place its index in terms gives and repeated times times,
-// so the items differ in which words they hold, how often and where, which is what ts_rank_cd
-// reads. The filler makes the item's vector a few tens of kilobytes, held out of line in TOAST, as
-// most kept vectors are in production.
+// so the items differ in which words they hold, how often and where, of which the coordination
+// counts only which.
 func relatedRankSpec(item, filler int, terms []int, times int) string {
 	words := make([]string, 0, filler+len(terms)*times)
 	for index := range filler {
@@ -53,14 +54,14 @@ func relatedRankSpec(item, filler int, terms []int, times int) string {
 }
 
 // TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme holds the check's keyword match
-// (relatedKeywordMatchesQuery), whose rank reads each kept row's vector once and builds each
-// chosen lexeme's tsquery once for the statement, to the rank as it was written before
-// (relatedRankOracleQuery), on texts with the most terms the picker chooses, 25: the same rows,
-// each with the same rank to the last bit, so the same order and the same ties. Each item is an
-// issue with a spec, which search_items holds as two rows, the issue's and its spec's, each with
-// a vector in TOAST. Two of the issues are twins, the same title and spec, whose specs' rows tie.
-// The idf of each lexeme is a fraction of its own, so a sum taken in another order than the
-// lexemes' differs in its last bits.
+// (relatedKeywordMatchesQuery), whose rank sums the idf of the chosen lexemes a row holds from one
+// probe of the index for each and reads no row's vector, to the coordination read from each row's
+// stored vector (relatedRankOracleQuery), on texts with the most terms the picker chooses, 25: the
+// same rows, each with the same rank to the last bit, so the same order and the same ties. Each
+// item is an issue with a spec, which search_items holds as two rows, the issue's and its spec's.
+// Two of the issues are twins, the same title and spec, whose specs' rows tie, and items holding
+// the same words different times tie too. The idf of each lexeme is a fraction of its own, so a
+// sum taken in another order than the lexemes' differs in its last bits.
 func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing.T) {
 	t.Parallel()
 	const project = "RANK"
@@ -95,14 +96,6 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	specs[3] = specs[2]
 	seedRelatedRankItems(t, database, project, titles, specs)
 	drainThenAnalyze(t, ctx, database, "analyze")
-	var toasted int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items where project_key = $1 and pg_column_toast_chunk_id(search) is not null`,
-		project).Scan(&toasted); err != nil {
-		t.Fatalf("count the vectors held in TOAST: %v", err)
-	}
-	if toasted < 2*len(items) {
-		t.Fatalf("%d of the %d rows' vectors are held in TOAST, want every one, as the rank's reads of a vector are what it changed", toasted, 2*len(items))
-	}
 
 	picked := relatedTerms{}
 	quoted := make([]string, relatedTermLimit)
@@ -122,7 +115,7 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	}
 	rows, err := database.Pool.Query(ctx, relatedRankOracleQuery, relatedMatchArguments(project, everyProjectViewer, picked)...)
 	if err != nil {
-		t.Fatalf("rank the rows as the rank was written before: %v", err)
+		t.Fatalf("rank the rows by the coordination their vectors hold: %v", err)
 	}
 	want := map[string]float64{}
 	for rows.Next() {
@@ -189,4 +182,65 @@ func seedRelatedRankItems(t *testing.T, database *store.Store, project string, t
 		select a.id, 1, fixture.spec, '[]'
 		  from unnest($2::text[]) with ordinality as fixture(spec, n)
 		  join artifacts a on a.project_key = $1 and a.issue_key = $1::text || '-' || (1000 + fixture.n) and a.is_primary`, project, specs)
+}
+
+// TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun runs the check's keyword match as a check
+// runs it (relatedMatchKeywords on the server's pool) seven times on one connection, over the plan
+// corpus, where one project of 3,000 issues and sixty of ten each make Postgres price a project it
+// is not told of at a sixty-first of the rows (seedNearCopyPlanCorpus), and holds the match's plan
+// on every run to what the plan for its values does there: it reads search_items only by probes of
+// its word index and reads none of its rows any other way (requireSearchItemsReadByWordProbes).
+// Each spec's 20 filler words keep about eight rows of search_items a page, near the
+// production-sized seed's 9.8, where the generic plan, which takes the lexemes for ten, reads the
+// whole table instead of probing ten times; on the gate's corpus, with 40, it probes too, and the
+// check could not tell the two plans apart. The pool prepares every statement it sends, and
+// Postgres may run a prepared statement's sixth and later runs under the generic plan it keeps,
+// which an unpinned connection does here from its sixth run. The control is that generic plan,
+// which a connection that keeps generic plans (plan_cache_mode = force_generic_plan) runs: it must
+// fail the check, or the check could not tell a run planned for its values from one that is not.
+func TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	seedNearCopyPlanCorpus(t, database, 20)
+	picked := relatedTerms{}
+	quoted := make([]string, 0, 4)
+	for k := range 4 {
+		lexeme := nearCopyPlanWord(k)
+		picked.Terms = append(picked.Terms, relatedTerm{Lexeme: lexeme, IDF: 2 + 1/float64(k+3)})
+		quoted = append(quoted, "'"+lexeme+"'")
+	}
+	picked.TSQuery = strings.Join(quoted, " | ")
+
+	// matches runs the match runs times on a connection that holds settings, and answers the plan
+	// each run reported.
+	matches := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
+		t.Helper()
+		plans := &reportedPlans{statement: relatedKeywordMatchesQuery}
+		explaining := explainedStore(t, ctx, database, plans, settings...)
+		ran := make([]json.RawMessage, 0, runs)
+		for run := 1; run <= runs; run++ {
+			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked)
+			if err != nil {
+				t.Fatalf("run %d of the match: %v", run, err)
+			}
+			if len(found.ids) == 0 {
+				t.Fatalf("run %d of the match found no row, so its plan reads nothing the check could judge", run)
+			}
+			reported := plans.take(t)
+			if len(reported) != 1 {
+				t.Fatalf("run %d reported %d plans of the match, want the one it ran", run, len(reported))
+			}
+			ran = append(ran, reported[0])
+		}
+		return ran
+	}
+	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
+	explaintest.RequireControlFails(t, "the match's generic plan on this corpus", "the control",
+		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
+			requireSearchItemsReadByWordProbes(tb, "the generic plan", generic)
+		})
+	for run, plan := range matches(t, 7) {
+		requireSearchItemsReadByWordProbes(t, fmt.Sprintf("run %d of the match on a connection as the server's pool keeps it", run+1), plan)
+	}
 }

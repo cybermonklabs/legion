@@ -352,9 +352,9 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 // no word of the text at all and only means the same. It is listed because the check scores its
 // two legs by the rank each gave a row (relatedFusedSQL), under which the meaning leg's first
 // row stands level with the keyword leg's first row. Scored by search's weighted sum
-// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's
-// relatedCoordinationRank, a sum of BM25 idf worth about two for one matched lexeme, against a
-// cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
+// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's coordination
+// (relatedKeywordCoordination), a sum of BM25 idf worth about two for one matched lexeme, against
+// a cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
 // several times over and takes a place in the page ahead of it.
 //
 // The keyword-only run first is what says the page really is crowded: every item it lists is one
@@ -1492,7 +1492,7 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 // 1/(searchFusionK + pos), pos its rank within its own kind's leg (relatedFusedSQL), so this
 // owner's rows arrive document, ask, issue exactly when its document is 1st among documents, its
 // ask 2nd among asks and its issue 3rd among issues. Each of those places is held by a strict
-// superset of the text's rare words, which relatedCoordinationRank sums the idf of, so no idf
+// superset of the text's rare words, which the check's coordination sums the idf of, so no idf
 // has to be guessed at:
 //
 //   - documents: the target's spec is the only document row, because the two issues beside it
@@ -1594,7 +1594,7 @@ func addRelatedDocument(t *testing.T, handler http.Handler, issue, name, content
 // the text's rare words and it is filed with no spec, so no issue row of it reaches the page
 // (an empty primary document is in neither document_search nor search_items), and it has no ask
 // and no comment. Of the two documents the wider one is the better ranked, and by a margin no
-// idf has to be guessed at: relatedCoordinationRank sums the idf of each distinct chosen lexeme a
+// idf has to be guessed at: the check's coordination sums the idf of each distinct chosen lexeme a
 // row holds, the wider document holds all four of the text's rare words and the narrower a
 // strict subset of two, and every idf is positive. The run reads the rows back off the check's
 // own keyword statement before it asserts the item, so a fixture that stopped seeding the second

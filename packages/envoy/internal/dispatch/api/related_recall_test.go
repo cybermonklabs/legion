@@ -174,6 +174,7 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 	}
 	slices.SortFunc(keys, func(a, b string) int { return issueNumber(t, a) - issueNumber(t, b) })
 
+	rawSpecs := 0
 	for _, key := range keys {
 		issue := corpus.issues[key]
 		if _, err := database.Pool.Exec(ctx, `update projects set next_number = $2 where key = $1`,
@@ -183,8 +184,28 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": corpus.project, "title": issue.Title, "spec": issue.Spec, "force": true,
 		}, "alice")
+		rawSpec := false
+		if response.Code == http.StatusBadRequest {
+			// A spec whose blocks point at rows the corpus does not hold (an ask block's reading,
+			// a pointer into another document) is refused by the create; its text goes in as the
+			// primary document's markdown, which the search triggers read.
+			rawSpec = true
+			response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": corpus.project, "title": issue.Title, "force": true,
+			}, "alice")
+		}
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		if rawSpec {
+			rawSpecs++
+			if _, err := database.Pool.Exec(ctx, `
+				update artifact_versions v set markdown = $2
+				  from artifacts a
+				 where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary
+				   and v.number = (select max(number) from artifact_versions where artifact_id = a.id)`, key, issue.Spec); err != nil {
+				t.Fatalf("write %s's spec: %v", key, err)
+			}
 		}
 		if created := decodeBody[model.Issue](t, response).Key; created != key {
 			t.Fatalf("created %s, want %s", created, key)
@@ -205,7 +226,7 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 			}
 		}
 	}
-	t.Logf("loaded %d issues", len(keys))
+	t.Logf("loaded %d issues, %d of them with a spec the create refused, written as markdown", len(keys), rawSpecs)
 	return srv, database
 }
 
@@ -421,11 +442,23 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 // would measure the rule the check applies against the rule it does not. Every pair is still
 // replayed and printed; the pairs with a done target are counted apart.
 // DISPATCH_RECALL_REQUIRE_NO_LOSS=1 fails it if the check lists fewer targets than the old query.
+// DISPATCH_RECALL_OPEN_FLOOR, a share above 0 and at most 1, fails it where the check's keyword
+// query lists the target for less than that share of the pairs whose target is open, and where
+// the old query lists it for no less, since the floor then tells the two queries apart on this
+// export no more and the run decides nothing.
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
 	if path == "" {
 		t.Skip("DISPATCH_RECALL_CORPUS must name a file scripts/related-recall.sh wrote")
+	}
+	floor := 0.0
+	if setting := os.Getenv("DISPATCH_RECALL_OPEN_FLOOR"); setting != "" {
+		parsed, err := strconv.ParseFloat(setting, 64)
+		if err != nil || parsed <= 0 || parsed > 1 {
+			t.Fatalf("DISPATCH_RECALL_OPEN_FLOOR is %q, want a share above 0 and at most 1", setting)
+		}
+		floor = parsed
 	}
 	corpus := readRecallCorpus(t, path)
 	if len(corpus.pairs) == 0 {
@@ -522,6 +555,17 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		len(corpus.pairs), counted, done)
 	if os.Getenv("DISPATCH_RECALL_REQUIRE_NO_LOSS") == "1" && total[1] < total[0] {
 		t.Fatalf("the check's ranking lists %d targets, the old query %d", total[1], total[0])
+	}
+	if floor > 0 {
+		share := func(listed int) float64 { return float64(listed) / float64(max(counted, 1)) }
+		if share(total[1]) < floor {
+			t.Errorf("the check's keyword query lists the target for %d of the %d pairs whose target is open, %.1f%%, under the floor of %.1f%%",
+				total[1], counted, 100*share(total[1]), 100*floor)
+		}
+		if share(total[0]) >= floor {
+			t.Errorf("the old 40-word OR query lists the target for %d of the %d pairs whose target is open, %.1f%%, no less than the floor of %.1f%%, so this export does not tell the two apart and the run decides nothing",
+				total[0], counted, 100*share(total[0]), 100*floor)
+		}
 	}
 }
 
