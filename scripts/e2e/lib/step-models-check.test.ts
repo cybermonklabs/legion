@@ -495,6 +495,8 @@ describe("step-models-check.sh", () => {
       start_commit: null,
       end_commit: null,
       fix_check: null,
+      repo: null,
+      pull_request: null,
       ...fields,
     });
     const implementation = (
