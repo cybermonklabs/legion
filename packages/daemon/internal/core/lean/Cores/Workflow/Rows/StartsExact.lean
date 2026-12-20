@@ -747,8 +747,8 @@ theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   dsimp only at h1 ⊢
   opens
   all_goals first
-    | (refine opensAfter_enterGroup _ _ _ _ _ _ ?_; opens)
-    | (refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_; opens)
+    | ((with_reducible refine opensAfter_enterGroup _ _ _ _ _ _ ?_); opens)
+    | ((with_reducible refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens)
 
 /-- info: 'Workflow.Rows.opensAfter_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensAfter_enter

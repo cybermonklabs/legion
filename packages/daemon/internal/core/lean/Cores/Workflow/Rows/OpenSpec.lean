@@ -372,8 +372,8 @@ theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bo
   dsimp only at h1 ⊢
   opens_in
   all_goals first
-    | (refine opensIn_enterGroup _ _ _ _ _ _ ?_; opens_in)
-    | (refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_; opens_in)
+    | ((with_reducible refine opensIn_enterGroup _ _ _ _ _ _ ?_); opens_in)
+    | ((with_reducible refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens_in)
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by its open as doc.go words it. -/
 theorem opensRight_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)

@@ -385,8 +385,8 @@ theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Steppi
   dsimp only at h1 ⊢
   opens_since
   all_goals first
-    | (refine opensSince_enterGroup _ _ _ _ _ _ ?_; opens_since)
-    | (refine opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_; opens_since)
+    | ((with_reducible refine opensSince_enterGroup _ _ _ _ _ _ ?_); opens_since)
+    | ((with_reducible refine opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens_since)
 
 /-- info: 'Workflow.Rows.ReturnRule.opensSince_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensSince_enter

@@ -1114,7 +1114,9 @@ theorem keptWait_stands_or_stale (s : State) (w : AgentWaiter) {j : Nat}
     unfold invalidAgentWait
     simp only [hti, hm', hp', Bool.not_true, Bool.not_false, Bool.or_true, Bool.true_and, Bool.and_true,
       Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-    split <;> decide
+    split <;> first
+      | decide
+      | simp [Core.RunEnd, Core.EntrySuperseded, Id.run]
 
 theorem tellEnded_shape (Y : Stepping) (ended : Notice) :
     ∃ tail, (tellEnded Y ended).effects = Y.effects ++ tail ∧ EndedTail ended tail ∧ (tellEnded Y ended).s.tasks = Y.s.tasks ∧

@@ -773,6 +773,12 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
+/-- The merge taken from a stepping that keeps `st`'s tasks moves the task of its id only. -/
+theorem frame_takeMerge_of_same {st X : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice} {j : Nat}
+    (hti : taskIndex st.s.tasks t.id = (j, true)) (hS : Same st X) : Frame j st (takeMerge X t line claim n) :=
+  ((Frame.refl j st).same hS).trans (frame_takeMerge X t line claim n j (by rw [hS.1]; exact hti))
+
+set_option maxHeartbeats 1000000 in
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
     (hti : taskIndex st.s.tasks t.id = (j, true)) :
@@ -781,11 +787,11 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
   -- `Same.refl` only at reducible transparency: where it fails, default transparency unfolds the step functions first.
+  -- The merge's branch is matched at reducible transparency too, so no other branch is unfolded against it.
   all_goals first
-    | (frame_take
-       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _
-       · simpa only [mootOwed_tasks, mootAgentTask_tasks, mootAgentMember_tasks, ite_s_tasks, ite_self] using hti)
     | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
+    | ((with_reducible refine frame_takeMerge_of_same hti ?_); repeat' same_step;
+        try with_reducible exact Same.refl _; done)
 
 theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
     taskIndex l id = taskIndex l' id := by
@@ -795,6 +801,7 @@ theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id))
     rfl
   rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
 
+set_option maxHeartbeats 1000000 in
 /-- A member's entry moves the task of its id only. -/
 theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
@@ -802,9 +809,10 @@ theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
+  -- The ready entry is matched at reducible transparency, so no other branch is unfolded against it.
   all_goals first
-    | exact frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti
     | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
+    | ((with_reducible apply frame_enterReady) <;> exact hti)
 
 theorem frame_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) (j : Nat) :
     ∀ (ps : List Int64) (st : Stepping) (told : Notice), taskIndex st.s.tasks t.id = (j, true) →
