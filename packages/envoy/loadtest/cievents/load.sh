@@ -133,10 +133,12 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
+# The full /healthz answers 200 only once JetStream is current with a meta leader; js-enabled-only
+# answers before that, and the buckets' create then times out.
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do
-    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz?js-enabled-only=true" > /dev/null 2>&1; then ready=1; break; fi
+    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
   [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
