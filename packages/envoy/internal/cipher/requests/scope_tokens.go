@@ -239,7 +239,9 @@ func composeInstallations(parts map[string]secrets.Minted) secrets.Minted {
 	var composed secrets.Minted
 	installations := make(map[string]routedInstallation, len(parts))
 	for account, part := range parts {
-		installations[account] = routedInstallation{InstallationID: part.Scopes[account].InstallationID, Token: part.Value, ExpiresAt: part.Expires}
+		// Minted.Scopes is keyed by the account lower-cased, as GitHub compares logins; the profile
+		// may write the account in another case.
+		installations[account] = routedInstallation{InstallationID: part.Scopes[strings.ToLower(account)].InstallationID, Token: part.Value, ExpiresAt: part.Expires}
 		if !part.Expires.IsZero() && (composed.Expires.IsZero() || part.Expires.Before(composed.Expires)) {
 			composed.Expires = part.Expires
 		}
