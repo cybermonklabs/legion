@@ -5,7 +5,7 @@ import { NavigationType, useLocation, useNavigationType } from "react-router-dom
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
@@ -54,6 +54,21 @@ export function isFoldedAsk(ask: Pick<Ask, "state" | "resolution">): boolean {
     ask.state === "resolved" &&
     (kind === "retracted" || kind === "withdrawn" || kind === "declined")
   );
+}
+
+/** What the margin reads of its issue: its key, its documents and which of them is primary, and
+ *  whether it is closed. Selected out of the issue read, whose answers are shared structurally, so
+ *  an answer that moves none of it - the new sequence and time every event of the issue brings -
+ *  draws no margin again. */
+function marginIssueOf(
+  issue: IssueDetails
+): Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id"> & { closed: boolean } {
+  return {
+    artifacts: issue.artifacts,
+    closed: issue.closed_at !== null,
+    key: issue.key,
+    primary_artifact_id: issue.primary_artifact_id,
+  };
 }
 
 /** The margin item a focus request names, once the request's mark has an item. */
@@ -200,7 +215,11 @@ export function useMarginSheet(
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issue = useQuery({
+    ...issueQuery(issueKey),
+    enabled: issueKey !== undefined,
+    select: marginIssueOf,
+  });
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined
@@ -300,7 +319,7 @@ export function useMarginSheet(
     held: heldReplyKeys,
     // kept for one release: compat-objects
     issue: decisionDocuments,
-    issueClosed: issue.data === undefined ? undefined : issue.data.closed_at !== null,
+    issueClosed: issue.data?.closed,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -345,8 +364,7 @@ export function useMarginSheet(
     setMarkItemIds(markItemIds);
     return () => setMarkItemIds(new Map());
   }, [markItemIds, setMarkItemIds]);
-  const isClosed =
-    owner?.kind === "document" ? false : issue.data !== undefined && issue.data.closed_at !== null;
+  const isClosed = owner?.kind === "document" ? false : issue.data?.closed === true;
   const ownerId =
     owner?.kind === "issue" ? owner.key : owner?.kind === "document" ? owner.artifactId : undefined;
   // Every owner opens on Comments; a Pinned selection does not follow the reader to the next issue.
