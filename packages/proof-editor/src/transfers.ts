@@ -11,17 +11,19 @@
  * before prosemirror-view's own handlers, classify each paste and drop event and run its handling
  * once more, inside, with the decision open: the event's parse and its insert, prosemirror-view's
  * own or a later plugin's, read it (`arrivingIn`), and each transaction that changes the document
- * while it is open carries it as its meta (`transferOf`), which `filterTransaction` sets before any
- * plugin applies the transaction. A paste a later task makes of the event (`deferArrival`,
- * `arriveLater`) is classified again from what it holds then. A paste or a drag that code makes
- * with no event is classified at its parse. The block handle's drop, which the handle's own
- * capture-phase listener takes before any of these, is classified there (`handleDrop`), and its
- * move carries it.
+ * while it is open carries it (`transferOf`), which `filterTransaction` records before any plugin
+ * applies the transaction. It is kept beside the transaction rather than as its meta: a meta makes
+ * the transaction not generic, and Milkdown's list-order sync passes over every batch holding one,
+ * so a pasted ordered list would keep the bullet marker its parse gives each item. A paste a later
+ * task makes of the event (`deferArrival`, `arriveLater`) is classified again from what it holds
+ * then. A paste or a drag that code makes with no event is classified at its parse. The block
+ * handle's drop, which the handle's own capture-phase listener takes before any of these, is
+ * classified there (`handleDrop`), and its move carries it.
  *
  * The editor's copy writes a fresh token on each top-level element of its clipboard HTML, and a cut
  * (a local transaction with `uiEvent` `cut`) makes that copy the open cut, which its transaction
- * carries as its meta. The next paste or drop of any kind spends it, and an undo or a redo between
- * them does not; where the HTML of the paste or the drop that spent it carries its token, that
+ * carries. The next paste or drop of any kind spends it, and an undo or a redo between them does
+ * not; where the HTML of the paste or the drop that spent it carries its token, that
  * paste or drop is the cut's move (`Arrival.cut`).
  *
  * Whether a paste prefers plain text (Shift+Ctrl+V, and not Shift+Insert) is read from
@@ -71,12 +73,21 @@ export interface Cut {
 
 export type Transfer = Arrival | Cut;
 
-/** The key of the plugin's state, the open cut, and of each transaction's transfer meta. */
-export const transferKey = new PluginKey<OpenCut | null>("proof-transfers");
+/** The key of the plugin's state, the open cut. */
+const transferKey = new PluginKey<OpenCut | null>("proof-transfers");
+
+/** Each transaction's transfer, kept beside it so that it stays generic (see above). */
+const transfers = new WeakMap<Transaction, Transfer>();
 
 /** The transfer `tr` applies: a cut, or the paste or drop it inserts. */
 export function transferOf(tr: Transaction): Transfer | undefined {
-  return tr.getMeta(transferKey) as Transfer | undefined;
+  return transfers.get(tr);
+}
+
+/** `tr`, carrying `transfer`. */
+export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
+  transfers.set(tr, transfer);
+  return tr;
 }
 
 /**
@@ -209,7 +220,7 @@ export function arriveLater<T>(view: EditorView, event: Event, data: PasteData, 
 }
 
 /** Classifies a drop that a block's handle takes before the editor's own drop handlers: it spends
- *  the open cut, and its move carries the answer as its meta (`transferKey`). */
+ *  the open cut, and its move carries the answer (`withTransfer`). */
 export function handleDrop(view: EditorView): Arrival {
   return channels.get(view)?.handleDrop() ?? HANDLE_DROP;
 }
@@ -343,9 +354,9 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       }
       if (isTheDocumentsOwn(tr)) return true;
       if (tr.getMeta("uiEvent") === "cut") {
-        if (copied !== null) tr.setMeta(transferKey, { kind: "cut", cut: copied });
+        if (copied !== null) withTransfer(tr, { kind: "cut", cut: copied });
       } else if (open !== null && tr.docChanged) {
-        tr.setMeta(transferKey, open.arrival);
+        withTransfer(tr, open.arrival);
         // A paste or a drag code makes is one parse and one insert: a later one is its own.
         if (open.event === null) open = null;
       }
