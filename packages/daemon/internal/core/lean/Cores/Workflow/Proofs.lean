@@ -5157,7 +5157,8 @@ theorem DoneAt.trans {a b c : List Task} {i : Nat} (h1 : DoneAt a b i) (h2 : Don
   · exact Or.inr ⟨hp1, h2.trans h1⟩
   · exfalso
     rw [h1] at hp2
-    exact absurd hp2 (by decide)
+    have hdp : (TaskDone : String) = TaskPassed := hp2
+    exact absurd hdp (by decide)
 
 /-- Every task of `b` is that of `a` or made done, and the tasks keep their ids and number. -/
 def DoneEvery (a b : List Task) : Prop :=
@@ -5206,7 +5207,7 @@ theorem DoneEvery.of_eq {a b : List Task} (h : b = a) : DoneEvery a b := by
   subst h; exact DoneEvery.refl _
 
 /-- The first loop of a finish pass tells the input heads and writes no task. -/
-theorem finishPass_first_tasks (st : Stepping) (f : Task → Stepping → Id (ForInStep Stepping))
+theorem finishPass_first_tasks {st : Stepping} {f : Task → Stepping → Id (ForInStep Stepping)}
     (hf : ∀ t x, ∃ y, f t x = pure (ForInStep.yield y) ∧ y.s.tasks = x.s.tasks) :
     (Id.run (forIn (m := Id) st.s.tasks st f)).s.tasks = st.s.tasks := by
   refine forIn_yields (fun x : Stepping => x.s.tasks = st.s.tasks) _ ?_ _ _ rfl
@@ -5219,7 +5220,7 @@ theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).
   show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1.s.tasks
   -- the first loop writes no task
   have hfirst : (Id.run (forIn (m := Id) st.s.tasks st _)).s.tasks = st.s.tasks := by
-    refine finishPass_first_tasks st _ fun t x => ?_
+    refine finishPass_first_tasks fun t x => ?_
     dsimp only
     split
     · exact ⟨x, rfl, rfl⟩
@@ -5403,15 +5404,62 @@ theorem grows_of_frame {a b : Stepping} (h : AttestFrame a b) : Grows a b := by
   obtain ⟨-, -, -, -, -, l, hl, -⟩ := h
   exact ⟨l, hl⟩
 
-/-- A kept task: waiting for its attestation, waiting for a verifying that holds it (`waitVerifying`: nothing re-attests
-while a task verifies, LEGION's rule, INFRA-3570), or done. -/
-def Kept (t : Task) : Prop := t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone
+/-- A task of `l` at `m` that verifies makes a task of `l` verify. -/
+theorem verifies_at {l : List Task} {m : Nat} (hm : m < l.length)
+    (hv : (l.getD m default).state = TaskVerifying) : aTaskVerifies l = true := by
+  cases h : aTaskVerifies l
+  · exfalso
+    have hmem : l.getD m default ∈ l := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm, Option.getD_some]
+      exact List.getElem_mem hm
+    exact aTaskVerifies_eq_false.mp h _ hmem hv
+  · rfl
+
+/-- Where a task of `l` verifies, one stands at a place of `l`. -/
+theorem verifying_at {l : List Task} (hv : aTaskVerifies l = true) :
+    ∃ m, m < l.length ∧ (l.getD m default).state = TaskVerifying := by
+  unfold aTaskVerifies at hv
+  obtain ⟨t, ht, htv⟩ := List.any_eq_true.mp hv
+  obtain ⟨m, hm, rfl⟩ := List.getElem_of_mem ht
+  refine ⟨m, hm, ?_⟩
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm, Option.getD_some]
+  simpa using htv
+
+/-- A step that leaves each task as it was or makes it done from a passed one keeps a verifying task: a verifying task
+has not passed, so the finish leaves it (`DoneAt`). -/
+theorem verifies_doneEvery {a b : List Task} (h : DoneEvery a b) (hv : aTaskVerifies a = true) :
+    aTaskVerifies b = true := by
+  obtain ⟨m, hm, hmv⟩ := verifying_at hv
+  refine verifies_at (m := m) (by rw [h.1]; exact hm) ?_
+  rcases h.2.2 m with e | ⟨hp, -⟩
+  · rw [e]; exact hmv
+  · rw [hmv] at hp; exact absurd hp (by decide)
+
+/-- A step that writes at most the task at `j`, which does not verify, keeps a verifying task. -/
+theorem verifies_frameAt {a b : List Task} {j : Nat} (h : FrameAt a b j)
+    (hj : (a.getD j default).state ≠ TaskVerifying) (hv : aTaskVerifies a = true) : aTaskVerifies b = true := by
+  obtain ⟨m, hm, hmv⟩ := verifying_at hv
+  refine verifies_at (m := m) (by rw [h.1]; exact hm) ?_
+  by_cases hmj : m = j
+  · rw [hmj] at hmv; exact absurd hmv hj
+  · rcases h.2.2 m hmj with e | ⟨hp, -⟩
+    · rw [e]; exact hmv
+    · rw [hmv] at hp; exact absurd hp (by decide)
+
+/-- A kept task of the state it stands in: waiting for its attestation, waiting for a verifying that holds it, or done;
+and where it waits for a verifying, a task of that state verifies. The copy records that wait only while one does
+(`waitVerifying`), and the release of the next `Settle` ends it once none does (`releaseVerifying`), so a wait for a
+verifying that outlives its verifying is the stall this clause rules out (LEGION's rule and ruling (a), INFRA-3570). -/
+def Kept (t : Task) (s : State) : Prop :=
+  (t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone) ∧
+    (t.wait = WaitVerifying → aTaskVerifies s.tasks = true)
 
 /-- `b` grows `a`'s effects, and where it emits nothing it keeps task `i` kept. -/
 def KeepsAt (i : Nat) (a b : Stepping) : Prop :=
-  ∃ m, b.effects = a.effects ++ m ∧ (m = [] → Kept (a.s.tasks.getD i default) → Kept (b.s.tasks.getD i default))
+  ∃ m, b.effects = a.effects ++ m ∧
+    (m = [] → Kept (a.s.tasks.getD i default) a.s → Kept (b.s.tasks.getD i default) b.s)
 
-instance (t : Task) : Decidable (Kept t) := by unfold Kept; infer_instance
+instance (t : Task) (s : State) : Decidable (Kept t s) := by unfold Kept; infer_instance
 
 theorem KeepsAt.refl (i : Nat) (a : Stepping) : KeepsAt i a a := ⟨[], by simp, fun _ h => h⟩
 
@@ -5421,16 +5469,19 @@ theorem keeps_of_emit {i : Nat} {a b : Stepping} (h : Grows a b) (hne : b.effect
   subst h0
   exact absurd (by rw [hm, List.append_nil]) hne
 
-theorem keeps_doneAt {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneAt a.s.tasks b.s.tasks i) : KeepsAt i a b := by
+theorem keeps_doneEvery {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneEvery a.s.tasks b.s.tasks) :
+    KeepsAt i a b := by
   obtain ⟨m, hm⟩ := h
   refine ⟨m, hm, fun _ hh => ?_⟩
-  rcases hd with hd | hd
-  · rw [hd]; exact hh
-  · rw [hd]; exact Or.inr (Or.inr rfl)
+  rcases hd.2.2 i with e | ⟨-, e⟩
+  · exact ⟨by rw [e]; exact hh.1, fun hw => verifies_doneEvery hd (hh.2 (by rw [e] at hw; exact hw))⟩
+  · exact ⟨Or.inr (Or.inr (by rw [e])), fun hw => by
+      rw [e] at hw
+      exact absurd hw (by show ("" : String) ≠ WaitVerifying; decide)⟩
 
 /-- What the settle keeps so far from `st0`: it grew `st0`'s effects, and where it emitted nothing task `i` is kept. -/
 def SoFar (i : Nat) (st0 x : Stepping) : Prop :=
-  ∃ m, x.effects = st0.effects ++ m ∧ (m ≠ [] ∨ Kept (x.s.tasks.getD i default))
+  ∃ m, x.effects = st0.effects ++ m ∧ (m ≠ [] ∨ Kept (x.s.tasks.getD i default) x.s)
 
 theorem SoFar.step {i : Nat} {st0 x y : Stepping} (h1 : SoFar i st0 x) (h2 : KeepsAt i x y) : SoFar i st0 y := by
   obtain ⟨m1, e1, h1⟩ := h1
@@ -5442,7 +5493,7 @@ theorem SoFar.step {i : Nat} {st0 x y : Stepping} (h1 : SoFar i st0 x) (h2 : Kee
   · exact Or.inl hm
 
 theorem keeps_finishAttested (i : Nat) (st : Stepping) : KeepsAt i st (finishAttested st) :=
-  keeps_doneAt (grows_of_frame (finishAttested_frame st)) ((finishAttested_tasks st).2.2 i)
+  keeps_doneEvery (grows_of_frame (finishAttested_frame st)) (finishAttested_tasks st)
 
 theorem grows_waitAttestation (st : Stepping) (j : Nat) : Grows st (waitAttestation st j) := by
   obtain ⟨moots, he, -⟩ := waitAttestation_withdraws st j
@@ -5478,21 +5529,32 @@ theorem getD_out_of_range {l : List Task} {i : Nat} (h : ¬ i < l.length) : l.ge
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt h)]
   rfl
 
-theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
+/-- The pass of a task held at its merge's gate keeps task `i` kept. It takes that the task it writes does not verify,
+which the settle's guard gives (it passes only a running task): a verifying task of the input is the witness another
+task's wait for a verifying reads, and only the written index could lose it (`verifies_frameAt`). -/
+theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true)
+    (hnv : (st.s.tasks.getD ti default).state ≠ TaskVerifying) :
     KeepsAt i st (passAttested st ti).2 := by
   obtain ⟨m, hm⟩ := grows_passAttested st ti
   refine ⟨m, hm, fun _ hK => ?_⟩
   have hF := passAttested_frameAt st ti
+  have hv : (st.s.tasks.getD i default).wait = WaitVerifying →
+      aTaskVerifies (passAttested st ti).2.s.tasks = true := fun hw =>
+    verifies_frameAt hF hnv (hK.2 hw)
   by_cases hj : i = ti
   · subst hj
     by_cases hi : i < st.s.tasks.length
-    · exact Or.inl (passAttested_held_wait hi hh)
-    · rw [getD_out_of_range hi] at hK
+    · refine ⟨Or.inl (passAttested_held_wait hi hh), fun hw => ?_⟩
+      rw [passAttested_held_wait hi hh] at hw
+      exact absurd hw (by show WaitAttestation ≠ WaitVerifying; decide)
+    · rw [getD_out_of_range hi] at hK hv
       rw [getD_out_of_range (by rw [hF.1]; exact hi)]
-      exact hK
-  · rcases hF.2.2 i hj with hd | hd
-    · rw [hd]; exact hK
-    · rw [hd]; exact Or.inr (Or.inr rfl)
+      exact ⟨hK.1, hv⟩
+  · rcases hF.2.2 i hj with hd | ⟨-, hd⟩
+    · exact ⟨by rw [hd]; exact hK.1, by rw [hd]; exact hv⟩
+    · exact ⟨Or.inr (Or.inr (by rw [hd])), fun hw => by
+        rw [hd] at hw
+        exact absurd hw (by show ("" : String) ≠ WaitVerifying; decide)⟩
 
 theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : KeepsAt i a (emit b e).2 := by
   obtain ⟨m, hm⟩ := h
@@ -5506,17 +5568,24 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   split
   · exact KeepsAt.refl i st
   split
-  · refine ⟨[], by rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> simp, fun _ hK => ?_⟩
+  · rename_i hv
+    refine ⟨[], by rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> simp, fun _ hK => ?_⟩
+    have hvy : aTaskVerifies (waitVerifying st ti).s.tasks = true := by
+      rw [waitVerifying_aTaskVerifies]; exact hv
     rcases waitVerifying_getD st ti i with e | ⟨-, -, -, e⟩
-    · rw [e]; exact hK
-    · rw [e]; exact Or.inr (Or.inl rfl)
+    · exact ⟨by rw [e]; exact hK.1, fun _ => hvy⟩
+    · exact ⟨Or.inr (Or.inl (by rw [e])), fun _ => hvy⟩
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
-theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+/-- A move on keeps task `i` kept. It takes that the task it moves does not verify, which the settle's guard gives (it
+moves only a running task): where the move writes nothing it is the pass of a task held at its gate
+(`keeps_passAttested`). -/
+theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hnv : (st.s.tasks.getD ti default).state ≠ TaskVerifying) :
     KeepsAt i st (moveOn st ti c n w) := by
   have hg := grows_passAttested st ti
-  have hk := keeps_passAttested i st ti
+  have hk := keeps_passAttested i st ti (hnv := hnv)
   unfold moveOn
   dsimp only [Id.run, pure, bind]
   generalize passAttested st ti = p at hg hk
@@ -5535,21 +5604,69 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
 
 /-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
 waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every move it makes
-ends a run, and while a task verifies it moves no task but to wait for that verifying. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+ends a run, and while a task verifies it moves no task but to wait for that verifying.
+
+The loop reads each task of the list the finish left, at its own place (`forIn_yields_at`), and its invariant carries
+that link: the stepping it holds has the ids of that list, so the place the body writes, which it finds by the task's
+id, is the place of the task the loop is reading (`SettleFrame.taskIndex_nodup`), and every place the loop has not
+reached yet still holds that task. So the guard of the move, which passes a running task alone, is a guard on the task
+at the place it writes, which is what `keeps_moveOn` reads (INFRA-3570). -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hK : Kept (st.s.tasks.getD i default) st.s) :
     SoFar i st (settleAttestations st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
+  have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := (finishAttested_tasks st).2.1
+  have hNf : ((finishAttested st).s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
   unfold settleAttestations
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
-  · refine forIn_yields (SoFar i st) _ ?_ _ _ (h00.step (keeps_finishAttested i st))
-    intro _ x hx
-    repeat' split
-    all_goals first
-      | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
-      | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+  · refine (forIn_yields_at (finishAttested st).s.tasks
+      (fun n x => (SoFar i st x ∧ x.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
+        ∀ k, n ≤ k → SettleFrame.DoneOrSame ((finishAttested st).s.tasks.getD k default)
+          (x.s.tasks.getD k default))
+      _ ?_ _ ⟨⟨h00.step (keeps_finishAttested i st), rfl⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩).1.1
+    intro n x hn hx
+    obtain ⟨⟨hS, hidx⟩, hkeep⟩ := hx
+    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hidx]; exact hNf
+    have hxl : n < x.s.tasks.length := by rw [length_of_ids hidx]; exact hn
+    have hti : (taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id).1 = n := by
+      rw [SettleFrame.taskIndex_ids hidx, SettleFrame.taskIndex_nodup hNf hn]
+    -- a rejoin or a move writes the place the loop reads, and nothing after it
+    have hframe : ∀ y : Stepping, SettleFrame.Frame n x y →
+        (SoFar i st y → ((SoFar i st y ∧ y.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
+          ∀ k, n + 1 ≤ k → SettleFrame.DoneOrSame ((finishAttested st).s.tasks.getD k default)
+            (y.s.tasks.getD k default))) := by
+      intro y hF hSy
+      refine ⟨⟨hSy, hF.1.2.2.1.trans hidx⟩, fun k hk => (hkeep k (by omega)).trans (hF.2 k (by omega))⟩
+    refine ⟨_, rfl, ?_⟩
+    dsimp only
+    rw [hti]
+    split
+    · exact hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))
+    · rename_i hg2
+      have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
+        by_contra hne
+        exact hg2 (by simp [hne])
+      have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
+        rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
+        · exact e
+        · rw [hr] at hp
+          exact absurd hp (by decide)
+      have hnv : (x.s.tasks.getD n default).state ≠ TaskVerifying := by
+        rw [hxn, hr]
+        decide
+      split
+      · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+      · split
+        · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+        · split
+          · exact hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))
+          · split
+            · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+            · exact hframe _ (moveOn_frame x n _ _ _ hxl hxN).1
+                (hS.step (keeps_moveOn i x n _ _ _ hnv))
+
 
 
 
