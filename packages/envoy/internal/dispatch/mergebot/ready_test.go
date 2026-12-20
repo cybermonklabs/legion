@@ -60,7 +60,8 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "issue_results"}},
 		// A ci-ok still running at the head reports no conclusion: no success there.
 		{"a running ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks, p.RunningChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
+			replaceCIOK(p)
+			p.RunningChecks = []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		// Under a ruleset that requires ci-ok (botRequired), only a success of the check run named
 		// exactly ci-ok passes it. Where its run tested nothing at the head, ci-ok's job posts a
