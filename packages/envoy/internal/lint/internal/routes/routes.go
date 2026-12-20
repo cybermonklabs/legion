@@ -120,6 +120,7 @@ var Unmodelled = map[string]map[string]string{
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
+		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
 

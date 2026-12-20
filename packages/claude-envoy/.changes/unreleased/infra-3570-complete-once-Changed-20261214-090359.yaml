@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion` tool's `handoff_complete` takes `report`, the phase's handoff report as the text of
+  one JSON object, and the daemon writes the handoff record; the plugin reads no Dispatch record.
+  `submit_review` posts a review through the daemon as the review App. A WAITING line in a reply no
+  longer quiets the phase reminder (`declare_wait` does), `LEGION_STALL_WAITING_MS` is gone, and a
+  resumed session whose standing declared wait the daemon names gets no resume reminder.
+time: 2026-12-14T09:03:59Z
+custom:
+    Issue: INFRA-3570

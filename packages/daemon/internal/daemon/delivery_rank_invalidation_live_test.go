@@ -23,7 +23,7 @@ import (
 func (p *deliveryRankProof) linkDuringRead() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	b.boot()
@@ -101,7 +101,7 @@ func (p *deliveryRankProof) linkDuringRead() {
 func (p *deliveryRankProof) holderDuringRead() {
 	board := p.board()
 	a := board.project("A", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: only slot holder")
@@ -151,7 +151,7 @@ func (p *deliveryRankProof) holderDuringRead() {
 func (p *deliveryRankProof) waitingDuringRead() {
 	board := p.board()
 	a := board.project("A", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: sole slot occupant")
@@ -242,7 +242,9 @@ func (p *deliveryRankProof) scopeExpiry() {
 			sign(req)
 		}
 	})
-	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
+	// A's daemon trades for its own project's token and signs each proof for the proxy's URL, as
+	// B's does for its own proxy; aProxy signs only the test's own requests, which carry token.
+	board.server.acceptProofsAt(aProxy.url)
 	a.cfg.DispatchURL = aProxy.url
 	var bReads atomic.Int64
 	bProxy := newRankProxy(p.t, b.baseURL, func(req *http.Request) {
@@ -250,6 +252,7 @@ func (p *deliveryRankProof) scopeExpiry() {
 			bReads.Add(1)
 		}
 	})
+	board.server.acceptProofsAt(bProxy.url)
 	b.cfg.DispatchURL = bProxy.url
 	b.boot()
 	b.putHolder("Visible line occupant")
