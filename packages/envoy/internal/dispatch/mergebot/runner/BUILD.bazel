@@ -12,6 +12,8 @@ go_library(
         "probe.go",
         "run.go",
         "verdict.go",
+        "watch_linux.go",
+        "watch_other.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/runner",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -27,7 +29,15 @@ go_library(
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//proto",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # INFRA-6469's plan task t-re-inventory names the two tests: the inventory, which reads ci.yaml at
