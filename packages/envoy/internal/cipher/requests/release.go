@@ -202,12 +202,13 @@ type grantUse struct {
 // record.Sanitize may have cut, at its whole length, is held to the rule at the cut
 // (audit.Redactor.CutText); the request's own reason was signed whole. The event carries the
 // redactor itself too, which redacts the reason and the decision's detail the row's facts freeze
-// (audit.FreezeFacts).
+// (audit.FreezeFacts), and the committed policy revision the release's set holds, which the
+// release's transaction is fenced to (beginFenced), as policy_revision.
 func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 	used := audit.GrantUsed{
 		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
 		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
-		Redactor: u.redact,
+		PolicyRevision: revisionText(checked.set.Head.Revision), Redactor: u.redact,
 	}
 	if !u.airlock {
 		redactCall := u.redact.Text
@@ -279,13 +280,15 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back, which of a value-token GitHub profile is served its scope's token (release). Once
-// every value is read, each stored one is checked against the policy as it stands then
-// (recheckStoredSources), so a retag that lands during the reads never releases what the secret
-// stores once it is a type. A read that fails after it minted a value for an earlier name, or for
-// this one, hands that value to nobody, so it starts each such value's give-back (giveBack) before
-// it answers the failure; the give-back runs in the background, and a broker that stops first
-// cuts it short and leaves the token to lapse.
+// holds back, which of a value-token GitHub profile is served its scope's token (release). It runs
+// with no transaction open: no Secrets Manager read, no mint and no wait on Current's writer lock
+// (RefuseValue) holds the head's share lock. A read that fails after it minted a value for an
+// earlier name, or for this one, hands that value to nobody, so it starts each such value's
+// give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
+// broker that stops first cuts it short and leaves the token to lapse. Each stored value it read is
+// checked against the policy as it stands once the reads are done in the transaction that records
+// the release (auditGrantUsed, recheckStoredSources), so a retag that lands during the reads never
+// releases what the secret stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -340,9 +343,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
-	}
-	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -468,15 +468,26 @@ func releasedNames(read []releasedName) []string {
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
+//
+// The transaction's first read takes the policy head for share and compares it with the set the
+// release captured, needing its shared full validation too (fence): a head that moved while the
+// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
+// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
+// runs again or refuses. Then the stored values are checked against the live policy
+// (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	used := use.event(grantID, checked)
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
+		return tx.finish(ctx, err)
+	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
@@ -490,10 +501,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	if err := store.AppendAudit(ctx, tx, used); err != nil {
+	if err := store.AppendAudit(ctx, tx.Tx, used); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, used.Attrs()...)

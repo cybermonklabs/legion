@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -87,6 +88,11 @@ type writerRun struct {
 	flow string
 	// seed is AUDIT_SEED: "" for the head and a capture, or writerMissingHeldCaseSeed.
 	seed string
+	// needs is the schema object each catalog variant that names one needs (writerCatalogNeeds).
+	needs map[writerCatalogRow]string
+	// digests maps each decision's scope_digest a step read to the record id it hashes, which a
+	// flow may name only after the step (substitutions).
+	digests map[string]string
 }
 
 func TestAuditRuntimeWriter(t *testing.T) {
@@ -122,6 +128,10 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	var err error
 	w.catalog, w.corpus.CatalogSHA256, err = writerCatalog(catalogPath)
 	if err != nil {
+		w.evidence.unknown(writerCatalogComplete, "catalog-input", true, err.Error())
+		return
+	}
+	if w.needs, err = writerCatalogNeeds(catalogPath); err != nil {
 		w.evidence.unknown(writerCatalogComplete, "catalog-input", true, err.Error())
 		return
 	}
@@ -246,7 +256,27 @@ func (w *writerRun) substitute(from, to string) {
 	w.rules[from] = to
 }
 
+// noteScopeDigest records that a decision's scope_digest hashes record recordID's id, which each
+// run makes anew, so the digest stands for that record as the record's own id does once a flow
+// names it (substitutions).
+func (w *writerRun) noteScopeDigest(digest, recordID string) {
+	if digest == "" || recordID == "" {
+		return
+	}
+	if w.digests == nil {
+		w.digests = map[string]string{}
+	}
+	w.digests[digest] = recordID
+}
+
+// substitutions are the run's rules in order, each scope_digest whose record a flow has named
+// among them, under that record's label.
 func (w *writerRun) substitutions() []writerSubstitution {
+	for digest, recordID := range w.digests {
+		if label, ok := strings.CutPrefix(w.rules[recordID], "@record:"); ok {
+			w.substitute(digest, "@scope-digest:"+label)
+		}
+	}
 	keys := make([]string, 0, len(w.rules))
 	for key := range w.rules {
 		keys = append(keys, key)
@@ -483,6 +513,9 @@ func (w *writerRun) rig(t *testing.T, extra ...string) *writerRig {
 	}
 	r.boot(extra...)
 	r.db = connectToBroker(t, fixture.AdminURL)
+	if w.capture {
+		w.recordSchemaObjects(r)
+	}
 	if w.rigReady != nil {
 		w.rigReady(r)
 	}
@@ -490,6 +523,38 @@ func (w *writerRun) rig(t *testing.T, extra ...string) *writerRig {
 		t.Cleanup(func() { w.rigDone(r) })
 	}
 	return r
+}
+
+// recordSchemaObjects records on a capture which of the schema objects the catalog's rows need
+// (w.needs) r's database holds once the release's broker has migrated it, read from
+// information_schema in the schema the broker writes (writerCorpus.SchemaObjects). Every rig of
+// one capture boots the same release, so a rig whose database holds other objects fails it.
+func (w *writerRun) recordSchemaObjects(r *writerRig) {
+	wanted := slices.Sorted(maps.Values(w.needs))
+	wanted = slices.Compact(wanted)
+	held := []string{}
+	rows, err := r.db.Query(context.Background(), `select table_name::text from information_schema.tables
+		where table_schema=current_schema() and table_name=any($1) order by 1`, wanted)
+	if err != nil {
+		r.t.Fatal("read the release database's schema objects")
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			r.t.Fatal("scan the release database's schema objects")
+		}
+		held = append(held, name)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		r.t.Fatal("read the release database's schema objects")
+	}
+	if w.corpus.SchemaObjects != nil && !slices.Equal(w.corpus.SchemaObjects, held) {
+		r.t.Fatalf("one capture's rigs hold the schema objects %q and %q", w.corpus.SchemaObjects, held)
+	}
+	w.corpus.SchemaObjects = held
 }
 
 func (r *writerRig) boot(extra ...string) {
@@ -776,11 +841,15 @@ func (r *writerRig) step(name, flow string, siteOf writerSiteOf, action func()) 
 			site = siteOf(row, detail)
 		}
 		r.w.claim(&captured, i, site, detail)
-		for _, key := range []string{"expires_at", "token_expires_at"} {
+		for _, key := range []string{"expires_at", "token_expires_at", "pending_expires_at"} {
 			if value, ok := detail[key].(string); ok {
 				shape := writerTimeShape(value)
 				r.w.substitute(value, "@time:"+shape)
 			}
+		}
+		if digest, ok := detail["scope_digest"].(string); ok {
+			recordID, _ := detail["record_id"].(string)
+			r.w.noteScopeDigest(digest, recordID)
 		}
 	}
 	if r.w.afterStep != nil {
@@ -836,6 +905,13 @@ func (w *writerRun) claim(c *writerCaptureCase, i int, site string, d map[string
 func writerVariant(v string, d map[string]any, actor string) bool {
 	has := func(k string) bool { _, ok := d[k]; return ok }
 	empty := len(d) == 0
+	// A release, a denial of a broker with sign-in off and a decision name the committed policy
+	// revision they were fenced under, as policy_revision, wherever a revision is committed; the
+	// variants that count keys count the others.
+	keys := len(d)
+	if has("policy_revision") {
+		keys--
+	}
 	switch v {
 	case "with pod_uid/operator":
 		return !has("issuer") && (has("pod_uid") || has("operator"))
@@ -887,7 +963,7 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		s, _ := d["reason"].(string)
 		return strings.HasPrefix(s, "the requesting enrollment ended: ")
 	case "{}, actor broker:signin-off":
-		return empty && actor == "broker:signin-off"
+		return keys == 0 && actor == "broker:signin-off"
 	case "{reason}, actor broker:release-recheck":
 		return len(d) == 1 && has("reason") && actor == "broker:release-recheck"
 	case "state granted", "state pending", "state denied":
@@ -917,17 +993,19 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 	case "applied false, verdict refused":
 		return d["applied"] == false && d["verdict"] == "refused"
 	case "session {names, reason, command}":
-		return len(d) == 3 && has("names") && has("reason") && has("command")
+		return keys == 3 && has("names") && has("reason") && has("command")
 	case "session with call_reason":
 		return has("names") && has("reason") && has("command") && has("call_reason")
 	case "airlock {names, reason, airlock:true}":
-		return len(d) == 3 && d["airlock"] == true && has("names") && has("reason")
+		return keys == 3 && d["airlock"] == true && has("names") && has("reason")
 	case "{member_kind_unchecked}":
 		return len(d) == 1 && d["member_kind_unchecked"] == true
 	case "{withheld}":
 		return len(d) == 1 && has("withheld")
 	case "{withheld, withheld_on}":
 		return len(d) == 2 && has("withheld") && has("withheld_on")
+	case "{policy_revision, name, changes}":
+		return len(d) == 3 && has("policy_revision") && has("name") && has("changes")
 	default:
 		return false
 	}
@@ -1071,7 +1149,7 @@ func (w *writerRun) finish(t *testing.T) {
 // variant that both the release's inventory and the head's catalog name; a capture missing one is
 // UNKNOWN. A flow that did not pass already judged writer-compatibility (captureFlow).
 func (w *writerRun) finishCapture(t *testing.T) {
-	missing := writerMissingClaims(w.corpus, w.catalog)
+	missing := writerMissingClaims(w.corpus, w.catalog, w.needs)
 	if len(missing) > 0 {
 		w.evidence.unknown(writerCatalogComplete, "release-inventory-claims", map[string]any{"inventory_variants": len(w.corpus.Inventory.Rows)}, fmt.Sprintf("the capture claims none of %d variants that both its inventory and the head's catalog name: %v", len(missing), missing))
 	} else {
@@ -1146,13 +1224,13 @@ func (w *writerRun) compare(t *testing.T) {
 		name   string
 		corpus writerCorpus
 	}{{"base", base}, {"previous", previous}} {
-		if missing := writerMissingClaims(release.corpus, w.catalog); len(missing) > 0 {
+		if missing := writerMissingClaims(release.corpus, w.catalog, w.needs); len(missing) > 0 {
 			w.evidence.unknown(writerCompatibility, release.name+"-capture", "a capture that claims every variant its inventory and the head's catalog name", fmt.Sprintf("the capture claims none of %v", missing))
 			return
 		}
 	}
 	w.evidence.record(writerCompatibility, "release-inventories", auditPass, "each release's own producer inventory, or the stand-in its source needs", map[string]any{"base": base.Inventory.source(), "previous": previous.Inventory.source()})
-	baseRelease, previousRelease := newWriterRelease("base", base), newWriterRelease("previous", previous)
+	baseRelease, previousRelease := newWriterRelease("base", base, w.needs), newWriterRelease("previous", previous, w.needs)
 	verdicts, extra := writerCompare(w.corpus, baseRelease, previousRelease)
 	expected := "each head row one release holds equals its aligned row there; the rows both releases hold equal one release for the whole case"
 	for i, v := range verdicts {
@@ -1212,7 +1290,7 @@ func (w *writerRun) seedMissingHeldCase(t *testing.T, base writerCorpus, slot st
 		w.evidence.unknown(auditSeedFaultObserved, name, expected, "the published base capture cannot be hashed")
 		return base, nil
 	}
-	removed := writerHeldCaseToRemove(w.corpus, base, w.catalog)
+	removed := writerHeldCaseToRemove(w.corpus, base, w.catalog, w.needs)
 	if removed == "" {
 		w.evidence.unknown(auditSeedFaultObserved, name, expected, "no base case holds a head row while other base cases claim its variants")
 		return base, nil

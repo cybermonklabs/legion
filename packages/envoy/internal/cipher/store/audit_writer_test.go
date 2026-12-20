@@ -58,11 +58,11 @@ var everyAuditRow = []auditRow{
 	{"launcher_credential.revoked", "enroll.endCredential", "enrollments empty"},
 	{"launcher_credential.revoked", "enroll.endCredential", "enrollments non-empty"},
 	{"grant.revoked", "requests.withhold", "{withheld:[names]}"},
-	{"request.cancelled", "store.EndPendingRequests via requests.Machine.Cancel", "{}"},
-	{"request.cancelled", "store.EndPendingRequests via requests.brokerMovedEnd", "{reason: BrokerMovedDetail}"},
-	{"request.cancelled", "store.EndPendingRequests via enroll.endEnrollment", "{reason: the requesting enrollment ended: …}"},
-	{"request.expired", "store.EndPendingRequests via requests.Machine.expirePending", "{}"},
-	{"request.denied", "store.EndPendingRequests via requests.Machine.denyUndecidable", "{}, actor broker:signin-off"},
+	{"request.cancelled", "requests.endPendingRequests via requests.Machine.Cancel", "{}"},
+	{"request.cancelled", "requests.endPendingRequests via requests.brokerMovedEnd", "{reason: BrokerMovedDetail}"},
+	{"request.cancelled", "requests.endPendingRequests via enroll.endEnrollment", "{reason: the requesting enrollment ended: …}"},
+	{"request.expired", "requests.endPendingRequests via requests.Machine.expirePending", "{}"},
+	{"request.denied", "requests.endPendingRequests via requests.Machine.denyUndecidable", "{}, actor broker:signin-off"},
 	{"grant.revoked", "requests.Machine.endGrant", "{reason}, actor broker:release-recheck"},
 	{"request.created", "requests.Machine.insertRequest", "state granted"},
 	{"request.created", "requests.Machine.insertRequest", "state pending"},
@@ -98,28 +98,38 @@ var everyAuditRow = []auditRow{
 	{"grant.revoked", "requests.Machine.revokeJudged", "{withheld, withheld_on}"},
 	{"grant.withheld", "requests.Machine.revokeJudged", "{withheld}"},
 	{"grant.withheld", "requests.Machine.revokeJudged", "{withheld, withheld_on}"},
+	// A committed policy revision's row for each served name whose audited fields it changed.
+	{"policy.changed", "store.writePolicyChanges", "{policy_revision, name, changes}"},
 }
 
-// everyAuditKind is the 18 kinds the broker writes, each of which everyAuditRow names.
+// everyAuditRowNeeds is the schema object a row of everyAuditRow needs to be written, for each row
+// whose object is newer than the oldest release cmd/cipherd's writer scenario captures: a release
+// whose database lacks that object cannot write the row, so its capture is held to the row only
+// where its database holds the object (writerCorpus.SchemaObjects). Every other row's objects are
+// older than every release the scenario faces. TestEveryKindTheBrokerWritesIsInTheEventList holds
+// each key to a row of everyAuditRow.
+var everyAuditRowNeeds = map[auditRow]string{
+	{"policy.changed", "store.writePolicyChanges", "{policy_revision, name, changes}"}: "policy_revisions",
+}
+
+// everyAuditKind is the 19 kinds the broker writes, each of which everyAuditRow names.
 var everyAuditKind = []string{
 	"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked",
 	"enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired",
 	"grant.moved", "grant.revoked", "grant.withheld", "grant.used",
 	"request.created", "request.judged", "request.granted", "request.denied", "request.cancelled", "request.expired",
+	"policy.changed",
 }
 
-// The functions of package store that write audit rows: AppendAudit, the broker's one writer, and
-// EndPendingRequests, which appends the row of each request it ends, of the kind and the reason
-// its caller's RequestEnd gives.
-const (
-	appendWriter = "AppendAudit"
-	endWriter    = "EndPendingRequests"
-)
+// appendWriter is the function of package store that writes audit rows: AppendAudit, the broker's
+// one writer. requests' endPendingRequests appends through it the row of each request it ends, of
+// the kind and the reason its caller's requestEnd gives.
+const appendWriter = "AppendAudit"
 
-// auditCall is one call of an audit writer (appendWriter or endWriter) in the broker's source:
-// the function that makes it, as package.Function or package.Type.Method; the writer it calls;
-// the audit.Event types of the rows it writes, which that function makes (none for an endWriter
-// call, whose rows package store makes); and the sites of everyAuditRow those rows are.
+// auditCall is one call of the audit writer (appendWriter) in the broker's source: the function
+// that makes it, as package.Function or package.Type.Method; the writer it calls; the audit.Event
+// types of the rows it writes, which that function makes; and the sites of everyAuditRow those
+// rows are.
 type auditCall struct {
 	caller, writer string
 	events, sites  []string
@@ -134,22 +144,16 @@ var everyAuditCall = []auditCall{
 	{"enroll.Service.createAttempt", appendWriter, []string{"EnrollmentCreated"}, []string{"enroll.Service.createAttempt"}},
 	{"enroll.Service.adopt", appendWriter, []string{"EnrollmentAdopted"}, []string{"enroll.auditAdoption"}},
 	{"enroll.moveHeld", appendWriter, []string{"GrantMoved"}, []string{"enroll.moveHeld"}},
-	{"enroll.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, dormant branch"}},
-	{"enroll.endEnrollment", endWriter, nil, []string{"store.EndPendingRequests via enroll.endEnrollment"}},
-	{"enroll.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, terminal branch"}},
+	{"enroll.Service.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, dormant branch"}},
+	{"enroll.Service.endEnrollment", appendWriter, []string{"EnrollmentEnded"}, []string{"enroll.endEnrollment, terminal branch"}},
 	{"enroll.handOver", appendWriter, []string{"EnrollmentAdopted", "EnrollmentEnded"}, []string{"enroll.auditAdoption", "enroll.handOver"}},
 	{"enroll.Service.RetireCredential", appendWriter, []string{"CredentialRetired"}, []string{"enroll.Service.RetireCredential"}},
-	{"enroll.endCredential", appendWriter, []string{"CredentialRevoked"}, []string{"enroll.endCredential"}},
+	{"enroll.Service.endCredential", appendWriter, []string{"CredentialRevoked"}, []string{"enroll.endCredential"}},
 	{"requests.withhold", appendWriter, []string{"GrantEnded"}, []string{"requests.withhold"}},
-	{"requests.Machine.Cancel", endWriter, nil, []string{"store.EndPendingRequests via requests.Machine.Cancel"}},
-	{"requests.Machine.endSignedForAnotherBroker", endWriter, nil, []string{"store.EndPendingRequests via requests.brokerMovedEnd"}},
-	{"requests.Machine.endPending", endWriter, nil, []string{
-		"store.EndPendingRequests via requests.Machine.expirePending", "store.EndPendingRequests via requests.Machine.denyUndecidable",
-	}},
-	{"store.EndPendingRequests", appendWriter, []string{"RequestEnded"}, []string{
-		"store.EndPendingRequests via requests.Machine.Cancel", "store.EndPendingRequests via requests.brokerMovedEnd",
-		"store.EndPendingRequests via enroll.endEnrollment", "store.EndPendingRequests via requests.Machine.expirePending",
-		"store.EndPendingRequests via requests.Machine.denyUndecidable",
+	{"requests.endPendingRequests", appendWriter, []string{"RequestEnded"}, []string{
+		"requests.endPendingRequests via requests.Machine.Cancel", "requests.endPendingRequests via requests.brokerMovedEnd",
+		"requests.endPendingRequests via enroll.endEnrollment", "requests.endPendingRequests via requests.Machine.expirePending",
+		"requests.endPendingRequests via requests.Machine.denyUndecidable",
 	}},
 	{"requests.Machine.endGrant", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.endGrant"}},
 	{"requests.Machine.insertRequest", appendWriter, []string{"RequestCreated"}, []string{"requests.Machine.insertRequest"}},
@@ -158,6 +162,7 @@ var everyAuditCall = []auditCall{
 	{"requests.Machine.RevokeGrant", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.RevokeGrant"}},
 	{"requests.Machine.auditGrantUsed", appendWriter, []string{"GrantUsed"}, []string{"requests.Machine.auditGrantUsed"}},
 	{"requests.Machine.revokeJudged", appendWriter, []string{"GrantEnded"}, []string{"requests.Machine.revokeJudged"}},
+	{"store.writePolicyChanges", appendWriter, []string{"PolicyChanged"}, []string{"store.writePolicyChanges"}},
 }
 
 // auditEventSamples is one value of every audit.Event type, with the rule an adoption moves by:
@@ -167,20 +172,20 @@ var auditEventSamples = []audit.Event{
 	audit.TokenLogin{}, audit.CredentialRetired{}, audit.CredentialRevoked{},
 	audit.EnrollmentCreated{}, audit.EnrollmentAdopted{Rule: audit.RuleSession}, audit.EnrollmentEnded{},
 	audit.GrantMoved{}, audit.GrantEnded{}, audit.GrantUsed{},
-	audit.RequestCreated{}, audit.RequestEnded{}, audit.RequestDecided{}, audit.RequestJudged{},
+	audit.RequestCreated{}, audit.RequestEnded{}, audit.RequestDecided{}, audit.RequestJudged{}, audit.PolicyChanged{},
 }
 
 // TestEveryKindTheBrokerWritesIsInTheEventList holds the broker's source to the inventory of rows
 // it writes (everyAuditRow) through the calls that write them (everyAuditCall). It reads the
 // syntax of every function of the envoy module's non-test Go source that calls
-// store.AppendAudit or store.EndPendingRequests (auditSourceOf): how many times it calls each,
+// store.AppendAudit (auditSourceOf): how many times it calls it,
 // and the audit.Event values it makes. Each such function, and each one everyAuditCall names, is
 // a subtest that fails by the function's name when either differs from the inventory's calls, so
 // a call added to a producer (a copy of one it already makes included), a call removed and a
 // function writing rows the inventory does not know each fail by the producer's name. Each
 // inventory row is a subtest that fails by its name when no call writes its site, or when no
 // Event type those calls make writes its kind, as that type's own Row answers. It also holds the
-// inventory to the 18 kinds, each site everyAuditCall places to a row of the inventory, and every
+// inventory to the 19 kinds, each site everyAuditCall places to a row of the inventory, and every
 // Event type package audit's source seals to a call that writes it. A row's detail-shape variant
 // is no syntax of the source: the compatibility corpus holds those, not this test.
 func TestEveryKindTheBrokerWritesIsInTheEventList(t *testing.T) {
@@ -227,8 +232,17 @@ func TestEveryKindTheBrokerWritesIsInTheEventList(t *testing.T) {
 			t.Errorf("no Event type the calls that write %s make writes a %s row", row.site, row.kind)
 		})
 	}
+	rows := map[auditRow]bool{}
+	for _, row := range everyAuditRow {
+		rows[row] = true
+	}
+	for row, object := range everyAuditRowNeeds {
+		if !rows[row] || object == "" {
+			t.Errorf("everyAuditRowNeeds names %v needing %q; want a row of everyAuditRow and the schema object it needs", row, object)
+		}
+	}
 	if got := slices.Sorted(maps.Keys(kinds)); !slices.Equal(got, slices.Sorted(slices.Values(everyAuditKind))) {
-		t.Errorf("the inventory names the kinds %q; want the broker's 18, %q", got, everyAuditKind)
+		t.Errorf("the inventory names the kinds %q; want the broker's 19, %q", got, everyAuditKind)
 	}
 	for _, site := range slices.Sorted(maps.Keys(carriers)) {
 		if !sites[site] {
@@ -254,7 +268,7 @@ func TestEveryKindTheBrokerWritesIsInTheEventList(t *testing.T) {
 	}
 	for _, producer := range slices.Sorted(maps.Keys(producers)) {
 		t.Run("producer/"+producer, func(t *testing.T) {
-			for _, writer := range []string{appendWriter, endWriter} {
+			for _, writer := range []string{appendWriter} {
 				if got, held := source.writes[producer][writer], want.writes[producer][writer]; got != held {
 					t.Errorf("%s calls store.%s %d times; the inventory of rows the broker writes (everyAuditCall) holds %d", producer, writer, got, held)
 				}
@@ -466,13 +480,13 @@ func auditSourceOf(t *testing.T, root string, events []string) auditSource {
 			visit = func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.SelectorExpr:
-					if pkg, ok := n.X.(*ast.Ident); ok && f.imports[pkg.Name] == storeDir && (n.Sel.Name == appendWriter || n.Sel.Name == endWriter) {
+					if pkg, ok := n.X.(*ast.Ident); ok && f.imports[pkg.Name] == storeDir && n.Sel.Name == appendWriter {
 						source.write(name, n.Sel.Name)
 					}
 					ast.Inspect(n.X, visit)
 					return false
 				case *ast.Ident:
-					if f.dir == storeDir && (n.Name == appendWriter || n.Name == endWriter) {
+					if f.dir == storeDir && n.Name == appendWriter {
 						source.write(name, n.Name)
 					}
 				case *ast.CompositeLit:

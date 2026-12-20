@@ -330,6 +330,9 @@ func fieldsSourceCatalog(t *testing.T, in auditInputs, w *writerRun) bool {
 		path = filepath.Join(in.source, "packages/envoy/internal/cipher/store/audit_writer_test.go")
 	}
 	var err error
-	w.catalog, _, err = writerCatalog(path)
+	if w.catalog, _, err = writerCatalog(path); err != nil {
+		return false
+	}
+	w.needs, err = writerCatalogNeeds(path)
 	return err == nil
 }

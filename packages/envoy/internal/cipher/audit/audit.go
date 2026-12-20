@@ -55,6 +55,7 @@ const (
 	KindRequestDenied          Kind = "request.denied"
 	KindRequestCancelled       Kind = "request.cancelled"
 	KindRequestExpired         Kind = "request.expired"
+	KindPolicyChanged          Kind = "policy.changed"
 )
 
 // Event is one audit row the broker writes. The list of types is closed: only this package's
@@ -80,6 +81,7 @@ func (RequestCreated) isEvent()    {}
 func (RequestEnded) isEvent()      {}
 func (RequestDecided) isEvent()    {}
 func (RequestJudged) isEvent()     {}
+func (PolicyChanged) isEvent()     {}
 
 // Row is one audit row as store.AppendAudit inserts it. An empty EnrollmentID, RequestID or
 // GrantID leaves that column null.

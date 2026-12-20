@@ -305,8 +305,8 @@ rm -f "$work/label"
 check 'an image docker cannot inspect has no revision' refused image_revision fixture-image
 
 # A capture slot is reused only when its record and corpus hold the expected release, catalog,
-# driver and inventory provenance and a complete corpus of the current version, held to one of
-# the release's recorded inventory files.
+# driver and inventory provenance and a complete corpus of the current version that records its
+# release database's schema objects, held to one of the release's recorded inventory files.
 expected="$(jq -cn '{release:"previous",source:"fixture-image",broker_sha256:"b",agent_secrets_sha256:"a",catalog_sha256:"c",driver_sha256:"d",
 	inventory:{release_commit:"r",candidates:[{origin:"earliest-main",commit:"m",sha256:"n"},{origin:"earliest-main",commit:"s",sha256:"h"},{origin:"head",commit:"hd",sha256:"hh"}]}}')"
 publish() { # <slot> <corpus JSON>: publishes the corpus in slot as a capture of the expected provenance
@@ -314,7 +314,7 @@ publish() { # <slot> <corpus JSON>: publishes the corpus in slot as a capture of
 	mkdir -p "$1" && printf '%s\n' "$2" >"$1/corpus.json" && hash="$(sha256sum "$1/corpus.json")" &&
 		jq --arg corpus "${hash%% *}" '. + {corpus_sha256:$corpus}' <<<"$expected" >"$1/capture.json"
 }
-corpus='{"version":2,"complete":true,"source":"fixture-image","broker_sha256":"b","catalog_sha256":"c","cases":[{"case":"x"}],"inventory":{"release_commit":"r","source_commit":"s","sha256":"h","origin":"earliest-main","rows":[]}}'
+corpus='{"version":2,"complete":true,"source":"fixture-image","broker_sha256":"b","catalog_sha256":"c","cases":[{"case":"x"}],"inventory":{"release_commit":"r","source_commit":"s","sha256":"h","origin":"earliest-main","rows":[]},"schema_objects":[]}'
 mkdir -p "$work/slots"
 publish "$work/slots/kept" "$corpus"
 check 'a slot of the expected release, held to one of its recorded inventory files, is reused' fill_capture_slot previous "$work" "$work/driver" "$work/attempt-kept" "$work/slots" "$work/slots/kept" "$expected"
@@ -324,6 +324,8 @@ publish "$work/slots/release" "$(jq -c '.inventory.release_commit = "another"' <
 check 'a slot whose corpus names another release commit is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-release" "$work/slots" "$work/slots/release" "$expected"
 publish "$work/slots/old" "$(jq -c '.version = 1' <<<"$corpus")"
 check 'a slot of corpus version 1 is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-old" "$work/slots" "$work/slots/old" "$expected"
+publish "$work/slots/schemaless" "$(jq -c 'del(.schema_objects)' <<<"$corpus")"
+check 'a slot whose corpus records no schema objects is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-schemaless" "$work/slots" "$work/slots/schemaless" "$expected"
 publish "$work/slots/changed" "$corpus"
 jq -c '.cases = [{"case":"y"}]' <<<"$corpus" >"$work/slots/changed/corpus.json"
 check 'a slot whose corpus changed after its record was written is refused' refused fill_capture_slot previous "$work" "$work/driver" "$work/attempt-changed" "$work/slots" "$work/slots/changed" "$expected"

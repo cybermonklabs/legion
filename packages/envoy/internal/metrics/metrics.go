@@ -303,6 +303,16 @@ type floatGaugeFunc struct {
 	fn   func() (float64, bool)
 }
 
+// NewFloatGaugeFunc registers a gauge whose value is a float fn computes on each scrape, for a
+// value no int64 holds: a fraction, or a value that is not a number. It writes every value as the
+// text format writes a float (strconv.FormatFloat's shortest form), so not-a-number is `NaN` and
+// the infinities are `+Inf` and `-Inf`: a reader sees a value no number stands for, never a zero.
+// NewGaugeFunc's int64 gauges write their values as integers. It is NewOptionalFloatGaugeFunc
+// with a value on every scrape.
+func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
+	r.NewOptionalFloatGaugeFunc(name, help, func() (float64, bool) { return fn(), true })
+}
+
 // NewOptionalFloatGaugeFunc registers a gauge whose fractional value fn computes on each scrape,
 // such as a number of seconds, written in Go's shortest exact form ("NaN" and "±Inf" as the
 // text format spells them). Like NewOptionalGaugeFunc, it writes no sample on a scrape where fn

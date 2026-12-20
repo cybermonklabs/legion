@@ -166,21 +166,21 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	ref := pageRefusal{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", BodySHA256: "ab", RetryAfter: "1"}
-	refused := func(slot int, waited time.Duration, retryAfter string) pageAnswer {
-		return pageAnswer{Slot: slot, Sent: sent, Answered: sent.Add(waited), Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", BodySHA256: "ab", RetryAfter: retryAfter}
+	refused := func(slot int, waited time.Duration, retryAfter string) exportPageAnswer {
+		return exportPageAnswer{Slot: slot, Sent: sent, Answered: sent.Add(waited), Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", BodySHA256: "ab", RetryAfter: retryAfter}
 	}
-	answers := []pageAnswer{{Slot: 0, Sent: sent, Answered: sent.Add(time.Second), Status: http.StatusOK}, refused(0, pageWait, "1"), refused(0, pageWait+time.Second, "1")}
+	answers := []exportPageAnswer{{Slot: 0, Sent: sent, Answered: sent.Add(time.Second), Status: http.StatusOK}, refused(0, pageWait, "1"), refused(0, pageWait+time.Second, "1")}
 	if w := judgePageWaits(answers); w.OK != 1 || w.Refused != 2 || w.Early != 0 || w.Other != 0 || w.MinRefusalWait != pageWait.Seconds() {
 		t.Errorf("one page built and two refused after the wait = %+v", w)
 	}
-	early := append(append([]pageAnswer(nil), answers...), refused(0, pageWait/2, "1"), pageAnswer{Slot: 0, Sent: sent, Answered: sent, Status: http.StatusInternalServerError})
+	early := append(append([]exportPageAnswer(nil), answers...), refused(0, pageWait/2, "1"), exportPageAnswer{Slot: 0, Sent: sent, Answered: sent, Status: http.StatusInternalServerError})
 	if w := judgePageWaits(early); w.Early != 1 || w.Other != 1 {
 		t.Errorf("a refusal before the wait and a 500 = %+v, want one early and one other", w)
 	}
 	if p := judgePageRefusals(answers, ref); p.Refusals != 2 || p.Mismatched != 0 {
 		t.Errorf("two refusals equal to the account-bucket refusal = %+v", p)
 	}
-	other := append(append([]pageAnswer(nil), answers...), refused(0, pageWait, "2"), refused(0, pageWait, "2"))
+	other := append(append([]exportPageAnswer(nil), answers...), refused(0, pageWait, "2"), refused(0, pageWait, "2"))
 	if p := judgePageRefusals(other, ref); p.Mismatched != 2 || len(p.Differing) != 1 || p.Differing[0].RetryAfter != "2" {
 		t.Errorf("two refusals with another Retry-After = %+v, want both mismatched and one distinct", p)
 	}
@@ -188,7 +188,7 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 		t.Error("a page refused after waiting through a span is not told from one sent after the span began")
 	}
 	refs := map[int]pageRefusal{0: ref, 1: ref}
-	burst := []pageAnswer{{Slot: 0, Status: http.StatusOK}, {Slot: 0, Status: http.StatusOK}, refused(0, pageWait, "1"), {Slot: 1, Status: http.StatusOK}, {Slot: 1, Status: http.StatusOK}, {Slot: 1, Status: http.StatusOK}}
+	burst := []exportPageAnswer{{Slot: 0, Status: http.StatusOK}, {Slot: 0, Status: http.StatusOK}, refused(0, pageWait, "1"), {Slot: 1, Status: http.StatusOK}, {Slot: 1, Status: http.StatusOK}, {Slot: 1, Status: http.StatusOK}}
 	if !burstAnswered(burst, 2, refs) {
 		t.Error("a burst whose page past the bound met the account-bucket refusal is not accepted")
 	}
@@ -201,12 +201,12 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 func TestThePageOfferNamesTheAccountsAndTheRate(t *testing.T) {
 	t.Parallel()
 	from := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	var answers []pageAnswer
+	var answers []exportPageAnswer
 	for i := range 10 {
 		at := from.Add(time.Duration(i) * pageInterval)
-		answers = append(answers, pageAnswer{Account: 0, Sent: at}, pageAnswer{Account: 1, Sent: at})
+		answers = append(answers, exportPageAnswer{Account: 0, Sent: at}, exportPageAnswer{Account: 1, Sent: at})
 	}
-	answers = append(answers, pageAnswer{Account: 1, Sent: from.Add(-time.Second)})
+	answers = append(answers, exportPageAnswer{Account: 1, Sent: from.Add(-time.Second)})
 	o := judgePageOffer(answers, 2, from, from.Add(2*time.Second))
 	if o.Accounts != 2 || o.Sent != 20 || o.PerSecond != 10 || o.AccountPerSecond[0] != 5 || o.AccountPerSecond[1] != 5 || o.AdmittedPerSecond != 5 {
 		t.Errorf("two accounts at the admitted rate for two seconds = %+v", o)

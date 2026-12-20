@@ -46,17 +46,20 @@ var (
 		"member_kind_unchecked": ruleKeep, "reason": ruleKeep, "withheld": ruleKeep, "withheld_on": ruleKeep,
 	}
 	grantUsedShape = map[string]fieldRule{
-		"airlock": ruleKeep, "names": ruleKeep,
+		"airlock": ruleKeep, "names": ruleKeep, "policy_revision": ruleKeep,
 		"reason": ruleText, "call_reason": ruleText, "command": ruleCommand,
 	}
 	requestCreatedShape = map[string]fieldRule{
-		"person": ruleKeep, "project_missing": ruleKeep, "secrets": ruleKeep, "service": ruleKeep, "state": ruleKeep,
+		"github_narrowing": ruleKeep, "pending_expires_at": ruleKeep, "person": ruleKeep, "policy_revision": ruleKeep,
+		"project_missing": ruleKeep, "secrets": ruleKeep, "service": ruleKeep, "state": ruleKeep, "target": ruleKeep,
 	}
 	// requestEndShape is both an ended request's detail (RequestEndDetail) and a decision's
 	// (RequestDecisionDetail), since request.denied is written in either: the decision's detail
 	// is the judge's refusal where the judge decided.
-	requestEndShape = map[string]fieldRule{"reason": ruleKeep, "record_id": ruleKeep, "detail": ruleText}
-	judgedShape     = map[string]fieldRule{
+	requestEndShape = map[string]fieldRule{
+		"policy_revision": ruleKeep, "reason": ruleKeep, "record_id": ruleKeep, "scope_digest": ruleKeep, "detail": ruleText,
+	}
+	judgedShape = map[string]fieldRule{
 		"applied": ruleKeep, "applied_unknown": ruleKeep, "asked": ruleKeep, "checks": ruleKeep, "model": ruleKeep,
 		"not_applied": ruleKeep, "not_pending": ruleKeep, "priced": ruleKeep, "tokens": ruleKeep, "verdict": ruleKeep,
 		"calls": ruleCalls, "error": ruleText, "raw_answer": ruleText, "reason": ruleText,
@@ -65,6 +68,9 @@ var (
 		"key": ruleKeep, "verdict": ruleKeep,
 		"error": ruleText, "raw_answer": ruleText, "reason": ruleText,
 	}
+	// policyChangedShape is what the policy's operators wrote, answered as stored: the served
+	// name, the committed revision and each audited field's old and new value.
+	policyChangedShape = map[string]fieldRule{"changes": ruleKeep, "name": ruleKeep, "policy_revision": ruleKeep}
 
 	detailShapes = map[Kind]map[string]fieldRule{
 		KindCredentialTokenLogin:   credentialShape,
@@ -85,6 +91,7 @@ var (
 		KindRequestDenied:          requestEndShape,
 		KindRequestCancelled:       requestEndShape,
 		KindRequestExpired:         requestEndShape,
+		KindPolicyChanged:          policyChangedShape,
 	}
 )
 

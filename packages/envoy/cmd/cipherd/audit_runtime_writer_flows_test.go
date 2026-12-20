@@ -110,7 +110,7 @@ func (w *writerRun) enrollmentFlows(t *testing.T) {
 		}
 		p := r.enroll(by, "writer-terminal-revoke", "", "", "", false)
 		r.ask(p, "cancel-on-enrollment-end", "WRITER_HUMAN")
-		r.step("enrollment-revoked/terminal", "DELETE enrollment with pending request and no carry name", writerSites("enrollment.revoked", writerTerminalSite, "request.cancelled", "store.EndPendingRequests via enroll.endEnrollment"), func() { r.end(by, p) })
+		r.step("enrollment-revoked/terminal", "DELETE enrollment with pending request and no carry name", writerSites("enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"), func() { r.end(by, p) })
 		// Stop the periodic sweeper before arranging the conflict. The next real enrollment,
 		// not a sweep, is therefore the only actor that can end the lapsed predecessor.
 		r.boot("BROKER_SWEEP_SECONDS=60")
@@ -244,17 +244,21 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		p := r.enroll(by, "writer-request-pod", "", "", "", false)
 		var pending writerAsk
 		r.step("request-created/pending", "POST signed request; no person, service present", writerSites("request.created", writerInsertSite), func() { pending = r.ask(p, "cancel-pending", "WRITER_HUMAN") })
-		r.step("request-cancelled/session", "session POST /v1/requests/{id}/cancel -> Machine.Cancel", writerSites("request.cancelled", "store.EndPendingRequests via requests.Machine.Cancel"), func() {
+		r.step("request-cancelled/session", "session POST /v1/requests/{id}/cancel -> Machine.Cancel", writerSites("request.cancelled", "requests.endPendingRequests via requests.Machine.Cancel"), func() {
 			status, _ := r.call(http.MethodPost, "/v1/requests/"+pending.ID+"/cancel", nil, &p, nil)
 			r.status(status, 200)
 		})
 		pending = r.ask(p, "expire-pending", "WRITER_HUMAN")
-		r.step("request-expired/sweeper", "sweeper expirePending after test-arranged pending deadline", writerSites("request.expired", "store.EndPendingRequests via requests.Machine.expirePending"), func() {
+		r.step("request-expired/sweeper", "sweeper expirePending after test-arranged pending deadline", writerSites("request.expired", "requests.endPendingRequests via requests.Machine.expirePending"), func() {
 			r.sql(`update requests set pending_expires_at=now()-interval '1 second' where id=$1`, pending.ID)
 			r.await(`select count(*) from requests where id=$1 and state='expired'`, pending.ID)
 		})
 		// Deny an otherwise served source by its current requester rule, not by a fake audit row.
-		r.retag("writer-auto", "requesters", ada)
+		// The session's reread of the changed tag commits a policy revision, whose policy.changed
+		// row names the changed requesters.
+		r.step("policy-changed/requesters", "session reread of a changed requester tag commits a policy revision", writerSites("policy.changed", "store.writePolicyChanges"), func() {
+			r.retag("writer-auto", "requesters", ada)
+		})
 		// grant.revoked ends cli-auto's live grant when the CLI's release recheck sees the retag.
 		r.step("request-created/denied", "real agent-secrets request refused by requester policy", writerSites("request.created", writerInsertSite, "grant.revoked", "requests.Machine.endGrant"), func() {
 			a := r.askCLI(cli, "cli-denied", "WRITER_AUTO")
@@ -309,7 +313,7 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		})
 		r.retag("writer-auto", "requesters", "")
 		pending = r.ask(p, "signin-off-pending", "WRITER_HUMAN")
-		r.step("request-denied/signin-off", "restart tested broker with sign-in off; sweeper denyUndecidable", writerSites("request.denied", "store.EndPendingRequests via requests.Machine.denyUndecidable"), func() {
+		r.step("request-denied/signin-off", "restart tested broker with sign-in off; sweeper denyUndecidable", writerSites("request.denied", "requests.endPendingRequests via requests.Machine.denyUndecidable"), func() {
 			// Off refuses beside it the device audience this rig's broker trades a person's own
 			// sign-in at (config.go, signInOffRefuses), so the restart clears that too.
 			r.boot(append(signInOffEnv(), "BROKER_SIGNIN_DEVICE_AUDIENCE=")...)

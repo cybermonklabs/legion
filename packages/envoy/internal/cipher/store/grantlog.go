@@ -112,6 +112,9 @@ type GrantLogEvent struct {
 	// nothing. The model judge's refusal is its model's words, so it is answered and logged
 	// redacted (projected).
 	Detail string `json:"detail,omitzero" source:"model"`
+	// PolicyRevision is this audit event's complete policy revision, an exact decimal string.
+	// It comes from the event, not the request's original decision: a release may use a newer one.
+	PolicyRevision string `json:"policy_revision,omitzero" source:"broker"`
 	// Raw is the audit row's own detail object, projected by its kind (audit.ProjectDetail), so a
 	// kind this type says nothing about is still readable and no text a session or a model wrote
 	// passes through unredacted, whenever its row was written.
@@ -162,7 +165,7 @@ const MaxGrantLogPage = 1000
 // launcher_credential.* kind) keeps its own detail in raw and nothing else.
 const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
-		` + grantLogFactsColumns + `, a.detail
+		` + grantLogFactsColumns + `, a.detail, coalesce(a.detail->>'policy_revision','')
 	from audit a
 	` + grantLogFactsJoins + `
 	where a.at >= $1 and a.at < $2 and a.id > $3
@@ -207,13 +210,14 @@ func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEv
 	for rows.Next() {
 		var ev GrantLogEvent
 		var secrets, raw []byte
-		// The row's own columns, then grantLogFactsColumns in their order, then its detail.
+		// The row's own columns, then grantLogFactsColumns in their order, then its detail and the
+		// policy_revision that detail names.
 		if err := rows.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Actor,
 			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID,
 			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,
 			&ev.Person, &ev.ClaimedService, &ev.Service,
 			&ev.State, &ev.Approver, &ev.DecidedBy, &ev.LifetimeSeconds, &ev.Reason, &ev.Detail,
-			&secrets, &raw); err != nil {
+			&secrets, &raw, &ev.PolicyRevision); err != nil {
 			return nil, err
 		}
 		if len(secrets) > 0 {
@@ -311,6 +315,7 @@ func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	}
 	text("reason", ev.Reason)
 	text("detail", ev.Detail)
+	text("policy_revision", ev.PolicyRevision)
 	text("raw", string(ev.Raw))
 	log.Info(GrantLogMessage, attrs...)
 }

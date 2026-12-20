@@ -41,6 +41,11 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 		return
 	}
 	phase("templates-read")
+	// The corpus holds every kind the previous release's capture holds, and no other.
+	templateKinds := map[string]bool{}
+	for _, row := range templates {
+		templateKinds[row.Kind] = true
+	}
 	old := b.in
 	old.broker = b.in.previous
 	w := fieldsWriter(old, b.e)
@@ -186,7 +191,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	inlineEmpty, inlineNonempty := dimensions["inline_empty"].(int), dimensions["inline_nonempty"].(int)
 	backfilledInline := r.count(`select count(*) from audit_facts_backfill b join audit a on a.source_generation=b.source_generation and a.id=b.audit_id where a.facts is not null`)
 	inlineRetained := inlineEmpty > 0 && inlineNonempty > 0 && finalDimensions["inline_empty"] == inlineEmpty && finalDimensions["inline_nonempty"] == inlineNonempty && backfilledInline == 0
-	validCorpus := priorCount >= bfrCorpusRows && oldXid > 0 && eligible >= bfrCorpusRows && preexisting == 0 && dimensions["kinds"] == 18 && dimensions["generations"].(int) >= 2 && wideBytes > 8<<20 && inlineRetained
+	validCorpus := priorCount >= bfrCorpusRows && oldXid > 0 && eligible >= bfrCorpusRows && preexisting == 0 && dimensions["kinds"] == len(templateKinds) && dimensions["generations"].(int) >= 2 && wideBytes > 8<<20 && inlineRetained
 	commandsOK := full.complete(eligible) && bounded && first.valid && first.code == 1 && !first.receipt.Complete && first.receipt.Remaining == nil &&
 		first.receipt.Inserted == int64(partial) && partial > 0 && int64(partial) < retryEligible &&
 		retry.complete(retryEligible-int64(partial)) && repeat.complete(0)
@@ -233,6 +238,10 @@ func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCaptu
 		return unknown("base-capture", err.Error())
 	}
 	catalogue, catalogSHA, err := writerCatalog(catalog)
+	if err != nil {
+		return unknown("producer-catalog", err.Error())
+	}
+	needs, err := writerCatalogNeeds(catalog)
 	if err != nil {
 		return unknown("producer-catalog", err.Error())
 	}
@@ -294,7 +303,6 @@ func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCaptu
 		b.judge("backfill-copied-timing", "distinct-real-releases", false, "integration-base and pinned-production captures of their own binaries, neither replaced by the tested head or each other", identity)
 		return writerCorpus{}, nil, nil, false
 	}
-	covered := map[writerCatalogRow]bool{}
 	baseShapes := map[string]bool{}
 	for _, one := range baseline.Cases {
 		for _, row := range one.Rows {
@@ -305,9 +313,6 @@ func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCaptu
 	differences := 0
 	var rows []writerCapturedRow
 	for _, one := range c.Cases {
-		for _, claim := range one.Claims {
-			covered[claim] = true
-		}
 		for _, row := range one.Rows {
 			// Writer compatibility permits real release differences; record them instead of inventing a base-shape rule.
 			if !baseShapes[row.Kind+":"+bfrJSONShape(t, row.Detail)] {
@@ -317,13 +322,20 @@ func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCaptu
 			rows = append(rows, row)
 		}
 	}
-	for _, want := range catalogue {
-		if !covered[want] {
-			return unknown("closed-source-catalog", "the actual previous capture omits an independent catalogue variant")
+	// The previous release is held to the variants its own inventory names that the head's catalog
+	// names too, but for a variant whose schema object its database lacked (writerMissingClaims), as
+	// the writer scenario holds it.
+	if missing := writerMissingClaims(c, catalogue, needs); c.Inventory == nil || len(missing) > 0 {
+		return unknown("closed-source-catalog", "the actual previous capture omits a catalogue variant its own release can write")
+	}
+	held := map[string]bool{}
+	for _, row := range c.Inventory.Rows {
+		if !writerLacks(c, needs, row) {
+			held[row.Kind] = true
 		}
 	}
-	if len(kinds) != 18 {
-		return unknown("eighteen-kinds", "the actual previous capture does not cover all 18 kinds")
+	if len(kinds) != len(held) {
+		return unknown("every-release-kind", fmt.Sprintf("the actual previous capture covers %d kinds; its release's inventory names %d it can write", len(kinds), len(held)))
 	}
 	identity["previous_rows_with_base_shape_difference"] = strconv.Itoa(differences)
 	return c, rows, identity, true

@@ -26,11 +26,12 @@ var (
 	writerFixtureNewKind = writerCatalogRow{Kind: "grant.withheld", Site: "requests.Machine.revokeJudged", Variant: "{withheld, withheld_on}"}
 )
 
-// writerFixtureCorpus is a complete release capture of cases, held to inventory of origin.
+// writerFixtureCorpus is a complete release capture of cases, held to inventory of origin, whose
+// database held none of the schema objects a catalog variant needs.
 func writerFixtureCorpus(origin string, inventory []writerCatalogRow, cases ...writerCaptureCase) writerCorpus {
 	return writerCorpus{Version: writerCorpusVersion, Complete: true, Source: "fixture-release", BrokerSHA256: strings.Repeat("a", 64), CatalogSHA256: "fixture-catalog",
 		Inventory: &writerInventory{ReleaseCommit: "fixture-release", SourceCommit: "fixture-release", SHA256: strings.Repeat("b", 64), Origin: origin, Rows: inventory},
-		Cases:     cases}
+		Cases:     cases, SchemaObjects: []string{}}
 }
 
 func writerFixtureCase(name, run string, rows ...writerCapturedRow) writerCaptureCase {
@@ -54,7 +55,7 @@ func writerFixtureRow(claim writerCatalogRow, detail string) writerCapturedRow {
 // writerFixtureCompare is the verdict of the last of the head's cases.
 func writerFixtureCompare(t *testing.T, head []writerCaptureCase, base, previous writerCorpus) writerCaseVerdict {
 	t.Helper()
-	verdicts, extra := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", base), newWriterRelease("previous", previous))
+	verdicts, extra := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", base, nil), newWriterRelease("previous", previous, nil))
 	if len(extra) != 0 {
 		t.Fatalf("the releases hold cases the head did not write: %v", extra)
 	}
@@ -219,8 +220,8 @@ func TestAuditWriterAReleaseLacksACaseOnlyAfterItsOwnRefusal(t *testing.T) {
 	afterward := refused
 	afterward.Name = "afterward"
 	head = []writerCaptureCase{newLater, afterward}
-	verdicts, _ := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", writerFixtureCorpus(writerInventoryOwn, inventory, afterward)),
-		newWriterRelease("previous", writerFixtureCorpus(writerInventoryOwn, whole, head...)))
+	verdicts, _ := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", writerFixtureCorpus(writerInventoryOwn, inventory, afterward), nil),
+		newWriterRelease("previous", writerFixtureCorpus(writerInventoryOwn, whole, head...), nil))
 	if verdicts[0].Status != auditFail {
 		t.Errorf("a case lacking before its flow's refused step = %s (%s); want FAIL", verdicts[0].Status, verdicts[0].Why)
 	}
@@ -464,22 +465,118 @@ func TestAuditWriterSeedRemovesAHeldCaseThatOtherCasesStillClaim(t *testing.T) {
 	firstMoved := writerFixtureCase("first-moved", "flow", writerFixtureRow(writerFixtureMoved, `{"from":"a","to":"b"}`))
 	againMoved := writerFixtureCase("again-moved", "flow", writerFixtureRow(writerFixtureMoved, `{"from":"a","to":"c"}`))
 	base := writerFixtureCorpus(writerInventoryOwn, []writerCatalogRow{writerFixtureMoved, writerFixtureCreated, writerFixtureOld}, onlyCreated, firstMoved, againMoved)
-	if missing := writerMissingClaims(base, catalog); len(missing) != 0 {
+	if missing := writerMissingClaims(base, catalog, nil); len(missing) != 0 {
 		t.Fatalf("a capture claiming every variant its inventory and the catalog name misses %v", missing)
 	}
 	head := writerCorpus{Cases: []writerCaptureCase{onlyCreated, firstMoved, againMoved}}
-	if got := writerHeldCaseToRemove(head, base, catalog); got != "first-moved" {
+	if got := writerHeldCaseToRemove(head, base, catalog, nil); got != "first-moved" {
 		t.Fatalf("the seed removes %q; want first-moved, whose variant again-moved still claims", got)
 	}
 	lacking := base
 	lacking.Cases = []writerCaptureCase{firstMoved}
-	if missing := writerMissingClaims(lacking, catalog); !slices.Equal(missing, []writerCatalogRow{writerFixtureCreated}) {
+	if missing := writerMissingClaims(lacking, catalog, nil); !slices.Equal(missing, []writerCatalogRow{writerFixtureCreated}) {
 		t.Fatalf("a capture lacking its only state-granted row misses %v; want the state-granted variant alone", missing)
 	}
 	single := base
 	single.Cases = []writerCaptureCase{onlyCreated, firstMoved}
-	if got := writerHeldCaseToRemove(writerCorpus{Cases: single.Cases}, single, catalog); got != "" {
+	if got := writerHeldCaseToRemove(writerCorpus{Cases: single.Cases}, single, catalog, nil); got != "" {
 		t.Fatalf("the seed removes %q from a capture each of whose cases alone claims a variant; want none", got)
+	}
+}
+
+// A capture is held to a variant that needs a schema object (writerCatalogNeeds) only where the
+// release's database held that object when it was captured (writerCorpus.SchemaObjects). A
+// release that predates policy revisions misses no policy.changed row, and its comparison holds
+// none; one whose database holds policy_revisions and that wrote no policy.changed row misses it;
+// a capture that records no schema objects is held to every variant, and writerReadCorpus reads
+// none such.
+func TestAuditWriterAVariantNeedingASchemaObjectBindsOnlyAReleaseThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	changed := writerCatalogRow{Kind: "policy.changed", Site: "store.writePolicyChanges", Variant: "{policy_revision, name, changes}"}
+	catalog := []writerCatalogRow{writerFixtureMoved, changed}
+	needs := map[writerCatalogRow]string{changed: "policy_revisions"}
+	moved := writerFixtureCase("moved", "flow", writerFixtureRow(writerFixtureMoved, `{"from":"a","to":"b"}`))
+	capture := func(objects []string) writerCorpus {
+		c := writerFixtureCorpus(writerInventoryHead, catalog, moved)
+		c.SchemaObjects = objects
+		return c
+	}
+	if missing := writerMissingClaims(capture([]string{}), catalog, needs); len(missing) != 0 {
+		t.Fatalf("a release whose database lacks policy_revisions misses %v; want nothing", missing)
+	}
+	// The control: the release's database holds policy_revisions, and it wrote no policy.changed row.
+	if missing := writerMissingClaims(capture([]string{"policy_revisions"}), catalog, needs); !slices.Equal(missing, []writerCatalogRow{changed}) {
+		t.Fatalf("a release whose database holds policy_revisions and that wrote no policy.changed row misses %v; want the policy.changed variant", missing)
+	}
+	if missing := writerMissingClaims(capture(nil), catalog, needs); !slices.Equal(missing, []writerCatalogRow{changed}) {
+		t.Fatalf("a capture that records no schema objects misses %v; want it held to the policy.changed variant", missing)
+	}
+	if newWriterRelease("previous", capture([]string{}), needs).holds[changed] {
+		t.Error("a release whose database lacks policy_revisions holds the policy.changed variant")
+	}
+	if !newWriterRelease("previous", capture([]string{"policy_revisions"}), needs).holds[changed] {
+		t.Error("a release whose database holds policy_revisions does not hold the policy.changed variant")
+	}
+	read := func(c writerCorpus) error {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "corpus.json")
+		if err := writerSaveCorpus(path, c); err != nil {
+			t.Fatal(err)
+		}
+		_, err := writerReadCorpus(path)
+		return err
+	}
+	if err := read(capture([]string{})); err != nil {
+		t.Fatalf("a capture that records its schema objects was refused: %v", err)
+	}
+	if read(capture(nil)) == nil {
+		t.Fatal("a capture that records no schema objects was read")
+	}
+	// The comparison, which runs only on captures writerMissingClaims finds complete: a head
+	// policy.changed row is one a release whose database lacks policy_revisions left out, under its
+	// head stand-in too, never an UNKNOWN. A release whose database holds it and wrote none never
+	// reaches the comparison: writerMissingClaims misses its variant (above).
+	head := writerFixtureCase("policy", "flow", writerFixtureRow(changed, `{"changes":{},"name":"K","policy_revision":"1"}`))
+	base := writerFixtureCorpus(writerInventoryOwn, catalog, head)
+	base.SchemaObjects = []string{"policy_revisions"}
+	compare := func(objects []string) writerCaseVerdict {
+		t.Helper()
+		previous := capture(objects)
+		previous.Cases = []writerCaptureCase{writerFixtureCase("policy", "flow")}
+		verdicts, extra := writerCompare(writerCorpus{Cases: []writerCaptureCase{head}}, newWriterRelease("base", base, needs), newWriterRelease("previous", previous, needs))
+		if len(extra) != 0 {
+			t.Fatalf("the releases hold cases the head did not write: %v", extra)
+		}
+		return verdicts[0]
+	}
+	if v := compare([]string{}); v.Status != auditPass || v.Previous.Unknown != "" || !slices.Equal(v.Previous.Unheld, []int{0}) {
+		t.Errorf("a policy.changed row a release lacking policy_revisions did not write = %s, unheld %v (%s); want PASS with the row left out", v.Status, v.Previous.Unheld, v.Why)
+	}
+}
+
+// writerCatalogNeeds reads everyAuditRowNeeds beside everyAuditRow, names nothing for a file that
+// declares none, and refuses one naming a row everyAuditRow does not.
+func TestAuditWriterCatalogNeedsReadsTheDeclaredObjects(t *testing.T) {
+	t.Parallel()
+	write := func(source string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "audit_writer_test.go")
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const rows = "package store\n\ntype auditRow struct{ kind, site, variant string }\n\nvar everyAuditRow = []auditRow{\n\t{\"grant.moved\", \"enroll.moveHeld\", \"{from,to}\"},\n\t{\"policy.changed\", \"store.writePolicyChanges\", \"{policy_revision, name, changes}\"},\n}\n"
+	changed := writerCatalogRow{Kind: "policy.changed", Site: "store.writePolicyChanges", Variant: "{policy_revision, name, changes}"}
+	needs, err := writerCatalogNeeds(write(rows + "\nvar everyAuditRowNeeds = map[auditRow]string{\n\t{\"policy.changed\", \"store.writePolicyChanges\", \"{policy_revision, name, changes}\"}: \"policy_revisions\",\n}\n"))
+	if err != nil || len(needs) != 1 || needs[changed] != "policy_revisions" {
+		t.Fatalf("writerCatalogNeeds = %v, %v; want policy.changed needing policy_revisions", needs, err)
+	}
+	if needs, err := writerCatalogNeeds(write(rows)); err != nil || len(needs) != 0 {
+		t.Fatalf("a file declaring no everyAuditRowNeeds = %v, %v; want none", needs, err)
+	}
+	if _, err := writerCatalogNeeds(write(rows + "\nvar everyAuditRowNeeds = map[auditRow]string{\n\t{\"grant.used\", \"elsewhere\", \"{}\"}: \"policy_revisions\",\n}\n")); err == nil {
+		t.Fatal("a needed row that everyAuditRow does not name was read")
 	}
 }
 

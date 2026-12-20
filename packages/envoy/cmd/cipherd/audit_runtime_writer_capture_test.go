@@ -96,6 +96,11 @@ type writerCorpus struct {
 	Cases         []writerCaptureCase  `json:"cases"`
 	// Inventory is the producer inventory a release capture is held to; a head run has none.
 	Inventory *writerInventory `json:"inventory,omitempty"`
+	// SchemaObjects are the schema objects the head catalog's rows need (writerCatalogNeeds) that
+	// the release's database held once its broker had migrated it, sorted: a release capture
+	// records the list, [] for none of them, and writerReadCorpus refuses one that records none,
+	// so a capture from before the list is captured again rather than held to too little.
+	SchemaObjects []string `json:"schema_objects"`
 }
 
 // The origins of a release inventory: the release's own source, or a stand-in for a source that
@@ -276,6 +281,73 @@ func writerCatalog(path string) ([]writerCatalogRow, string, error) {
 	return rows, hex.EncodeToString(digest[:]), nil
 }
 
+// writerCatalogNeeds is everyAuditRowNeeds of the catalog file at path, beside its everyAuditRow
+// (writerCatalog): the schema object each catalog variant named there needs to be written, for a
+// variant whose object is newer than the oldest release the scenarios capture. A file that
+// declares no everyAuditRowNeeds names none; one whose declaration is no map of literal
+// three-string rows to literal strings, or names a variant everyAuditRow does not, is refused.
+func writerCatalogNeeds(path string) (map[writerCatalogRow]string, error) {
+	catalog, _, err := writerCatalog(path)
+	if err != nil {
+		return nil, err
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	str := func(e ast.Expr) (string, bool) {
+		literal, ok := e.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return "", false
+		}
+		s, err := strconv.Unquote(literal.Value)
+		return s, err == nil
+	}
+	needs := map[writerCatalogRow]string{}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok || !slices.ContainsFunc(value.Names, func(name *ast.Ident) bool { return name.Name == "everyAuditRowNeeds" }) {
+				continue
+			}
+			if len(value.Names) != 1 || len(value.Values) != 1 {
+				return nil, errors.New("everyAuditRowNeeds is not a literal map")
+			}
+			list, ok := value.Values[0].(*ast.CompositeLit)
+			if !ok {
+				return nil, errors.New("everyAuditRowNeeds is not a literal map")
+			}
+			for _, element := range list.Elts {
+				pair, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					return nil, errors.New("invalid everyAuditRowNeeds entry")
+				}
+				key, ok := pair.Key.(*ast.CompositeLit)
+				if !ok || len(key.Elts) != 3 {
+					return nil, errors.New("invalid everyAuditRowNeeds row")
+				}
+				var fields [3]string
+				for i, item := range key.Elts {
+					if fields[i], ok = str(item); !ok {
+						return nil, errors.New("non-string everyAuditRowNeeds row")
+					}
+				}
+				object, ok := str(pair.Value)
+				row := writerCatalogRow{fields[0], fields[1], fields[2]}
+				if !ok || object == "" || !slices.Contains(catalog, row) {
+					return nil, fmt.Errorf("everyAuditRowNeeds names %v, needing %q: want a variant of everyAuditRow and the schema object it needs", row, object)
+				}
+				needs[row] = object
+			}
+		}
+	}
+	return needs, nil
+}
+
 // Replace only exact generated string values, or exact generated strings embedded in broker
 // prose. No key is removed, no number is decoded as float64, and no array is reordered. Times
 // enter the same explicit list as identities; the caller supplies the original SQL text.
@@ -417,6 +489,9 @@ func writerReadCorpus(path string) (writerCorpus, error) {
 	if err := corpus.Inventory.problem(); err != nil {
 		return corpus, err
 	}
+	if corpus.SchemaObjects == nil {
+		return corpus, errors.New("the release capture records no schema_objects: capture the release again")
+	}
 	if err := writerCaseProblem(corpus.Cases); err != nil {
 		return corpus, err
 	}
@@ -473,8 +548,9 @@ func writerSameCase(a, b writerCaptureCase) bool {
 }
 
 // writerMissingClaims is each variant that both corpus's inventory and the head's catalog name and
-// that no row of corpus claims: a release capture missing one is incomplete.
-func writerMissingClaims(corpus writerCorpus, catalog []writerCatalogRow) []writerCatalogRow {
+// that no row of corpus claims, but for a variant whose schema object (needs) the release's
+// database did not hold (writerLacks): a release capture missing one is incomplete.
+func writerMissingClaims(corpus writerCorpus, catalog []writerCatalogRow, needs map[writerCatalogRow]string) []writerCatalogRow {
 	if corpus.Inventory == nil {
 		return slices.Clone(catalog)
 	}
@@ -491,11 +567,20 @@ func writerMissingClaims(corpus writerCorpus, catalog []writerCatalogRow) []writ
 	}
 	var missing []writerCatalogRow
 	for _, row := range corpus.Inventory.Rows {
-		if head[row] && !claimed[row] {
+		if head[row] && !claimed[row] && !writerLacks(corpus, needs, row) {
 			missing = append(missing, row)
 		}
 	}
 	return missing
+}
+
+// writerLacks reports whether corpus's release cannot have written row: row needs a schema object
+// (needs, from writerCatalogNeeds) that the release's database did not hold when it was captured
+// (writerCorpus.SchemaObjects). A corpus that records no schema objects lacks nothing, so it is held
+// to every row.
+func writerLacks(corpus writerCorpus, needs map[writerCatalogRow]string, row writerCatalogRow) bool {
+	object, ok := needs[row]
+	return ok && corpus.SchemaObjects != nil && !slices.Contains(corpus.SchemaObjects, object)
 }
 
 // writerRelease is one release capture as the head is compared with it: its cases by name and the
@@ -505,13 +590,18 @@ type writerRelease struct {
 	corpus writerCorpus
 	cases  map[string]int
 	holds  map[writerCatalogRow]bool
+	needs  map[writerCatalogRow]string
 }
 
-func newWriterRelease(name string, corpus writerCorpus) writerRelease {
-	r := writerRelease{name: name, corpus: corpus, cases: map[string]int{}, holds: map[writerCatalogRow]bool{}}
+// newWriterRelease is corpus as the head is compared with it. An inventory row whose schema object
+// (needs) the release's database lacked is no row the release holds.
+func newWriterRelease(name string, corpus writerCorpus, needs map[writerCatalogRow]string) writerRelease {
+	r := writerRelease{name: name, corpus: corpus, cases: map[string]int{}, holds: map[writerCatalogRow]bool{}, needs: needs}
 	if corpus.Inventory != nil {
 		for _, row := range corpus.Inventory.Rows {
-			r.holds[row] = true
+			if !writerLacks(corpus, needs, row) {
+				r.holds[row] = true
+			}
 		}
 	}
 	for i, c := range corpus.Cases {
@@ -523,6 +613,12 @@ func newWriterRelease(name string, corpus writerCorpus) writerRelease {
 		}
 	}
 	return r
+}
+
+// cannotWrite reports whether the release cannot have written a head row: the row claims a
+// variant whose schema object the release's database lacked (writerLacks).
+func (r writerRelease) cannotWrite(row writerCapturedRow) bool {
+	return slices.ContainsFunc(row.Claims, func(claim writerCatalogRow) bool { return writerLacks(r.corpus, r.needs, claim) })
 }
 
 // held reports whether the release holds a head row: the row claims a catalog variant, and the
@@ -581,21 +677,27 @@ type writerReleaseRows struct {
 func (r writerRelease) rows(hc writerCaptureCase, at int, order map[string]int) (*writerReleaseRows, *writerCaptureCase) {
 	part := &writerReleaseRows{Held: []int{}, Unheld: []int{}, Paired: [][2]int{}}
 	held := make([]bool, len(hc.Rows))
+	// unknown are the head rows the release does not hold and could have written: a stand-in
+	// inventory says nothing of those, but a row the release's schema cannot hold is one it left out.
+	var unknown []int
 	for j, row := range hc.Rows {
 		held[j] = r.held(row)
 		if held[j] {
 			part.Held = append(part.Held, j)
 		} else {
 			part.Unheld = append(part.Unheld, j)
+			if !r.cannotWrite(row) {
+				unknown = append(unknown, j)
+			}
 		}
 	}
 	standIn := ""
-	if r.corpus.Inventory.standIn() && len(part.Unheld) > 0 {
+	if r.corpus.Inventory.standIn() && len(unknown) > 0 {
 		origin := "missing"
 		if r.corpus.Inventory != nil {
 			origin = r.corpus.Inventory.Origin
 		}
-		standIn = fmt.Sprintf("the release holds none of head rows %v, and its %s stand-in inventory leaves no row out", part.Unheld, origin)
+		standIn = fmt.Sprintf("the release holds none of head rows %v, and its %s stand-in inventory leaves no row out", unknown, origin)
 	}
 	i, ok := r.cases[hc.Name]
 	if !ok {
@@ -800,8 +902,8 @@ func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base,
 // the first head case that base holds a row of and whose removal leaves base claiming every
 // variant it must (writerMissingClaims), so that only the comparison, not completeness, can
 // catch it. It is "" when no case qualifies.
-func writerHeldCaseToRemove(head, base writerCorpus, catalog []writerCatalogRow) string {
-	release := newWriterRelease("base", base)
+func writerHeldCaseToRemove(head, base writerCorpus, catalog []writerCatalogRow, needs map[writerCatalogRow]string) string {
+	release := newWriterRelease("base", base, needs)
 	for _, hc := range head.Cases {
 		i, ok := release.cases[hc.Name]
 		if !ok || !slices.ContainsFunc(hc.Rows, release.held) {
@@ -809,7 +911,7 @@ func writerHeldCaseToRemove(head, base writerCorpus, catalog []writerCatalogRow)
 		}
 		rest := base
 		rest.Cases = slices.Delete(slices.Clone(base.Cases), i, i+1)
-		if len(writerMissingClaims(rest, catalog)) == 0 {
+		if len(writerMissingClaims(rest, catalog, needs)) == 0 {
 			return hc.Name
 		}
 	}
@@ -859,6 +961,22 @@ func TestAuditWriterNormalizationUsesExplicitSubstitutions(t *testing.T) {
 	}
 	if _, err := writerNormalize(raw, []writerSubstitution{{"abc", "a"}, {"abc", "b"}}); err == nil {
 		t.Fatal("ambiguous substitutions accepted")
+	}
+}
+
+// A decision's scope_digest stands for its record once a flow names the record, also when the
+// flow names it only after the step that read the digest, as the judged flows do; a digest whose
+// record no flow names stays as written.
+func TestAuditWriterScopeDigestTakesItsRecordsLabel(t *testing.T) {
+	t.Parallel()
+	w := &writerRun{rules: map[string]string{}}
+	w.noteScopeDigest("digest-named-later", "record-named-later")
+	w.noteScopeDigest("digest-unnamed", "record-unnamed")
+	w.substitute("record-named-later", "@record:judged-true")
+	got := w.substitutions()
+	want := []writerSubstitution{{"digest-named-later", "@scope-digest:judged-true"}, {"record-named-later", "@record:judged-true"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("substitutions = %v; want %v", got, want)
 	}
 }
 
@@ -958,8 +1076,9 @@ func TestAuditWriterSavedCaptureMatchesTheCorpusThatWroteIt(t *testing.T) {
 	row := writerCapturedRow{Kind: "request.created", Actor: "fixture", Site: claim.Site, Claims: []writerCatalogRow{claim},
 		Detail: json.RawMessage(`{"applied":false,"items":["b","a"],"n":9007199254740993,"nested":{"optional":null}}`)}
 	corpus := writerCorpus{Version: writerCorpusVersion, Complete: true, Source: "fixture-source", BrokerSHA256: strings.Repeat("a", 64), CatalogSHA256: "fixture-catalog",
-		Inventory: &writerInventory{ReleaseCommit: "fixture-commit", SourceCommit: "fixture-commit", SHA256: strings.Repeat("b", 64), Origin: writerInventoryOwn, Rows: []writerCatalogRow{claim}},
-		Cases:     []writerCaptureCase{{Name: "fixture", Flow: "fixture flow", Run: "fixture-run", Claims: []writerCatalogRow{claim}, Rows: []writerCapturedRow{row}}}}
+		Inventory:     &writerInventory{ReleaseCommit: "fixture-commit", SourceCommit: "fixture-commit", SHA256: strings.Repeat("b", 64), Origin: writerInventoryOwn, Rows: []writerCatalogRow{claim}},
+		Cases:         []writerCaptureCase{{Name: "fixture", Flow: "fixture flow", Run: "fixture-run", Claims: []writerCatalogRow{claim}, Rows: []writerCapturedRow{row}}},
+		SchemaObjects: []string{}}
 	normalized, err := writerNormalizedCorpus(corpus)
 	if err != nil {
 		t.Fatal(err)

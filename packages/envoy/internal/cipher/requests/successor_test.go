@@ -108,7 +108,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	if err != nil || next.State != "pending" || next.RecordID == nil || !next.JudgeDeciding || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 600 {
 		t.Fatalf("successor with no ttl = %+v, %v; want a judge-held request for 600 seconds", next, err)
 	}
-	decision, err := m.ApplyJudgeDecision(t.Context(), *next.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
+	decision, err := m.ApplyJudgeDecision(t.Context(), *next.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *next.RecordID))
 	if err != nil || decision.GrantID == "" || decision.GrantID == first {
 		t.Fatalf("approve the default-lifetime successor = %+v, %v; want a new grant", decision, err)
 	}

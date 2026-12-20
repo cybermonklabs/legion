@@ -45,7 +45,7 @@ type auditBurst struct {
 	release      chan struct{}
 	once         sync.Once
 	stops        []func()
-	done         chan pageAnswer
+	done         chan exportPageAnswer
 	launched     atomic.Int32
 	cancel       context.CancelFunc
 	workers      sync.WaitGroup
@@ -53,9 +53,9 @@ type auditBurst struct {
 	ActiveWanted int
 }
 
-func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
+func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) exportPageAnswer) *auditBurst {
 	t.Helper()
-	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize)}
+	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan exportPageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize)}
 	b.Until = b.Since.Add(time.Minute)
 	ctx, b.cancel = context.WithCancel(ctx)
 	b.ctx = ctx
@@ -147,10 +147,10 @@ func (b *auditBurst) Release() {
 		_ = b.db.Close(context.Background())
 	})
 }
-func (b *auditBurst) Answers() []pageAnswer {
+func (b *auditBurst) Answers() []exportPageAnswer {
 	b.t.Helper()
 	n := int(b.launched.Load())
-	out := make([]pageAnswer, 0, n)
+	out := make([]exportPageAnswer, 0, n)
 	for range n {
 		out = append(out, testwait.Receive(b.t, "admitted grant-log answer", b.done))
 	}
@@ -159,9 +159,9 @@ func (b *auditBurst) Answers() []pageAnswer {
 
 // answersReceived is Answers for a goroutine other than the test's: it answers the answers that
 // came before the test binary's give-up moment, and an error when one did not.
-func (b *auditBurst) answersReceived() ([]pageAnswer, error) {
+func (b *auditBurst) answersReceived() ([]exportPageAnswer, error) {
 	n := int(b.launched.Load())
-	out := make([]pageAnswer, 0, n)
+	out := make([]exportPageAnswer, 0, n)
 	for range n {
 		answer, ok := testwait.Received(b.t, b.done)
 		if !ok {

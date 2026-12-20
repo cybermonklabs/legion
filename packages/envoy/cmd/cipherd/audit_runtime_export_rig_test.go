@@ -471,10 +471,10 @@ func (r *exportRig) readLog(ctx context.Context, slot int, token string) int {
 
 // readPage reads one page of the period from since to until from the broker in slot
 // (grantLogPage); with no broker there, it answers no answer.
-func (r *exportRig) readPage(ctx context.Context, slot int, token string, since, until time.Time) pageAnswer {
+func (r *exportRig) readPage(ctx context.Context, slot int, token string, since, until time.Time) exportPageAnswer {
 	b := r.brokers[slot]
 	if b == nil {
-		return pageAnswer{Slot: slot}
+		return exportPageAnswer{Slot: slot}
 	}
 	a := grantLogPage(ctx, b.p.Addr, token, grantLogPeriod(since, until))
 	a.Slot = slot
@@ -634,7 +634,7 @@ func exportSQLIsCAS(sql string) bool {
 
 type exportBurstResult struct {
 	active, release bool
-	answers         []pageAnswer
+	answers         []exportPageAnswer
 	// err is why an observation is missing; the test goroutine that receives the result fails on it.
 	err error
 }
@@ -660,7 +660,7 @@ func (r *exportRig) observeBurst(burst *auditBurst) <-chan exportBurstResult {
 // burstAnswered reports whether answers are the burst's every read, burstPages to each of brokers
 // brokers, each answered 200 or, past the bound, refused with its broker's account-bucket refusal
 // (refs), the one refusal page-bound-refusal accepts.
-func burstAnswered(answers []pageAnswer, brokers int, refs map[int]pageRefusal) bool {
+func burstAnswered(answers []exportPageAnswer, brokers int, refs map[int]pageRefusal) bool {
 	ok := len(answers) == brokers*burstPages
 	for _, a := range answers {
 		ref, known := refs[a.Slot]
@@ -670,7 +670,7 @@ func burstAnswered(answers []pageAnswer, brokers int, refs map[int]pageRefusal) 
 }
 
 // burstStatuses is the status of each of answers, all evidence keeps of them beside the refusals.
-func burstStatuses(answers []pageAnswer) []int {
+func burstStatuses(answers []exportPageAnswer) []int {
 	statuses := make([]int, 0, len(answers))
 	for _, a := range answers {
 		statuses = append(statuses, a.Status)

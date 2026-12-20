@@ -195,21 +195,23 @@ A release commit the checkout lacks is fetched from origin with a plain `git fet
 A missing label, a commit git cannot read, a file it cannot read or parse and an incomplete history of main are UNKNOWN.
 The release manifest's `inventory` records the release commit and each file's origin (`own`, `earliest-main` or `head`), commit and SHA-256; each capture and the head's evidence record the release commit, the commit of the file the driver chose, its SHA-256 and its origin.
 A capture is complete when every flow passes, ending or stopping at a step its release's own route refused with a 4xx answer, and its rows claim every variant that both its inventory and the head's catalog name.
+A variant whose producer needs a schema object newer than the oldest release the scenarios face (`everyAuditRowNeeds` beside `everyAuditRow`, today `policy.changed` needing `policy_revisions`) binds a release only when its database held that object.
+Each capture records which of those objects its release's database holds once the release's broker has migrated it, read from `information_schema` (`schema_objects`), and a capture without that record is refused and captured again.
 While a step's action runs, the rig keeps the release's last answer to the operation running: its front's broker answer, CLI and browser requests included, and the airlock proxy's own answer to a CONNECT or, when the upstream service saw no request, inside the tunnel.
 Only a capture stops a flow there, at a failed check bound to that answer: a status check to the answer it judged, a CLI run's exit to the run's own requests, and the browser to the answer it received; the step records that refusal as its case.
 An answer a check accepts, such as refresh reuse's expected 400 or release-recheck's refused value, is never a refusal, and a database wait, the `revoke-dispatch-signins` subcommand and setup outside a step have none.
 A flow that stops otherwise (a failed expectation, a transport error, a 5xx answer, the front's own 502 or a crash), or that ends after a failed expectation, fails `writer-compatibility`, and the capture is never published.
 Each release's slot has a lock (`flock`), which a run takes before it looks at the slot: of runs of one build beside each other, one captures and the others wait for it, so a build captures each release once, and again only after a capture that failed.
 The run that holds the lock and finds no slot captures the release in its own `captures/base` or `captures/previous` evidence directory, and publishes the passed corpus into the build's `captures` directory by one atomic rename.
-A run reuses that corpus only when its record names the release's manifest source, binary hashes and recorded inventory files and this run's catalog and driver hashes, and the corpus still hashes as recorded, is a complete version-2 corpus and names the same source, broker and catalog, the release commit and one of those inventory files; that run's evidence directory then holds `reused.json`, naming the corpus it used.
+A run reuses that corpus only when its record names the release's manifest source, binary hashes and recorded inventory files and this run's catalog and driver hashes, and the corpus still hashes as recorded, is a complete version-2 corpus that records its schema objects and names the same source, broker and catalog, the release commit and one of those inventory files; that run's evidence directory then holds `reused.json`, naming the corpus it used.
 A failed or incomplete capture is never published, and the build clears its `captures` directory, so no other head's capture is reused.
 Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
 Partial captures are normalized too.
 Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
 
 The comparison matches cases by name.
-A release holds a head row when its inventory names, or its own capture claims, every variant the row claims.
-Under a stand-in, a head row the release does not hold leaves nothing out and makes that release's comparison UNKNOWN, in a case the release lacks as in one it has.
+A release holds a head row when its inventory names, or its own capture claims, every variant the row claims, never an inventory variant whose schema object its database lacked.
+Under a stand-in, a head row the release does not hold leaves nothing out and makes that release's comparison UNKNOWN, in a case the release lacks as in one it has, but for a row the release cannot have written for want of its schema object, which it left out.
 Under its own inventory, the release's rows of the case align with the head's in order: each head row the release holds takes the release's next row, and each other head row pairs with the release's next row of its kind and site, which both leave out, or takes none, a row the release never wrote.
 Every release row is taken, a head row pairs only with a row no held head row needs, before or after it, and no value decides the alignment, so a held row that changed is compared with the row it takes.
 A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
@@ -784,6 +786,57 @@ stopped on exit with the listener and the two fake clients. CI runs
 with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
 Bazel reuses its result until a file it declares changes.
 
+## e2e-merge-state.sh
+
+Proves on the real listener and the real `envoy-dispatch` that a session subscribed to a pull
+request's topics gets one conflict event when a push makes the pull request's head conflict with
+its base, none while GitHub reads it mergeable, and none twice for one head
+(`internal/mergestate`). It starts the stack `e2e-local.sh` starts (natsd of this checkout's
+build, fixturebuckets and the listener with the GitHub webhook route), Dispatch with its
+merge-state reader on a database of the run's own, a GitHub stand-in (`e2e-merge-state.ts
+github`) and a session that takes its messages from its own durable consumer
+(`e2e-merge-state.ts session`).
+
+```bash
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
+```
+
+`packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
+`LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
+its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
+generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
+The stand-in verifies each App JWT against the key's public half and each installation token
+against the tokens it minted, serves the installation catalog the reader resolves a subscribed
+topic through, and answers the GraphQL merge-state query with the head, base and `mergeable` the
+run sets.
+The webhooks are signed with the run's secret.
+
+Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends the run:
+
+- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` and the
+  listener's scan owes the pull request its first read.
+- `mergeable-true`: a push to the base answered `MERGEABLE` is read, and no conflict event reaches
+  the session in a whole confirmation window.
+- `base-conflict`: a push to the base answered `CONFLICTING` gives exactly one conflict event of the
+  head, after two `CONFLICTING` reads at least `mergestate.ConfirmWait` (a minute) apart.
+- `same-head`: a second push to the base with the same head is read, and no second event comes in a
+  whole confirmation window.
+- `new-head`: a `pull_request` synchronize to a new head that still conflicts gives exactly one
+  more event, of the new head.
+- `durable-consumer`: the session's consumer is the durable `s-<session id>`, it acked both events,
+  and the stream stores each on the session's own subject.
+- `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
+
+No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
+alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
+`--listener-bin` and `--dispatch-bin` run other builds, for a control against another commit.
+The evidence stays in `--out` (default a new directory under `$TMPDIR`): each process's log, the
+stand-in's requests, the session's frames and offers, each webhook's body and answer,
+`stream.json` and `phases.jsonl`, the seconds and times each step read.
+The binaries, the App key and the NATS store go in a work directory removed at the end.
+
 ## scrub-github-fixture
 
 Scrubs one recorded GitHub webhook body (JSON) for the load corpus
@@ -1201,10 +1254,11 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   the call succeeds; with the `ca` stand failing from day 4, the leaf at 6 days and 12 hours
   ends no later than the old intermediate; when the stand answers again the broker logs a
   new intermediate; a second process is not ready while the stand fails; a broker rolled onto
-  a profiles file with a new host before the stand's policy names it is not ready, and after
-  the policy is applied the call to the new host succeeds. Its negative control is a broker
-  with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`, which at 5 days and 1 minute still signs with its
-  first intermediate and logs no renewal.
+  a profiles file with a new host, at the generation after the stack's, before the stand's policy
+  names it is not ready, and after the policy is applied the call to the new host succeeds. From
+  that roll on, the stack's own broker, at the stack's generation, answers `503 POLICY_STALE`, and
+  no step calls it. Its negative control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`,
+  which at 5 days and 1 minute still signs with its first intermediate and logs no renewal.
 - `k21`: a broker whose mounted `BROKER_AIRLOCK_CA_CERT_FILE` and `BROKER_AIRLOCK_CA_KEY_FILE`
   are an intermediate and its chain to its root starts, ready, and signs a leaf a client
   verifies against the root alone; its control, the same intermediate with no chain, is
@@ -1226,7 +1280,8 @@ and the run's work directory up.
 errors, `call`'s reading of a transcript shaped like `openssl s_client -showcerts` output, holding
 a chain made there (the client's exit, the HTTP status, the certificates presented, the leaf's
 start and end and the signer's serial), the reading of a broker's `proxy intermediate` lines, the
-clock file, and a report
+clock file, the profiles file step 6 rolls onto (the stack's with the new host, at the generation
+after the stack's), and a report
 that evaluated nothing saying UNKNOWN. CI runs it as `proxy_chain_check_test` in the `test-x86_64` legs.
 
 ## airlock-check.sh
@@ -1254,9 +1309,14 @@ minutes of connections and two stacks, about twenty-five minutes in all; `k47` b
 two control brokers and takes about ten; every other check takes a few minutes.
 
 `k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
-store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
-its kind from its source's tag and the check answers 3 without them: a kind with no host,
+<store list> --config <descriptor> --against-config <descriptor>` on ten copies of the stack's
+profiles file, each but the one that is no JSON at the head's generation plus one, as a changed
+file must be. The store list is the fake store's tags in `gcloud secrets list`'s form, since a
+profile with no `proxy` string takes its kind from its source's tag and the check answers 3
+without them, and the descriptor, on both sides, is the one `envoy-broker policy-config
+descriptor` makes of the stack broker's own settings, since the copies change the profiles file
+alone and the check answers 3 at an equal generation without it; a descriptor the broker cannot
+make, or one with no digest, fails the check there. The copies are a kind with no host,
 a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
 named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
 `allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
@@ -1326,12 +1386,14 @@ broker reads its input's name by (lower-cased, each underscore a hyphen). These 
 identify the consumer's existing broker names and account; they do not rename the
 operator's logins. `bash packages/envoy/scripts/airlock-check.test.sh` calls the k7
 fixture, GitHub admin and Google consumer boundary directly under fakes. It checks
-required inputs, fake broker rules, store names, the name and reason each nested
+required inputs, fake broker rules, the k7 broker's profiles file at the generation after
+the stack's and the policy of its hosts posted to the `ca` stand, store names, the name and
+reason each nested
 `agent-secrets` call asks with, and consumer results without starting a stack, k8's
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every signed `scope_digest` field of a page that prints two records, and the same helper without either is refused `403 PAGE_TOKEN_INVALID`; the page's `503 POLICY_STALE` answer, which `approve_record` answers 1 after one post and the run's `policy_stale_approvals` fails naming the record, and the same helper without that reading, which fails nothing; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies, each at the head's generation plus one, its store list without a kind's proxy tags (`k8_untagged`) and its settings file (`k8_settings_json`) on fixtures, each with a control the reader must catch, and `k8`'s descriptor step (`k8_descriptor`) on a stand-in broker whose descriptor command answers, fails, or writes no digest, the last two of which fail the check; and it holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
@@ -1360,14 +1422,22 @@ none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` go
 furthest with that device: its names are the consumers' own and its hosts are the real
 services, so its broker has the stack's whole environment with its profiles file, its two
 ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. `k5`'s control is a second stack under `--keep-values`, `k6`'s a second
-stack under `--no-kind`, and `k9`'s a second stack under `--idle-seconds 60`.
+point at it. Its profiles file is the stack's with the consumers' kinds added, at the
+generation after the stack's: its first load commits that generation as the policy head,
+and from then on the stack's own brokers answer `503 POLICY_STALE` to every request,
+decision and release, so every step after it goes through this broker. Before it starts,
+the `ca` stand is given that file's hosts as its policy, as a deploy applies the pool's
+issuance policy before a roll, and the broker is ready once it logs its intermediate: a
+broker takes only an intermediate that permits exactly its own bound hosts, and one with
+none completes no TLS handshake on its proxy port. `k5`'s control is a second stack under
+`--keep-values`, `k6`'s a second stack under `--no-kind`, and `k9`'s a second stack under
+`--idle-seconds 60`.
 
 `k6` approves its own human-tier grant the way a person does: a pod session has no
 operator, so the run signs in at the stack's issuer, which signs the approver in with
 no page to fill, reads the request's page and posts the decision back with an `Origin`
-header and each profile fingerprint the page printed, without which the broker refuses
-the approval as one whose profile changed. `k9` runs each broker with `GOMAXPROCS=1`
+header and each `printed` record and signed `scope_digest` the page printed, without which the
+broker refuses the form `403 PAGE_TOKEN_INVALID`. `k9` runs each broker with `GOMAXPROCS=1`
 by exporting it into the environment it starts the stack with, since `dev-airlock.sh`
 has no option for it, and reads each
 broker's CPU time from `utime` and `stime` in `/proc/<pid>/stat` and its peak memory
@@ -1765,8 +1835,9 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 

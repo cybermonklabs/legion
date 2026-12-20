@@ -160,7 +160,9 @@ func (f auditFieldsRun) compareFacts(r *writerRig, name string) {
 		if !fieldsEqualJSON(row.facts, fieldsJSON(joined)) {
 			mismatches++
 		}
-		if strings.HasPrefix(row.kind, "launcher_credential.") {
+		// A row that names no enrollment and no request, a credential's or a policy change's,
+		// freezes the empty facts object.
+		if strings.HasPrefix(row.kind, "launcher_credential.") || row.kind == string(audit.KindPolicyChanged) {
 			factless++
 			if string(row.facts) != "{}" {
 				wrongEmpty++
@@ -180,7 +182,7 @@ func (f auditFieldsRun) compareFacts(r *writerRig, name string) {
 	}
 	f.judge("facts-at-append", name, len(rows) > 0 && mismatches == 0, "every actual append equals the preceding join at its own transaction observation point", map[string]int{"observations": len(rows), "mismatches": mismatches, "pending_creation_snapshots": createdPending, "granted_snapshots": granted, "verified_service_snapshots": verified})
 	if factless > 0 {
-		f.judge("facts-factless-empty", name, wrongEmpty == 0, "only keyless credential kinds have explicit empty facts; keyed events have snapshots", map[string]int{"factless_rows": factless, "wrong_empty_or_null": wrongEmpty})
+		f.judge("facts-factless-empty", name, wrongEmpty == 0, "only keyless credential and policy-change kinds have explicit empty facts; keyed events have snapshots", map[string]int{"factless_rows": factless, "wrong_empty_or_null": wrongEmpty})
 	}
 }
 
@@ -264,13 +266,13 @@ func (f auditFieldsRun) freshFacts(t *testing.T) bool {
 	}
 	w.producerFlows(t)
 	var missing []string
-	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied"} {
+	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied", "policy.changed"} {
 		if allKinds[kind] == 0 {
 			missing = append(missing, kind)
 		}
 	}
 	sort.Strings(missing)
-	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "all 18 kinds, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
+	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "all 19 kinds, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
 	return finished && !w.interrupted
 }
 

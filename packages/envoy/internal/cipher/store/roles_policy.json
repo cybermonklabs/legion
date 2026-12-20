@@ -1067,8 +1067,26 @@
     {
       "name": "pod_session_registrars",
       "kind": "table",
+      "serving": ["SELECT", "INSERT", "UPDATE"],
+      "source": "oauthstore/exchange.go: bindPodSessionName INSERT ON CONFLICT DO NOTHING, holder SELECT and the verified account UPDATE; oauthstore/delegation.go: delegation evidence SELECT"
+    },
+    {
+      "name": "policy_head",
+      "kind": "table",
+      "serving": ["SELECT", "UPDATE"],
+      "source": "store/policy_revisions.go: the head row's FOR SHARE fence and FOR UPDATE publication, and its revision and validation UPDATEs"
+    },
+    {
+      "name": "policy_revisions",
+      "kind": "table",
       "serving": ["SELECT", "INSERT"],
-      "source": "oauthstore/exchange.go: bindPodSessionName INSERT ON CONFLICT DO NOTHING and holder SELECT"
+      "source": "store/policy_revisions.go: CommitPolicyRevision INSERT of a complete snapshot and the head's revision reads"
+    },
+    {
+      "name": "policy_revisions_revision_seq",
+      "kind": "sequence",
+      "serving": [],
+      "source": "policy_revisions.revision identity: PostgreSQL draws an identity value with no caller USAGE"
     },
     {
       "name": "project_standing",
@@ -1131,7 +1149,7 @@
       "name": "requests",
       "kind": "table",
       "serving": ["SELECT", "INSERT", "UPDATE"],
-      "source": "requests/machine_state.go: create/decide; store/pending_requests.go: end; enroll/enroll.go: adoption UPDATE"
+      "source": "requests/machine_state.go: create/decide; requests/end_pending.go: end; enroll/enroll.go: adoption UPDATE"
     },
     {
       "name": "result_grants",

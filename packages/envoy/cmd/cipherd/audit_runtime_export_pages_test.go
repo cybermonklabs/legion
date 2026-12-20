@@ -54,11 +54,11 @@ const (
 	pagesRefusedSeries  = "cipher_grant_log_pages_refused_total"
 )
 
-// pageAnswer is how one grant-log page a reader sent was answered: the broker it went to, the
+// exportPageAnswer is how one grant-log page a reader sent was answered: the broker it went to, the
 // reader account that sent it (its place in exportReaderAccounts), when it was sent and answered,
 // its status, and for any other status than 200 its code, the SHA-256 of its body and its
 // Retry-After. Status 0 is no whole answer. A page's body is drained, never kept.
-type pageAnswer struct {
+type exportPageAnswer struct {
 	Slot           int
 	Account        int
 	Sent, Answered time.Time
@@ -80,7 +80,7 @@ type pageOffer struct {
 	AdmittedPerSecond float64   `json:"admitted_pages_per_second_per_account"`
 }
 
-func judgePageOffer(answers []pageAnswer, accounts int, from, to time.Time) pageOffer {
+func judgePageOffer(answers []exportPageAnswer, accounts int, from, to time.Time) pageOffer {
 	o := pageOffer{AccountPerSecond: make([]float64, accounts), AccountsAdmitted: accounts, AdmittedPerSecond: float64(time.Second / pageInterval)}
 	seconds := to.Sub(from).Seconds()
 	sent := make([]int, accounts)
@@ -114,7 +114,7 @@ type pageRefusal struct {
 	RetryAfter string `json:"retry_after"`
 }
 
-func (a pageAnswer) refusal() pageRefusal {
+func (a exportPageAnswer) refusal() pageRefusal {
 	return pageRefusal{Status: a.Status, Code: a.Code, BodySHA256: a.BodySHA256, RetryAfter: a.RetryAfter}
 }
 
@@ -126,18 +126,18 @@ func grantLogPeriod(since, until time.Time) url.Values {
 
 // grantLogPage reads one grant-log page of the broker at addr with q, token its bearer, on a
 // transport of its own (readGrantLogPage).
-func grantLogPage(ctx context.Context, addr, token string, q url.Values) pageAnswer {
+func grantLogPage(ctx context.Context, addr, token string, q url.Values) exportPageAnswer {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	return readGrantLogPage(ctx, &http.Client{Transport: transport}, addr, token, q)
 }
 
 // readGrantLogPage reads one grant-log page through client and answers how it was answered
-// (pageAnswer). A refusal's body is read only to digest it and to read its code. The answer
+// (exportPageAnswer). A refusal's body is read only to digest it and to read its code. The answer
 // recorder adds to every refusal an answer id that no two answers share (answer.Header names it);
 // it is digested as one fixed word, so the digest is of the body the refusal's writer wrote, and a
 // body that holds its id other than once is digested as it came, which matches no reference.
-func readGrantLogPage(ctx context.Context, client *http.Client, addr, token string, q url.Values) (a pageAnswer) {
+func readGrantLogPage(ctx context.Context, client *http.Client, addr, token string, q url.Values) (a exportPageAnswer) {
 	a.Sent = time.Now()
 	defer func() { a.Answered = time.Now() }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/grant-log?"+q.Encode(), nil)
@@ -303,7 +303,7 @@ type pageLoad struct {
 	gaugeCancel context.CancelFunc
 	gauges      sync.WaitGroup
 	mu          sync.Mutex
-	answers     []pageAnswer
+	answers     []exportPageAnswer
 	gauge       []gaugeSample
 	runStarted  time.Time
 	refusedFrom map[int]float64
@@ -359,7 +359,7 @@ func (l *pageLoad) sampleGauge(ctx context.Context, slot int) {
 	}
 }
 
-func (l *pageLoad) record(a pageAnswer) {
+func (l *pageLoad) record(a exportPageAnswer) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.answers = append(l.answers, a)
@@ -529,10 +529,10 @@ func (l *pageLoad) halt() {
 }
 
 // answersOf is every answer of slot's pages: the probe's and the readers', in the order they came.
-func (l *pageLoad) answersOf(slot int) []pageAnswer {
+func (l *pageLoad) answersOf(slot int) []exportPageAnswer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var out []pageAnswer
+	var out []exportPageAnswer
 	for _, a := range l.answers {
 		if a.Slot == slot {
 			out = append(out, a)
@@ -656,7 +656,7 @@ type pageWaits struct {
 	MinRefusalWait float64 `json:"min_refusal_wait_seconds"`
 }
 
-func judgePageWaits(answers []pageAnswer) pageWaits {
+func judgePageWaits(answers []exportPageAnswer) pageWaits {
 	var w pageWaits
 	for _, a := range answers {
 		switch a.Status {
@@ -686,7 +686,7 @@ type pageRefusals struct {
 	Differing  []pageRefusal `json:"differing,omitempty"`
 }
 
-func judgePageRefusals(answers []pageAnswer, ref pageRefusal) pageRefusals {
+func judgePageRefusals(answers []exportPageAnswer, ref pageRefusal) pageRefusals {
 	var p pageRefusals
 	for _, a := range answers {
 		if a.Status != http.StatusTooManyRequests {
@@ -719,7 +719,7 @@ func judgePageRefusals(answers []pageAnswer, ref pageRefusal) pageRefusals {
 // status, code, body and Retry-After, and the broker's refusal counter rose by exactly the
 // refusals its pages received. A broker with no reference refusal, or whose pages met no refusal,
 // is UNKNOWN.
-func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRefusal, extra []pageAnswer, start, end time.Time) {
+func (r *exportRig) judgePageBound(name string, l *pageLoad, refs map[int]pageRefusal, extra []exportPageAnswer, start, end time.Time) {
 	l.mu.Lock()
 	gauge := append([]gaugeSample(nil), l.gauge...)
 	l.mu.Unlock()
@@ -900,7 +900,7 @@ func (h *lagSamplerHold) letGo() {
 
 // waitedAround reports whether a page of answers was refused at the bound having waited through
 // all of from to to: sent no later than from and refused no sooner than to.
-func waitedAround(answers []pageAnswer, from, to time.Time) bool {
+func waitedAround(answers []exportPageAnswer, from, to time.Time) bool {
 	for _, a := range answers {
 		if a.Status == http.StatusTooManyRequests && !a.Sent.After(from) && !a.Answered.Before(to) {
 			return true

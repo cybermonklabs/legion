@@ -44,7 +44,7 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatchURL string) (*writerRi
 // decision's LogJudged row records not_applied, its unknown form included.
 func writerJudgedSites() writerSiteOf {
 	sites := writerSites("request.created", writerInsertSite, "request.granted", writerDecideSite, "request.denied", writerDecideSite,
-		"request.cancelled", "store.EndPendingRequests via requests.Machine.Cancel")
+		"request.cancelled", "requests.endPendingRequests via requests.Machine.Cancel")
 	return func(row writerCapturedRow, d map[string]any) string {
 		if row.Kind != "request.judged" {
 			return sites(row, d)

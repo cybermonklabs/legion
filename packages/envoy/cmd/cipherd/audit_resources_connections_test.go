@@ -24,7 +24,7 @@ func resourceHTTPLog(ctx context.Context, r *resourceRig, slot int, since, until
 }
 
 // resourceHTTPPage reads one grant-log page of reader slot as the review account (grantLogPage).
-func resourceHTTPPage(ctx context.Context, r *resourceRig, slot int, since, until time.Time, limit int) pageAnswer {
+func resourceHTTPPage(ctx context.Context, r *resourceRig, slot int, since, until time.Time, limit int) exportPageAnswer {
 	q := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "until": {until.UTC().Format(time.RFC3339)}, "limit": {strconv.Itoa(limit)}}
 	a := grantLogPage(ctx, r.brokers[slot].Addr, r.uiToken, q)
 	a.Slot = slot
@@ -408,7 +408,7 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	refill := time.NewTimer(accountRefill())
 	<-refill.C
 	errorsBefore := r.failedRounds(0)
-	burst := startAuditBurst(t, r.ctx, r.admin, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startAuditBurst(t, r.ctx, r.admin, r.relays, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) exportPageAnswer {
 		return resourceHTTPPage(ctx, r, slot, since, until, 1)
 	})
 	observed := burst.AwaitActive()

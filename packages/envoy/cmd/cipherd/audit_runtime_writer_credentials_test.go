@@ -136,7 +136,7 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 				p := r.enroll(own, "writer-credential-person-"+name, "", "", "", true)
 				r.ask(p, "credential-end-pending-"+name, "WRITER_HUMAN")
 			}
-			r.step("credential-revoke/operator-"+name, "operator launcher POST /v1/operator/machines/{id}/revoke", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "store.EndPendingRequests via enroll.endEnrollment"), func() {
+			r.step("credential-revoke/operator-"+name, "operator launcher POST /v1/operator/machines/{id}/revoke", writerSites("launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"), func() {
 				status, _ := r.call(http.MethodPost, "/v1/operator/machines/"+own.credentialID+"/revoke", &own, nil, nil)
 				r.status(status, 200)
 			})
@@ -179,7 +179,7 @@ func (w *writerRun) credentialFlows(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.substitute(signin, "@signin:"+route)
-			sites := []string{"launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "store.EndPendingRequests via enroll.endEnrollment"}
+			sites := []string{"launcher_credential.revoked", "enroll.endCredential", "enrollment.revoked", writerTerminalSite, "request.cancelled", "requests.endPendingRequests via enroll.endEnrollment"}
 			if route == "no-account" {
 				// Arrange the pre-0047 domain state without updating an immutable recorded
 				// account or disabling its trigger. This inserts no audit row.
@@ -281,7 +281,7 @@ func (w *writerRun) brokerMovedFlows(t *testing.T) {
 				r.ask(p, "moved-stale-"+name, "WRITER_HUMAN")
 			}
 			r.front = other
-			r.step("request-cancelled/broker-moved-"+name, "real ask on B beside a pending request signed for A", writerSites("request.cancelled", "store.EndPendingRequests via requests.brokerMovedEnd", "request.created", writerInsertSite), func() { r.ask(p, "moved-new-"+name, "WRITER_HUMAN") })
+			r.step("request-cancelled/broker-moved-"+name, "real ask on B beside a pending request signed for A", writerSites("request.cancelled", "requests.endPendingRequests via requests.brokerMovedEnd", "request.created", writerInsertSite), func() { r.ask(p, "moved-new-"+name, "WRITER_HUMAN") })
 		})
 	}
 }

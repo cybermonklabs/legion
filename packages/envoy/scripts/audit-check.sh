@@ -628,7 +628,7 @@ capture_writer() { # <binary directory> <driver> <capture output>
 	binary_matches "$(jq -c .broker "$manifest")" && binary_matches "$(jq -c .agent_secrets "$manifest")" || return 3
 	run_child "$broker" "$client" "$driver" capture "$capture/run" "$source" TestAuditRuntimeWriter writer-catalog,writer-compatibility "" "$identity" || return 3
 	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-compatibility)" != FAIL ]] || return 1
-	[[ "$CHILD_VERDICT" == pass ]] && jq -e --argjson record "$inventory_record" '.version == 2 and .complete == true and (.cases | length > 0) and
+	[[ "$CHILD_VERDICT" == pass ]] && jq -e --argjson record "$inventory_record" '.version == 2 and .complete == true and (.cases | length > 0) and (.schema_objects | type == "array") and
 		(.inventory as $held | $held.release_commit == $record.release_commit and
 			any($record.candidates[]; {origin,commit,sha256} == {origin:$held.origin,commit:$held.source_commit,sha256:$held.sha256}))' "$capture/corpus.json" >/dev/null || return 3
 	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-catalog)" == PASS &&
@@ -696,7 +696,7 @@ fill_capture_slot() { # <release> <release binary directory> <driver> <attempt d
 	fi
 	hash="$(sha256sum "$slot/corpus.json" 2>/dev/null)" || hash=""
 	if ! jq -e --argjson expected "$expected" --arg corpus "${hash%% *}" '. == ($expected + {corpus_sha256:$corpus})' "$slot/capture.json" >/dev/null 2>&1 ||
-		! jq -e --argjson expected "$expected" '.version == 2 and .complete == true and (.cases | length > 0) and .source == $expected.source and
+		! jq -e --argjson expected "$expected" '.version == 2 and .complete == true and (.cases | length > 0) and (.schema_objects | type == "array") and .source == $expected.source and
 			.broker_sha256 == $expected.broker_sha256 and .catalog_sha256 == $expected.catalog_sha256 and
 			(.inventory as $held | $held.release_commit == $expected.inventory.release_commit and
 				any($expected.inventory.candidates[]; . == {origin:$held.origin,commit:$held.source_commit,sha256:$held.sha256}))' "$slot/corpus.json" >/dev/null 2>&1; then

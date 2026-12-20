@@ -149,7 +149,7 @@ type factsScenario struct {
 }
 
 // appendFactsScenario writes, in one READ COMMITTED transaction, the rows the broker's producers
-// write, through AppendAudit and EndPendingRequests, each after the change it records and in the
+// write, through AppendAudit, each after the change it records and in the
 // order the producers write them: a token login (no key), an enrollment's creation, a pending
 // request's creation, its grant (a decision and a verdict in one call), a release of the grant
 // with that release's own redactor, a hand-over (grant.moved, then the requests and the enrollment
@@ -259,12 +259,12 @@ func appendFactsScenario(t *testing.T, s *Store) factsScenario {
 	insertPending(cancelled, successor)
 	appendAt(known, audit.RequestCreated{EnrollmentID: successor, RequestID: cancelled, Actor: "session:" + successor,
 		Detail: audit.RequestCreatedDetail{State: "pending", Secrets: []string{"ZEBRA_KEY", "ALPHA_KEY"}}})
+	// requests' endPendingRequests: the request row ends, then its row is appended in the same
+	// transaction.
 	actor := "session:" + successor
-	ended, err := EndPendingRequests(ctx, tx, RequestByID, cancelled, RequestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: "withdrawn"})
-	if err != nil || len(ended) != 1 {
-		t.Fatalf("EndPendingRequests = %v, %v; want the one request ended", ended, err)
-	}
-	observe(1, known)
+	mustExec(t, tx, `update requests set state = 'cancelled', decided_at = now(), decided_by = $2, decision_detail = 'withdrawn'
+		where id = $1 and state = 'pending'`, cancelled, actor)
+	appendAt(known, audit.RequestEnded{Kind: audit.KindRequestCancelled, EnrollmentID: successor, RequestID: cancelled, Actor: actor})
 
 	insertPending(judged, successor)
 	appendAt(known,

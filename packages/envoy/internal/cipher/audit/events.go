@@ -221,13 +221,16 @@ func (e GrantEnded) Row() (Row, error) {
 // text, which the release's own Redactor made (NewRedactor), so the row and the release's line
 // hold them redacted of every value that release handed out.
 type GrantUsed struct {
-	EnrollmentID string     `source:"broker"`
-	RequestID    string     `source:"broker"`
-	GrantID      string     `source:"broker"`
-	Actor        string     `source:"broker"`
-	Names        []string   `source:"broker"`
-	Reason       CallerText `source:"session"`
-	Session      *SessionRelease
+	EnrollmentID string   `source:"broker"`
+	RequestID    string   `source:"broker"`
+	GrantID      string   `source:"broker"`
+	Actor        string   `source:"broker"`
+	Names        []string `source:"broker"`
+	// PolicyRevision is the committed policy revision the release was fenced under, the exact
+	// decimal string, "" for none, which leaves it out of the row and the line.
+	PolicyRevision string     `source:"broker"`
+	Reason         CallerText `source:"session"`
+	Session        *SessionRelease
 	// Redactor is that release's own, which made Reason and Session's text. It is a redaction
 	// input alone: no row, line or facts object holds it, and FreezeFacts redacts the row's frozen
 	// reason and detail with it. The zero Redactor redacts the credentials of a known shape alone.
@@ -245,17 +248,19 @@ func (e GrantUsed) Row() (Row, error) {
 	var detail any
 	if e.Session == nil {
 		detail = struct {
-			Airlock bool     `json:"airlock"`
-			Names   []string `json:"names"`
-			Reason  string   `json:"reason"`
-		}{true, e.Names, e.Reason.String()}
+			Airlock        bool     `json:"airlock"`
+			Names          []string `json:"names"`
+			PolicyRevision string   `json:"policy_revision,omitempty"`
+			Reason         string   `json:"reason"`
+		}{true, e.Names, e.PolicyRevision, e.Reason.String()}
 	} else {
 		detail = struct {
-			CallReason string   `json:"call_reason,omitempty"`
-			Command    []string `json:"command"`
-			Names      []string `json:"names"`
-			Reason     string   `json:"reason"`
-		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Names, e.Reason.String()}
+			CallReason     string   `json:"call_reason,omitempty"`
+			Command        []string `json:"command"`
+			Names          []string `json:"names"`
+			PolicyRevision string   `json:"policy_revision,omitempty"`
+			Reason         string   `json:"reason"`
+		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Names, e.PolicyRevision, e.Reason.String()}
 	}
 	return row(keys{kind: KindGrantUsed, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantUsed}, detail)
@@ -264,17 +269,22 @@ func (e GrantUsed) Row() (Row, error) {
 // Attrs is the release's ReleasedMessage line (requests.ReleasedMessage) as slog takes it: grant,
 // request and enrollment, then the fields of Row's detail in the order the line writes them:
 // names and reason, then airlock=true for the proxy's release, or call_reason where it is set and
-// command for the session's. Row and Attrs change together, so a field the detail gains reaches
-// the line too, redacted alike.
+// command for the session's, and last policy_revision where it is set. Row and Attrs change
+// together, so a field the detail gains reaches the line too, redacted alike.
 func (e GrantUsed) Attrs() []any {
 	attrs := []any{"grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID, "names", e.Names, "reason", e.Reason.String()}
 	if e.Session == nil {
-		return append(attrs, "airlock", true)
+		attrs = append(attrs, "airlock", true)
+	} else {
+		if callReason := e.Session.CallReason.String(); callReason != "" {
+			attrs = append(attrs, "call_reason", callReason)
+		}
+		attrs = append(attrs, "command", e.Session.Command.Args())
 	}
-	if callReason := e.Session.CallReason.String(); callReason != "" {
-		attrs = append(attrs, "call_reason", callReason)
+	if e.PolicyRevision != "" {
+		attrs = append(attrs, "policy_revision", e.PolicyRevision)
 	}
-	return append(attrs, "command", e.Session.Command.Args())
+	return attrs
 }
 
 // RequestCreated is the request.created row of request RequestID.
@@ -286,14 +296,25 @@ type RequestCreated struct {
 }
 
 // RequestCreatedDetail is a request.created row's detail: the request's state, the names it asked
-// for, and who asked, each of Person, Service and ProjectMissing left out when empty. Its fields
-// are in the order of their keys, so its JSON is a grant-log line's raw detail as it always was.
+// for, and who asked, each of Person, Service and ProjectMissing left out when empty; the scope it
+// named beside its names, Target and GitHubNarrowing, which are always written, "" and null for
+// none; the deadline of a pending request (PendingExpiresAt), and the committed policy revision it
+// was decided under (PolicyRevision), each left out when unset. Its fields are in the order of
+// their keys, so its JSON is a grant-log line's raw detail as it always was.
 type RequestCreatedDetail struct {
-	Person         string   `json:"person,omitempty" source:"operator"`
-	ProjectMissing []string `json:"project_missing,omitempty" source:"broker"`
-	Secrets        []string `json:"secrets" source:"broker"`
-	Service        string   `json:"service,omitempty" source:"broker"`
-	State          string   `json:"state" source:"broker"`
+	// GitHubNarrowing is the request's github_app field as the request machine holds it, nil for
+	// none: the owner and repositories the policy held the request to, which it checked.
+	GitHubNarrowing  any       `json:"github_narrowing"`
+	PendingExpiresAt time.Time `json:"pending_expires_at,omitzero"`
+	Person           string    `json:"person,omitempty" source:"operator"`
+	PolicyRevision   string    `json:"policy_revision,omitempty" source:"broker"`
+	ProjectMissing   []string  `json:"project_missing,omitempty" source:"broker"`
+	Secrets          []string  `json:"secrets" source:"broker"`
+	Service          string    `json:"service,omitempty" source:"broker"`
+	State            string    `json:"state" source:"broker"`
+	// Target is the request's target as record.Target.String spells it, which the policy checked
+	// against the profile of each name.
+	Target string `json:"target" source:"broker"`
 }
 
 func (e RequestCreated) Row() (Row, error) {
@@ -302,7 +323,7 @@ func (e RequestCreated) Row() (Row, error) {
 }
 
 // RequestEnded is the request.cancelled, request.expired or request.denied row of a pending
-// request store.EndPendingRequests ended.
+// request requests' endPendingRequests ended.
 type RequestEnded struct {
 	Kind         Kind   `source:"broker"`
 	EnrollmentID string `source:"broker"`
@@ -311,10 +332,12 @@ type RequestEnded struct {
 	Detail       RequestEndDetail
 }
 
-// RequestEndDetail is an ended request's detail: why it ended, left out when empty, which leaves
-// the empty object.
+// RequestEndDetail is an ended request's detail: the committed policy revision a decision of the
+// policy's ended it under, and why it ended, each left out when empty, which leaves the empty
+// object.
 type RequestEndDetail struct {
-	Reason string `json:"reason,omitempty" source:"broker"`
+	PolicyRevision string `json:"policy_revision,omitempty" source:"broker"`
+	Reason         string `json:"reason,omitempty" source:"broker"`
 }
 
 func (e RequestEnded) Row() (Row, error) {
@@ -333,13 +356,17 @@ type RequestDecided struct {
 	Detail       RequestDecisionDetail
 }
 
-// RequestDecisionDetail is a decision's detail: the request's decision_detail, "" for none, and
-// the record decided. Its fields are in the order of their keys, so its JSON is a grant-log line's
-// raw detail as it always was. Detail is the broker's words, or, for a request the model judge
-// refused, the judge's refusal, which a model wrote: the row holds it redacted (knownShapes).
+// RequestDecisionDetail is a decision's detail: the request's decision_detail, "" for none, the
+// committed policy revision the decision was fenced under, left out when none, the record decided,
+// and the digest of the scope the decider was shown, which the decision bound. Its fields are in
+// the order of their keys, so its JSON is a grant-log line's raw detail as it always was. Detail is
+// the broker's words, or, for a request the model judge refused, the judge's refusal, which a model
+// wrote: the row holds it redacted (knownShapes).
 type RequestDecisionDetail struct {
-	Detail   string `json:"detail" source:"model"`
-	RecordID string `json:"record_id" source:"broker"`
+	Detail         string `json:"detail" source:"model"`
+	PolicyRevision string `json:"policy_revision,omitempty" source:"broker"`
+	RecordID       string `json:"record_id" source:"broker"`
+	ScopeDigest    string `json:"scope_digest" source:"broker"`
 }
 
 func (e RequestDecided) Row() (Row, error) {
@@ -363,4 +390,31 @@ type RequestJudged struct {
 func (e RequestJudged) Row() (Row, error) {
 	return row(keys{kind: KindRequestJudged, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindRequestJudged}, e.Judged.redacted())
+}
+
+// PolicyChanged is the policy.changed row of one served name whose audited policy fields a newly
+// committed policy revision changed. It names no enrollment, request or grant.
+type PolicyChanged struct {
+	Actor  string `source:"broker"`
+	Detail PolicyChangeDetail
+}
+
+// PolicyChangeDetail is a policy change's detail: the committed revision, as its exact decimal
+// string, the served name, and each audited field the revision changed (owner, tier, requesters,
+// max-grant, judge) with its value before and after, null where the name was not served before or
+// is not served now.
+type PolicyChangeDetail struct {
+	Revision string                       `json:"policy_revision" source:"broker"`
+	Name     string                       `json:"name" source:"broker"`
+	Changes  map[string]PolicyFieldChange `json:"changes"`
+}
+
+// PolicyFieldChange is one audited field's value before (Old) and after (New) a policy revision.
+type PolicyFieldChange struct {
+	Old any `json:"old"`
+	New any `json:"new"`
+}
+
+func (e PolicyChanged) Row() (Row, error) {
+	return row(keys{kind: KindPolicyChanged, actor: e.Actor}, []Kind{KindPolicyChanged}, e.Detail)
 }

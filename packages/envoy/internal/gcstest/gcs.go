@@ -39,7 +39,9 @@ import (
 // client that stopped sending any of them fails here rather than in production.
 //
 // A test steers the next upload with one-shot controls (RaceNextUpload, FailNextUpload,
-// LoseNextUploadResponse, HoldNextUpload); controls set together act on that same upload. The
+// LoseNextUploadResponse, HoldNextUpload); controls set together act on that same upload.
+// FailNext answers the next request of any kind with a status instead, and Authorizations reads
+// the credential each request carried. The
 // bucket's lock guards its state alone: no request holds it while it waits at a Hold or writes to
 // the network, so reads, inspection and other uploads go on beside a held upload.
 type GCS struct {
@@ -54,6 +56,10 @@ type GCS struct {
 	// generation is the last generation the bucket gave an object.
 	generation int64
 	requests   []string
+	// authorization is each request's Authorization header, in requests' order.
+	authorization []string
+	// failNext, when set, is the status the next request answers once, unhandled (FailNext).
+	failNext int
 	// granted is the set of permissions the caller holds on the bucket; nil holds every one.
 	granted map[string]bool
 	next    nextUpload
@@ -101,9 +107,23 @@ func (f *GCS) URL() string {
 	return f.url
 }
 
+// Endpoint is the bucket's JSON API endpoint, without credential options: what a test hands a
+// client that finds its own credential.
+func (f *GCS) Endpoint() string {
+	return f.url + "/storage/v1/"
+}
+
 // ClientOptions point the JSON API client at this bucket's server, with no credential.
 func (f *GCS) ClientOptions() []option.ClientOption {
-	return []option.ClientOption{option.WithEndpoint(f.url + "/storage/v1/"), option.WithoutAuthentication()}
+	return []option.ClientOption{option.WithEndpoint(f.Endpoint()), option.WithoutAuthentication()}
+}
+
+// FailNext makes the next request, of any kind, answer status once with a backendError body,
+// without handling it.
+func (f *GCS) FailNext(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext = status
 }
 
 // Grant limits the caller's permissions on the bucket to permissions
@@ -264,11 +284,25 @@ func (f *GCS) Requests() []string {
 	return append([]string(nil), f.requests...)
 }
 
+// Authorizations is the Authorization header of each request, in Requests' order.
+func (f *GCS) Authorizations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.authorization...)
+}
+
 func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	f.authorization = append(f.authorization, r.Header.Get("Authorization"))
+	failed := f.failNext
+	f.failNext = 0
 	f.mu.Unlock()
 	query := r.URL.Query()
+	if failed != 0 {
+		writeGCSError(w, query.Get("alt") == "media", failed, "backendError", http.StatusText(failed))
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/storage/v1/b/"):
 		f.read(w, r.URL.Path, query)

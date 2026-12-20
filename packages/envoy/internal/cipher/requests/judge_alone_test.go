@@ -205,7 +205,7 @@ func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	retag(t, m, policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "AGENT_KEY")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("the judge's grant of a judge key beside an agent-tier key = %+v, %v; want it granted", dec, err)
 	}
@@ -357,10 +357,10 @@ func TestTheJudgeWritesOnlyWhileItHolds(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 	endHold(t, m, req.ID)
-	if _, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{}); !errors.Is(err, ErrJudgeHoldEnded) {
+	if _, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{}, m.scopeForDecision(t.Context(), *req.RecordID)); !errors.Is(err, ErrJudgeHoldEnded) {
 		t.Errorf("the judge's late grant = %v; want ErrJudgeHoldEnded", err)
 	}
-	if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{}, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
+	if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{}, "refused", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict); !errors.Is(err, ErrJudgeHoldEnded) {
 		t.Errorf("the judge's late refusal = %v; want ErrJudgeHoldEnded", err)
 	}
 	if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
@@ -405,7 +405,7 @@ func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 	const why = "the model judge refused this request: the guidance asks for a post its owner approved. This request will not be granted. Tell whoever gave you this work."
 
-	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", Reason: "no approved post"}, why)
+	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", Reason: "no approved post"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 	if err != nil || dec.State != "denied" {
 		t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 	}
@@ -446,7 +446,7 @@ func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
 				m.Judge = nil
 			}
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.secret)
-			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{}, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
+			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{}, "refused", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict); !errors.Is(err, ErrJudgeHoldEnded) {
 				t.Fatalf("DenyJudged = %v; want ErrJudgeHoldEnded", err)
 			}
 			if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
