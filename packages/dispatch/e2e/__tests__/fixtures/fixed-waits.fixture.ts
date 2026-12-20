@@ -3,7 +3,7 @@
  *  check that finds nothing in the suite would read the same whether it looked or not.
  *
  * Its name ends `.fixture.ts` and not `.e2e.ts` because e2e/playwright.config.ts says
- * `testDir: "."` and `testMatch: /.*\.e2e\.ts/`: Playwright walks the `e2e` directory
+ * `testDir: "."` and `testMatch: /\.e2e\.ts$/`: Playwright walks the `e2e` directory
  * recursively, so a `.e2e.ts` file here would join the real suite and run. `bun test` collects
  * only `*.test.ts` and its kin, so this file runs nowhere; the test reads its text and parses it.
  * `suiteFiles` skips this whole directory for the same reason: the waits below are written to be
