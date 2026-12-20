@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -32,9 +33,10 @@ const (
 // logRecorder is a slog handler that keeps every line the listener logs, message and
 // attributes, so a test can assert the exact text an operator would read, and the level of each.
 type logRecorder struct {
-	mu     sync.Mutex
-	lines  []string
-	levels []slog.Level
+	mu      sync.Mutex
+	lines   []string
+	levels  []slog.Level
+	records []slog.Record
 }
 
 func (r *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -48,6 +50,7 @@ func (r *logRecorder) Handle(_ context.Context, record slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lines = append(r.lines, line)
+	r.records = append(r.records, record.Clone())
 	r.levels = append(r.levels, record.Level)
 	return nil
 }
@@ -68,6 +71,12 @@ func (r *logRecorder) Levels() []slog.Level {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.levels)
+}
+
+func (r *logRecorder) Records() []slog.Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.records)
 }
 
 // resolver counts its calls, so a test can assert a rejected hello resolved its token at most
@@ -112,6 +121,9 @@ type harnessOptions struct {
 	// launcherWait is Options.LauncherWait, for the tests that measure how long a launcher's
 	// hello waits for an acceptor; zero leaves the listener's own default.
 	launcherWait time.Duration
+	listen       func(network, address string) (net.Listener, error)
+	clock        Clock
+	alerts       *fleetalert.Writer
 	// pipe serves the listener over in-memory connections (pipeListener) in place of a socket,
 	// for a test in a testing/synctest bubble: a goroutine blocked on a socket is not durably
 	// blocked, so the bubble's clock would never move.
@@ -131,7 +143,7 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 	}
 	logs := &logRecorder{}
 	var pipe *pipeListener
-	var listen func(network, address string) (net.Listener, error)
+	listen := options.listen
 	if options.pipe {
 		pipe = newPipeListener()
 		listen = func(string, string) (net.Listener, error) { return pipe, nil }
@@ -140,8 +152,10 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
 		RPCTimeout:   options.rpcTimeout,
 		LauncherWait: options.launcherWait,
-		Log:          slog.New(logs),
 		Listen:       listen,
+		Log:          slog.New(logs),
+		Clock:        options.clock,
+		Alerts:       options.alerts,
 	})
 	if err != nil {
 		cancel()
@@ -332,18 +346,22 @@ func (p *peer) hello(bootToken string) {
 // expect is the daemon's next frame, which must be of the given type.
 func (p *peer) expect(frameType string) shimwire.Frame {
 	p.t.Helper()
+	var frame shimwire.Frame
 	select {
-	case frame := <-p.frames:
-		if frame.FrameType() != frameType {
-			p.t.Fatalf("the daemon sent %s (%#v), want %s", frame.FrameType(), frame, frameType)
-		}
-		return frame
+	case frame = <-p.frames:
 	case <-p.closed:
-		p.t.Fatalf("the daemon closed the connection while %s was expected", frameType)
+		select {
+		case frame = <-p.frames:
+		default:
+			p.t.Fatalf("the daemon closed the connection while %s was expected", frameType)
+		}
 	case <-time.After(wait):
 		p.t.Fatalf("the daemon sent no %s within the wait", frameType)
 	}
-	return nil
+	if frame.FrameType() != frameType {
+		p.t.Fatalf("the daemon sent %s (%#v), want %s", frame.FrameType(), frame, frameType)
+	}
+	return frame
 }
 
 // awaitClosed is the daemon hanging up, with nothing sent first.
@@ -358,6 +376,15 @@ func (p *peer) awaitClosed() {
 	case frame := <-p.frames:
 		p.t.Fatalf("the daemon sent %s before closing", frame.FrameType())
 	default:
+	}
+}
+
+func (p *peer) awaitHangUp() {
+	p.t.Helper()
+	select {
+	case <-p.closed:
+	case <-time.After(wait):
+		p.t.Fatal("the daemon did not close the connection")
 	}
 }
 

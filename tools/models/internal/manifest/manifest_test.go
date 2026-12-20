@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
@@ -278,6 +279,22 @@ func TestDeepSimulateRefusesFixedSeed(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["simulate"].(fields)["seed"] = "0x51a7"
 	f.refused("depths.deep.simulate.seed", "unknown field")
+}
+
+func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["simulate"].(fields)["timeout"] = "30m"
+	depths := f.load().Models()[0].Depths
+	if got := depths["deep"].Simulate.SimulateTimeout; got != 30*time.Minute {
+		t.Fatalf("deep simulate timeout = %s, want 30m", got)
+	}
+	if got := depths["ci"].Simulate.SimulateTimeout; got != 0 {
+		t.Fatalf("ci simulate timeout = %s, want none", got)
+	}
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 1800, nil} {
+		f.depth("deep")["simulate"].(fields)["timeout"] = value
+		f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
+	}
 }
 
 func TestCasesMustBeAPositiveInteger(t *testing.T) {

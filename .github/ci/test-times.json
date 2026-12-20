@@ -19,6 +19,7 @@
     "49603570972": "c217f8f691b43f7e58c7253cbdcf01cf8bca4892",
     "49622495694": "ffcf1c6adee6baee2280ce36b2a52b6fc6f8b278",
     "50108911372": "06f0e5898d0033ae678e777d5651579444154520",
+    "50473943718": "8cf909bd23e5c43edf3e28e3de27d443eecbd673",
     "50592398535": "0a727456a48a28727f55613cd44c0b24a3214619",
     "50601219288": "24995b3d29e2bb817d3e73784395d54d5b48b148"
   },
@@ -3375,10 +3376,6 @@
       "uncached_seconds": 51.5,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/envoy/internal/dispatch/store/storetest:storetest_quota_test": {
-      "uncached_seconds": 6.2,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/envoy/internal/dispatch/store/storetest:storetest_test": {
       "uncached_seconds": 125.7,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -3486,6 +3483,10 @@
     "//packages/envoy/internal/fold:fold_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
+    },
+    "//packages/envoy/internal/forcedorder:forcedorder_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["50473943718"]
     },
     "//packages/envoy/internal/ghrename:ghrename_test": {
       "uncached_seconds": 0.1,
@@ -4735,17 +4736,9 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["50592398535"]
     },
-    "//tools/bazelci/github:github_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50601219288"]
-    },
     "//tools/bazelci/inputidentity:inputidentity_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
-    },
-    "//tools/bazelci/results:results_test": {
-      "uncached_seconds": 0.5,
-      "uncached_runs": ["50601219288"]
     },
     "//tools/bazelci/runtimeinputs:runtimeinputs_test": {
       "uncached_seconds": 3,

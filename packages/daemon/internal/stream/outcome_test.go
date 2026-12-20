@@ -119,7 +119,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 			t.Fatalf("Prompt: %v", err)
 		}
 		p.conn.Close()
-		if event := h.next(); event != (Closed{Claim: testClaim}) {
+		if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 			t.Fatalf("event = %#v, want Closed", event)
 		}
 		replacement := h.connect(testToken)
@@ -268,7 +268,7 @@ func TestTheCodelessRefusalOutcomeLineIsRateLimitedPerConnection(t *testing.T) {
 	}
 
 	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	h.connect(testToken)
