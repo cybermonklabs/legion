@@ -216,6 +216,7 @@ go_test(
         "git_isolated_values_test.go",
         "git_test.go",
         "gitcredential_test.go",
+        "harness_tool_test.go",
         "harness_toolwrap_test.go",
         "hooks_test.go",
         "intake_test.go",

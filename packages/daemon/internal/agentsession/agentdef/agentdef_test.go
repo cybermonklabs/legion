@@ -50,10 +50,10 @@ func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 		if want := strings.TrimSuffix(filepath.Base(path), ".md"); def.Name != want {
 			t.Errorf("%s: name %q, want the file's stem %q", path, def.Name, want)
 		}
-		if len(def.Digest) != 64 {
-			t.Errorf("%s: digest %q is no SHA-256", path, def.Digest)
-		}
 		defs = append(defs, def)
+	}
+	if len(paths) != 24 {
+		t.Errorf("%d agent definitions under %s; the dev box holds 24", len(paths), dir)
 	}
 
 	// The table maps every role and alias the definitions name to a model of its own, so each
@@ -116,9 +116,6 @@ func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 func listedModels(t *testing.T, d Deployment, def Definition) []string {
 	t.Helper()
 	sels := def.Models
-	if len(sels) == 0 {
-		sels = []string{"@default"}
-	}
 	var out []string
 	for _, sel := range sels {
 		ref, err := ParseSelector(sel)
@@ -144,12 +141,10 @@ func TestResolve(t *testing.T) {
 	t.Parallel()
 	deploy := Deployment{
 		Roles: map[string][]string{
-			"default": {"anthropic/opus-x:xhigh"},
-			"plan":    {"anthropic/fable-y:max", "anthropic/opus-x"},
-			"review":  {"openai-codex/sol-z:xhigh, openai/sol-z:xhigh"},
-			"opus":    {"anthropic/opus-x:high"},
+			"plan":   {"anthropic/fable-y:max", "anthropic/opus-x"},
+			"review": {"openai-codex/sol-z:xhigh, openai/sol-z:xhigh"},
+			"opus":   {"anthropic/opus-x:high"},
 		},
-		Agents: map[string][]string{"overridden": {"@review"}},
 	}
 	for _, tc := range []struct {
 		name, text string
@@ -168,13 +163,7 @@ func TestResolve(t *testing.T) {
 		{name: "a bare alias is a role of the table",
 			text: "---\nname: a\nmodel: opus\n---\n",
 			want: []Route{{"anthropic", "opus-x", "high"}}},
-		{name: "the deployment's entry for the agent replaces the definition's model",
-			text: "---\nname: overridden\nmodel: anthropic/opus-x\n---\n",
-			want: []Route{{"openai-codex", "sol-z", "xhigh"}, {"openai", "sol-z", "xhigh"}}},
-		{name: "no model takes the default role",
-			text: "---\nname: a\ntools: read\n---\n",
-			want: []Route{{"anthropic", "opus-x", "xhigh"}}},
-		{name: "a colon that is no effort stays in the model id",
+		{name: "a model's colon that is no effort stays in its id",
 			text: "---\nname: a\nmodel: bedrock/anthropic.claude-v2:1\n---\n",
 			want: []Route{{"bedrock", "anthropic.claude-v2:1", ""}}},
 		{name: "a model listed twice is tried once",
@@ -205,11 +194,14 @@ func TestResolve(t *testing.T) {
 			}
 		})
 	}
+	if routes, err := deploy.Resolve(Definition{Name: "modelless"}); err == nil || !strings.Contains(err.Error(), "modelless") {
+		t.Errorf("Resolve of a definition with no model = %v, %v; want a refusal naming it", routes, err)
+	}
 }
 
 func TestParseFrontMatter(t *testing.T) {
 	t.Parallel()
-	def, err := Parse([]byte("---\r\nname: worker\r\ndescription: |\r\n  Does work.\r\ntools: Read, Edit, bash, TodoWrite, read\r\nskills: [tdd]\r\nautoloadSkills: [review]\r\n---\r\nYou are a worker.\r\n"))
+	def, err := Parse([]byte("---\r\nname: worker\r\ndescription: |\r\n  Does work.\r\nmodel: p/m\r\ntools: Read, Edit, bash, TodoWrite, read\r\nskills: [tdd]\r\nautoloadSkills: [review]\r\n---\r\nYou are a worker.\r\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +218,7 @@ func TestParseFrontMatter(t *testing.T) {
 		t.Errorf("prompt %q", def.Prompt)
 	}
 
-	all, err := Parse([]byte("---\nname: free\n---\n"))
+	all, err := Parse([]byte("---\nname: free\nmodel: p/m\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +228,7 @@ func TestParseFrontMatter(t *testing.T) {
 	if !slices.Equal(all.Compaction, DefaultCompaction) {
 		t.Errorf("a definition with no compaction key has order %q; want %q", all.Compaction, DefaultCompaction)
 	}
-	ordered, err := Parse([]byte("---\nname: ordered\ncompaction: [soft, shake]\n---\n"))
+	ordered, err := Parse([]byte("---\nname: ordered\nmodel: p/m\ncompaction: [soft, shake]\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +241,7 @@ func TestParseFrontMatter(t *testing.T) {
 	if got := ordered.CompactionOrder(event.MethodHandoff); !slices.Equal(got, []event.Method{event.MethodHandoff}) {
 		t.Errorf("a compact_requested for handoff tries %q; want handoff alone", got)
 	}
-	none, err := Parse([]byte("---\nname: none\ntools: []\n---\n"))
+	none, err := Parse([]byte("---\nname: none\nmodel: p/m\ntools: []\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +254,8 @@ func TestParseFrontMatter(t *testing.T) {
 		"---\nname: x\n",
 		"---\nname: [x\n---\n",
 		"---\nname: x\nmodel: {a: b}\n---\n",
-		"---\nname: x\ncompaction: [shake, open]\n---\n",
+		"---\nname: x\nmodel: p/m\ncompaction: [shake, open]\n---\n",
+		"---\nname: x\ntools: read\n---\n",
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("Parse(%q) accepted it", bad)

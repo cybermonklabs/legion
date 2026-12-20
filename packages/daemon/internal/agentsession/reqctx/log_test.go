@@ -35,7 +35,7 @@ func (d driverLog) input(text string) int64 {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	seq, _, err := d.log.AppendInput(d.ctx, d.sid, ev)
+	seq, _, err := d.log.AppendInput(d.ctx, d.sid, ev, sessionlog.AppendOpts{})
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := Resume(snap)
+	w, err := Resume(snap.Checkpoint, snap.Tail)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 			t.Errorf("the resume read seq %d, which the checkpoint covers", ev.Seq)
 		}
 	}
-	w, err = Resume(snap)
+	w, err = Resume(snap.Checkpoint, snap.Tail)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w, err = Resume(snap); err != nil {
+	if w, err = Resume(snap.Checkpoint, snap.Tail); err != nil {
 		t.Fatal(err)
 	}
 	soft, err := Soft(ctx, w, secondEnd, func(context.Context, modelcall.Request) (string, error) { return "Two reads of the log.", nil })

@@ -140,6 +140,37 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 	if _, err := os.Stat(at("never.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("a refused patch added a file")
 	}
+
+	twice := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: " + at("pkg/a.go"),
+		"@@ func A() int {",
+		"-\treturn 3",
+		"+\treturn 4",
+		"*** Update File: " + at("pkg/a.go"),
+		"@@",
+		"-package a",
+		"+package b",
+		"*** End Patch",
+	}, "\n")
+	if out, code := run(t, ApplyPatch, map[string]string{"input": twice}); code != 0 {
+		t.Fatalf("a patch with two sections of one file: %d %s", code, out)
+	}
+	if got := readFile(t, at("pkg/a.go")); !strings.Contains(got, "package b") || !strings.Contains(got, "\treturn 4") {
+		t.Errorf("after two sections of one file: %q; want both changes", got)
+	}
+	conflict := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: " + at("pkg/a.go"),
+		"@@",
+		"-package b",
+		"+package c",
+		"*** Delete File: " + at("pkg/a.go"),
+		"*** End Patch",
+	}, "\n")
+	if out, code := run(t, ApplyPatch, map[string]string{"input": conflict}); code != 1 || !strings.Contains(readFile(t, at("pkg/a.go")), "package b") {
+		t.Errorf("a patch that updates and deletes one file: %d %q; want a refusal that changes nothing", code, out)
+	}
 }
 
 // TestTheResolverStartsEachWorkspaceTool runs bash's program as the executor would, and checks a
@@ -182,11 +213,15 @@ func TestPlan(t *testing.T) {
 	t.Parallel()
 	reg := builtins(t)
 	allowed := reg.Allowed([]string{"read", "edit", "bash", "todowrite"}, []string{"read", "edit", "bash", "notes"})
-	if want := []string{Bash, Read, Edit, ApplyPatch}; !slices.Equal(allowed, want) {
+	if want := []string{Bash, Read, Edit, ApplyPatch, Notes}; !slices.Equal(allowed, want) {
 		t.Errorf("Allowed = %q; want %q", allowed, want)
 	}
 	if all := reg.Allowed(nil); len(all) != len(builtin) {
 		t.Errorf("a definition with no tools list allows %q; want every tool", all)
+	}
+	deep := reg.Allowed([]string{"read", "edit", "write", "glob", "grep", "bash", "todo", "task"})
+	if !slices.Contains(deep, History) || !slices.Contains(deep, Notes) {
+		t.Errorf("a definition whose list names neither history nor notes allows %q; want both, the session's own", deep)
 	}
 	p, err := reg.Plan("c1", Bash, args(t, map[string]any{"command": "make", "timeout": 1200}), allowed)
 	if err != nil || p.Placement != event.PlacementExecutor || p.DeadlineMS != (1200*time.Second).Milliseconds() {
@@ -200,7 +235,7 @@ func TestPlan(t *testing.T) {
 		name string
 		args json.RawMessage
 	}{
-		{Notes, args(t, map[string]string{"text": "x"})},
+		{History, args(t, map[string]int{"from_seq": 1, "to_seq": 2})},
 		{"grep", args(t, map[string]string{"pattern": "x"})},
 		{Bash, json.RawMessage(`{"command":`)},
 		{Bash, args(t, map[string]any{"command": "x", "timeout": 4000})},
@@ -211,7 +246,7 @@ func TestPlan(t *testing.T) {
 			t.Errorf("Plan(%s, %s) = %+v, %v; want a driver-placed refusal with valid args", tc.name, tc.args, p, err)
 		}
 	}
-	if specs := reg.Specs(allowed); len(specs) != 4 || specs[0].Name != Bash || !json.Valid(specs[3].Schema) {
+	if specs := reg.Specs(allowed); len(specs) != 5 || specs[0].Name != Bash || !json.Valid(specs[3].Schema) {
 		t.Errorf("Specs = %+v", specs)
 	}
 }
@@ -267,36 +302,36 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 		ev.Seq = seq
 		s.events = append(s.events, ev)
 	}
-	parent := Env{Tools: []string{Read, Bash, Task}, Depth: 1}
+	parent := Env{Tools: []string{Read, Bash, Task, History, Notes}, Depth: 1}
 
 	reg := builtins(t)
-	res, err := reg.RunDriver(ctx, s, parent, Task, args(t, map[string]any{"agent": "reviewer", "task": "review", "tools": []string{"read"}}))
+	res, err := reg.RunDriver(ctx, s, parent, "call-1", Task, args(t, map[string]any{"agent": "reviewer", "task": "review", "tools": []string{"read"}}))
 	if err != nil || res.IsError || len(s.children) != 1 {
 		t.Fatalf("task: %+v, %v, children %+v", res, err, s.children)
 	}
-	if c := s.children[0]; !slices.Equal(c.Tools, []string{Read}) || c.Depth != 0 || c.Agent != "reviewer" {
-		t.Errorf("the child %+v; want read alone at depth 0", c)
+	if c := s.children[0]; !slices.Equal(c.Tools, []string{Read, History, Notes}) || c.Depth != 0 || c.Agent != "reviewer" || c.Key != "call-1" {
+		t.Errorf("the child %+v; want read, history and notes at depth 0, keyed by the task call", c)
 	}
-	if res, _ := reg.RunDriver(ctx, s, parent, Task, args(t, map[string]any{"agent": "a", "task": "t", "tools": []string{"edit"}})); !res.IsError {
+	if res, _ := reg.RunDriver(ctx, s, parent, "call-2", Task, args(t, map[string]any{"agent": "a", "task": "t", "tools": []string{"edit"}})); !res.IsError {
 		t.Error("task gave a child a tool its parent lacks")
 	}
-	if res, _ := reg.RunDriver(ctx, s, Env{Tools: parent.Tools}, Task, args(t, map[string]any{"agent": "a", "task": "t"})); !res.IsError {
+	if res, _ := reg.RunDriver(ctx, s, Env{Tools: parent.Tools}, "call-3", Task, args(t, map[string]any{"agent": "a", "task": "t"})); !res.IsError {
 		t.Error("task started a child past the recursion limit")
 	}
 	if len(s.children) != 1 {
 		t.Errorf("refused task calls started children: %+v", s.children)
 	}
 
-	if res, err := reg.RunDriver(ctx, s, parent, Notes, args(t, map[string]string{"text": "plan: done"})); err != nil || res.IsError || !slices.Equal(s.notes, []string{"plan: done"}) {
+	if res, err := reg.RunDriver(ctx, s, parent, "call-4", Notes, args(t, map[string]string{"text": "plan: done"})); err != nil || res.IsError || !slices.Equal(s.notes, []string{"plan: done"}) {
 		t.Errorf("notes: %+v, %v, saved %q", res, err, s.notes)
 	}
 	fenced := errors.New("fenced")
 	s.saveErr = fenced
-	if _, err := reg.RunDriver(ctx, s, parent, Notes, args(t, map[string]string{"text": "late"})); !errors.Is(err, fenced) {
+	if _, err := reg.RunDriver(ctx, s, parent, "call-5", Notes, args(t, map[string]string{"text": "late"})); !errors.Is(err, fenced) {
 		t.Errorf("notes under a lost lease: %v; want the driver's error, not a result", err)
 	}
 
-	res, err = reg.RunDriver(ctx, s, parent, History, args(t, map[string]any{"from_seq": 10, "to_seq": 300}))
+	res, err = reg.RunDriver(ctx, s, parent, "call-6", History, args(t, map[string]any{"from_seq": 10, "to_seq": 300}))
 	if err != nil || res.IsError {
 		t.Fatal(res, err)
 	}
@@ -305,7 +340,7 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 		!strings.Contains(text, "chunks 0 to 3") {
 		t.Errorf("history of 291 events: %d bytes starting %q", len(text), text[:min(80, len(text))])
 	}
-	res, err = reg.RunDriver(ctx, s, parent, History, args(t, map[string]any{"call_id": "c", "from_chunk": 0, "to_chunk": 3}))
+	res, err = reg.RunDriver(ctx, s, parent, "call-7", History, args(t, map[string]any{"call_id": "c", "from_chunk": 0, "to_chunk": 3}))
 	if err != nil || res.Content[0].Text != "exact\uFFFDbytes\uFFFD\n[read on from chunk 1]\n" || !slices.Equal(s.chunkReads, [][2]int{{0, 1}}) {
 		t.Errorf("history of a call's chunks: %+v, %v, reads %v; want chunk 0 alone as valid text", res, err, s.chunkReads)
 	}
@@ -346,7 +381,7 @@ func TestACompiledInToolJoinsTheBuiltInOnes(t *testing.T) {
 	if _, err := reg.Plan("c2", "answer", json.RawMessage(`["done"]`), allowed); err == nil {
 		t.Error("Plan accepted arguments that are no JSON object")
 	}
-	res, err := reg.RunDriver(t.Context(), &fakeSession{}, Env{}, "answer", p.Args)
+	res, err := reg.RunDriver(t.Context(), &fakeSession{}, Env{}, "c1", "answer", p.Args)
 	if err != nil || res.Content[0].Text != "answered" || string(got) != `{"text":"done"}` {
 		t.Errorf("RunDriver(answer) = %+v, %v, ran with %s", res, err, got)
 	}

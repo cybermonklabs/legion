@@ -143,42 +143,65 @@ func parseHunks(lines []string, i int) ([]hunk, int, error) {
 	return hunks, i, nil
 }
 
-// applyPatch applies every file section, or none: each new content is worked out before any file
-// is written.
+// applyPatch works out every file section's result before it writes any file, each section of a
+// path after the one before it, so a section that does not apply writes nothing. A section that
+// adds or deletes a path an earlier section changed is refused. A write that fails part way, such
+// as on a full disk, leaves the files written before it.
 func applyPatch(text string, out io.Writer) error {
 	ops, err := parsePatch(text)
 	if err != nil {
 		return err
 	}
 	writes := map[string]string{}
+	gone := map[string]bool{}
 	var removes []string
 	var report []string
+	touched := func(path string) bool { _, written := writes[path]; return written || gone[path] }
 	for _, op := range ops {
 		switch op.kind {
 		case 'A':
+			if touched(op.path) {
+				return fmt.Errorf("add %s: an earlier section of the patch already changes it", op.path)
+			}
 			if _, err := os.Stat(op.path); err == nil {
 				return fmt.Errorf("add %s: the file exists", op.path)
 			}
 			writes[op.path] = strings.Join(op.added, "\n") + "\n"
 			report = append(report, "A "+op.path)
 		case 'D':
+			if touched(op.path) {
+				return fmt.Errorf("delete %s: an earlier section of the patch already changes it", op.path)
+			}
 			if _, err := os.Stat(op.path); err != nil {
 				return fmt.Errorf("delete %s: %w", op.path, err)
 			}
+			gone[op.path] = true
 			removes = append(removes, op.path)
 			report = append(report, "D "+op.path)
 		case 'U':
-			data, err := os.ReadFile(op.path)
-			if err != nil {
-				return fmt.Errorf("update %s: %w", op.path, err)
+			if gone[op.path] {
+				return fmt.Errorf("update %s: an earlier section of the patch deletes or moves it", op.path)
 			}
-			changed, err := applyHunks(string(data), op.hunks)
+			text, pending := writes[op.path]
+			if !pending {
+				data, err := os.ReadFile(op.path)
+				if err != nil {
+					return fmt.Errorf("update %s: %w", op.path, err)
+				}
+				text = string(data)
+			}
+			changed, err := applyHunks(text, op.hunks)
 			if err != nil {
 				return fmt.Errorf("update %s: %w", op.path, err)
 			}
 			dest := op.path
 			if op.moveTo != "" {
+				if touched(op.moveTo) {
+					return fmt.Errorf("move %s to %s: an earlier section of the patch already changes it", op.path, op.moveTo)
+				}
 				dest = op.moveTo
+				delete(writes, op.path)
+				gone[op.path] = true
 				removes = append(removes, op.path)
 				report = append(report, "R "+op.path+" -> "+dest)
 			} else {
@@ -193,9 +216,6 @@ func applyPatch(text string, out io.Writer) error {
 		}
 	}
 	for _, path := range removes {
-		if _, rewritten := writes[path]; rewritten {
-			continue
-		}
 		if err := os.Remove(path); err != nil {
 			return err
 		}

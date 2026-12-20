@@ -71,7 +71,7 @@ var builtin = []Tool{
 	{Name: ApplyPatch, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Applies a patch in the apply_patch format: *** Begin Patch, then *** Add File, *** Delete File or *** Update File " +
 			"(with an optional *** Move to) sections, each update's hunks starting with @@ and holding context ( ), removed (-) and added (+) lines, " +
-			"then *** End Patch. Either every file changes or none does.",
+			"then *** End Patch. Every section is checked before any file is written, so a patch with a section that does not apply changes nothing.",
 		Schema: schema(`{"input":{"type":"string","description":"The whole patch."}}`, "input")},
 	{Name: Task, Placement: event.PlacementDriver,
 		Description: "Starts a subagent: a session of its own that works on the task and ends with a final message, which wakes this session. " +
@@ -134,7 +134,9 @@ func (r *Registry) Lookup(name string) (Tool, bool) {
 
 // Allowed is the tools a session may call: those its definition lists (every one when the
 // definition sets no list), within each bound a configuration overlay sets (nil bounds nothing).
-// Holding edit brings apply_patch, the same change in another format.
+// Holding edit brings apply_patch, the same change in another format. History and notes are the
+// session's own log and working memory, so every session holds them, whatever its definition
+// lists; only an overlay's bound takes them away.
 func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	out := []string{}
 	for _, t := range r.tools {
@@ -142,7 +144,7 @@ func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 		listed := func(names []string) bool {
 			return names == nil || slices.Contains(names, name) || (name == ApplyPatch && slices.Contains(names, Edit))
 		}
-		if !listed(defined) {
+		if !listed(defined) && !sessionOwn(name) {
 			continue
 		}
 		bounded := true
@@ -156,8 +158,12 @@ func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	return out
 }
 
+// sessionOwn reports whether name is a tool of the session's own log, which every session holds.
+func sessionOwn(name string) bool { return name == History || name == Notes }
+
 // Narrow is a child's tools: those it asks for, each of which its parent holds, or the parent's
-// own when it asks for none. A child never holds a tool its parent lacks.
+// own when it asks for none, and always the history and notes tools its parent holds. A child
+// never holds a tool its parent lacks.
 func Narrow(parent, requested []string) ([]string, error) {
 	if requested == nil {
 		return slices.Clone(parent), nil
@@ -168,6 +174,11 @@ func Narrow(parent, requested []string) ([]string, error) {
 			return nil, fmt.Errorf("this session cannot give a child the tool %q, which it does not hold itself", name)
 		}
 		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	for _, name := range parent {
+		if sessionOwn(name) && !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}

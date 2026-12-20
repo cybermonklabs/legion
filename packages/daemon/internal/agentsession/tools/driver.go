@@ -55,10 +55,12 @@ type Session interface {
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
-// Child is a child session a task call starts: its agent and task, its tools, already narrowed to
-// the parent's, its recursion limit, one less than the parent's, and whether it outlives its
-// parent's close.
+// Child is a child session a task call starts: its key (the task call's id, so a driver that runs
+// the call again after a crash finds the child it created), its agent and task, its tools, already
+// narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
+// outlives its parent's close.
 type Child struct {
+	Key      string
 	Agent    string
 	Task     string
 	Tools    []string
@@ -81,10 +83,10 @@ const (
 	historyChunks    = 1
 )
 
-// RunDriver runs a driver-side call: a log tool here, a compiled-in tool through its Run. A refusal
-// the model should read is a result with isError; an error is the session's failure, such as a
-// lost lease, which ends the turn rather than answer it.
-func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, name string, args json.RawMessage) (event.CallToolResult, error) {
+// RunDriver runs the driver-side call callID: a log tool here, a compiled-in tool through its Run.
+// A refusal the model should read is a result with isError; an error is the session's failure, such
+// as a lost lease, which ends the turn rather than answer it.
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (event.CallToolResult, error) {
 	refuse := func(err error) (event.CallToolResult, error) {
 		return event.TextResult(fmt.Sprintf("%s: %v", name, err), true), nil
 	}
@@ -104,7 +106,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, name strin
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
 			return event.CallToolResult{}, err
 		}

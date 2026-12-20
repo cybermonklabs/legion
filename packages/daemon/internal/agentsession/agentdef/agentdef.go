@@ -12,8 +12,6 @@ package agentdef
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -31,7 +29,7 @@ import (
 type Definition struct {
 	Name, Description string
 	// Models are the model selectors in the order they are tried: the model field's, then
-	// fallback_models'. An empty list takes the deployment's default role.
+	// fallback_models'. A definition names at least one.
 	Models []string
 	// Skills are the skill names whose index the session's requests carry.
 	Skills []string
@@ -43,8 +41,6 @@ type Definition struct {
 	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
 	// definition names none.
 	Compaction []event.Method
-	// Digest is the SHA-256 of the file's bytes, which a session records beside the agent's name.
-	Digest string
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
@@ -122,31 +118,38 @@ func splitList(s string) []string {
 	return out
 }
 
-// Parse reads a definition from its file's bytes.
-func Parse(data []byte) (Definition, error) {
+// readFrontMatter splits a Markdown file with YAML front matter into its front matter and body.
+func readFrontMatter(data []byte) (frontMatter, []byte, error) {
+	var fm frontMatter
 	text := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	rest, ok := bytes.CutPrefix(text, []byte("---\n"))
 	if !ok {
-		return Definition{}, errors.New("no front matter: the file does not start with ---")
+		return fm, nil, errors.New("no front matter: the file does not start with ---")
 	}
 	head, body, ok := bytes.Cut(rest, []byte("\n---\n"))
 	if !ok {
 		if head, ok = bytes.CutSuffix(rest, []byte("\n---")); !ok {
-			return Definition{}, errors.New("the front matter has no closing ---")
+			return fm, nil, errors.New("the front matter has no closing ---")
 		}
 	}
-	var fm frontMatter
 	if err := yaml.Unmarshal(head, &fm); err != nil {
-		return Definition{}, fmt.Errorf("front matter: %w", err)
+		return fm, nil, fmt.Errorf("front matter: %w", err)
 	}
-	sum := sha256.Sum256(data)
+	return fm, body, nil
+}
+
+// Parse reads a definition from its file's bytes.
+func Parse(data []byte) (Definition, error) {
+	fm, body, err := readFrontMatter(data)
+	if err != nil {
+		return Definition{}, err
+	}
 	def := Definition{
 		Name:        fm.Name,
 		Description: fm.Description,
 		Models:      append(append([]string{}, fm.Model...), fm.FallbackModels...),
 		Skills:      dedupe(append(append([]string{}, fm.Skills...), fm.AutoloadSkills...)),
 		Prompt:      string(body),
-		Digest:      hex.EncodeToString(sum[:]),
 	}
 	if fm.Tools != nil {
 		tools := make([]string, len(*fm.Tools))
@@ -154,6 +157,9 @@ func Parse(data []byte) (Definition, error) {
 			tools[i] = strings.ToLower(name)
 		}
 		def.Tools = dedupe(tools)
+	}
+	if len(def.Models) == 0 {
+		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
 	}
 	for _, sel := range def.Models {
 		if _, err := ParseSelector(sel); err != nil {
@@ -246,8 +252,6 @@ type Deployment struct {
 	// Roles maps a role, such as plan, to its selectors in order; a bare alias such as opus is a
 	// role too. Each entry is `provider/model[:effort]`, or a comma list of them.
 	Roles map[string][]string
-	// Agents replaces the model selectors of the agent of that name, which can name roles.
-	Agents map[string][]string
 	// Providers maps a provider's name, the part of a selector before its slash, to where and how
 	// its models are called.
 	Providers map[string]Provider
@@ -282,17 +286,14 @@ func (d Deployment) Entry(r Route) ModelEntry {
 	return d.Providers[r.Provider].Models[r.Model]
 }
 
-// Resolve is the ordered list of routes a turn of def may call: the deployment's entry for the
-// agent, else the definition's models, else the default role, each role expanded through the table.
-// A model reached twice is tried once, at its first place. No route comes from anywhere else.
+// Resolve is the ordered list of routes a turn of def may call: the definition's models, each role
+// it names expanded through the table. A model reached twice is tried once, at its first place. No
+// route comes from anywhere else.
 func (d Deployment) Resolve(def Definition) ([]Route, error) {
+	if len(def.Models) == 0 {
+		return nil, fmt.Errorf("agent %s names no model", def.Name)
+	}
 	sels := def.Models
-	if override, ok := d.Agents[def.Name]; ok {
-		sels = override
-	}
-	if len(sels) == 0 {
-		sels = []string{"@default"}
-	}
 	var routes []Route
 	seen := map[Route]bool{}
 	add := func(r Route) {
@@ -389,11 +390,11 @@ func findSkill(dirs []string, name string) (Skill, error) {
 		if err != nil {
 			return Skill{}, err
 		}
-		def, err := Parse(data)
+		fm, _, err := readFrontMatter(data)
 		if err != nil {
 			return Skill{}, fmt.Errorf("skill %s: %w", path, err)
 		}
-		return Skill{Name: name, Description: strings.TrimSpace(def.Description), Path: path}, nil
+		return Skill{Name: name, Description: strings.TrimSpace(fm.Description), Path: path}, nil
 	}
 	return Skill{}, fmt.Errorf("skill %q is in none of %q", name, dirs)
 }

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 // Head is the part of every request of a window that comes from no event: the agent's role prompt,
@@ -75,13 +74,14 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	return w, nil
 }
 
-// Resume is the window a driver resumes a session in, from its snapshot: the newest checkpoint's,
-// or the first window's when the session has none.
-func Resume(snap sessionlog.Snapshot) (Window, error) {
-	if snap.Checkpoint == nil {
-		return Window{Events: snap.Tail}, nil
+// Resume is the window a driver resumes a session in, from what a load of its log read: the newest
+// checkpoint (nil for none) and the events after the seq it covers. With no checkpoint, it is the
+// first window.
+func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
+	if checkpoint == nil {
+		return Window{Events: tail}, nil
 	}
-	return WindowOf(*snap.Checkpoint, snap.Tail)
+	return WindowOf(*checkpoint, tail)
 }
 
 // Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
@@ -146,8 +146,10 @@ const noResult = "No result was recorded for this call: it did not run to its en
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
 // order. A failed attempt adds nothing. A reply's opaque items are kept only for target's API kind
-// and model. Each call's output follows the reply that made it, before any input that arrived while
-// the reply's calls ran, since a provider reads a call's answer in the message right after it.
+// and model. An input that committed after a reply's request was built (above its request_seq)
+// follows that reply, which never saw it. Each call's output follows the reply that made it, before
+// any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
+// message right after it.
 func Items(w Window, target Target) ([]event.Item, error) {
 	var out, deferred []event.Item
 	if w.Checkpoint != nil {
@@ -171,7 +173,11 @@ func Items(w Window, target Target) ([]event.Item, error) {
 		out = append(out, deferred...)
 		deferred = nil
 	}
-	for _, ev := range w.Events {
+	events, err := placeInputs(w.Events)
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range events {
 		switch ev.Kind {
 		case event.KindInput:
 			in, err := event.Decode[event.Input](ev.Body)
@@ -223,6 +229,45 @@ func Items(w Window, target Target) ([]event.Item, error) {
 		}
 	}
 	settle()
+	return out, nil
+}
+
+// placeInputs is events with each input that committed while a model call streamed, after the
+// request it sent was built, moved to right after the reply: the input's seq is below the reply's
+// only because the reply is written once its stream ends. A reply records the highest seq its
+// request held (request_seq); a failed attempt's reply adds nothing, so the next answered one
+// decides.
+func placeInputs(events []event.Event) ([]event.Event, error) {
+	answered := make([]bool, len(events))
+	nextRequestSeq := make([]int64, len(events))
+	next := int64(0)
+	for i := len(events) - 1; i >= 0; i-- {
+		nextRequestSeq[i] = next
+		if events[i].Kind != event.KindModelReply {
+			continue
+		}
+		reply, err := event.Decode[event.ModelReply](events[i].Body)
+		if err != nil {
+			return nil, fmt.Errorf("seq %d: %w", events[i].Seq, err)
+		}
+		if reply.Fault == nil {
+			answered[i] = true
+			next = reply.RequestSeq
+		}
+	}
+	out := make([]event.Event, 0, len(events))
+	var held []event.Event
+	for i, ev := range events {
+		if ev.Kind == event.KindInput && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
+			held = append(held, ev)
+			continue
+		}
+		out = append(out, ev)
+		if answered[i] {
+			out = append(out, held...)
+			held = nil
+		}
+	}
 	return out, nil
 }
 
