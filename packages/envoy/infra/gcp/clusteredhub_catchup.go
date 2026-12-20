@@ -189,10 +189,6 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 	}
 	fields := []struct{ path, value string }{
 		{"catchup.image", c.Image},
-		{"catchup.answerIdentity.seedSecretName", c.AnswerIdentity.SeedSecretName},
-		{"catchup.answerIdentity.seedSecretKey", c.AnswerIdentity.SeedSecretKey},
-		{"catchup.storeIdentity.seedSecretName", c.StoreIdentity.SeedSecretName},
-		{"catchup.storeIdentity.seedSecretKey", c.StoreIdentity.SeedSecretKey},
 		{"catchup.readingAge", c.ReadingAge},
 	}
 	for _, d := range []struct {
