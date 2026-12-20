@@ -55,7 +55,7 @@ Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
 
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
-`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
+`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS`, the reduced counts a developer may set by hand, may not appear in this rc: CI runs every test at its full count.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
 Both ordinary and fresh execution use this same frozen configuration.
 
@@ -149,8 +149,8 @@ So each action that holds much more than its default reserves what it was measur
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
 - Each non-exclusive test that held 1,000 MB or more at once in the test legs of group runs 50592398535 and 50601219288 reserves that and a tenth more in a `resources:memory:<MB>` tag, whose comment names the run, the leg and the machine line.
   A machine line lists the three largest processes every 15 s, so each figure is a lower bound.
-  `//packages/envoy/internal/dispatch/api:api_test` held 8,711 MB (its binary's two processes in run 50592398535's `test-arm64 (10)`), so it reserves 9,600 MB, the whole budget, and runs only while nothing else runs.
-  The API test parts tagged 7,500 MB keep it, though they measured 0.2 to 5.1 GB: a machine line gives a lower bound, not an upper one, so it cannot show a smaller tag is enough.
+  `//packages/envoy/internal/dispatch/api:api_test` runs as eight shards; one shard held 7,756 MB and its Postgres 476 MB (#10241's run 50191670816), so each shard reserves 9,600 MB, the whole budget, and runs only while nothing else runs.
+  The API test parts that take a Postgres reserve 2,500 MB (`_API_PART_TAGS`): the largest of their binaries held 1,282 MB and its Postgres 382 MB in that run, and the tag keeps half again over the sum, since a machine line gives a lower bound.
 - Builds that hold gigabytes reserve them too: the dashboard's Vite build (`//packages/dispatch:web_dist`, 5,600 MB), the historical web build (`:legacy_web_dist`, 5,200 MB) and the declarations' tsc (`:typecheck_declarations`, 2,300 MB), through `bun_build`'s `memory` and `dispatch_web_build`'s `resource_set`.
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner.

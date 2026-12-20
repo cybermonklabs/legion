@@ -29,8 +29,7 @@ const routed = "e2e-reach-routed";
 // only on its next probe, and the default ladder probes once a second after the first second.
 const ROSTER = { intervals: [50, 50, 100, 200, 500], timeout: 15_000 };
 
-// @pr: A claim the server settles: the ask card names the claimant and the route, and a release drops the claimant with no reload.
-test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload @pr", async ({
+test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
