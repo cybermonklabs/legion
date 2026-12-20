@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index 7a29bc3a16..d984f65868 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -261,20 +261,16 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
+ 
+ /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
+  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
+- *  opened disclosure is remembered and read back on a later paint of the same source. The
+- *  figure's own words, its disclosure's summary and a refusal's reason, carry `pre`'s
+- *  `elementtiming`: they are what the reader sees in place of the words `pre` showed. */
++ *  opened disclosure is remembered and read back on a later paint of the same source. */
+ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const timing = pre.getAttribute("elementtiming");
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";
+   const details = document.createElement("details");
+   details.className = "dispatch-mermaid-source";
+   const summary = document.createElement("summary");
+   summary.textContent = "Mermaid source";
+-  if (timing !== null) summary.setAttribute("elementtiming", timing);
+   if ("svg" in drawn) {
+     const preview = document.createElement("div");
+     preview.className = "dispatch-mermaid-preview";
+@@ -298,7 +294,6 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
+     status.setAttribute("role", "status");
+     status.className = dangerText;
+     status.textContent = drawn.error;
+-    if (timing !== null) status.setAttribute("elementtiming", timing);
+     figure.append(status);
+     details.open = true;
+   }

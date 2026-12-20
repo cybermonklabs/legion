@@ -1,0 +1,81 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_queries.go b/packages/envoy/internal/dispatch/api/comment_queries.go
+index 14ca92eb11..9d3664d1d2 100644
+--- a/packages/envoy/internal/dispatch/api/comment_queries.go
++++ b/packages/envoy/internal/dispatch/api/comment_queries.go
+@@ -570,20 +570,17 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
+ 	return read, nil
+ }
+ 
+-// OFFSET 0 keeps each recursive lookup parameterized by its parent instead of letting
+-// PostgreSQL hash all comments at each depth. UNION terminates cycles and merges paths.
++// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
++// oldest first. It carries comment rows through the walk rather than fetching them again.
++// UNION keeps each row once, even when a cycle or multiple paths reach it.
++// query_plan_test.go explains this exact statement.
+ const replyChainQuery = `
+ 		with recursive replies as (
+ 			select ` + commentThreadColumns + `
+ 			from comments c where c.%s = $1
+ 			union
+ 			select ` + commentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + commentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + commentColumns + `
+ 		from replies
+@@ -604,8 +601,9 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
+ 		from replies
+ 		order by created_at, id`
+ 
+-// Keep the same per-parent fence as replyChainQuery. Carrying thread_id lets UNION
+-// terminate cycles within each ask without merging a shared descendant out of another ask.
++// inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
++// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
++// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+ const inboxAskReplyChainsQuery = `
+ 		with recursive replies as (
+ 			select c.ask_id as thread_id, ` + commentThreadColumns + `
+@@ -613,12 +611,7 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
+ 			where c.ask_id = any($1::uuid[])
+ 			union
+ 			select r.thread_id, ` + commentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + commentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + commentColumns + `, thread_id::text
+ 		from replies
+diff --git a/packages/envoy/internal/dispatch/api/messages.go b/packages/envoy/internal/dispatch/api/messages.go
+index fc18788f10..b7168b201c 100644
+--- a/packages/envoy/internal/dispatch/api/messages.go
++++ b/packages/envoy/internal/dispatch/api/messages.go
+@@ -1577,19 +1577,13 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
+ 	if len(seedIDs) == 0 {
+ 		return chains, nil
+ 	}
+-	// OFFSET 0 prevents a hash join that scans unrelated messages at every depth.
+ 	rows, err := q.Query(ctx, `
+ 		with recursive replies as (
+ 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+ 			from messages where in_reply_to = any($1::uuid[])
+ 			union all
+ 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+-			from replies r
+-			join lateral (
+-				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+-				from messages m where m.in_reply_to = r.id
+-				offset 0
+-			) m on true
++			from messages m join replies r on m.in_reply_to = r.id
+ 		)
+ 		select `+messageColumns+`, seed_id::text
+ 		from replies
