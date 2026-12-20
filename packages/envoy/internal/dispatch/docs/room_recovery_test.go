@@ -171,7 +171,9 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // A publish loads no room of its own (publishLiveWrite); here a browser opens the document
 // between the write's commit and its publish, so the publish finds the room loading and waits for
 // that load (Server.Apply, on the goroutine of the wait its catch-up runs first, awaitRoomLoad),
-// which meets the failure.
+// which meets the failure. The replacement is loaded before the refusal is handled: with no room
+// resident, a failure by name would have nothing to close, and its eviction would end before the
+// row could see it.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
 	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
@@ -225,14 +227,19 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	persist.armed.Store(true)
 	go func() { _ = service.warmLiveDocument(context.Background(), artifactID) }()
 	<-persist.loading
-	// The refusal is handled only once the failure's recovery has finished - the window in
-	// which the publish would fail the replacement room instead of the failed one - so the hook
-	// closes refused there, and this row waits for the refusal itself rather than for the
-	// failure that causes it: the failure is this store's, set before the publish has even met
-	// it, while the refusal is what the row goes on to assert about.
+	// The refusal is handled only once the failure's recovery has finished and the replacement
+	// has loaded - the window in which the publish would fail the replacement room instead of the
+	// failed one - so the hook closes refused there, and this row waits for the refusal itself
+	// rather than for the failure that causes it: the failure is this store's, set before the
+	// publish has even met it, while the refusal is what the row goes on to assert about.
 	refused := make(chan struct{})
+	var replacement *crdt.Doc
 	service.afterPublishRefused = func(room string) {
 		awaitRecovered(t, service, room)
+		if err := service.warmLiveDocument(context.Background(), room); err != nil {
+			t.Errorf("load the replacement room: %v", err)
+		}
+		replacement = service.srv.GetDoc(room)
 		close(refused)
 	}
 	// The publish runs on a goroutine of its own so that this one can hold the load until the
@@ -249,7 +256,10 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	// goroutine, so the retry below opens its own write on that room.
 	<-published
 
-	if service.roomFailed(artifactID) {
+	if replacement == nil {
+		t.Fatal("no replacement room was resident when the refusal was handled, so nothing here is tested")
+	}
+	if service.roomFailed(artifactID) || service.srv.GetDoc(artifactID) != replacement {
 		t.Fatal("the refused publish failed the room that replaced the one it was refused by")
 	}
 	retry, err := database.Pool.Begin(ctx)
