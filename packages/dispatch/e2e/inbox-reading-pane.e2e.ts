@@ -1095,7 +1095,7 @@ test("an option key's pick whose decision block draws after a live update took a
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  // The question waits in the reader's Snoozed band, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {
@@ -1103,7 +1103,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
     // The block's document and its readiness are held, as a slow server would hold them, and its
