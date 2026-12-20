@@ -51,6 +51,7 @@ go_test(
         "runs_order_test.go",
         "runs_test.go",
         "statuses_test.go",
+        "stubs_test.go",
         "suite_facts_test.go",
         "suites_helpers_test.go",
         "suites_test.go",
