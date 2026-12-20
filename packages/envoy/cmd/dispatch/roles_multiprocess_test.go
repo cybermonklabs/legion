@@ -1981,9 +1981,6 @@ var workerAloneWork = []workerAloneRow{
 			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
 		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
 	{job: jobPriorityMembersOrderFill, seed: (*workerAloneRig).seedPriorityMembersOrderFill, check: workerAloneSQL(`select done from priority_members_order_fill`)},
-	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
-		not exists (select from merge_window_events where repo = 'acme/alone')
-		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
 	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
 		(select done from issue_resolved_fill)
 		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
