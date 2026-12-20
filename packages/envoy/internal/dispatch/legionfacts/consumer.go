@@ -74,11 +74,12 @@ const Freshness = time.Minute
 //
 // A pass that computes a project narrowly reads the tree links of the trees its feeds' keys stand
 // in (metrics.TreeLinksOf), then the issues of the trees of the set it states and the daemon's
-// report of them (metrics.ReadIssues), each by one walk of those trees in the database, so its
-// reads grow with the trees it touches and not with the project
-// (TestANarrowPassReadsOnlyTheTouchedTrees). A computation of so many keys that the walk would
-// cost more, as a move of the admission block's every open row (openRows), reads the project's
-// issues and the daemon's report whole instead (projectSize.readsWhole).
+// report of them (metrics.ReadIssues), each by one walk of those trees in the database. Each read
+// takes the project whole instead where its keys reach projectSize.readsWhole's threshold: the links
+// (metrics.ProjectTreeLinks) where the feeds' keys reach it, and the population
+// (metrics.ReadIssuesWhole) where the rows to compute reach it, as after a move of the admission
+// block, which owes every open row (openRows). Below that threshold a narrow pass's reads grow with
+// the trees it touches and not with the project (TestANarrowPassReadsOnlyTheTouchedTrees).
 //
 // A page that reads a `tree` observation marks that issue moved, as it marks an issue whose
 // parent link moved (touch), so it makes the two reads of leftTrees over that issue's project:
@@ -187,6 +188,11 @@ type Deps struct {
 	// makes it, so every process starts holding nothing; a rig that calls a pass itself makes one
 	// for each process it stands for.
 	kept *keptInputs
+	// Logger is the logger the pass's start and end lines use, nil for the default
+	// (slog.Default): the server leaves it nil, and a rig that runs more than one process at once
+	// sets it to a logger that names the process, so the lines of the two can be told apart
+	// (pass).
+	Logger *slog.Logger
 }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
@@ -423,9 +429,13 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // the schedule's clock (schedule.clock), and neither changes a row or a filing.
 func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, held bool, err error) {
 	c := sched.lineClock()
+	log := deps.Logger
+	if log == nil {
+		log = slog.Default()
+	}
 	line := passLine{started: c.Now()}
-	slog.Info("dispatch: Legion facts pass started", "started", line.started)
-	defer func() { line.end(c, err) }()
+	log.Info("dispatch: Legion facts pass started", "started", line.started)
+	defer func() { line.end(log, c, err) }()
 	safe, err := safeHorizon(ctx, deps)
 	if err != nil {
 		return nil, false, err
@@ -618,9 +628,9 @@ func (l *passLine) add(page pageLine) {
 	}
 }
 
-// end writes the pass's end line, took read on c as the pass returns err.
-func (l passLine) end(c clock.Clock, err error) {
-	slog.Info("dispatch: Legion facts pass", "started", l.started, "took", c.Now().Sub(l.started), "failed", err != nil,
+// end writes the pass's end line through log, took read on c as the pass returns err.
+func (l passLine) end(log *slog.Logger, c clock.Clock, err error) {
+	log.Info("dispatch: Legion facts pass", "started", l.started, "took", c.Now().Sub(l.started), "failed", err != nil,
 		"idle", l.idle, "events", l.events, "max_event_age", l.maxAge, "events_cursor", l.cursor)
 }
 

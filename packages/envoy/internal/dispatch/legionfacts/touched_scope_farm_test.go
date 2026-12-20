@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"testing"
@@ -88,9 +89,8 @@ var factsReads = []factsRead{
 // the moves, and the test fails unless their computations sent no walk of the trees: the consumer
 // reads such a project whole (projectSize.readsWhole).
 //
-// Each check fails as UNKNOWN, and not as a pass, where factsReads recognized no statement of the
-// read it bounds: the observations must have sent a walk of the touched trees, and the moves a
-// whole read of the project's issues.
+// Each check fails as UNKNOWN, and not as a pass, where factsReads recognizes neither a walk nor a
+// whole-project read for the observations, or fewer whole-project reads than admission moves.
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN, and never reads zero.
@@ -137,8 +137,10 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 		t.Errorf("the reads of issues and of legion_current answered %d rows an observation, over %d, a twentieth of the project's %d issues: the facts pass reads the project and not the trees it touches",
 			treeRows/workloadObservations, bound, issues)
 	}
-	if walk := costs["the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)"]; walk.calls == 0 {
-		t.Errorf("UNKNOWN: the observations sent no statement factsReads takes for the walk of the touched trees, so the bound above counted no narrow read")
+	walk := costs["the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)"]
+	whole := costs["the project's issues (readIssues, metrics.ProjectTreeLinks)"]
+	if walk.calls == 0 && whole.calls == 0 {
+		t.Errorf("UNKNOWN: the observations sent neither a recognized walk nor a whole-project issues read, so their rows could not be counted")
 	}
 
 	waiting := slices.Clone(fixture.Open[:min(200, len(fixture.Open))])
@@ -153,8 +155,9 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 		t.Errorf("the moves of the admission block sent %d walks of the trees, %.1f ms, where every open row's tree is read cheaper whole",
 			walked.calls, walked.ms)
 	}
-	if whole := admission["the project's issues (readIssues, metrics.ProjectTreeLinks)"]; whole.calls == 0 {
-		t.Errorf("UNKNOWN: the moves sent no statement factsReads takes for a whole read of the project's issues, so the walk check cannot tell a whole read from an unrecognized one")
+	if whole := admission["the project's issues (readIssues, metrics.ProjectTreeLinks)"]; whole.calls < int64(len(moves)) {
+		t.Errorf("UNKNOWN: the %d moves sent %d statements factsReads takes for a whole read of the project's issues, want one for each, so the walk check cannot tell a whole read from an unrecognized one",
+			len(moves), whole.calls)
 	}
 }
 
@@ -226,6 +229,7 @@ func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) {
 		Pool: pool, Build: "3663d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3", Horizon: events.NewHorizon(pool),
 		Leases: storetest.Leases(t, pool), Events: hub.Wake(workloadEventsChannel),
 		Observations: hub.Wake(legion.StateChannel), Deliveries: hub.Wake(delivery.ChangesChannel),
+		Logger: slog.Default().With("process", name),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
