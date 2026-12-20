@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -356,6 +357,40 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// In the fresh naming mode a session whose record starts past the stream's end, as a delete's
+// record stands after a loss of the stream's tail below it, is created at the stream's first
+// sequence as in the fixed mode, and the answer says so (Clamped): the listener tells the
+// registration of a gap from it (resumeGap, cmd/listener). A caller's start goes through the
+// cutover boundary first (consumernames.Names), so the record is the start that reaches the clamp.
+func TestAFreshCreatePastTheStreamsEndAnswersClamped(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_fresh_past_end"
+	agent := contracts.LegacyAgentSubject(session)
+	stored := publishStored(t, owner, agent, "stored before the create")
+	state := streamStateOf(t, consumers)
+	asked := state.lastSeq + pastTheEnd
+	if _, err := store.Write(ctx, session, consumernames.Record{Start: asked}, 0); err != nil {
+		t.Fatalf("write the record of %s at %d: %v", session, asked, err)
+	}
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !start.Created || start.StartSeq != state.firstSeq || !start.Clamped {
+		t.Errorf("Ensure in the fresh mode of a record at %d, past the stream's last sequence %d = %+v; want a fresh name created at the stream's first sequence %d, answered Clamped", asked, state.lastSeq, start, state.firstSeq)
+	}
+	if record := selectionRecord(t, store, session); record.Current != start.Name || record.Start != state.firstSeq {
+		t.Errorf("the record after the create is %+v; want %s current at %d", record, start.Name, state.firstSeq)
+	}
+	requireNext(t, pullSessionNamed(t, consumers, session, start.Name), stored,
+		"the message stored on the session's agent subject before the create; a consumer created past the stream's end skips it")
 }
 
 // A clamp's line is written once the server confirmed the create, and only then (create): a create
