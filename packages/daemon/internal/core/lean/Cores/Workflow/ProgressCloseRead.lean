@@ -272,7 +272,10 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
   intro id hid r
   obtain ⟨w, hw⟩ := (h2 id hid).eq
   rw [hw]
-  try rfl
+  all_goals
+    generalize Workflow.taskOf a id = p
+    obtain ⟨u, f⟩ := p
+    rfl
 
 theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = joinInputs b t) :
     joinedCurrent a t = joinedCurrent b t := by
