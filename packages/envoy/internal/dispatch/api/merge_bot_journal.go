@@ -50,8 +50,9 @@ type mergeBotJournalEntryV2 struct {
 // staging tested, the squash commit its merge made on the base branch, "" while it has not merged,
 // and landed_at, when it merged: GitHub's merged_at, or the committer date of the squash commit the
 // bot's own merge call made, which GitHub sets when it makes that commit, up to a second before the
-// pull request's merged_at. landed_at is null where the layer did not merge or a release before it
-// confirmed it.
+// pull request's merged_at. The bot records landed_at when it confirms the row or settles its
+// failure, so it is null until then, also for a layer GitHub already merged, and null where the
+// layer did not merge or a release before it confirmed it.
 type mergeBotJournalLayerV2 struct {
 	Number   int        `json:"number"`
 	Head     string     `json:"head"`
