@@ -7217,6 +7217,11 @@
       "test": "TestLean_Progress_Close_closeFact_eq"
     },
     {
+      "name": "Workflow.Progress.Close.settleUnfixed_settleFix",
+      "module": "Cores.Workflow.ProgressCloseLacking",
+      "test": "TestLean_Progress_Close_settleUnfixed_settleFix"
+    },
+    {
       "name": "Workflow.Progress.Close.uncovered_of_taskAttested",
       "module": "Cores.Workflow.ProgressCloseRead",
       "test": "TestLean_Progress_Close_uncovered_of_taskAttested"

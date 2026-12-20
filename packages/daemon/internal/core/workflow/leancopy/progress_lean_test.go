@@ -360,7 +360,8 @@ func TestLean_Progress_Close_Cx_readHead_control(t *testing.T) {
 var progressModProgressCloseLacking = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseLacking",
 	"Workflow.Progress.Close.returnLacking_tasks",
 	"Workflow.Progress.Close.settleInput_contract",
-	"Workflow.Progress.Close.closeFact_eq")
+	"Workflow.Progress.Close.closeFact_eq",
+	"Workflow.Progress.Close.settleUnfixed_settleFix")
 
 func TestLean_Progress_Close_returnLacking_tasks(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.returnLacking_tasks")
@@ -372,6 +373,10 @@ func TestLean_Progress_Close_settleInput_contract(t *testing.T) {
 
 func TestLean_Progress_Close_closeFact_eq(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.closeFact_eq")
+}
+
+func TestLean_Progress_Close_settleUnfixed_settleFix(t *testing.T) {
+	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.settleUnfixed_settleFix")
 }
 
 var progressModProgressCloseRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRead",

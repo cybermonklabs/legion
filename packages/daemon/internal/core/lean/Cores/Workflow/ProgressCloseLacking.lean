@@ -140,17 +140,21 @@ where it would not. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping :=
   settleSignOffs (settleAttestations { s, effects := [], «at» := «at» })
 
+/-- The settle of the attestations meets the contract of the event (`Ok`). -/
+theorem ok_settleAttestationsFix (s : State) («at» : Core.Time) :
+    Ok s (NewSettle «at») s.applied (settleAttestations { s, effects := [], «at» := «at» }) := by
+  have he : (NewSettle «at»).kind = EventSettle := rfl
+  have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
+    ok_initAt «at» (by rw [he]; decide)
+  exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
+
 /-- The settle's first two passes meet the contract of the event (`Ok`): the input's lines on each task, among them;
 and, where the input's ids are distinct, they keep them. -/
 theorem ok_settleFix (s : State) («at» : Core.Time) :
     Ok s (NewSettle «at») s.applied (settleFix s «at») ∧
-      (C5Frames.DistinctTasks s → (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id)) := by
-  have he : (NewSettle «at»).kind = EventSettle := rfl
-  have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
-    ok_initAt «at» (by rw [he]; decide)
-  have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
-  exact Ok.settleSignOffs h1 (Or.inl he) fun hd =>
+      (C5Frames.DistinctTasks s → (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id)) :=
+  Ok.settleSignOffs (ok_settleAttestationsFix s «at») (Or.inl rfl) fun hd =>
     (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
@@ -560,6 +564,26 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
       (settleFix s «at»).s.lingers = s.lingers :=
   ⟨(ok_settleFix s «at»).2 hN, (ok_settleFix s «at»).1.settings⟩
 
+/-- The sign-off pass adds no case to the SHARED stall `SettleUnfixed`: on a plan that attests it changes nothing
+(`SignOffRules.signOffs_idle`), and on any other the settle of the attestations changes nothing, before the pass or
+after it (`SettleFrame.settle_idle`). So the stall reads the settle's first two passes (`settleFix`) exactly where it
+read the settle of the attestations alone. -/
+theorem settleUnfixed_settleFix (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
+    SettleUnfixed (settleFix s «at») ↔ SettleUnfixed (settleAttestations { s, effects := [], «at» := «at» }) := by
+  unfold settleFix
+  cases ha : s.attests
+  · have h0 : settleAttestations { s, effects := [], «at» := «at» } = { s, effects := [], «at» := «at» } :=
+      SettleFrame.settle_idle _ (Or.inl ha)
+    have hY : (settleSignOffs { s, effects := [], «at» := «at» }).s.attests = false :=
+      (SignOffRules.signOffs_frame { s, effects := [], «at» := «at» } hN).2.1.1.trans ha
+    rw [h0]
+    unfold SettleUnfixed
+    rw [SettleFrame.settle_idle _ (Or.inl hY), h0]
+    exact ⟨fun h => absurd rfl h, fun h => absurd rfl h⟩
+  · have hX : (settleAttestations { s, effects := [], «at» := «at» }).s.attests = true :=
+      (ok_settleAttestationsFix s «at»).settings.1.trans ha
+    rw [SignOffRules.signOffs_idle _ (Or.inl hX)]
+
 theorem int64_succ_ne (x : Int64) : x + 1 ≠ x := by
   intro h
   have h2 := congrArg Int64.toBitVec h
@@ -787,6 +811,8 @@ theorem joinedTask_cases (t : Task) :
 #guard_msgs in #print axioms settleInput_contract
 /-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeFact_eq
+/-- info: 'Workflow.Progress.Close.settleUnfixed_settleFix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleUnfixed_settleFix
 
 end Close
 end Progress
