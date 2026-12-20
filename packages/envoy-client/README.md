@@ -64,13 +64,18 @@ The rows that run past 5,000 ms by design take a guard of their own (their comma
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
 moves; a hold of the timer (`@legion/test-fixtures/held-deadlines`,
-`DispatchWriteRetry.armSilence`), which the row ends; or, for the NATS dial, whose real sockets do
-not fit the fake clock, a clock the row drives (`NatsDialClock`,
-`src/__tests__/driven-dial-clock.ts`), which holds each wait and bound of `connectNats` until the
-row ends it, with nats.js's own timers held until the row runs them
-(`src/__tests__/held-nats-timers.ts`) and the timers nats.js's own code armed and ran read from
-`@legion/test-fixtures/timer-record`. A row that bounds the work of a scan reads the scan's own
-count of what it read (`fenceColonsReads`, `trailingPunctuationReads`).
+`DispatchWriteRetry.armSilence`), which the row ends; or, for a NATS dial whose bound the row ends
+itself, a clock the row drives (`NatsDialClock`, `src/__tests__/driven-dial-clock.ts`), which holds
+each wait and bound of `connectNats` until the row ends it, with nats.js's own timers held until the
+row runs them (`src/__tests__/held-nats-timers.ts`) and the timers nats.js's own code armed and ran
+read from `@legion/test-fixtures/timer-record`. Sockets and child processes run beside the fake
+clock, on turns of the event loop. A row whose verdict reads a time moves the clock only while the
+code waits on a timer and no socket is read, since a fake clock moved while a socket is read runs
+ahead of it: the relay socket's rows once the relay has set its wait (`listener-relay.test.ts`),
+`nats-handshake.test.ts`'s silent server once the server holds the dial's connection, and
+`nats-redial.test.ts`'s outage to the next timer due, only while each connection is closed, asleep
+in its redial loop, or up and idle, and no trade is in flight. A row that bounds the work of a scan
+reads the scan's own count of what it read (`fenceColonsReads`, `trailingPunctuationReads`).
 
 ## Inbound delivery
 
@@ -118,7 +123,9 @@ naming this session on a card whose `to:` names it, a `created_at` less than a s
 time Envoy issued the card, whose `at` is that time cut to the second, and a comment's
 `thread_root_id` and `answers` equal to its `reply_to`), and Dispatch's own outbox and client
 bookkeeping (`deliveries`, `thread_logins`, `references_changed*`, `mentions_decide_routes`,
-`suppress*`, an issue's board `rank`). A field whose value is the fact even when empty stays as
+`suppress*`, an issue's board `rank`). A `check.state_changed` that names one check leaves out
+`checks`, the head's whole set of checks, which the Legion daemon keeps each head's set from; the
+set form, which names no check, keeps it. A field whose value is the fact even when empty stays as
 written: each field an update's `changed` names, a present `suggestion`, and a present `forced`.
 A session actor's `origin` keeps only its `session_title`, and an event on no issue and no
 document, as a direct message is, prints no `owner`. A payload whose shape disagrees with its
@@ -2171,10 +2178,9 @@ an ask it followed, and no file. With no host the output is never cut, so
 no long output is written to a file, and a result that shows pictures writes none of them: in place
 of their `- picture:` lines, one line says how many are not written to a file, and the result's
 `Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
-credential is resolved goes to the ledger of the session the environment names: a usage error the
-flags or the missing credential make. A refusal made after it goes to none, the same in a call and
-in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
-Dispatch's refusals.
+credential is resolved goes to the ledger of the session the environment names. A refusal made
+after it goes to none, the same in a call and in its dry run: the call's own check of its
+arguments, its dry run's question to Dispatch, and Dispatch's refusals.
 Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy

@@ -65,10 +65,7 @@ go_test_part(
 # keep
 exports_files(
     ["one-collection.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The SeaweedFS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach,
