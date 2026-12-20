@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -191,21 +193,44 @@ var pacedLine = regexp.MustCompile(`^search (\d+)-(\d+); pacer (\d+)-(\d+); mode
 
 // TestTheShortAnswerLogsThePacersHoldBeforeItsCall: where the pacer holds a run's model call, the
 // run's line logs the hold as a step of its own, between the seeding search and the call, which
-// starts where the hold ended (pacedLine). The answerer's share of 1,200,000 tokens a minute
-// refills 20,000 a second, and it owes 2,000 tokens past its whole before the run, so the call,
-// which draws its prompt's estimate on top of them, waits at least 100 ms. A run the pacer serves
-// at once logs no such step (TestTheShortAnswerLogsEachFieldOfItsSteps).
+// starts where the hold ended (pacedLine). The pacer runs on a clock of its own that moves only
+// as the pacer sleeps (modelpace.Config's Now and Sleep), so the hold is the debt and the charge
+// alone, however long the run took to reach the pacer on the wall clock: the answerer's share of
+// 1,200,000 tokens a minute refills 20 tokens a millisecond, and it owes 2,000 tokens past its
+// whole before the run, so the call, which draws its prompt's estimate on top of them, is held
+// (2,000 + drew) / 20 ms. Each sleep takes as long on the wall clock, which the run times its
+// steps on, so the line logs the hold where it was taken. A run the pacer serves at once logs no
+// such step (TestTheShortAnswerLogsEachFieldOfItsSteps).
 func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 	// Not parallel: it swaps the default logger.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	const share = 1_200_000
-	pace := testPace(share, nil)
-	owed, err := pace.Reserve(t.Context(), 0, 0)
+	const share, owed = 1_200_000, 2_000
+	var mu sync.Mutex
+	clock, slept := time.Now(), time.Duration(0)
+	pace := modelpace.New(modelpace.Config{
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return clock
+		},
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			mu.Lock()
+			clock, slept = clock.Add(d), slept+d
+			mu.Unlock()
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}).Join(modelpace.Share{TokensPerMinute: share, StatesQuota: true})
+	debt, err := pace.Reserve(t.Context(), 0, 0)
 	if err != nil {
 		t.Fatalf("reserve nothing on the full share: %v", err)
 	}
-	owed.Settle(share + 2_000)
+	debt.Settle(share + owed)
 	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
 	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: testModel(model), Pace: pace})
 	if err != nil {
@@ -225,8 +250,18 @@ func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 		n, _ := strconv.Atoi(match[at])
 		return n
 	}
-	if held := number(4) - number(3); held < 100 || number(5) != number(4) {
-		t.Errorf("steps = %q, want a hold of at least 100 ms, and the model call to start where it ended", steps)
+	drew := number(7)
+	want := time.Duration(owed+drew) * time.Minute / share
+	mu.Lock()
+	held := slept
+	mu.Unlock()
+	if held < want || held > want+time.Microsecond {
+		t.Errorf("the pacer held the call %s, want %s: the %d tokens owed and the %d the call drew, at %d a minute", held, want, owed, drew, share)
+	}
+	// Each end of a step is logged in whole milliseconds of the wall clock, so the hold's length
+	// there is the hold's whole milliseconds, or one more.
+	if length, whole := number(4)-number(3), int(want/time.Millisecond); (length != whole && length != whole+1) || number(5) != number(4) {
+		t.Errorf("steps = %q, want a pacer step of the %s the pacer held, and the model call to start where it ended", steps, want)
 	}
 }
 
