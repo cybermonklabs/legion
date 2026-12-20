@@ -2493,8 +2493,10 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	defer func() { unlock() }()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
-	// The reads below are made under the session's lock, so one made while its connection is down
-	// answers the loss at once (bus.WithLockHeld), and the probe stays paused (probeUnknown).
+	// Under the session's lock the probe's reads and its frame's send are marked (bus.WithLockHeld),
+	// so one made while its connection is down answers the loss at once, unsent: a read leaves the
+	// probe paused (probeUnknown), the read of a role message's claim gives the message back
+	// (takeOverFrame), and the send takes the full restart (relayRewindSendFailed).
 	locked := bus.WithLockHeld(callCtx)
 	subject := strings.Split(frame.subject, ".")
 	matches := func(pattern string) bool { return routing.MatchTokens(pattern, subject) }
@@ -2523,7 +2525,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	if taken := m.takeOverFrame(callCtx, run.sessionID, msg); taken.handled {
+	if taken := m.takeOverFrame(locked, run.sessionID, msg); taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
@@ -2558,7 +2560,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	deadline := frame.sentAt.Add(m.receiptWait)
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
-	if err := m.sendFrame(callCtx, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
+	if err := m.sendFrame(locked, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
 		return rewind(relayRewindSendFailed)
 	}
 	if owed != "" {

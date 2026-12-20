@@ -432,24 +432,47 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // returns; a write the caller gave up on that still lands on the NATS server after it returned is
 // the one write it does not order (the accepted boundary of this serialization: such a write lands
 // on the former head as a late webhook does). No GitHub request is made while it is held.
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+//
+// Nor is NATS waited for while it is held, since the head's other writers need none. write runs
+// under ctx marked as made under a lock (underHeadLock), so a record write that meets its
+// connection down answers at once rather than wait for it (cistore's Store.write), and write
+// answers such an answer (connectionDown), nil for any other end: a call the connection's loss
+// cut off, or one nats.go refused while it reconnected the connection, which sent nothing. On
+// either the lock is let go, and once writer's connection is back (Writer.Reconnected) the lock is
+// taken again, check is read again and write runs again: a write the record already holds applies
+// as no change, so what the first try landed is not written twice, and what it never sent means
+// the same sent now. That happens once, since a writer whose bucket handle is on a connection the
+// client has replaced meets the loss again at every try until a pass binds a writer afresh
+// (Reconciler.Open). A second such answer, and a connection not back within ctx, answer true, as a
+// write that failed does, and write's caller reads the failure from what write left.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, writer Writer, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (bool, error) {
+	wrote, down, err := r.writeOnceUnderHeadLock(ctx, repo, number, sha, check, write)
+	if err != nil || down == nil || !writer.Reconnected(ctx, down) {
+		return wrote, err
+	}
+	wrote, _, err = r.writeOnceUnderHeadLock(ctx, repo, number, sha, check, write)
+	return wrote, err
+}
+
+// writeOnceUnderHeadLock is one try of writeUnderHeadLock, in a transaction of its own whose end
+// lets the lock go before it returns: whether write ran, and what write answered.
+func (r *Reconciler) writeOnceUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (wrote bool, down, err error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	current, err := check(tx)
 	if err != nil || !current {
-		return false, err
+		return false, nil, err
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	write()
-	return true, nil
+	return true, write(underHeadLock(ctx)), nil
 }
 
 // headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
@@ -919,11 +942,15 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	judged := err == nil
 	c.heads++
 	c.mark(pull)
+	// changed holds across the tries of writeUnderHeadLock: a write the first try landed before its
+	// connection went down changed the record, though the second try finds it there.
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, writer, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
-		changed, landed = r.record(ctx, writer, pull, answer)
+	}, func(locked context.Context) error {
+		changedNow, ok, down := r.record(locked, writer, pull, answer)
+		changed, landed = changed || changedNow, ok
+		return down
 	})
 	if err != nil {
 		if !r.cutShort(ctx, c) {
