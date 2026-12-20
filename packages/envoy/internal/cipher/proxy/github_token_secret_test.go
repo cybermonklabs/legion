@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
@@ -181,6 +182,79 @@ func TestAReviewThroughAStoredTokensServedRepositoryIsRefused(t *testing.T) {
 		}
 		if got := len(rr.logs.calls()); got != calls {
 			t.Errorf("the proxy wrote %d call lines, %d before it; want none", got, calls)
+		}
+	}
+}
+
+// readOnlyRows are the read-only public-upstream profile's allow rows: GET and HEAD on every
+// path, and POST /graphql by a row of the operation query, which admits a document of one
+// operation, a query.
+var readOnlyRows = []proxyrules.Allow{
+	{Method: http.MethodGet, PathPrefix: "/"},
+	{Method: http.MethodHead, PathPrefix: "/"},
+	{Method: http.MethodPost, PathPrefix: "/graphql", Operation: proxyrules.OperationQuery},
+}
+
+// TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation: a stored token whose profile allows
+// GET, HEAD and POST /graphql by a row of the operation query - gh's repo view, pr list, pr view
+// and issue view are GraphQL queries - serves a GraphQL request only where its document is one
+// operation, a query. Routed, a query of upstream/u by name, its shorthand form, and a REST read
+// of upstream/u go out under the token; a mutation of upstream/u's pull request, two queries and a
+// subscription are each refused 403 REQUEST_NOT_ALLOWED before GitHub sees them, and so is a REST
+// write, which no row admits, while a query beside a mutation is the stored token's write rule's
+// to refuse first. Unrouted, the same rows hold the same token: a query goes out, and a mutation
+// and a batch the broker does not read are refused. The named reverts:
+// proxy-graphql-query-row-admits-a-mutation, proxy-graphql-query-row-admits-two-operations and
+// proxy-graphql-query-row-refuses-the-query.
+func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
+	routed := tokenRouted(routedPublic, []string{"upstream/*"}, "upstream")
+	routed.allow = readOnlyRows
+	rr := newRoutedRig(t, routedStand(), routed)
+	unrouted := tokenRouted(routedPublic, nil, "upstream")
+	unrouted.allow = readOnlyRows
+	plain := newRoutedRig(t, routedStand(), unrouted)
+	const repository = `repository(owner:"upstream",name:"u"){id}`
+	const comment = `addComment(input:{subjectId:$id,body:"x"}){clientMutationId}`
+	pull := `{"id":"` + proxyrulestest.GitHubNodeID("PR", 303, 1) + `"}`
+	for _, row := range []struct {
+		what, method, path, body, source string
+	}{
+		{"a query of upstream/u", http.MethodPost, "/graphql", graphQL(`query{`+repository+`}`, `{}`), "graphql"},
+		{"a query of upstream/u in the shorthand form", http.MethodPost, "/graphql", graphQL(`{`+repository+`}`, `{}`), "graphql"},
+		{"a REST read of upstream/u", http.MethodGet, "/repos/upstream/u", "", "path"},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(row.method, row.path, row.body, rr.holder(routedPublic, ""))
+		checkTokenCarried(t, rr, row.what, calls, seen, row.path, row.source, answer, body)
+	}
+	seen := len(plain.standCalls(0))
+	answer, body := plain.call(http.MethodPost, "/graphql", graphQL(`query{`+repository+`}`, `{}`), plain.holder(routedPublic, ""))
+	if answer.StatusCode == http.StatusForbidden || len(plain.standCalls(seen)) != 1 {
+		t.Errorf("an unrouted query of upstream/u answered %d %s, and the stand saw %+v; want it carried", answer.StatusCode, body, plain.standCalls(seen))
+	}
+	for _, row := range []struct {
+		rig                            *routedRig
+		what, method, path, body, code string
+		says                           string
+	}{
+		{rr, "a comment on upstream/u's pull request", http.MethodPost, "/graphql", graphQL(`mutation($id:ID!){`+comment+`}`, pull), codeNotAllowed, "a mutation"},
+		{rr, "two queries of upstream/u", http.MethodPost, "/graphql", graphQL(`query A{`+repository+`} query B{`+repository+`}`, `{}`), codeNotAllowed, "2 operations"},
+		{rr, "a subscription", http.MethodPost, "/graphql", graphQL(`subscription{`+repository+`}`, `{}`), codeNotAllowed, "a subscription"},
+		{rr, "a REST comment on upstream/u's issue", http.MethodPost, "/repos/upstream/u/issues/1/comments", `{"body":"x"}`, codeNotAllowed, "not allowed by the profile's rule"},
+		{rr, "a query beside a comment in one document", http.MethodPost, "/graphql", graphQL(`query A{`+repository+`} mutation B($id:ID!){`+comment+`}`, pull), refusedNotServed, "operations"},
+		{plain, "an unrouted comment on upstream/u's pull request", http.MethodPost, "/graphql", graphQL(`mutation($id:ID!){`+comment+`}`, pull), codeNotAllowed, "a mutation"},
+		{plain, "an unrouted batch of a query", http.MethodPost, "/graphql", `[` + graphQL(`query{`+repository+`}`, `{}`) + `]`, codeNotAllowed, "no GraphQL request"},
+	} {
+		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
+		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
+		checkRefused(t, row.rig.rig, row.what, answer, body, http.StatusForbidden, row.code, row.says)
+		if got := len(row.rig.logs.calls()); got != calls {
+			t.Errorf("%s: the proxy wrote %d call lines, %d before it; want none for a refused call", row.what, got, calls)
+		}
+		for _, call := range row.rig.standCalls(seen) {
+			if call.Path != "/repositories/303" {
+				t.Errorf("%s: the stand saw %+v; want nothing of a refused call", row.what, call)
+			}
 		}
 	}
 }

@@ -139,13 +139,15 @@ func routedStand() proxyrulestest.GitHubOptions {
 }
 
 // routedName is one name of a routed grant: the repositories it serves (nil for a name that is
-// not routed), and either the stand accounts it holds an installation slot of (an App, or a
-// github-app name of no serves) or the one stand account whose token is its value (a token).
+// not routed), either the stand accounts it holds an installation slot of (an App, or a
+// github-app name of no serves) or the one stand account whose token is its value (a token), and
+// its profile's allow rows (nil for none).
 type routedName struct {
 	name     string
 	serves   []string
 	accounts []string
 	token    string
+	allow    []proxyrules.Allow
 }
 
 // appRouted is an App routed name over accounts.
@@ -186,6 +188,7 @@ func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options 
 	bindings := make([]proxyrules.Binding, len(names))
 	for i, name := range names {
 		bindings[i] = swapBinding(name.name, "github")
+		bindings[i].Allow = name.allow
 	}
 	fake.rules = proxyrules.Rules{Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost, gitHost}, "authorization")}, Names: bindings}
 	if source == nil {
