@@ -52,6 +52,8 @@ func newHarnessTapCommand(stdout, stderr io.Writer) *cobra.Command {
 			return 1
 		}
 		defer release()
+		// main ends ctx on SIGINT and SIGTERM; a client whose terminal closes sends SIGHUP, which
+		// would otherwise kill the tap and leave its agent behind.
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 		defer stop()
 		code, err := acptap.Run(ctx, cfg, cmd.InOrStdin(), frames, stderr)

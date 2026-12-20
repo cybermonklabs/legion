@@ -97,16 +97,18 @@ agent_lines() {
     omp)
       # Oh My Pi gets an environment of its own: in a Legion pod the rest of the pod's environment
       # kept its initialize answer 20 to 30 s away, past Nori's 15 s and acp-tui's 30 s, where with
-      # these variables alone it answered in 5 to 10 s.
+      # these variables alone it answered in 5 to 10 s. An overlay turns off the profile's memory
+      # backend, so the agent under test neither recalls from nor writes to the operator's banks.
       mkdir -p "$pair/agent-home/omp-sessions"
+      printf 'memory:\n  backend: "off"\n' >"$pair/agent-home/omp-config.yml"
       local omp_env=() name
       for name in HOME PATH TERM LANG TMPDIR OMP_PROFILE PI_CODING_AGENT_DIR OMP_SKIP_SETUP; do
         [ -z "${!name+set}" ] || omp_env+=("$name=${!name}")
       done
       printf 'set -- env -i'
       printf ' %q' "${omp_env[@]}"
-      printf ' %q acp --no-extensions --no-skills --no-rules --no-context-files --session-dir %q\n' \
-        "${ACP_KIT_OMP:-omp}" "$pair/agent-home/omp-sessions" ;;
+      printf ' %q acp --no-extensions --no-skills --no-rules --no-context-files --config=%q --session-dir %q\n' \
+        "${ACP_KIT_OMP:-omp}" "$pair/agent-home/omp-config.yml" "$pair/agent-home/omp-sessions" ;;
     claude)
       mkdir -p "$pair/agent-home/claude"
       printf 'export CLAUDE_CONFIG_DIR=%q\n' "$pair/agent-home/claude"
@@ -137,6 +139,18 @@ run_pair() {
   echo 'set-option -g history-limit 100000' >"$pair/tmux.conf"
   (
     set -euo pipefail
+    # Whatever ends the pair, an error, Ctrl-C or the end of its steps, stops its tmux server (the
+    # client, behind it the agent) and any tap or agent the pid files name that still runs.
+    pair_cleanup() {
+      local f
+      tmux -S "$pair/tmux.sock" kill-server 2>/dev/null || true
+      for f in "$pair"/pids/*.tap "$pair"/pids/*.agent; do
+        if [ -e "$f" ] && alive "$f"; then kill -TERM "$(cut -d' ' -f1 "$f")" 2>/dev/null || true; fi
+      done
+    }
+    trap pair_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     # shellcheck source=/dev/null
     source "$KIT_LIB/$client.sh"
     work=$(cd "$pair/work" && pwd -P)
@@ -219,7 +233,16 @@ EOF
     }
     busy=''
     has client_busy_pattern && busy=$(client_busy_pattern)
-    wait_idle() { wait_pane "$(client_idle_pattern)" "$1" "$busy"; }
+    # A wait that runs to its deadline is printed on stderr with the pair and the step, and noted in
+    # the step's notes.timeouts, which score.jq carries into the observed of the items that rest on
+    # the step.
+    timed_out() {
+      local what=$1
+      client_exited && what="$what (the client exited)"
+      echo "harness-acp-clients: $client-$agent $step: $what" >&2
+      notes=$(jq -c --arg w "$what" '.timeouts = ((.timeouts // []) + [$w])' <<<"$notes")
+    }
+    wait_idle() { wait_pane "$(client_idle_pattern)" "$1" "$busy" || { timed_out "idle pattern not seen within $1 s"; return 1; }; }
 
     # The tap records since the step began, each with its file and line: slice moves the step's
     # marks on, peek leaves them.
@@ -259,7 +282,7 @@ EOF
     }
     launch_ready() {
       launch "$@"
-      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false; fi
+      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen within 120 s"; fi
     }
     # Waits until the agent has answered a session/new, session/load or session/resume, so that no
     # prompt is typed into a client whose screen is up while its agent still starts.
@@ -273,7 +296,7 @@ EOF
           note session true && wait_idle 20 || true
           return 0
         fi
-        if client_exited || [ $SECONDS -ge $deadline ]; then note session false && return 1; fi
+        if client_exited || [ $SECONDS -ge $deadline ]; then note session false && timed_out "no session answered within $1 s" && return 1; fi
         sleep 1
       done
     }
@@ -358,7 +381,27 @@ EOF
       local rc=0
       wait_turns "$1" || rc=$?
       note turns "$(jq -n --argjson rc $rc '["answered", "deadline", "no prompt", "client exited"][$rc]')"
+      case $rc in
+        1) timed_out "a prompt had no answer within $1 s" ;;
+        2) timed_out "no prompt was sent within 60 s" ;;
+        3) timed_out "the turn did not end" ;;
+      esac
       wait_idle 20 || true
+    }
+    # Whether the step's first session/prompt has its answer in the tap now: true, false, or null
+    # when the step has sent none; noted right before S3's second submit and S4's cancel key, so the
+    # scorer judges those keys against the turn as it stood when they were pressed.
+    first_answered() {
+      records peek | jq -rs '(map(select(.frame != null))) as $r
+        | (first($r[] | select(.dir == "c2a" and .frame.method == "session/prompt" and .frame.id != null)) // null) as $p
+        | if $p == null then "null"
+          else any($r[]; .dir == "a2c" and .file == $p.file and (.frame | has("method") | not) and .frame.id == $p.frame.id) | tostring end'
+    }
+    # The pane a second after a key, so a row that says the key did nothing shows what the screen did.
+    after_key_pane() {
+      sleep 1
+      pane >"$pair/panes/$step-after-key.txt"
+      note after_key_pane "\"panes/$step-after-key.txt\""
     }
 
     # The agent processes a run started, by their pid files, and whether its logs hold their exit.
@@ -368,9 +411,13 @@ EOF
       for f in "$pair/pids/$base".agent "$pair/pids/$base"-[0-9]*.agent; do [ -e "$f" ] && basename "$f" .agent; done
       true
     }
+    # Quits the client and measures how soon its agents are gone. A client whose first quit key asks
+    # for a second (client_quit_again_pattern) gets client_keys_quit_again once, and only when its
+    # pane asks: a second key sent blind after a clean exit would reach the pane's sleep.
     quit_step() {
       step_begin "$1"
-      local names t0 now gone='' exits='' exited='' name all
+      local names t0 now gone='' exits='' exited='' name all again='' again_pattern=''
+      has client_quit_again_pattern && again_pattern=$(client_quit_again_pattern)
       mapfile -t names < <(run_names "$run")
       if client_exited; then
         note quit "$(jq -n --argjson n ${#names[@]} '{client_already_exited: true, agents: $n}')"
@@ -379,6 +426,10 @@ EOF
         send_keys "$(client_keys_quit)"
         while :; do
           now=$(awk -v a="$t0" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.2f", b - a }')
+          if [ -n "$again_pattern" ] && [ -z "$again" ] && [ -z "$exited" ] && pane | matches "$again_pattern"; then
+            again=$now
+            send_keys "$(client_keys_quit_again)"
+          fi
           if [ -z "$gone" ] && [ ${#names[@]} -gt 0 ]; then
             all=1
             for name in "${names[@]}"; do alive "$pair/pids/$name.agent" && all=''; done
@@ -394,8 +445,9 @@ EOF
           awk -v n="$now" 'BEGIN { exit !(n >= 10) }' && break
           sleep 0.2
         done
-        note quit "$(jq -n --argjson n ${#names[@]} --arg g "$gone" --arg x "$exits" --arg c "$exited" \
-          '{agents: $n, agent_gone_s: ($g | tonumber? // null), exit_record_s: ($x | tonumber? // null), client_exited_s: ($c | tonumber? // null)}')"
+        [ -n "$exited" ] || timed_out "the quit keys did not end the client within 10 s"
+        note quit "$(jq -n --argjson n ${#names[@]} --arg g "$gone" --arg x "$exits" --arg c "$exited" --arg a "$again" \
+          '{agents: $n, agent_gone_s: ($g | tonumber? // null), exit_record_s: ($x | tonumber? // null), client_exited_s: ($c | tonumber? // null), second_key_s: ($a | tonumber? // null)}')"
       fi
       step_end
       tmx kill-session -t kit 2>/dev/null || true
@@ -421,16 +473,20 @@ EOF
     if [ "$holds_turn" = true ]; then
       step_begin s3
       submit "$p3"
-      if wait_tool 45; then note tool true; else note tool false; fi
+      if wait_tool 45; then note tool true; else note tool false && timed_out "the shell tool did not run within 45 s"; fi
       busy_keys=$submit_keys
       if [ -z "${ACP_KIT_SUBMIT_KEY:-}" ] && has client_keys_submit_busy; then busy_keys=$(client_keys_submit_busy); fi
+      note first_answered "$(first_answered)"
       submit "$p3b" "$busy_keys"
+      after_key_pane
       turn "$turn_timeout"
       step_end
       step_begin s4
       submit "$p3"
-      if wait_tool 45; then note tool true; else note tool false; fi
+      if wait_tool 45; then note tool true; else note tool false && timed_out "the shell tool did not run within 45 s"; fi
+      note first_answered "$(first_answered)"
       send_keys "$(client_keys_cancel)"
+      after_key_pane
       turn "$turn_timeout"
       step_end
     fi
@@ -454,9 +510,9 @@ EOF
       ready=$(client_ready_pattern)
       has client_picker_ready_pattern && ready=$(client_picker_ready_pattern)
       launch s6 '' "$cmd"
-      wait_pane "$ready" 120 || true
+      wait_pane "$ready" 120 || timed_out "picker ready pattern not seen within 120 s"
       send_keys "$picker"
-      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false; fi
+      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen within 120 s after the picker"; fi
     else
       note path '"none"'
     fi
@@ -490,10 +546,7 @@ EOF
     step_end
     quit_step s5b-quit
 
-    tmx kill-server 2>/dev/null || true
-    for f in "$pair"/pids/*.tap "$pair"/pids/*.agent; do
-      if [ -e "$f" ] && alive "$f"; then kill -TERM "$(cut -d' ' -f1 "$f")" 2>/dev/null || true; fi
-    done
+    pair_cleanup
 
     steps=()
     while read -r s; do steps+=("$pair/steps/$s.json"); done <"$pair/steps/order"
@@ -541,6 +594,8 @@ jq --slurpfile meta "$out/clients.json" '
      | {client: $c, client_version: $m[$c].version, licence: $m[$c].licence, released: $m[$c].released,
         agents: ($rs | map(.agent) | unique),
         pass: ($rs | map(select(.result == "PASS" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),
+        # C10's PASS rule is the kit's own (score.jq), so the count without it is beside the rank.
+        pass_without_c10: ($rs | map(select(.result == "PASS" and .item != "C10" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),
         c8_pass: ($rs | map(select(.item == "C8" and .result == "PASS")) | length),
         c5_steer: ($rs | map(select(.item == "C5" and .observed.class? == "steer")) | length),
         open_licence: (if $m[$c].licence == "Apache-2.0" or $m[$c].licence == "MIT" then 1 else 0 end)}]

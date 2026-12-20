@@ -37,10 +37,11 @@ client_launch() {
   fi
 }
 
-# The status line: "<cwd>  idle  / commands  ? help  ctrl+d detach ... connected"; a running turn
-# shows its state there instead ("running", "requires_action").
-client_ready_pattern() { echo '  idle  / commands'; }
-client_idle_pattern() { echo '  idle  / commands'; }
+# The status line: "<cwd>  idle  / commands  ? help  ctrl+d detach ... connected" with an agent
+# that offers no modes (sdk-example), "<cwd>  idle  shift+tab mode  / commands ..." with one that
+# does (claude, omp); a running turn shows its state there instead ("running", "requires_action").
+client_ready_pattern() { echo '  idle  .*/ commands'; }
+client_idle_pattern() { echo '  idle  .*/ commands'; }
 
 client_keys_submit() { echo Enter; }
 # The status line names "esc esc interrupt".

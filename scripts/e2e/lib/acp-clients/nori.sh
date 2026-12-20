@@ -64,8 +64,11 @@ client_busy_pattern() { echo 'esc to interrupt'; }
 
 client_keys_submit() { echo Enter; }
 client_keys_cancel() { echo Escape; }
-# When idle, one ctrl+c exits and prints "nori resume <id>".
+# When idle, one ctrl+c usually exits and prints "nori resume <id>"; at times it only shows
+# "ctrl + c again to quit", and the kit then sends one more.
 client_keys_quit() { echo C-c; }
+client_quit_again_pattern() { echo 'ctrl \+ c again to quit'; }
+client_keys_quit_again() { echo C-c; }
 # The approval lists "1. Allow this change (y)" and "2. Skip this change (esc)".
 client_keys_permit() { echo y; }
 # "↑↓/j/k browse  / search  enter resume  esc start new".

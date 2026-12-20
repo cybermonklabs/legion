@@ -40,6 +40,16 @@ def shows_reply($pane; $prompt; $token; $reply):
 
 def row($item; $result; $observed; $evidence): {item: $item, result: $result, observed: $observed, evidence: $evidence};
 
+# The steps each item rests on, whose timed-out waits (notes.timeouts) the item's observed carries.
+def rests_on: {C1: ["s1"], C2: ["s1"], C3: ["s1", "s2"], C4: ["s1", "s2"], C5: ["s3"], C6: ["s4"],
+  C7: ["s5a", "s5a-next"], C8: ["s6"], C9: ["s6", "s5b"], C10: ["s5a", "s5b"],
+  C11: ["s6-quit", "s6-end", "s5a-quit", "s5b-quit"], C12: []};
+
+# Whether the step's first prompt had its answer when the kit pressed the second key (notes.
+# first_answered: true, false, or null when the step had sent no prompt yet).
+def first_answered($s): .steps[$s].notes.first_answered;
+def after_key_pane($s): .steps[$s].notes.after_key_pane // empty;
+
 . as $e
 | ($e.steps | keys) as $ran
 | (recs("s1") + recs("s2")) as $run1
@@ -97,17 +107,21 @@ def row($item; $result; $observed; $evidence): {item: $item, result: $result, ob
      | ($rs | frames | map(select(.dir == "c2a" and .frame.method == "_session/steering"))) as $steer
      | if ($ps | length) == 0 then row("C5"; "UNKNOWN"; {why: "S3's first submit sent no session/prompt"}; [pane_ref("s3")])
        else $ps[0] as $p1 | answer($p1; $rs) as $a1
-         | if $a1 != null and ($a1.t_ns - $p1.t_ns) < 3e9 and $a1.file == $p1.file then
-             row("C5"; "UNKNOWN"; {why: "the first prompt was answered \((($a1.t_ns - $p1.t_ns) / 1e6 | floor)) ms after it was sent, before the second submit", answer: $a1.frame.result}; [($p1 | at), ($a1 | at)])
+         | ([$steer[] | answer(.; $rs).frame.result // empty] | first // null) as $steerAnswer
+         | if first_answered("s3") == true then
+             row("C5"; "UNKNOWN"; {why: "the first prompt was answered before the second submit", answer: $a1.frame.result}; ([$p1, $a1] | map(select(. != null) | at)) + [pane_ref("s3"), after_key_pane("s3")])
+           elif first_answered("s3") == null then
+             row("C5"; "UNKNOWN"; {why: "the kit has no note of the first prompt at the second submit (notes.first_answered)"}; [($p1 | at), pane_ref("s3")])
+           elif $steerAnswer.outcome? == "promptRequired" then
+             row("C5"; "UNKNOWN"; {why: "the agent answered the steering promptRequired: no turn was running", steering_answer: $steerAnswer}; [$steer[] | at])
            else ($ps[1:] | map(select(.file == $p1.file and ($a1 == null or .t_ns < $a1.t_ns)))) as $during
              | ($ps[1:] | map(select(.file != $p1.file or ($a1 != null and .t_ns >= $a1.t_ns)))) as $after
              | (if ($steer | length) > 0 then "steer" elif ($during | length) > 0 then "concurrent"
                 elif ($after | length) > 0 then "queued" else "dropped" end) as $class
              | row("C5"; (if $class == "steer" or $class == "concurrent" then "PASS" else "FAIL" end);
-                 {class: $class, prompts: ($ps | length), steering: ($steer | length),
-                  steering_answer: ([$steer[] | answer(.; $rs).frame.result // empty] | first // null),
+                 {class: $class, prompts: ($ps | length), steering: ($steer | length), steering_answer: $steerAnswer,
                   first_answer: ($a1.frame.result.stopReason // null)};
-                 ([$p1] + $ps[1:] + $steer | map(at)) + [pane_ref("s3")])
+                 ([$p1] + $ps[1:] + $steer | map(at)) + [pane_ref("s3"), after_key_pane("s3")])
            end
        end
    end),
@@ -120,12 +134,14 @@ def row($item; $result; $observed; $evidence): {item: $item, result: $result, ob
      | ($rs | frames | map(select(.dir == "c2a" and .frame.method == "session/cancel"))) as $cancel
      | if ($ps | length) == 0 then row("C6"; "UNKNOWN"; {why: "S4 sent no session/prompt"}; [pane_ref("s4")])
        else answer($ps[0]; $rs) as $a
-         | if $a != null and ($a.t_ns - $ps[0].t_ns) < 3e9 and ($cancel | length) == 0 then
-             row("C6"; "UNKNOWN"; {why: "the prompt was answered before the cancel key", answer: $a.frame.result}; [($ps[0] | at), ($a | at)])
+         | if first_answered("s4") == true then
+             row("C6"; "UNKNOWN"; {why: "the prompt was answered before the cancel key", answer: $a.frame.result}; ([$ps[0], $a] | map(select(. != null) | at)) + [pane_ref("s4"), after_key_pane("s4")])
+           elif first_answered("s4") == null then
+             row("C6"; "UNKNOWN"; {why: "the kit has no note of the prompt at the cancel key (notes.first_answered)"}; [($ps[0] | at), pane_ref("s4")])
            else ($a.frame.result.stopReason // null) as $stop
              | row("C6"; (if ($cancel | length) > 0 and $stop == "cancelled" then "PASS" else "FAIL" end);
                  {cancel_sent: (($cancel | length) > 0), stop_reason: $stop, error: ($a.frame.error // null)};
-                 ([$ps[0]] + $cancel + [$a] | map(select(. != null) | at)) + [pane_ref("s4")])
+                 ([$ps[0]] + $cancel + [$a] | map(select(. != null) | at)) + [pane_ref("s4"), after_key_pane("s4")])
            end
        end
    end),
@@ -171,27 +187,42 @@ def row($item; $result; $observed; $evidence): {item: $item, result: $result, ob
            [($mine[0] | at), pane_ref("s6"), pane_ref("s5b")])
      end),
 
-  # C10: the client answers an unknown notification with an error whose id is null.
+  # C10: the client answers an unknown notification with an error whose id is null. The plan's row
+  # asks only that observed list those errors; PASS when there are none is the kit's own rule. Each
+  # error names what it answered where its own text says (Nori's data, Toad's message).
   ((recs("s5a") + recs("s5b")) as $rs
    | ($rs | map(select(.dir == "inj"))) as $inj
    | if ($inj | length) == 0 then row("C10"; "UNKNOWN"; {why: "no frame was injected in S5"}; [])
      else ($rs | frames | map(select(.dir == "c2a" and (.frame | has("method") | not) and (.frame | has("id")) and .frame.id == null and .frame.error != null))) as $null
        | row("C10"; (if ($null | length) == 0 then "PASS" else "FAIL" end);
-           {null_id_errors: ($null | map({at: at, error: .frame.error}))}; $null | map(at))
+           {rule: "the kit's: PASS when no c2a error answer has id null",
+            null_id_errors: ($null | map({at: at, code: .frame.error.code, about: (.frame.error
+              | (.data | if type == "string" then . elif type == "object" then (.error // "" | capture("unknown variant `(?<v>[^`]+)`") | .v) else empty end)
+                // (.message // "" | capture("'(?<m>[^']+)' is not an exposed method") | .m)
+                // (if (.message // "" | test("SessionUpdate")) then "a session/update variant" else null end))}))};
+           $null | map(at))
      end),
 
   # C11: on each quit the agent exits within 5 s. A quit of a client that had already exited
-  # exercised nothing, and a run that started no agent (acpx's S6 reads its own store) has none to
-  # watch.
+  # exercised nothing, a run that started no agent (acpx's S6 reads its own store) has none to
+  # watch, and a quit whose keys did not end the client within 10 s is the kit's failure to quit,
+  # not a measure of the agent's exit.
   ([$e.steps | to_entries[] | select(.value.notes.quit != null) | {step: .key} + .value.notes.quit]) as $quits
-  | ($quits | map(select(.client_already_exited != true and .agents > 0))) as $tried
+  | ($quits | map(select(.client_already_exited != true and .agents > 0 and .client_exited_s != null))) as $tried
+  | ($quits | map(select(.client_already_exited != true and .client_exited_s == null) | .step)) as $stuck
   | (if ran("s6") | not then row("C11"; "UNKNOWN"; {why: "S6 did not run"}; [])
-     elif ($tried | length) == 0 then row("C11"; "UNKNOWN"; {why: "no quit had a running client and an agent to watch", quits: $quits}; [])
-     else row("C11"; (if ($tried | all(.agent_gone_s != null and .agent_gone_s <= 5)) then "PASS" else "FAIL" end); {quits: $quits};
-       [$e.steps | to_entries[] | select(.value.notes.quit != null) | .value.records[] | select(.dir == "exit") | at])
+     elif ($tried | length) == 0 then
+       row("C11"; "UNKNOWN"; {why: "no quit ended a running client that had an agent to watch", quits: $quits}
+         + (if ($stuck | length) > 0 then {not_quit: "the quit keys did not end the client in \($stuck | join(", "))"} else {} end); [])
+     else row("C11"; (if ($tried | all(.agent_gone_s != null and .agent_gone_s <= 5)) then "PASS" else "FAIL" end); {quits: $quits}
+         + (if ($stuck | length) > 0 then {not_quit: "the quit keys did not end the client in \($stuck | join(", "))"} else {} end);
+       [$e.steps | to_entries[] | select(.value.notes.quit != null) | .value.records[] | select(.dir == "exit") | at]
+         + [$stuck[] | "panes/\(.).txt"])
      end),
 
   # C12: S7 attaches to a session with 200 MiB of history, which only the harness serves.
   row("C12"; "NA"; {why: "S7 runs only against the agents legion and legion-split"}; [])
 ]
+| map(. as $r | ([rests_on[$r.item][] as $s | ($e.steps[$s].notes.timeouts // [])[] | "\($s): \(.)"]) as $waits
+  | if ($waits | length) > 0 then .observed += {waits_timed_out: $waits} else . end)
 | map({client: $e.client, client_version: $e.client_version, agent: $e.agent} + .)

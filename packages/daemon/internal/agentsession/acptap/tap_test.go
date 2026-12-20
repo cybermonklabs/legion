@@ -33,7 +33,9 @@ func TestMain(m *testing.M) {
 // testAgent plays role on this process's stdin and stdout until stdin ends:
 //   - "echo" writes every line back;
 //   - "respond" answers each request (a frame with an id and a method) with an empty result;
-//   - "stderr" writes "log line" to stderr and one frame to stdout, then waits for stdin to end.
+//   - "stderr" writes "log line" to stderr and one frame to stdout, then waits for stdin to end;
+//   - "exit3" exits 3 at once;
+//   - "block" writes one frame, then sleeps an hour whatever stdin does, so only a signal ends it.
 func testAgent(role string) int {
 	in := bufio.NewReader(os.Stdin)
 	switch role {
@@ -59,6 +61,11 @@ func testAgent(role string) int {
 		fmt.Fprintln(os.Stderr, "log line")
 		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"x"}`)
 		_, _ = io.Copy(io.Discard, in)
+	case "exit3":
+		return 3
+	case "block":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"started"}`)
+		time.Sleep(time.Hour)
 	default:
 		fmt.Fprintf(os.Stderr, "no test agent role %q\n", role)
 		return 2
@@ -254,6 +261,56 @@ func TestTapKeepsStdoutClean(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "log line") {
 		t.Errorf("the tap's stderr is %q, want the agent's %q", errb.String(), "log line")
+	}
+}
+
+// Run answers the agent's exit code, and the log's last record holds it.
+func TestTapAnswersTheAgentsExitCode(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "tap.jsonl")
+	code, err := Run(testContext(t), Config{Log: log, Command: agentCommand(t, "exit3")}, strings.NewReader(""), io.Discard, io.Discard)
+	if err != nil || code != 3 {
+		t.Fatalf("Run = %d, %v; want 3, nil", code, err)
+	}
+	records := readLog(t, log)
+	if last := records[len(records)-1]; last.Dir != "exit" || last.Exit == nil || *last.Exit != 3 {
+		t.Errorf("the last record is %+v, want the agent's exit 3", last)
+	}
+}
+
+// When Run's context ends, the agent is sent SIGTERM, not killed: Run answers 143, as a shell
+// would for an agent SIGTERM ended, within stopDelay, and the log's last record holds 143.
+func TestTapSendsTheAgentSIGTERMWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "tap.jsonl")
+	ctx, cancel := context.WithCancel(testContext(t))
+	defer cancel()
+	out, in := io.Pipe()
+	var cancelled time.Time
+	go func() {
+		// The agent's first frame says it runs; the rest is drained so the tap never blocks.
+		r := bufio.NewReader(out)
+		if _, err := r.ReadBytes('\n'); err == nil {
+			cancelled = time.Now()
+			cancel()
+		}
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	code, err := Run(ctx, Config{Log: log, Command: agentCommand(t, "block")}, strings.NewReader(""), in, io.Discard)
+	returned := time.Now()
+	_ = in.Close()
+	if err != nil || code != 143 {
+		t.Fatalf("Run = %d, %v; want 143 (SIGTERM), nil", code, err)
+	}
+	if cancelled.IsZero() {
+		t.Fatal("the agent's first frame never reached the client")
+	}
+	if took := returned.Sub(cancelled); took >= stopDelay {
+		t.Errorf("Run returned %v after its context ended, want under stopDelay (%v)", took, stopDelay)
+	}
+	records := readLog(t, log)
+	if last := records[len(records)-1]; last.Dir != "exit" || last.Exit == nil || *last.Exit != 143 {
+		t.Errorf("the last record is %+v, want the agent's exit 143", last)
 	}
 }
 

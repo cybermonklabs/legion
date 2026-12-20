@@ -47,7 +47,10 @@ client_idle_pattern() { echo 'How can I help you today\?'; }
 client_busy_pattern() { echo '\^c Interrupt'; }
 
 client_keys_submit() { echo Enter; }
-client_keys_cancel() { echo C-c; }
+# ctrl+c is action_interrupt, which interrupts Toad's own shell; escape is action_cancel, whose
+# first press flashes "Press esc again to cancel agent's turn" and whose second within 3 s sends
+# session/cancel (toad/widgets/conversation.py, action_cancel).
+client_keys_cancel() { echo Escape Escape; }
 # ctrl+q prints "Thanks for trying out Toad!" and exits.
 client_keys_quit() { echo C-q; }
 # The permission dialog lists "a Allow once" and "r Reject once".

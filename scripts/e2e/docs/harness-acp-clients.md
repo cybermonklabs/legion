@@ -64,7 +64,8 @@ And, where the client needs them:
 - `sdk-example`: the scripted example agent of `github.com/coder/acp-go-sdk` v0.20.0, built with `go install` into the cache.
   Each prompt streams text, two tool calls and one permission request, with no model, and the agent keeps its sessions in memory.
 
-- `omp`: `omp acp --no-extensions --no-skills --no-rules --no-context-files --session-dir <pair>/agent-home/omp-sessions`, so that no plugin of the box loads and the sessions stay in the pair's directory.
+- `omp`: `omp acp --no-extensions --no-skills --no-rules --no-context-files --config=<pair>/agent-home/omp-config.yml --session-dir <pair>/agent-home/omp-sessions`, so that no plugin of the box loads and the sessions stay in the pair's directory.
+  The overlay turns the profile's memory backend off (`memory.backend: "off"`), so the agent under test neither recalls from nor writes to the operator's memory banks: with it a session file holds no `memory_recall` entry, without it the same prompt's file holds one.
   It runs under `env -i` with `HOME`, `PATH`, `TERM`, `LANG`, `TMPDIR` and the Oh My Pi profile variables (`OMP_PROFILE`, `PI_CODING_AGENT_DIR`, `OMP_SKIP_SETUP`) alone, where the caller sets them.
   In a Legion pod the rest of the pod's environment kept its answer to `initialize` 20 to 30 s away, past Nori's 15 s and acp-tui's 30 s limits; with these variables alone it answered in 5 to 10 s, and still past 15 s when the pod's load average was near 20.
   `ACP_KIT_OMP` names another binary.
@@ -103,7 +104,13 @@ S6 runs before S5, so the session that S2 made is the newest in every client's l
 S3 and S4 wait for the shell tool, not a fixed time, because Oh My Pi asks a permission for `sleep 20` 3 to 10 s after the prompt, and a key typed while that dialog is open reaches the dialog, not the composer (Toad's Allow key is `a`).
 The tool runs when Oh My Pi reports its `tool_call_update` as `in_progress`, or, for claude-agent-acp, which reports no status, when its `tool_call` is in and no request has been open for 1 s.
 The kit measures each quit: S6's, after S6, and after each run of S5.
+An adapter whose client asks for a second quit key (`client_quit_again_pattern`, Nori's "ctrl + c again to quit") gets `client_keys_quit_again` once, only when the pane asks.
 After each step it captures the pane with `capture-pane -p -J -S -` into `panes/<step>.txt`, and it keeps the tap records the step added in `steps/<step>.records.jsonl`, each with its file and line.
+It also captures the pane a second after S3's second submit and S4's cancel key, into `panes/s3-after-key.txt` and `panes/s4-after-key.txt`.
+Right before those two keys it notes whether the step's first `session/prompt` already has its answer in the tap (`notes.first_answered`).
+
+A wait that runs to its deadline (the ready pattern, the agent's session, the idle pattern, the shell tool, a turn, a quit) is printed on stderr with the pair and the step, and noted in the step's `notes.timeouts`.
+`score.jq` copies those notes into `observed.waits_timed_out` of each item that rests on the step.
 
 ## Checklist
 
@@ -116,13 +123,13 @@ An item whose prerequisite did not happen reports UNKNOWN and names what it coul
 | C2 | `session/new.cwd` is the pair's work directory | no `session/new` |
 | C3 | S2 sent exactly one `session/prompt` | no `session/new` |
 | C4 | The S2 pane shows the agent's reply | C3 did not pass, or the agent sent no reply text (the error it answered with, or its stderr's last error line, is in `observed`) |
-| C5 | S3's second submit reached the running turn: `steer` (`_session/steering`) or `concurrent` (a second `session/prompt` before the first was answered); `queued` and `dropped` fail | no prompt in S3, or the first was answered within 3 s |
-| C6 | `session/cancel` was sent and S4's prompt was answered `cancelled` | no prompt in S4, or it was answered before the cancel key |
+| C5 | S3's second submit reached the running turn: `steer` (`_session/steering`) or `concurrent` (a second `session/prompt` before the first was answered); `queued` and `dropped` fail | no prompt in S3; the first prompt had its answer when the second submit was pressed (`notes.first_answered`); or the agent answered the steering `promptRequired` |
+| C6 | `session/cancel` was sent and S4's prompt was answered `cancelled` | no prompt in S4, or the prompt had its answer when the cancel key was pressed (`notes.first_answered`) |
 | C7 | After the first injection the next submit sent a `session/prompt` | nothing was injected |
 | C8 | S6 sent `session/load` or `session/resume` for S2's session; `observed.path` says how (flag, picker through `session/list`, picker through its own store, own store) | S6 did not run |
 | C9 | The S6 pane shows S2's reply; `observed.injected` says whether S5's second pane showed the compaction summary, the child's message and the notice | C8 did not pass |
-| C10 | No c2a error answer with `id: null` in S5 (Toad's answer to a notification it does not know) | nothing was injected |
-| C11 | On every quit, the run's agent processes were gone within 5 s; `observed` holds each quit's seconds and whether the tap wrote the agent's exit | no quit had a running client and an agent |
+| C10 | No c2a error answer with `id: null` in S5; the plan's row asks only for those errors in `observed`, so PASS when there are none is the kit's rule, and the row names what each error answered where the error's text says | nothing was injected |
+| C11 | On every quit that ended the client, the run's agent processes were gone within 5 s; `observed` holds each quit's seconds and whether the tap wrote the agent's exit, and names a quit whose keys did not end the client within 10 s, which is left out | no quit ended a running client that had an agent |
 | C12 | S7 only, against the harness | always NA here |
 
 C4 and C9 compare the letters and digits of the pane alone, so a client's wrapping, borders and markup change nothing.
@@ -161,4 +168,26 @@ Each control must give the stated result, or the kit is not trusted:
 - `ACP_KIT_SUBMIT_KEY=F12 --client acp-tui --agent sdk-example`: C3 FAIL; C4, C7, C9 and C10 UNKNOWN; C5 and C6 NA.
   C1, C2 and C11 need no prompt, and still pass.
 
-Each item of `score.jq` also fails when its evidence is changed by hand in a pair's `evidence.json`: with `session/new` taken out of run 1, C1 fails; with another work directory, C2; with a second prompt in S2, C3; with S2's pane holding the prompt alone, C4; with the prompt after the injection taken out, C7; with an error answer whose id is null in S5, C10; with a quit that took 7.5 s, C11.
+Each item of `score.jq` also fails when its evidence is changed by hand in a pair's `evidence.json`:
+
+- with `session/new` taken out of run 1, C1 fails;
+
+- with another work directory, C2;
+
+- with a second prompt in S2, C3;
+
+- with S2's pane holding the prompt alone, C4;
+
+- with S3's second prompt and steering taken out, C5 (`dropped`), and with `notes.first_answered` set to true, C5 is UNKNOWN;
+
+- with S4's `session/cancel` taken out, C6, and with `notes.first_answered` set to true, C6 is UNKNOWN;
+
+- with the prompt after the injection taken out, C7;
+
+- with S6's `session/load` taken out, C8;
+
+- with S6's pane holding the prompt alone, C9;
+
+- with an error answer whose id is null in S5, C10;
+
+- with a quit that took 7.5 s, C11.
