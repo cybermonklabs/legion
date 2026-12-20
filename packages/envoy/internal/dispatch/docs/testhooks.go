@@ -856,6 +856,20 @@ func countDocumentRender(markdown string) {
 	}
 }
 
+// documentSpellings is the record a test installs over every spelling of a whole document tree
+// holding a candidate that a write makes (countDocumentSpelling), as documentRenders is over its
+// renders: what a write spells is its costliest work, and a write spells each of its trees once.
+var documentSpellings atomic.Pointer[renderRecord]
+
+// countDocumentSpelling records one spelling of a document tree holding a candidate, and the
+// markdown it wrote, on the record a test installed. A spelling a write takes again of a tree it
+// spelled already (pmdoc.Spellings) is not a spelling.
+func countDocumentSpelling(markdown string) {
+	if record := documentSpellings.Load(); record != nil {
+		record.record(markdown)
+	}
+}
+
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.

@@ -52,7 +52,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	case st.capped != nil:
 		markdown, offsets, err = st.capped.Markdown, st.capped.Offsets, nil
 	case !reused:
-		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
+		markdown, offsets, err = st.rendering(st.versioned)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {

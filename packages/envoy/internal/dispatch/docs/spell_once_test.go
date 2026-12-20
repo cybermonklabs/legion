@@ -1,0 +1,78 @@
+package docs
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// recordSpellings records every spelling of a whole document tree holding a candidate that the
+// package makes from here to the end of the test (documentSpellings), as recordRenders records
+// its renders.
+func recordSpellings(t *testing.T) *renderRecord {
+	t.Helper()
+	record := &renderRecord{}
+	if !documentSpellings.CompareAndSwap(nil, record) {
+		t.Fatal("another test is recording the document's spellings already")
+	}
+	testcleanup.Add(t, func() { documentSpellings.Store(nil) })
+	return record
+}
+
+// seedPastTheBound is a seed within pmdoc.MaxDocumentBytes whose spelling with no bound passes
+// it, and the markdown the seed stores: forty links sent as references, which every build writes
+// inline, then filler paragraphs, then a title of two hundred line breaks, whose fallback writes
+// each as two spaces.
+func seedPastTheBound() (seed, stored string) {
+	target := "https://u.test/" + strings.Repeat("a", 45)
+	sent := "[r]: " + target + "\n\n" + strings.Repeat("[x][r]\n\n", 40)
+	written := strings.Repeat("[x]("+target+")\n\n", 40)
+	titled := func(title string) string { return "see [x](https://u.test \"" + title + "\")\n" }
+	line := strings.Repeat("filler ", 13) + "end"
+	room := pmdoc.MaxDocumentBytes - 1 - len(written) - len(titled(strings.Repeat("a\n\n", 200)+"b"))
+	filler := strings.Repeat(line+"\n\n", room/(len(line)+2)-1) + line + strings.Repeat("x", room%(len(line)+2)) + "\n\n"
+	return sent + filler + titled(strings.Repeat("a\n&#10;", 200)+"b"), written + filler + titled(strings.Repeat("a  ", 200)+"b")
+}
+
+// A write spells each tree it stores once. A settlement of a room a browser's edit left holding
+// shapes no markdown spells spells its read once and the read after its repair once (pmdoc.Spellings):
+// the base spelled its read four times, rendering it, finding its losses, in the repair's
+// transaction and once more to version the repaired read. A seed whose spelling with no bound
+// passes the bound spells once, within the bound (seedInForm): the base spelled it with no bound
+// first.
+func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
+	// Not parallel: it records every spelling the package makes (documentSpellings).
+	t.Run("a settlement that repairs its room", func(t *testing.T) {
+		service, artifactID, _ := roundTripService(t)
+		seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
+		record := recordSpellings(t)
+		settleBrowserWrite(t, service, artifactID)
+		spelled := record.rendered()
+		requireStored(t, service, artifactID, roundTripSpelledRoom, nil)
+		if len(spelled) != 2 || rendersOf(spelled, roundTripSpelledRoom) != 2 {
+			t.Fatalf("the settlement spelled %d trees, want the read and the repaired read, each writing the stored text:\n%s", len(spelled), renderedList(spelled))
+		}
+	})
+	t.Run("a seed whose spelling with no bound passes the bound", func(t *testing.T) {
+		service, artifactID, _ := roundTripService(t)
+		seed, stored := seedPastTheBound()
+		record := recordSpellings(t)
+		var answer string
+		if err := joinedWrite(service, func(ctx context.Context) (err error) {
+			answer, err = service.SeedText(ctx, artifactID, seed, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if answer != stored {
+			t.Fatalf("the seed answers %d bytes, want %d, the title's line breaks spaces", len(answer), len(stored))
+		}
+		if spelled := record.rendered(); len(spelled) != 1 || spelled[0] != stored {
+			t.Fatalf("the seed spelled %d trees, want one, within the bound:\n%s", len(spelled), renderedList(spelled))
+		}
+	})
+}

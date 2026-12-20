@@ -45,16 +45,32 @@ type Loss struct {
 // that rendering read back (ReadBack, ParseRendering's), which a write that reads its rendering
 // again shares. Rendered is false where the tree holds no candidate (holdsCandidate): nothing was
 // rendered, and the caller renders the tree as it always does. Fits is whether the rendering is
-// within the room Spell was given.
+// within the room Spell was given. UnboundBytes is the length of the rendering before the room
+// took any fallback, which is the tree's rendering with no room (TookFallback).
 type DocumentSpelling struct {
-	Tree     *Node
-	Losses   []Loss
-	Rendered bool
-	Markdown string
-	Offsets  []BlockOffset
-	Layout   *Layout
-	Fits     bool
-	ReadBack WrittenReadBack
+	Tree         *Node
+	Losses       []Loss
+	Rendered     bool
+	Markdown     string
+	Offsets      []BlockOffset
+	Layout       *Layout
+	Fits         bool
+	UnboundBytes int
+	ReadBack     WrittenReadBack
+}
+
+// TookFallback reports whether the room took a fallback (a loss whose cause names the bound). A
+// spelling that took none is the spelling of its tree with no room: its rendering, offsets and
+// losses are that spelling's, and the rendering a render of the tree writes (RenderWithBlockOffsets).
+// One that took one was spelled within a room that its rendering with no room, UnboundBytes long,
+// passes.
+func (s DocumentSpelling) TookFallback() bool {
+	for _, loss := range s.Losses {
+		if loss.Cause == CauseBound || loss.Cause == CauseBoundAndDecodeCap {
+			return true
+		}
+	}
+	return false
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
@@ -82,18 +98,21 @@ func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
 		return DocumentSpelling{}, err
 	}
 	spelling, _, err = s.spelling()
+	spelling.UnboundBytes = s.unbound
 	return spelling, err
 }
 
 // spellWithinRoom is the documentSpeller of tree spelled within room, with fits set on its
-// spelling's speller: where every fallback still does not fit, its nodes stand where they did
-// before the bound took any.
+// spelling's speller and unbound on it the length of its rendering before the room took any
+// fallback: where every fallback still does not fit, its nodes stand where they did before the
+// bound took any.
 func spellWithinRoom(tree *Node, room int) (*documentSpeller, error) {
 	s := newDocumentSpeller(tree, maxSpanCells, true)
 	if err := s.settle(); err != nil {
 		return nil, err
 	}
-	s.fits = room <= 0 || s.r.b.Len() <= room
+	s.unbound = s.r.b.Len()
+	s.fits = room <= 0 || s.unbound <= room
 	if !s.fits {
 		faithful := s.save()
 		fits, err := s.fit(room)

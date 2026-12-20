@@ -112,6 +112,10 @@ type settlement struct {
 	repaired []pmdoc.Loss
 	capped   *pmdoc.DocumentSpelling
 	deferred bool
+	// spellings is each tree this settlement spelled in the form it stores (settlementForm), so it
+	// spells each tree once: the read, the read again in the repair's transaction, and the tree
+	// the version is rendered from, where those are one tree (spelling, rendering).
+	spellings pmdoc.Spellings
 }
 
 // savedNothing reports whether this settlement wrote nothing that a later move of an approval

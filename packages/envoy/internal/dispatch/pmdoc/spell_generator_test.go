@@ -73,6 +73,9 @@ func TestEachSeededTreeIsStoredAsItReadsBackWithinTheReleaseBeforesBytes(t *test
 			t.Run("within the release before's bytes", func(t *testing.T) {
 				requireWithinTheReleaseBeforesBytes(t, tree, golden)
 			})
+			t.Run("a spelling that took no fallback is the render", func(t *testing.T) {
+				requireSpellingAsRendered(t, tree, len(golden.Markdown))
+			})
 		})
 	}
 }

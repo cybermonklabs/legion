@@ -33,7 +33,7 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
 	for round := 0; ; round++ {
 		// A tree the renderer refuses is the version's own refusal (commitVersion).
-		if spelling, err := settlementSpelling(read.tree); err != nil || len(spelling.Losses) == 0 {
+		if spelling, err := st.spelling(read.tree); err != nil || len(spelling.Losses) == 0 {
 			return read, nil
 		}
 		if round == settlementSpellingRounds {
@@ -77,10 +77,37 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 	}
 }
 
+// settlementForm is the form settlement stores a document in: this build's own, within the
+// document byte bound.
+var settlementForm = pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes)
+
 // settlementSpelling is tree as settlement stores it (pmdoc.Spell): within the document byte bound
 // where the fallbacks bring it there, and in its faithful spelling otherwise.
 func settlementSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	return pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes).Spell(tree)
+	return settlementForm.Spell(tree)
+}
+
+// spelling is settlementSpelling of tree, spelled once in this settlement: a tree it spelled
+// already, unchanged, is given that spelling again (pmdoc.Spellings).
+func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	spelled := st.spellings.Spelled()
+	spelling, err := st.spellings.Spell(settlementForm, tree)
+	if st.spellings.Spelled() > spelled {
+		countDocumentSpelling(spelling.Markdown)
+	}
+	return spelling, err
+}
+
+// rendering is tree's markdown and block offsets as renderTreeWithOffsets renders them, taken from
+// this settlement's spelling of tree (spelling) where that spelling took no fallback of the byte
+// bound, which then writes what a render with no bound writes. A tree holding no candidate, a
+// spelling that took a fallback and a tree that does not spell are rendered.
+func (st *settlement) rendering(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
+	if spelling, err := st.spelling(tree); err == nil && spelling.Rendered && !spelling.TookFallback() {
+		countDocumentRender(spelling.Markdown)
+		return spelling.Markdown, spelling.Offsets, nil
+	}
+	return renderTreeWithOffsets(tree)
 }
 
 // cappedSpelling is what a settlement versions of tree, the read it versions with no repair because
@@ -128,7 +155,7 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spelling
 			if err != nil {
 				return err
 			}
-			spelling, err := settlementSpelling(live)
+			spelling, err := st.spelling(live)
 			repair.capped = err == nil && len(spelling.Losses) > 0
 			return nil
 		}, origin)
@@ -145,7 +172,7 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spelling
 			return err
 		}
 		// A tree the renderer refuses is the version's own refusal (commitVersion).
-		read, err := settlementSpelling(live)
+		read, err := st.spelling(live)
 		if err != nil || len(read.Losses) == 0 {
 			return nil
 		}

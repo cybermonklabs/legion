@@ -217,7 +217,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	var losses []pmdoc.Loss
 	var seeded renderedTree
 	if markdown == nil {
-		seeded, losses, err = spelledSeed(form, tree)
+		var spelling pmdoc.DocumentSpelling
+		seeded, spelling, err = spelledSeed(form, tree)
+		losses = spelling.Losses
 	} else {
 		seeded, form, losses, err = seedInForm(tree)
 	}
