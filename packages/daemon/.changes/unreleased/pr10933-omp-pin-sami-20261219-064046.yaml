@@ -26,7 +26,8 @@ body: |-
     `.providers.openai.seed.models`: `gpt-5.6-cyber`, `daybreak-blue-latest`,
     `daybreak-red-latest`, and the transcription, embedding and decisions models) to the
     endpoint's list: every seed where each declared model carries its own `baseUrl`, and only the
-    seeds of the provider-level `api` where the block names one. Against the rig's stand-in
+    seeds of the provider-level `api` where the block declares no models and names one
+    (`baseUrlApis`, `packages/coding-agent/src/config/model-registry.ts`). Against the rig's stand-in
     gateway, which answers `GET /v1/models` with 404, scored-job.sh's GPT profile lists 73 models
     where `…162745` listed 83 (the rig's roster row, `rig.test.ts`).
   - mnemopi and coding-agent: memory stores and prompt history read through new indexes; "an
@@ -42,13 +43,14 @@ body: |-
 
   Known limits of `…064046`, measured:
 
-  - `openai/gpt-5.6-cyber`, one of OpenAI's seed models above, does not start at a thinking level
-    when `models.yml` does not declare it (agent-infra's live `legion-operator-route` block, against
-    a gateway stand-in that lists it): `omp -p --model openai/gpt-5.6-cyber:xhigh` exits `Model
-    "openai/gpt-5.6-cyber:xhigh" not found` in a fresh home and in a home `…014014` warmed, and the
-    same model with no level starts in both. With the model declared, the level form starts in
-    both (dispatch://INFRA-9170/comment/2ac9582c-97da-478a-b7b0-2c33ad033828 and the build-cluster
-    Jobs it names; the no-level rows, Job `builds/legion-rt-djc7c`). INFRA-8499's check found the
+  - `openai/gpt-5.6-cyber:xhigh`, one of OpenAI's seed models above at the level INFRA's security
+    agents name, does not start when `models.yml` does not declare the model (agent-infra's live
+    `legion-operator-route` block, against a gateway stand-in that lists it): it exits `Model
+    "openai/gpt-5.6-cyber:xhigh" not found` in a fresh agent directory and in one whose model cache
+    `…014014` filled, and `openai/gpt-5.6-cyber` with no level sends its request in both. With the
+    model declared, `:xhigh` sends its request in both
+    (dispatch://INFRA-9170/comment/2ac9582c-97da-478a-b7b0-2c33ad033828 and the build-cluster Jobs
+    it names; the no-level rows, Job `builds/legion-rt-djc7c`). INFRA-8499's check found the
     same for a model known only from the gateway's list, `openai/gpt-6.3-astra:high`
     (dispatch://INFRA-8499/artifact/listed-model-startup-check-md).
   - Storing a Mnemopi fact again leaves stale postings in that store's `fts_facts_trigram` index,
