@@ -323,7 +323,8 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-    # the callers of bus.WithCredentialWait.
+    # the callers of bus.WithCredentialWait, and TestEveryRepairLeftToTheNextRegistrationHasACause
+    # reads the Go files of cmd/listener, internal/session, internal/store and internal/bus.
     "//packages/envoy:tree",
 ]
 
@@ -988,6 +989,12 @@ go_test_part(
     deadline = 900,
     services = [],
     shared = True,
+    # resources:memory: in three uncached runs on a 4-CPU build pod, a hosted runner's size, the
+    # test, the five copies of its binary it starts and their go list compiles raised the pod's used
+    # memory (MemTotal less MemAvailable, the page cache of the files they copy and write included)
+    # by at most 3,524 MiB; this is that and a tenth more, rounded up. listener_test's 5000 is its
+    # own run of the race binary over its other tests.
+    tags = ["resources:memory:3900"],
     tools = [
         "go",
         "source_tree",
