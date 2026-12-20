@@ -1,0 +1,83 @@
+name: Root listener live-target proof
+
+on:
+  push:
+    branches:
+      - scratch/root-module-listener-proof
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: listener-live-target-proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --cpus=1
+          --memory=1g
+          --shm-size=256m
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TESTED_HEAD: 83a1cd2578c75b1805bbc68974f6cd3435826dcf
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_HEAD }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Bind evidence to the tested head
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_HEAD"
+          mkdir -p "$RUNNER_TEMP/root-listener-proof"
+          {
+            printf 'tested_head=%s\n' "$TESTED_HEAD"
+            printf 'workflow_head=%s\n' "$GITHUB_SHA"
+            printf 'target=//packages/envoy/cmd/listener:listener_natslive_test\n'
+          } | tee "$RUNNER_TEMP/root-listener-proof/identity.txt"
+      - name: Require hosted Docker
+        run: docker info
+      - uses: ./.github/actions/setup-bun
+      - name: Set up host Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Pull the listener tests' NATS image
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/envoy/internal/testnats/nats.go HubImage
+      - uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: true
+      - name: Test only the listener live target
+        timeout-minutes: 25
+        run: |
+          bazel test --config=ci --nocache_test_results \
+            --test_output=all \
+            --build_event_json_file="$RUNNER_TEMP/root-listener-proof/bep.json" \
+            //packages/envoy/cmd/listener:listener_natslive_test
+      - name: Retain target evidence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: listener-proof-${{ env.TESTED_HEAD }}
+          path: ${{ runner.temp }}/root-listener-proof
+          if-no-files-found: error
+          retention-days: 90
