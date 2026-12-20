@@ -355,6 +355,7 @@ async function referenceOf(
 /** Presses the control under `panel`'s rows until it is gone, each press once the rows it drew
  *  before stand. */
 async function openEveryPage(panel: Locator, surface: ListSurface, what: string): Promise<void> {
+  await expect(drawnRows(panel).first(), `${what} draws no first row`).toBeVisible();
   const more = panel.locator(LIST_SHOW_MORE[surface]);
   for (let presses = 0; ; presses += 1) {
     const standing = await settledValue(`${what} before press ${presses + 1}`, async () => ({
