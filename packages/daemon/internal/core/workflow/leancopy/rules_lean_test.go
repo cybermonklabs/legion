@@ -739,6 +739,18 @@ func TestLean_Faults_HeldWithoutWait_refutes_rejoin(t *testing.T) {
 	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.refutes_rejoin")
 }
 
+var faultsReleaseForgotten = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseForgotten",
+	"Workflow.Faults.ReleaseForgotten.control",
+	"Workflow.Faults.ReleaseForgotten.refutes")
+
+func TestLean_Faults_ReleaseForgotten_control(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.control")
+}
+
+func TestLean_Faults_ReleaseForgotten_refutes(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.refutes")
+}
+
 var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",
 	"Workflow.Faults.OnMainHolds.control",
 	"Workflow.Faults.OnMainHolds.refutes")

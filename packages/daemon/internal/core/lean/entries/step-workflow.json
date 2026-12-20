@@ -95,6 +95,7 @@
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ReleaseForgotten",
       "Cores.Workflow.Progress",
       "Cores.Workflow.ProgressAttestPass",
       "Cores.Workflow.ProgressAvailable",
@@ -9210,6 +9211,16 @@
       "test": "TestLean_Faults_HeldWithoutWait_refutes_rejoin",
       "valid": "Workflow.Faults.HeldWithoutWait.control_rejoin",
       "valid_test": "TestLean_Faults_HeldWithoutWait_control_rejoin"
+    },
+    {
+      "id": "release-forgotten-close-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReleaseForgotten",
+      "refutes": "Workflow.Progress.Close.close_verifying",
+      "witness": "Workflow.Faults.ReleaseForgotten.refutes",
+      "test": "TestLean_Faults_ReleaseForgotten_refutes",
+      "valid": "Workflow.Faults.ReleaseForgotten.control",
+      "valid_test": "TestLean_Faults_ReleaseForgotten_control"
     },
     {
       "id": "on-main-holds",
