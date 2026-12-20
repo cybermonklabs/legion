@@ -210,7 +210,7 @@ type keyedRoute struct {
 	// passed only once the digest matched. recovery is nil where the layer read none, where the
 	// row is another request's (KEY_REUSED), and where it is past its window. A nil refuse answers
 	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	refuse func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	// reread is the route's Reread, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
@@ -229,17 +229,11 @@ func uploadReplayV1(s *server) keyedReplay {
 	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
 
-// keyed is the keyed facts the declaration states, bound to s: how a repeat is answered, whether
-// its steps resume, how it rereads a post, and how the keyed layer refuses in the route's shape.
+// A refusal stays unbound so error logging reads the handler's call site, not a binding closure.
 func (declaration routeDecl) keyed(s *server) keyedRoute {
-	route := keyedRoute{resumes: declaration.Resumes, reread: declaration.Reread}
+	route := keyedRoute{resumes: declaration.Resumes, reread: declaration.Reread, refuse: declaration.RefuseKey}
 	if declaration.Replay != nil {
 		route.replay = declaration.Replay(s)
-	}
-	if refuse := declaration.RefuseKey; refuse != nil {
-		route.refuse = func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-			refuse(s, w, r, err, recovery)
-		}
 	}
 	return route
 }
@@ -256,7 +250,7 @@ func (s *server) statusChangeKeyedRoute() keyedRoute {
 // every error that is not an identity's as writeHandlerError does).
 func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyedRoute, err error, recovery json.RawMessage) {
 	if route.refuse != nil {
-		route.refuse(w, r, err, recovery)
+		route.refuse(s, w, r, err, recovery)
 		return
 	}
 	s.writeAuthenticationError(w, r, err)

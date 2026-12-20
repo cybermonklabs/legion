@@ -43,7 +43,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Shape":               "the declaration's answer types, of which the success answer's type is compared below",
 		"Replay":              "a keyed hook bound to the server",
 		"Reread":              "a keyed hook that takes the server",
-		"RefuseKey":           "a keyed hook bound to the server",
+		"RefuseKey":           "a keyed hook that takes the server",
 		"KeyedFor":            "a keyed hook of the row",
 		"Successor":           "where the route moves, which the mount decides",
 		"ApproveOnly":         "stamped by applyApprovePolicy",

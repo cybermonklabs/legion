@@ -533,7 +533,7 @@ type routeRow struct {
 	Reread keyedReread
 	// Resumes and RefuseKey describe a keyed write with individually committed steps.
 	Resumes   bool
-	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	RefuseKey func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	// KeyedFor selects recovery for a decoded body variant without changing the default write.
 	KeyedFor func(*http.Request) (keyedRoute, bool)
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
