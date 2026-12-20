@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -950,7 +951,28 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("start the runs of the clone in legacy mode: %v", err)
 	}
 	fmt.Fprintf(os.Stderr, "PROFILE first at=%d first_us=%d\n", profStart.UnixMicro(), time.Since(profStart).Microseconds())
+	fmt.Fprintf(os.Stderr, "PROFILE backstart us=%d\n", profBackendTicks(pool))
+	t.Cleanup(func() { fmt.Fprintf(os.Stderr, "PROFILE backend us=%d\n", profBackendTicks(pool)) })
 	return pool
+}
+
+// profBackendTicks is the CPU time, in microseconds, of every backend now connected to the
+// pool's database.
+func profBackendTicks(pool *pgxpool.Pool) int64 {
+	var pids []int32
+	if err := pool.QueryRow(context.Background(), "select array_agg(pid) from pg_stat_activity where datname = current_database()").Scan(&pids); err != nil {
+		return -1
+	}
+	var total int64
+	for _, pid := range pids {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", pid))
+		if err != nil {
+			continue
+		}
+		ns, _ := strconv.ParseInt(strings.Fields(string(stat))[0], 10, 64)
+		total += ns / 1000
+	}
+	return total
 }
 
 // attestationPool is migratedPool's clone with the production default left as the migration set
