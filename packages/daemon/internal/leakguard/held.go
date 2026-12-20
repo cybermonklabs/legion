@@ -45,17 +45,17 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 // readsNoConfigFile disables the system and user config files, including the XDG config file.
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
-// advertised returns the destination's advertised branch and tag tips that the clone has as
-// rev-list exclusions, including the commit an annotated tag peels to, and objects, the
+// advertised returns the destination's advertised branch and tag tips (tips), those the clone has
+// as rev-list exclusions, including the commit an annotated tag peels to (not), and objects, the
 // destination's tag objects, blobs and trees the clone has, which the push need not read again
 // (Guard.pushRecords).
-func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, objects []string, err error) {
-	ids, err := g.destinationTips(ctx, dir, url)
+func (g *Guard) advertised(ctx context.Context, dir, url string) (tips []string, not string, objects []string, err error) {
+	tips, err = g.destinationTips(ctx, dir, url)
 	if err != nil {
-		return "", nil, err
+		return nil, "", nil, err
 	}
-	not, objects, _, err = g.commitTips(ctx, dir, ids, fetchesNothing)
-	return not, objects, err
+	not, objects, _, err = g.commitTips(ctx, dir, tips, fetchesNothing)
+	return tips, not, objects, err
 }
 
 // destinationTips reads url with `git ls-remote --heads --tags`, run in / with no git

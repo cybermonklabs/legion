@@ -262,6 +262,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
+	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
+	// production's frozen answer to the question in place of the local search (goingSearch). Nil
+	// is a deployment's, which searches its own store.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -564,6 +569,8 @@ type DepsInput struct {
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -712,6 +719,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
+		GoingFrozenSearch:        input.GoingFrozenSearch,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
