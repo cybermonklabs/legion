@@ -292,6 +292,13 @@ CASES = [
     Case("merge bot staging push", "push", STAGING_REF, actor="legion-implementer[bot]", route="group"),
     Case("merge bot staging push re-run", "push", STAGING_REF, actor="legion-implementer[bot]", attempt="2",
          route="group"),
+    # ci-route.sh and every job's condition read the bot's prefix alone: a push with an id in upper
+    # case after it, or with no id, is the bot's staging push too.
+    Case("merge bot staging push of an upper-case id", "push",
+         MERGE_BOT_PREFIX + STAGING_REF.removeprefix(MERGE_BOT_PREFIX).upper(), actor="legion-implementer[bot]",
+         route="group"),
+    Case("merge bot staging push with no id", "push", f"{MERGE_BOT_PREFIX}1", actor="legion-implementer[bot]",
+         route="group"),
     # A push of any other branch, which the trigger does not name: ci-route.sh refuses it as well.
     Case("a push of main", "push", "refs/heads/main", refusal="not of refs/heads/main"),
     Case("a push of a merge group's branch", "push", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}",
@@ -1051,6 +1058,7 @@ class Shape(unittest.TestCase):
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
         "merge bot staging push": 37, "merge bot staging push re-run": 36,
+        "merge bot staging push of an upper-case id": 37, "merge bot staging push with no id": 37,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
