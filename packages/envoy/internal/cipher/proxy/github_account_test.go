@@ -693,10 +693,11 @@ func TestNoSecondChooserRuns(t *testing.T) {
 	}
 }
 
-// TestManyNodeIDsAreRefusedUnasked: each repository a call names by node id alone is one owner
-// lookup at GitHub under each routed secret, spent from the installation's own budget, so a call
-// naming more than eight of them is refused 400 GITHUB_ACCOUNT_UNNAMED before any lookup; the same
-// ids beside a Cipher-Repository header are never read, and the call goes on. The named revert:
+// TestManyNodeIDsAreRefusedUnasked: each repository a call names by node id is one owner lookup at
+// GitHub under each routed secret, spent from the installation's own budget, so a call naming more
+// than eight of them is refused 400 GITHUB_ACCOUNT_UNNAMED before any lookup, saying to send fewer
+// in one call. A Cipher-Repository header beside them changes nothing: node ids are names beside
+// every other name (plan D4), so they would all be looked up. The named revert:
 // proxy-account-node-ids-unbounded.
 func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
@@ -705,16 +706,12 @@ func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
 		ids = append(ids, `"`+proxyrulestest.GitHubNodeID("PR", 1000+repository, 1)+`"`)
 	}
 	body := graphQL(`query($ids:[ID!]!){nodes(ids:$ids){id}}`, `{"ids":[`+strings.Join(ids, ",")+`]}`)
-	answer, text := rr.call(http.MethodPost, "/graphql", body, rr.holder(routedApp, "acme"))
-	checkRefused(t, rr.rig, "nine repositories by node id", answer, text, http.StatusBadRequest, refusedUnnamed, "more than 8", "Cipher-Repository: OWNER/REPO")
+	for _, headers := range [][]string{nil, {"Cipher-Repository", "acme/a"}} {
+		answer, text := rr.call(http.MethodPost, "/graphql", body, rr.holder(routedApp, "acme"), headers...)
+		checkRefused(t, rr.rig, fmt.Sprintf("nine repositories by node id with the headers %q", headers), answer, text, http.StatusBadRequest, refusedUnnamed, "more than 8", "at most 8")
+	}
 	if calls := rr.standCalls(0); len(calls) != 0 {
 		t.Errorf("the stand saw %+v; want no lookup and no call", calls)
-	}
-	if answer, text := rr.call(http.MethodPost, "/graphql", body, rr.holder(routedApp, "acme"), "Cipher-Repository", "acme/a"); answer.StatusCode != http.StatusOK {
-		t.Fatalf("the same call naming acme/a answered %d %s; want it carried", answer.StatusCode, text)
-	}
-	if calls := rr.standCalls(0); len(calls) != 1 || calls[0].Path != "/graphql" || calls[0].Installation != 7001 {
-		t.Errorf("the stand saw %+v; want the one call under acme's installation and no lookup", calls)
 	}
 }
 
