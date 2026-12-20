@@ -4,6 +4,7 @@
     "daemon": false,
     "dispatch": true,
     "edge-listener": true,
+    "intake-receiver": false,
     "jsread": false,
     "listener": true,
     "measure": false,

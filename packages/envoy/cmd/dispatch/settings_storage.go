@@ -45,5 +45,10 @@ var _ = declareSettingGroup(settingGroup{
 				"healthy. A missing bucket or denied permission fails the probe. The file store does not decide " +
 				"overall health. Use `envoy-dispatch backfill-files` to move earlier uploads to the bucket. Use " +
 				"`--restore` to put their bytes back in PostgreSQL."},
+		{Name: largeFileStorageVariable, Required: "no",
+			Description: "Where the deployment keeps a file larger than an upload may be (25 MiB): a place and, if the deployment wants, the command that puts a file there. " +
+				"The refusal of such an upload, `413 CAP_EXCEEDED` on /api/v1 and `413 REQUEST_TOO_LARGE` on /api/v2, ends `put a larger file in <this value>, and link it from the issue`. " +
+				fmt.Sprintf("At most %d bytes of UTF-8 text with no control character, so the refusal stays one line; a longer value, one that is not UTF-8, or one with a control character (a line break, a terminal escape) refuses the boot. ", largeFileStorageMaxBytes) +
+				"Unset, the refusal tells the agent to split the file into parts of at most 25 MiB, or to keep it outside Dispatch and link it from the issue."},
 	},
 })

@@ -269,7 +269,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			PullRequest: "sjawhar/legion#42", Prompt: "Read the reviewer's thread before you write anything."},
 		HookPrompt{Hook: "slow-review", Role: claim.RoleReviewer, From: phase.Accepting, To: phase.Reviewing,
 			Count: 2, Counts: map[string]int{"accepting-reviewing": 2}, Prompt: "Say what the round missed."},
-		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Task default of LEGION-208 reached review_round_cap=3."},
+		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Input task b passed its attestation at head h2."},
 		UpdateAsk{Role: claim.RoleTester, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
 		// The architect's process runs in the pod too, so its ask is a row like a worker's.
 		UpdateAsk{Role: claim.RoleArchitect, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
@@ -528,8 +528,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
+		OutboxKindCorePoint}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -555,6 +556,11 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A point of an obligation must be applied within the runner's allowance of its time, so it
+	// runs on a lane of its own, behind no start and no notice of its issue.
+	if got := LaneKinds(LaneCorePoint); !reflect.DeepEqual(got, []OutboxKind{OutboxKindCorePoint}) {
+		t.Errorf("LaneKinds(%s) = %v, want the core_point kind alone", LaneCorePoint, got)
 	}
 	if lane := LaneOf("unsupported"); lane != "" {
 		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
@@ -673,6 +679,14 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// which waits for the resume as each task, notice and wake of such a role does, so the wait
 		// stands through the pause and its time reaches the worker at the resume.
 		OutboxKindWaitDue: "every row",
+		// A core_outage opens or closes the project's one outage issue on Dispatch for an obligation
+		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
+		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
+		OutboxKindCoreOutage: "",
+		// A core_point applies one point of an obligation in the composed core and starts no turn:
+		// the owner's notice it may queue is a notice, which the pause holds, and the pause holds
+		// none of its rows.
+		OutboxKindCorePoint: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -1849,7 +1863,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// as it is in the daemon.
 	//
 	// A field every row leaves at zero is compared zero to zero, and proves nothing of the field:
-	// the comparison below would pass on a publish that dropped it. So the pr-blocked row carries
+	// the comparison below would pass on a publish that dropped it. So the pull-request-missing row carries
 	// a Resends of 1, since any non-zero value puts the field in the comparison, and it stays
 	// there rather than beside the three set aside. The daemon reads this count off the published
 	// payload and nowhere else: it is what stops the
@@ -1865,6 +1879,13 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
+		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
+		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's
+		// architect when an obligation stays open past its work point.
+		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
+			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -1876,13 +1897,12 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "worker-background-stalled", Role: claim.RoleTester, Phase: phase.Testing,
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
-		{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "pull request #42 is blocked: ci is red at head", Resends: 1},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
 		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
-		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208"},
+		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208", Resends: 1},
 		{Kind: "message-refused", Role: claim.RoleArchitect, Reason: "Dispatch refused the message Legion was posting on LEGION-208"},
 		{Kind: "session-lost", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "the session store holds no session for this claim, so its agent starts afresh"},
@@ -1957,7 +1977,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
-		{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: "ACME-1 started its fourth next change, for check c-done."},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
 		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
@@ -2037,7 +2056,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			// publish untouched. The pacing's account is set aside on the side the daemon wrote
 			// alone, so a publish that let any of it through fails here. Resends is bookkeeping too
 			// and is not among them, because the re-hold reads it back off the publish: the
-			// pr-blocked row above carries one, so the publish is held to carrying it on.
+			// pull-request-missing row above carries one, so the publish is held to carrying it on.
 			want := notice.WithPacingOf(Notice{})
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {
@@ -2469,6 +2488,122 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 			must(t, err)
 			if _, err := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestNoticeObligationIdentitySurvivesOutboxAndRepublish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"phase-finished","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+		{"controller", OutboxKindControllerNotice, `{"kind":"held","reason":"escalated","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 1, Issue: "LEG-1", Kind: tc.kind, Payload: json.RawMessage(tc.body)}
+			payload, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notice Notice
+			switch p := payload.(type) {
+			case Notice:
+				notice = p
+			case ControllerNotice:
+				notice = Notice(p)
+			default:
+				t.Fatalf("decoded %T", payload)
+			}
+			published, _ := notice.Published(row.ID)
+			encoded, err := json.Marshal(published)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Obligation struct {
+					Kind    string `json:"kind"`
+					Subject string `json:"subject"`
+					Episode int64  `json:"episode"`
+				} `json:"obligation"`
+			}
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Obligation.Kind != "notice" || got.Obligation.Subject != "LEG-1/task" || got.Obligation.Episode != 7 {
+				t.Fatalf("published obligation = %+v", got.Obligation)
+			}
+		})
+	}
+}
+
+func TestNoticeRefusesIncompleteObligationIdentity(t *testing.T) {
+	t.Parallel()
+	for _, identity := range []string{
+		`{}`, `{"kind":"notice","subject":"LEG-1/task"}`, `{"kind":"notice","episode":7}`,
+		`{"subject":"LEG-1/task","episode":7}`, `{"kind":"notice","subject":"LEG-1/task","episode":0}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":-1}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":7,"unexpected":true}`,
+	} {
+		for _, kind := range []OutboxKind{OutboxKindNotice, OutboxKindControllerNotice} {
+			body := fmt.Sprintf(`{"kind":"held","reason":"escalated","obligation":%s}`, identity)
+			if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); err == nil {
+				t.Errorf("%s accepted %s", kind, identity)
+			}
+		}
+	}
+}
+
+func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+		want bool
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"controller", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"missing owner", OutboxKindNotice, `{"kind":"core-obligation-owner","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"foreign owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-other-other-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"missing identity", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect"}`, false},
+		{"controller with owner", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"alert", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, true},
+		{"alert without its obligation", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point"}`, false},
+		{"alert with an owner", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","claim":"legion-legion-legion-208-architect","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+		{"alert as an architect's notice", OutboxKindNotice, `{"kind":"core-obligation-alert","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"exact, different from claim generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, true},
+		{"legacy without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17}`, true},
+		{"different episode", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":18}}`, false},
+		{"empty identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","episode":17}}`, false},
+		{"non-start", `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"identity without original generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"generation without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
 			}
 		})
 	}
