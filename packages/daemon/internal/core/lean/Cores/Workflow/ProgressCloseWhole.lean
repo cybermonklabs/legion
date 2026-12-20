@@ -735,16 +735,16 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- SHARED stall: Review round. After-cutover PR: the round's runner effect (`infra-6532/s3-round`). Reached by:
     -- `Workflow.Progress.Stalls.reviewRound_stalls`
     sorry
-  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post)
+  by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post) ∨
+      GateHeldStale (closeFact step s «at» mid post)
   · -- The residue of the done-attester rerun (row "Stale-evidence rerun"): the rerun and the passed rejoin close every
-    -- other case (`rerun_back`, `rejoinsIdle_none`). Each case is a static counterexample under `Inv` and `Kept`
-    -- (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP `SelfCovered`, which
-    -- t-g1-tb removes for a passed attester; no plan task owns the done one yet (reported to Main on 2026-12-20);
-    -- (ii) its check fails only on an input passed at no head (`cx_noHead`), the row of `HeadsRecorded` (h10), which
-    -- t-g1-rhc removes (rule 16b, `Kept.heads`); for an attester that implements nothing it is a case of (iii);
-    -- (iii) its join is not ready (`cx_joinOpen`): `WaitsFor` has no edge through a finished attester to its open
-    -- need; no plan task owns it yet (reported to Main on 2026-12-20); (iv) the attester verifies (`cx_verifying`):
-    -- t-g1-se removes it with LEGION's (B') next move `heldAttester`
+    -- other case (`rerun_back`, `rejoinsIdle_none`), and an uncovered attester that implements nothing, whose join is
+    -- ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under `Inv` and
+    -- `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP `SelfCovered`,
+    -- which t-g1-tb removes; (ii) an input passed at no head (`cx_noHead`; at the merge's gate, `GateHeldStale`), which
+    -- t-g1-rhc's heads invariant removes; (iii) its join is not ready otherwise
+    -- (`cx_joinOpen`): `WaitsFor` has no edge through a finished attester to its open need, which t-g1-stmt adds;
+    -- (iv) the attester verifies (`cx_verifying`): t-g1-se removes it with LEGION's (B') next move `heldAttester`
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
@@ -781,8 +781,8 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h4, h5, h6, h7, h8, h9,
-      Classical.not_not.mp h10, h12, h13⟩ hR
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, fun h => h4 (Or.inl h), fun h => h4 (Or.inr h), h5, h6,
+      h7, h8, h9, Classical.not_not.mp h10, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress

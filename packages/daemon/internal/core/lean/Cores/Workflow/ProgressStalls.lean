@@ -20,7 +20,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | Stall (the plan's stall list; the predicate of `ProgressClose.lean`) | Control |
 | --- | --- |
 | A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | `mergeAtClosedPull_stalls` |
-| A finished attester, uncovered, every input passed, that no rerun or rejoin takes: it implements, its own evidence is not stale, its join is not ready, or it verifies (`FinishedAttesterUncovered`) | `ProgressCloseResidue.lean` |
+| A finished attester, uncovered, every input passed, that no rerun or rejoin takes: it implements, an input passed at no head, its join is not ready, or it verifies (`FinishedAttesterUncovered`) | `ProgressCloseResidue.lean` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
 | `ApprovalNotAtHead` | `approvalNotAtHead_stalls` |
 | A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |

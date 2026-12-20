@@ -6,21 +6,21 @@ import Cores.Workflow.ProgressCloseCx3
 The close's guarantee (`ProgressCloseWhole.closeProgress_step`) splits on `FinishedAttesterUncovered`
 (`ProgressClose.lean`): an open attesting task's attestation reaches a finished attester that does not cover its inputs,
 whose every other input passed, and that the copy's rerun (`rerunsDone`) and rejoin (`SettleAttest.RejoinsIdle`) do not
-take. Each of the four cases of its last conjunct is a counterexample to the close here (`Cx.CloseCx`): a state that
-keeps `Inv` and `Kept`, that the close at time 300 with no engine acts leaves as it is (`Cx.closeCx_static`), and whose
-open task `t` has no next move. Every state is decided by the kernel (`decide +kernel`); each theorem also decides
-which of the four disjuncts hold of its attester `u`.
+take. Each case of its last conjunct is a counterexample to the close here (`Cx.CloseCx`): a state that keeps `Inv` and
+`Kept`, that the close at time 300 with no engine acts leaves as it is (`Cx.closeCx_static`), and whose open task `t`
+has no next move. Every state is decided by the kernel (`decide +kernel`); each theorem also decides which disjuncts
+hold of its attester `u`.
 
 * `cx_implements` (i): `u` implements and tests its own work at a head older than its pass. No rerun or rejoin takes a
-  task that implements. No plan task owns this case yet: t-g1-tb's `SelfCovered` reads only passed tasks, and `u` is
-  done. Reported to Main on 2026-12-20.
+  task that implements. t-g1-tb removes it (`SelfCovered`, read of done tasks too).
 * `cx_noHead` (ii): `u`'s own evidence is current, each pass with a read head (`PassReadHead`), and its check fails only
-  on an input that passed at no head. `u`'s join reads that input too, so it is not ready either. `HeadsRecorded`
-  holds: no open attesting task reads that input. t-g1-rhc removes it (rule 16b refuses a pass at no head, and `Kept`
-  gains `heads`; inventory PR-RH-C).
+  on an input that passed at no head. `u` implements nothing, so its join reads that input too and is not ready, as
+  every uncovered attester that implements nothing and whose own evidence is current reads such an input or one that
+  has not passed (`stale_of_uncovered`). `HeadsRecorded` holds: no open attesting task reads that input. t-g1-rhc
+  removes it (its heads invariant records a done implementing task's passed head).
 * `cx_joinOpen` (iii): `u`'s evidence is stale and its join waits on a need of its own that is open. That need waits for
-  its join (M5), and no case of `WaitsFor` leads from `t` through the finished `u` to it. No plan task owns this case
-  yet. Reported to Main on 2026-12-20.
+  its join (M5), and no case of `WaitsFor` leads from `t` through the finished `u` to it. t-g1-stmt removes it (the
+  statement's edge to that need).
 * `cx_verifying` (iv): `u` is the merge task and verifies. No rerun or rejoin takes anything while a task verifies.
   t-g1-se removes it with LEGION's (B'): the next move `heldAttester` reads an attester that verifies.
 
@@ -86,9 +86,8 @@ work and is done; its own test passes it at `hu0`, not at its passed head `hu`, 
 `v` covers `t` and `u`, so `t`'s attestation reaches `u` (`AttestReach.via`). The close changes nothing:
 `finishAttested` skips `t` (`taskAttested` reaches `u`), `rerunsDone` and `rejoinAttester` take no task that
 implements, and `returnLacking` does not return `t` (its read stands and lacks nothing). `u` and `v` are done and `t`'s
-read stands, so no task has a next move (`no_move_all`). Of the four disjuncts only (i) holds of `u`: its evidence is
-stale, its join ready, and it is done. No plan task owns this case yet: t-g1-tb's `SelfCovered` reads only passed
-tasks. Reported to Main on 2026-12-20. -/
+read stands, so no task has a next move (`no_move_all`). Of the disjuncts only (i) holds of `u`: its join is ready
+and it is done. t-g1-tb removes this case: its `SelfCovered` must read done tasks too, as it reads passed ones. -/
 theorem cx_implements :
     CloseCx selfDone 300 FinishedAttesterUncovered ∧ implements selfTester = true ∧
       ownEvidenceStale selfDone selfTester = true ∧ (joinInputs selfDone.tasks selfTester).2 = true ∧
@@ -104,7 +103,7 @@ theorem cx_implements :
   exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
-/-! ## (ii) The finished attester's own evidence is current -/
+/-! ## (ii) An input passed at no head -/
 
 /-- Task `w` implements and is done; its implementation passed at no commit and with no pull request, so its passed
 head is empty. -/
@@ -130,13 +129,14 @@ def noHeadDone : State :=
 /-- `u` needs `w` and `t`. -/
 def noHeadRank (x : String) : Nat := if x = "u" then 1 else 0
 
-/-- **Case (ii) of `FinishedAttesterUncovered`: the finished attester's own evidence is current.** Task `u` implements
-nothing and is done; its evidence passes `t` at `h1` and `w` at `w`'s passed head, which is empty, each pass with a read
-head, so `ownEvidenceStale` is false and `attesterCovered` fails only on `w`'s empty head. The close changes nothing:
+/-- **Case (ii) of `FinishedAttesterUncovered`: an input passed at no head.** Task `u` implements nothing and is done;
+its evidence passes `t` at `h1` and `w` at `w`'s passed head, which is empty, each pass with a read head, so
+`ownEvidenceStale` is false and `attesterCovered` fails only on `w`'s empty head. The close changes nothing:
 `finishAttested` skips `t` (`taskAttested` reaches `u`), `rerunsDone` needs `u`'s evidence stale and its join ready, and
 `returnLacking` does not return `t`. `HeadsRecorded` holds: the one open attesting task, `t`, reads only itself. `u`'s
-join reads `w` too, so it is not ready either: disjuncts (ii) and (iii) hold of `u`, (i) and (iv) do not. t-g1-rhc
-removes this case: rule 16b refuses a pass at no head, and `Kept` gains `heads` (inventory PR-RH-C). -/
+join reads `w` too, so it is not ready: of the predicate's disjuncts only the unready join holds of `u`, as
+`stale_of_uncovered` says of every such attester. t-g1-rhc removes this case: its heads invariant records the passed
+head of a done implementing task such as `w`. -/
 theorem cx_noHead :
     CloseCx noHeadDone 300 FinishedAttesterUncovered ∧ implements headTester = false ∧
       ownEvidenceStale noHeadDone headTester = false ∧ (joinInputs noHeadDone.tasks headTester).2 = false ∧
@@ -182,8 +182,8 @@ its join, so `u`'s join is not ready and `rerunsDone` skips it. The close change
 the settle's rejoin reads no done task, and `returnLacking` reads neither `n`, which waits for its join, nor `t`, whose
 read stands and lacks nothing. `n` has a next move (M5), but `t` has none (`stuck_of`): `WaitsFor.attester` needs the
 attester open, `WaitsFor.throughFinished` an input of it that has not passed, and `n` attests nothing and is no input
-of `u`'s attestation (it implements nothing). Of the four disjuncts only (iii) holds of `u`. No plan task owns this case
-yet. Reported to Main on 2026-12-20. -/
+of `u`'s attestation (it implements nothing). Of the disjuncts only (iii) holds of `u`. t-g1-stmt removes this case:
+the statement's `WaitsFor` gains an edge from `t` through the finished attester to its open need. -/
 theorem cx_joinOpen :
     CloseCx needOpen 300 FinishedAttesterUncovered ∧ implements joinTester = false ∧
       ownEvidenceStale needOpen joinTester = true ∧ (joinInputs needOpen.tasks joinTester).2 = false ∧
@@ -224,7 +224,7 @@ def verRank (x : String) : Nat := if x = "u" then 1 else 0
 nothing, its evidence of `t` is at `h0`, not at `t`'s passed head `h1`, and its join is ready, but it verifies:
 `rerunsDone` and `rejoinAttester` take nothing while a task verifies, and the settle's rejoins read only a passed, idle
 or waiting attester. The close changes nothing, and `t` and `u` have no next move. `VerifyingGuardIdle` holds: `t`
-implements, so no rejoin or rerun rule reads it, and none reads a verifying task. Of the four disjuncts only (iv)
+implements, so no rejoin or rerun rule reads it, and none reads a verifying task. Of the disjuncts only (iv)
 holds of `u`. t-g1-se removes this case with LEGION's (B'): the next move `heldAttester` reads an attester that
 verifies. -/
 theorem cx_verifying :

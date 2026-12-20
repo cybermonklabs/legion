@@ -102,26 +102,39 @@ main), does not cover its inputs at their passed heads, and whose every input ot
 `taskAttested` stays false, so the task is never made done, and no case of `NextMove` reads that attester. The copy's
 rerun of a done attester (`rerunsDone`) and its rejoin of a passed one (`RejoinsIdle`) take such an attester where it
 implements nothing, its own evidence is stale and its join is ready; outside the window where a task verifies
-(`VerifyingGuardIdle`) the close's result holds none of those. What they do not take is this predicate, each case a
-static counterexample under `Inv` and `Kept` (`ProgressCloseResidue.lean`):
+(`VerifyingGuardIdle`) the close's result holds none of those. An attester that implements nothing, whose join is ready
+and that does not cover, has stale own evidence (`stale_of_uncovered`): an input that passed at no head, or that has not
+passed, leaves its join not ready. What the rerun and the rejoin do not take is this predicate, each case a static
+counterexample under `Inv` and `Kept` (`ProgressCloseResidue.lean`):
 (i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
-(the row of `OwnAttestationStale` and `FailedAtHead`), which t-g1-tb removes for a passed attester; no plan task owns
-the done one yet (reported to Main on 2026-12-20);
-(ii) its own evidence is not stale: then, as every pass records a read head (`PassReadHead`), its check fails only on an
-input that passed at no head, the row of `HeadsRecorded` (which reads the inputs of open attesting tasks only, not
-those of a finished attester), which t-g1-rhc removes (rule 16b, `Kept.heads`); that input leaves the join of an
-attester that implements nothing not ready, so (ii) is then a case of (iii);
-(iii) its join is not ready: the attester waits for a need of its own, and `WaitsFor` has no edge from the task through
-a finished attester to that need, a change of `NextMove`'s statement that no plan task owns yet (reported to Main on
-2026-12-20);
+(the row of `OwnAttestationStale` and `FailedAtHead`), which t-g1-tb removes (`cx_implements`); an attester that
+implements reads only its own id, so where its own evidence is current it fails only on its own passed head being
+empty, which t-g1-rhc's heads invariant removes;
+(ii) an input passed at no head (`cx_noHead`): an attester that implements nothing reads it in its join too, so its join
+is not ready; t-g1-rhc's heads invariant (a done implementing task's passed head is recorded) removes it;
+(iii) its join is not ready otherwise: the attester waits for a need of its own, and `WaitsFor` has no edge from the
+task through a finished attester to that need, a change of `NextMove`'s statement, which t-g1-stmt makes
+(`cx_joinOpen`);
 (iv) it verifies: no rerun or rejoin takes a verifying task; t-g1-se removes it with LEGION's (B') next move
 `heldAttester`. -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
     (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧
-    (implements u = true ∨ ownEvidenceStale s u = false ∨ (joinInputs s.tasks u).2 = false ∨
-      u.state = TaskVerifying)
+    (implements u = true ∨ (joinInputs s.tasks u).2 = false ∨ u.state = TaskVerifying)
+
+/-- **The merge's gate held by a done attester no rerun takes** (LEGION's gate, Envoy 2026-12-19 21:59:43Z: a done
+attester whose own evidence is stale holds the gate until its rerun runs, `gateInputBlocked`). The merge task waits at
+its gate, every other task is done or stands on main, and a done attester that implements nothing, whose own evidence
+is stale, holds the gate; its join is not ready, so the rerun does not take it. No input of a task merges
+(`input_not_merges`) and every task but the merge task passed, so only an input that passed at no head leaves that join
+not ready: case (ii) of `FinishedAttesterUncovered`'s residue, which t-g1-rhc's heads invariant removes. -/
+def GateHeldStale (s : State) : Prop :=
+  ∃ t ∈ s.tasks, ∃ u ∈ s.tasks, merges t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    (∀ w ∈ s.tasks, w.id ≠ t.id → inputDone w = true) ∧ u.id ≠ t.id ∧ u.state = TaskDone ∧ implements u = false ∧
+    ownEvidenceStale s u = true ∧ (joinInputs s.tasks u).2 = false
+
+instance (s : State) : Decidable (GateHeldStale s) := by unfold GateHeldStale; infer_instance
 
 /-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
 where it fails. -/
@@ -255,6 +268,7 @@ structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   reviewRoundOpen : NoReviewRoundOpen s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
+  gateHeldStale : ¬ GateHeldStale s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   approvalNotAtHead : ¬ ApprovalNotAtHead s
   testerMissingAttestationHead : ¬ TesterMissingAttestationHead s

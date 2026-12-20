@@ -44,9 +44,10 @@ The proof reads each open attesting task `t`:
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
   would rejoin it or move it on.
-* waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
-  due, or the last pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
-  (`fix_rule`).
+* waiting at the merge's gate: another open task is a gate edge; else no done attester holds the gate
+  (`gateInputBlocked`): the rerun takes one whose join is ready (`rerun_back`), and one whose join is not ready is the
+  residue `GateHeldStale`; then, on main its gate is open; off main, its read is due, or the last pass returns or
+  rejoins it, or its gate is open on `Z`, which the settle's next pass would read (`fix_rule`).
 -/
 
 namespace Workflow
@@ -814,6 +815,78 @@ theorem rerun_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) (hG
     exact absurd h2 (by decide)
   · exact (hG hv u hu).2.2.2 h
 
+/-- A task whose own evidence is stale has an attesting step: the evidence it reads is at one. -/
+theorem attests_of_ownEvidenceStale {s : State} {u : Task} (h : ownEvidenceStale s u = true) :
+    u.line.any (fun step => step.attests) = true := by
+  unfold ownEvidenceStale at h
+  obtain ⟨k, -, hk⟩ := List.any_eq_true.mp h
+  rw [Bool.and_eq_true] at hk
+  obtain ⟨id, hid, -⟩ := List.any_eq_true.mp hk.2
+  exact (DoneOnly.attests_of_mem hid).1
+
+/-- An input whose own evidence is a stale row, or a verdict other than a pass at the input's current head, at an
+attesting place makes the attester's own evidence stale (`ownEvidenceStale`). -/
+theorem ownEvidenceStale_of {s : State} {v : Task} {k : Nat} (hk : k < v.line.length)
+    (hp : isStepPlace v (Int64.ofNat (k + 1)) = true) {id : String} (hid : id ∈ attestedInputs s v (Int64.ofNat (k + 1)))
+    (h : EvidenceStale s v (Int64.ofNat (k + 1)) id ∨ FailAtHead s v (Int64.ofNat (k + 1)) id) :
+    ownEvidenceStale s v = true := by
+  have hrow : ownEvidenceStaleAt s v (Int64.ofNat (k + 1)) id = true := by
+    unfold ownEvidenceStaleAt
+    unfold EvidenceStale FailAtHead at h
+    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq]
+    rcases h with (h | h) | ⟨-, -, h⟩
+    · exact Or.inl (Or.inl h)
+    · exact Or.inl (Or.inr h)
+    · exact Or.inr h
+  unfold ownEvidenceStale
+  rw [List.any_eq_true]
+  refine ⟨k, List.mem_range.mpr hk, ?_⟩
+  rw [Bool.and_eq_true, List.any_eq_true]
+  exact ⟨hp, id, hid, hrow⟩
+
+/-- Where the join of `t` is ready, each task it joins passed at a head. -/
+theorem joinInputs_headed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).1.passedHead ≠ "" := by
+  unfold joinInputs at hr
+  simp only [Id.run_bind] at hr
+  revert hr
+  generalize t.needs ++ implementationInputs tasks t = L
+  intro hr
+  split at hr
+  · rename_i r heq
+    have hv := forIn_some_val ([], false) _ (fun a acc => by
+      dsimp only
+      split
+      · exact Or.inr ⟨_, rfl⟩
+      · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
+    rw [hv] at hr
+    exact absurd hr (by decide)
+  · rename_i heq
+    refine forIn_none_all (fun id => (Workflow.taskOf tasks id).1.passedHead ≠ "") _ (fun a acc => ?_) L [] heq
+    dsimp only
+    split
+    · exact Or.inr ⟨_, _, rfl⟩
+    · rename_i hc
+      refine Or.inl ⟨?_, ?_⟩
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+        simpa using hc.2
+      · split <;> exact ⟨_, rfl⟩
+
+/-- **An attester that implements nothing, whose join is ready and that does not cover, has stale own evidence**: the
+input its check fails on is one its join takes, so that input passed at a head; since every pass records a read head
+(`PassReadHead`), the check fails on a stale row or a verdict other than a pass at that head (`stale_or_failAtHead`).
+So an uncovered attester whose own evidence is current reads an input that passed at no head, or one that has not
+passed, and its join is not ready. -/
+theorem stale_of_uncovered {s : State} {u : Task} (hP : PassReadHead s) (himp : implements u = false)
+    (hcov : attesterCovered s u = false) (hjr : (joinInputs s.tasks u).2 = true) : ownEvidenceStale s u = true := by
+  obtain ⟨k, hk, hp, id, hid, hc⟩ := attesterCovered_false hcov
+  have hin : id ∈ u.needs ++ implementationInputs s.tasks u := by
+    have h := attestedInputs_sub hid
+    simp only [attesterInputs, himp, Bool.false_eq_true, ↓reduceIte] at h
+    exact List.mem_append_right _ h
+  exact ownEvidenceStale_of hk hp hid (stale_or_failAtHead hP hc (joinInputs_headed s.tasks u hjr id hin)
+    fun _ => joinInputs_passed s.tasks u hjr id hin)
+
 /-- **An open attesting task whose own attestation does not cover, and whose join is ready, reads an input of another
 task that has not passed**, outside the stalls. Else an input that passed at a recorded head fails the check on the
 attester's own evidence: a stale row, or a verdict other than a pass at the input's current head, since every pass
@@ -847,20 +920,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
   cases himp : implements v
   · -- its own evidence is stale, and the settle's rejoin takes such an attester, on main or not (LEGION 2026-12-18
     -- 20:16Z for a passed one, 2026-12-19 02:28:59Z for a waiting one)
-    have hrow : ownEvidenceStaleAt S v (Int64.ofNat (k + 1)) id = true := by
-      unfold ownEvidenceStaleAt
-      unfold EvidenceStale FailAtHead at hcases
-      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq]
-      rcases hcases with (h | h) | ⟨-, -, h⟩
-      · exact Or.inl (Or.inl h)
-      · exact Or.inl (Or.inr h)
-      · exact Or.inr h
-    have hstale : ownEvidenceStale S v = true := by
-      unfold ownEvidenceStale
-      rw [List.any_eq_true]
-      refine ⟨k, List.mem_range.mpr hk, ?_⟩
-      rw [Bool.and_eq_true, List.any_eq_true]
-      exact ⟨hp, id, hid, hrow⟩
+    have hstale : ownEvidenceStale S v = true := ownEvidenceStale_of hk hp hid hcases
     rcases hv.2.2 with hpass | ⟨hrun, hwt⟩
     · exact rejoinsIdle_none hI hF hG hv.1 hv.2.2
         ⟨himp, hready, Or.inr ⟨hpass, hstale⟩, Or.inl hpass, at_ne_zero_of_passed hI hv.1 hpass⟩
@@ -1159,26 +1219,23 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
               · exact Or.inr ⟨hr', hw'', input_not_merges hI hu hw' hid⟩
             · exact Or.inl haw
         · exact noEdge u hw (Or.inl hau)
-      · -- a finished attester: an input of its own that has not passed is what `t` waits for; else the rerun of a
-        -- done attester or the rejoin of a passed one takes it (none at the fixpoint), or it is the residue
+      · -- a finished attester: an input of its own that has not passed is what `t` waits for; else, where it
+        -- implements nothing and its join is ready, its own evidence is stale (`stale_of_uncovered`), and the rerun of
+        -- a done attester or the rejoin of a passed one takes it (none at the fixpoint), or it is the residue
         -- `FinishedAttesterUncovered`
         by_cases hall : ∀ w ∈ S.tasks, w.id ∈ attesterInputs S u → w.id ≠ u.id → stepsPassed w = true
-        · by_cases hres : implements u = true ∨ ownEvidenceStale S u = false ∨ (joinInputs S.tasks u).2 = false ∨
-              u.state = TaskVerifying
+        · by_cases hres : implements u = true ∨ (joinInputs S.tasks u).2 = false ∨ u.state = TaskVerifying
           · exact hX.finishedAttesterUncovered ⟨t, u, x, hOA, hu, hut, hatu, hx, hxi, hcu, hFu, hall, hres⟩
           · have himp : implements u = false := by
               cases h : implements u
               · rfl
               · exact absurd (Or.inl h) hres
-            have hst : ownEvidenceStale S u = true := by
-              cases h : ownEvidenceStale S u
-              · exact absurd (Or.inr (Or.inl h)) hres
-              · rfl
             have hjr : (joinInputs S.tasks u).2 = true := by
               cases h : (joinInputs S.tasks u).2
-              · exact absurd (Or.inr (Or.inr (Or.inl h))) hres
+              · exact absurd (Or.inr (Or.inl h)) hres
               · rfl
-            have hnv : u.state ≠ TaskVerifying := fun h => hres (Or.inr (Or.inr (Or.inr h)))
+            have hst : ownEvidenceStale S u = true := stale_of_uncovered hP himp hcu hjr
+            have hnv : u.state ≠ TaskVerifying := fun h => hres (Or.inr (Or.inr h))
             -- finished and not verifying: done, or passed and on main
             have hsu : u.state = TaskDone ∨ u.state = TaskPassed := by
               unfold Finished inputDone isDone standsOnMain stepsPassed at hFu
@@ -1339,6 +1396,32 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · exact (noEdge u (WaitsFor.gate hm hwt hu hne hf) (Or.inr (Or.inl (Or.inr ⟨hm, hne⟩)))).elim
       · exact hf
     have hAllZ := allDone_back hI hF ht hm hAll
+    -- no done attester holds the gate on `Z` (`gateInputBlocked`): the close leaves a done task as it was, so such an
+    -- attester is one of `S`; where its join is ready the rerun takes it (`rerun_back`), else it is `GateHeldStale`
+    have hGateZ : ∀ u ∈ Z.s.tasks, u.id ≠ t.id → gateInputBlocked Z.s u = false := by
+      intro u hu hne
+      unfold gateInputBlocked
+      rw [hAllZ u hu hne]
+      cases hb : (u.state == TaskDone && !implements u && ownEvidenceStale Z.s u)
+      · rfl
+      · exfalso
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hb
+        obtain ⟨⟨hd, himp⟩, hstZ⟩ := hb
+        obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu
+        have hZj : Z.s.tasks.getD j default = u := by simp [List.getD_eq_getElem?_getD, hj, hju]
+        have hjS : j < S.tasks.length := by rw [hF.length]; exact hj
+        have hSj : S.tasks.getD j default = u := by
+          rcases hF.moved j with h | ⟨-, hx, -⟩
+          · rw [h, hZj]
+          · rw [hZj, hd] at hx
+            rcases hx with hx | hx <;> exact absurd hx (by decide)
+        have huS : u ∈ S.tasks := hSj ▸ Rows.getD_mem hjS
+        have hstS : ownEvidenceStale S u = true := by rw [← hF.ownEvidenceStale_eq]; exact hstZ
+        cases hjr : (joinInputs S.tasks u).2
+        · exact hX.gateHeldStale ⟨t, ht, u, huS, hm, hrun, hwt, hAll, hne, hd, himp, hstS, hjr⟩
+        · have hfa' : (stepAt u (firstAttesting u)).2 = true :=
+            firstAttesting_ok u (line_pos_of_attests (attests_of_ownEvidenceStale hstS)) (hI.1.1.2.2 u huS)
+          exact rerun_back hI hF hG hattS huS ⟨hd, himp, hjr, hfa', hstS, hW⟩
     cases hOn : onMain t
     · have hrs := hRSt hOn (Or.inr ⟨hrun, hwt, hm⟩)
       have hJCt : joinedCurrent S.tasks t = true := by
@@ -1360,9 +1443,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
-      exact hshut ⟨hAllZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,
+      exact hshut ⟨hGateZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,
         hPCZ.trans (hPHC hOn (Or.inr ⟨hrun, hwt, hm⟩) hrs)⟩⟩
-    · exact hshut ⟨hAllZ, Or.inl hOn⟩
+    · exact hshut ⟨hGateZ, Or.inl hOn⟩
 
 /-- info: 'Workflow.Progress.Close.attestSettled_of_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attestSettled_of_rel

@@ -1,6 +1,7 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressEntryAttest
+import Cores.Workflow.SettleAttest
 
 /-!
 # The settle of the attestations keeps the invariant within a fact

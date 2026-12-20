@@ -1399,6 +1399,8 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
+  split
+  · exact Grows.refl _
   · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
@@ -1411,6 +1413,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   have hc := (invAt_iff.mp hI).1
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inr hI
   split
   · exact Or.inr hI
   rename_i hok
