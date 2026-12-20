@@ -542,9 +542,14 @@ def Carries (s' : State) (task : String) (place : Int64) : Bool :=
 /-- G23, G24. The open runs a re-admission leaves (LEGION 2026-12-18 22:40Z, OwesApart, (a) in its remap form, its
 08:34Z item 10): in the re-admission's own fact each open run of an old generation whose task the new generation
 carries at its place moves into the new generation, and every other open run ends; no run of an old generation stays
-open. -/
+open. A run at place 0 (the retro of no phase: beside the merge, or after the close, on a line with no retro) never
+moves: Go ends the issue's open retro at the re-admission (`EndOpenRetro(…, RetroEndTodo)`, `admit/admit.go:2338-2340`
+at daemon-cutover 1f57adef, `:2375-2377` at #10082's head 73d2c816) and at a next change's start
+(`EndOpenRetro(…, RetroEndNextChange)`, `workflow/next_change.go:183-185`), so its run reads no retro open and the
+settle ends it (`runOver`, `Step.lean:947-958`). Copy fidelity (Main, 2026-12-20): before, a place-0 run moved where
+the new generation carried its task at place 0, a task waiting at no act. -/
 def carriedRuns (s' : State) (rs : List OpenRun) : List OpenRun :=
-  (rs.filter fun r => Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
+  (rs.filter fun r => r.place != 0 && Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
 
 /-- G3, a named gap: where a task stands idle at its merge and the issue's own pull request merged into another
 issue's branch, the GitHub write keeps that merge (see `EngineWrite.gitHub`). -/
@@ -579,8 +584,8 @@ theorem carried_apart (s' : State) (os : List Owed) (rs : List OpenRun) (hnd : (
       r.generation = s'.generation := by
   intro o ho r hr hto
   simp only [carriedOwes, List.mem_filter] at ho
-  simp only [carriedRuns, List.mem_map, List.mem_filter] at hr
-  obtain ⟨r0, ⟨_, hc⟩, rfl⟩ := hr
+  simp only [carriedRuns, List.mem_map, List.mem_filter, Bool.and_eq_true] at hr
+  obtain ⟨r0, ⟨_, _, hc⟩, rfl⟩ := hr
   refine ⟨?_, rfl⟩
   simp only [Carries, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hc ho
   obtain ⟨t, ht, ⟨⟨hti, hta⟩, _⟩⟩ := hc

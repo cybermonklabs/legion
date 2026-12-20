@@ -152,7 +152,7 @@ theorem r0_inv : Inv r0 := by inv_dec rank
 
 /-- `c`'s reviewer's report is owed (M3). -/
 theorem r0_report (reaches : Notice → Prop) : NextMove reaches r0 (r0.tasks.getD 1 default) :=
-  .report (by decide +kernel) (by decide +kernel)
+  .report (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- Every open task of `r0` has a next move: `c` its report (M3); `a` passed and waits for its attester `c`, which has
 not covered it (M6). -/

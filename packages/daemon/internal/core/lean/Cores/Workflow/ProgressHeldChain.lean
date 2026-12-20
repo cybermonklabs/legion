@@ -165,7 +165,7 @@ theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t)
     have : i = 1 := route.2.2.2.2.2.2.2.2.1 i hH
     subst this
     exact hB
-  | report hi _ => exact absurd hi hni
+  | report hi _ _ => exact absurd hi hni
   | read ha _ => exact absurd ha hna
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact absurd ha hna

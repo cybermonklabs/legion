@@ -275,7 +275,7 @@ theorem stuck (reaches : Notice → Prop) :
     rw [hw] at hm
     exact absurd hm List.not_mem_nil
   | held _ _ hwa _ _ _ _ => exact absurd hwa (by decide +kernel)
-  | report _ hs =>
+  | report _ _ hs =>
     obtain ⟨r, hm, -⟩ := hs
     rw [hr] at hm
     exact absurd hm List.not_mem_nil
