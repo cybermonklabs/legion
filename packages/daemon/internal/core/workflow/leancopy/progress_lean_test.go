@@ -379,6 +379,7 @@ func TestLean_Progress_Close_joinInputs_ready(t *testing.T) {
 var progressModProgressCloseResidue = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseResidue",
 	"Workflow.Progress.Close.Residue.cx_implements",
 	"Workflow.Progress.Close.Residue.cx_noHead",
+	"Workflow.Progress.Close.Residue.cx_gateHeld",
 	"Workflow.Progress.Close.Residue.cx_joinOpen",
 	"Workflow.Progress.Close.Residue.cx_verifying",
 	"Workflow.Progress.Close.Residue.w1_staleJoin",
@@ -391,6 +392,10 @@ func TestLean_Progress_Close_Residue_cx_implements(t *testing.T) {
 
 func TestLean_Progress_Close_Residue_cx_noHead(t *testing.T) {
 	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_noHead")
+}
+
+func TestLean_Progress_Close_Residue_cx_gateHeld(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_gateHeld")
 }
 
 func TestLean_Progress_Close_Residue_cx_joinOpen(t *testing.T) {

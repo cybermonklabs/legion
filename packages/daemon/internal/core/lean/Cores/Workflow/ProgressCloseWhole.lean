@@ -741,7 +741,7 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- other case (`rerun_back`, `rejoinsIdle_none`), and an uncovered attester that implements nothing, whose join is
     -- ready, has stale own evidence (`stale_of_uncovered`). Each case left is a static counterexample under `Inv` and
     -- `Kept` (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP `SelfCovered`,
-    -- which t-g1-tb removes; (ii) an input passed at no head (`cx_noHead`; at the merge's gate, `GateHeldStale`), which
+    -- which t-g1-tb removes; (ii) an input passed at no head (`cx_noHead`; at the merge's gate `cx_gateHeld`), which
     -- t-g1-rhc's heads invariant removes; (iii) its join is not ready otherwise
     -- (`cx_joinOpen`): `WaitsFor` has no edge through a finished attester to its open need, which t-g1-stmt adds;
     -- (iv) the attester verifies (`cx_verifying`): t-g1-se removes it with LEGION's (B') next move `heldAttester`

@@ -6777,6 +6777,11 @@
       "test": "TestLean_Progress_Close_Residue_cx_noHead"
     },
     {
+      "name": "Workflow.Progress.Close.Residue.cx_gateHeld",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_gateHeld"
+    },
+    {
       "name": "Workflow.Progress.Close.Residue.cx_joinOpen",
       "module": "Cores.Workflow.ProgressCloseResidue",
       "test": "TestLean_Progress_Close_Residue_cx_joinOpen"

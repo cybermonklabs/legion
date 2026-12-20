@@ -17,7 +17,9 @@ hold of its attester `u`.
   on an input that passed at no head. `u` implements nothing, so its join reads that input too and is not ready, as
   every uncovered attester that implements nothing and whose own evidence is current reads such an input or one that
   has not passed (`stale_of_uncovered`). `HeadsRecorded` holds: no open attesting task reads that input. t-g1-rhc
-  removes it (its heads invariant records a done implementing task's passed head).
+  removes it (its heads invariant records a done implementing task's passed head). `cx_gateHeld` is the same case at
+  the merge's gate (`GateHeldStale`): a done attester that implements nothing, with stale own evidence, holds the gate
+  (`gateInputBlocked`), and its join waits on an input that passed at no head, so no rerun takes it.
 * `cx_joinOpen` (iii): `u`'s evidence is stale and its join waits on a need of its own that is open. That need waits for
   its join (M5), and no case of `WaitsFor` leads from `t` through the finished `u` to it. t-g1-stmt removes it (the
   statement's edge to that need).
@@ -149,6 +151,49 @@ theorem cx_noHead :
         by decide +kernel⟩ ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-! ## (ii) at the merge's gate: the gate held by a done attester no rerun takes -/
+
+/-- Task `t` of `Stalls.gateDeadlock`, done. -/
+def doneGateInput : Task := { gateInput with state := TaskDone }
+
+/-- The merge task `m` of `Stalls.gateDeadlock`, the read of its own head standing: it compared `t` at `h1`. -/
+def gateMergeRead : Task :=
+  { gateMerge with readCompared := [{ key := "t", head := "h1" }], readComparedKnown := true }
+
+/-- Task `u` tests `w`, implements nothing, and is done; it holds no evidence of `w`. -/
+def gateTester : Task :=
+  { (default : Task) with
+    id := "u", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hu",
+    joinedHead := "hu" }
+
+/-- `Stalls.gateDeadlock` with `t` done, `m`'s read standing and its evidence of `t` current (at `h1`, read at `hm`),
+the headless done `w` and its done tester `u`. -/
+def gateHeld : State :=
+  { gateDeadlock with
+    tasks := [doneGateInput, gateMergeRead, headlessW, gateTester],
+    runs := [ran "m" Reviewer "r" 1 2],
+    evidence := [{ (default : Attestation) with
+      task := "t", attester := "m", position := 1, sourceHead := "h1", readHead := "hm", verdict := VerdictPass }] }
+
+/-- `m` needs `t`; `u` needs `w`. -/
+def gateHeldRank (x : String) : Nat := if x = "m" ∨ x = "u" then 1 else 0
+
+/-- **Case (ii) at the merge's gate (`GateHeldStale`).** The merge task `m` waits at its gate at its review, its own
+evidence of `t` current and the read of its own head standing; every other task is done. The done tester `u`
+implements nothing and holds no evidence of `w`, so its own evidence is stale and it holds the gate
+(`gateInputBlocked`); its join reads `w`, which passed at no head, so it is not ready and the rerun (`rerunsDone`)
+skips it. The close changes nothing: the gate stays shut on `u`, and no read of `m` is asked as its read stands. `m`
+has no next move: the gate's `WaitsFor` edge needs an open task, and every other task is done. t-g1-rhc removes this
+case: its heads invariant records `w`'s passed head. -/
+theorem cx_gateHeld :
+    CloseCx gateHeld 300 GateHeldStale ∧ gateInputBlocked gateHeld gateTester = true ∧
+      (joinInputs gateHeld.tasks gateTester).2 = false := by
+  have hc : closeFact step gateHeld 300 [] [] = gateHeld := by decide +kernel
+  refine ⟨closeCx_static hc (by inv_dec gateHeldRank) (by decide +kernel) (by decide +kernel)
+      ⟨by decide +kernel, by decide +kernel⟩ (by decide +kernel) ?_, by decide +kernel, by decide +kernel⟩
+  exact not_progressing_of (t := gateMergeRead) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
 /-! ## (iii) The finished attester's join is not ready -/
@@ -349,6 +394,8 @@ theorem w_control :
 #guard_msgs in #print axioms cx_implements
 /-- info: 'Workflow.Progress.Close.Residue.cx_noHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cx_noHead
+/-- info: 'Workflow.Progress.Close.Residue.cx_gateHeld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_gateHeld
 /-- info: 'Workflow.Progress.Close.Residue.cx_joinOpen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cx_joinOpen
 /-- info: 'Workflow.Progress.Close.Residue.cx_verifying' depends on axioms: [propext, Classical.choice, Quot.sound] -/
