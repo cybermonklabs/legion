@@ -69,69 +69,38 @@ func (s *Service) operationWait() time.Duration {
 	return contextOperationWait + 2*s.settings.LandingWait
 }
 
-// contextState is a context's head in force and, for a retirement, the position of the record at
-// which it took effect.
-type contextState struct {
-	head          head
-	retirementSeq uint64
-}
-
-// refusal is the refusal a read answers for a context with no registration in force: retired naming
-// the retirement's record, or unknown for a head that carries lost, a creation record, no head key,
-// or a retirement whose record the stream no longer holds. nil for a registered context.
-func (c contextState) refusal() error {
-	switch {
-	case c.head.registered():
-		return nil
-	case c.head.retiredHead() && c.retirementSeq != 0:
-		return retired(c.retirementSeq)
-	}
-	return refusedWith(listenerwire.CatchupRefusalUnknown)
-}
-
-// contextStateOf is the head in force of context cid of session sid for the merged view and the
-// stored read: its head key's value once it has landed, the wait counted under the tail check's
-// path. A head that carries lost, a creation record and no value need no landing, since each answers
-// unknown whatever has landed. A registration found unconfirmed is confirmed first. A retirement
-// whose record the stream no longer holds is collected first (collectContext) and the head is read
-// again: once that collection has run, the same retirement names no position, and answers unknown.
-func (s *Service) contextStateOf(ctx context.Context, sid, cid string) (contextState, error) {
-	collected := ""
+// inForce is the registration in force of context cid of session sid for the merged view and the
+// stored read, classified on conn, the replica's pinned connection, with no landing wait: neither
+// reader waits, so a head whose landing its reads alone cannot prove answers unavailable with the
+// retry. A pair the resolver gave from its third or fourth row, or the expiry fallback's, is
+// written first on conn (settle), and the read acts on the class it wrote; a write that another
+// came before reads the head again. A context with no registration in force is refused as its class
+// says: retired naming the retirement record's sequence, or unknown.
+func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
 	for {
-		h, err := s.readHead(ctx, s.store, sid, cid)
+		c, err := s.classify(ctx, conn, sid, cid, "")
 		if err != nil {
-			return contextState{}, err
+			return classification{}, err
 		}
-		if h.value == nil || h.value.Lost != "" {
-			return contextState{head: h}, nil
+		switch c.class.Kind {
+		case ClassUnavailable:
+			s.logger.Warn("catch-up answers a read unavailable: it could not classify the context",
+				"session", sid, "context", cid, "cause", c.class.Resolution.Cause, "error", c.failure)
+			return classification{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
+		case ClassUnknown:
+			return classification{}, refusedWith(listenerwire.CatchupRefusalUnknown)
+		case ClassRetired:
+			return classification{}, retired(c.class.Pair.Seq)
 		}
-		landed, err := s.awaitLanding(ctx, s.store, h, landingTailCheck)
-		if err != nil {
-			return contextState{}, err
+		if !c.class.Confirms() {
+			return c, nil
 		}
-		if landed.stale {
-			continue
+		switch err := s.settle(ctx, conn, c); {
+		case err == nil:
+			return c, nil
+		case !errors.Is(err, errHeadMoved):
+			return classification{}, err
 		}
-		if h.registered() && !h.confirmed() {
-			if _, err := s.confirm(ctx, s.store, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
-				return contextState{}, err
-			}
-			continue
-		}
-		state := contextState{head: h}
-		if h.retiredHead() && h.change() != collected {
-			if state.retirementSeq, err = s.changePosition(ctx, s.store, h, landed); err != nil {
-				return contextState{}, err
-			}
-			if state.retirementSeq == 0 {
-				if err := s.collectContext(ctx, s.store, h); err != nil {
-					return contextState{}, err
-				}
-				collected = h.change()
-				continue
-			}
-		}
-		return state, nil
 	}
 }
 

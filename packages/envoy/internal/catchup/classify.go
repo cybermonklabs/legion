@@ -112,9 +112,10 @@ type classification struct {
 	failure    error
 }
 
-// classify reads a context's classification evidence on conn, its landing wait counted under path.
-// A failed read is a class, not an error, so its caller answers unavailable; only an ended ctx or an
-// invalid id is an error.
+// classify reads a context's classification evidence on conn, its landing wait counted under path;
+// with path "" it makes no landing wait and proves the landing by reads alone, as the merged view
+// and the stored read do (inForce). A failed read is a class, not an error, so its caller answers
+// unavailable; only an ended ctx or an invalid id is an error.
 func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string, path landingPath) (classification, error) {
 	_, subject, err := headSubjects(sid, cid)
 	if err != nil {

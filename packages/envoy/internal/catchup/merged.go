@@ -54,10 +54,18 @@ type mergedView struct {
 }
 
 // mergedView reads the view of context cid of session sid under the captured identity: its
-// registration in force (registrationInForce), whose scope, cut and accepted topics the view
-// holds (viewOf).
+// registration in force (inForce) on the replica's pinned connection, whose scope, resolved pair
+// and accepted topics the view holds (viewOf).
 func (s *Service) mergedView(ctx context.Context, sid, cid, identity string) (*mergedView, error) {
-	reg, err := s.registrationInForce(ctx, sid, cid)
+	conn, err := s.pinned()
+	if err != nil {
+		return nil, err
+	}
+	c, err := s.inForce(ctx, conn, sid, cid)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := s.registrationOf(ctx, conn, c.head, c.class.Pair)
 	if err != nil {
 		return nil, err
 	}
@@ -247,24 +255,6 @@ type registration struct {
 	pair       listenerwire.CatchupHeadPair
 	topics     []string
 	scope      contextScope
-}
-
-// registrationInForce is the registration in force of context cid of session sid, read from its
-// head in force (contextStateOf, registrationOf) under the pair its descriptor names: a context
-// with no registration in force is refused as contextState.refusal refuses it.
-func (s *Service) registrationInForce(ctx context.Context, sid, cid string) (registration, error) {
-	state, err := s.contextStateOf(ctx, sid, cid)
-	if err != nil {
-		return registration{}, err
-	}
-	if err := state.refusal(); err != nil {
-		return registration{}, err
-	}
-	h := state.head
-	if h.value.Registration.Seq == nil {
-		return registration{}, fmt.Errorf("the registration %s of %s.%s names no position", h.value.Registration.ID, h.sid, h.cid)
-	}
-	return s.registrationOf(ctx, s.store, h, listenerwire.CatchupHeadPair{Seq: *h.value.Registration.Seq, Stream: h.value.Registration.Stream})
 }
 
 // registrationOf is the registration h holds in force under its resolved pair, its texts and

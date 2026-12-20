@@ -70,8 +70,9 @@ type passRead struct {
 // before the newest message ENVOY_NOTIFICATIONS holds, both read at the stream's leader on conn. In
 // every other case it is unknown: a copy of no project, no pass record, one that names no line for
 // the project, a line that names no visibility, as where fan-out's read of the project's record
-// failed, and one stored longer before the newest message. Only the newest pass record decides: an
-// older one never stands in for it. A read that fails is the request's error.
+// failed, and one stored longer before the newest message. Only the newest pass record decides, as
+// the catch-up spec's R1 rules: an older one never stands in for it. A read that fails is the
+// request's error.
 func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, nil

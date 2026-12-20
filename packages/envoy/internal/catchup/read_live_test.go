@@ -652,6 +652,45 @@ func TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed(t *testing.T)
 	}
 }
 
+// A stored read of a GitHub subject whose set names a public project P that the reader's public
+// scope does not list follows the newest pass record alone, each read within the 60 seconds of
+// freshness: after a pass that names P read and public the read returns the subject's messages;
+// after a newer pass that names P read with no visibility, as when the writer's Dispatch read of
+// P's visibility fails, the subject is refused; and after a newer pass still, which names P's Cipher
+// read failed and P private, with the earlier fresh pass that names P read and public as P's last
+// success, the subject is refused too.
+func TestAStoredReadOfAnUnlistedPublicProjectFollowsTheNewestPassRecord(t *testing.T) {
+	const p = visibilityFresh
+	rc := newReadCase(t, catchup.Hooks{})
+	github := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
+	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(p))
+	n := rc.r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx
+	record := rc.registration(n, visibilityListed)
+	record.Scope = native.ProjectScopePublic
+	rc.r.writer.ContextRecord(record)
+	c := rc.r.client(1, n)
+	read := func() listenerwire.CatchupStoredReadAnswer {
+		return c.storedRead(readAfter(githubSubject, rc.identity, 0, 10))
+	}
+	pass := func(line listenerwire.CatchupPassProject) uint64 {
+		seq := rc.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line}})
+		rc.clock.set(rc.storedAt(seq).Add(time.Second))
+		return seq
+	}
+
+	public := pass(listenerwire.CatchupPassProject{Project: p, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPublic})
+	if got := seqsOf(pageOf(t, "a read after the pass that names P public", read())); !slices.Equal(got, []uint64{github}) {
+		t.Errorf("a public-scope read of the GitHub subject of a repository whose set names P read %v after a pass naming P public, want %d", got, github)
+	}
+	pass(listenerwire.CatchupPassProject{Project: p, Outcome: listenerwire.CatchupPassSucceeded})
+	refusedWith(t, "a read after a newer pass that names no visibility for P", read(), listenerwire.CatchupRefusalSubjectNotVisible)
+	pass(listenerwire.CatchupPassProject{Project: p, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &public, Visibility: native.ProjectVisibilityPrivate})
+	if age := rc.clock.now().Sub(rc.storedAt(public)); age >= 60*time.Second {
+		t.Fatalf("the read comes %s after the pass that names P public, want within the 60 seconds of freshness", age)
+	}
+	refusedWith(t, "a read after a newer pass that names P's Cipher read failed and P private", read(), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
 // The set in force is the newest record of the repository's key, wherever the newest pass lies: a
 // set stored before the newest pass decides, and a set stored after it decides in its place.
 func TestASetOlderThanTheNewestPassStillDecides(t *testing.T) {
@@ -1199,5 +1238,36 @@ func TestAMessageStoredAfterItsNotificationIsReadAtTheRecheck(t *testing.T) {
 	page := pageOf(t, "the read woken before its message was stored", got.answer)
 	if seqs := seqsOf(page); !slices.Equal(seqs, []uint64{stored.seq}) || page.BoundEnded || answeredAt.Sub(stored.at) > catchup.ReadSettle+answeredWithin {
 		t.Errorf("the read woken before its message was stored read %v with its bound ended %v, %s after the store, want %d, its bound not ended, within %s", seqs, page.BoundEnded, answeredAt.Sub(stored.at), stored.seq, catchup.ReadSettle+answeredWithin)
+	}
+}
+
+// A stored read resolves the registration and writes its witness ((24d) through the stored read):
+// N's stored read of a project-less topic, the first reader after the restore, resolves new40,
+// writes it as the witness and answers its page. Once every record through it has expired and a
+// later sync has landed, which proves the head landed by reads alone, a fresh replica's stored read
+// resolves new40 from the witness and answers its page.
+func TestAStoredReadResolvesTheRegistrationAndWritesItsWitness(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	a := r.start("a", 0, replicaConfig{})
+	reader := r.client(1, c.ctx)
+	first := r.writer.Notification(alphaTopic, []byte(`{"stored":1}`))
+	if got := seqsOf(pageOf(t, "the first stored read after the restore", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), first-1, 10)))); !slices.Equal(got, []uint64{first}) {
+		t.Errorf("the first stored read after the restore paged %v, want %d", got, first)
+	}
+	if w := r.writer.Head(c.sid, c.ctx).Value.Registration.Witness; w == nil || w.Seq != 40 || w.Stream != r.writer.RegistrationStream() {
+		t.Fatalf("the first stored read left the witness %+v, want new40 under %s", w, r.writer.RegistrationStream())
+	}
+	state.expireThrough = r.streamInfo(bus.Stream).State.LastSeq
+	state.expireRecords(t, r)
+	landSync(t, r)
+	if err := a.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.start("b", 2, replicaConfig{})
+	later := r.writer.Notification(alphaTopic, []byte(`{"stored":2}`))
+	if got := seqsOf(pageOf(t, "the fresh replica's stored read", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), later-1, 10)))); !slices.Equal(got, []uint64{later}) {
+		t.Errorf("the fresh replica's stored read paged %v, want %d", got, later)
 	}
 }

@@ -5,10 +5,12 @@ package catchup_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,42 +66,150 @@ func receivedTail(t *testing.T, what string, answer <-chan asked[listenerwire.Ca
 	return got.answer
 }
 
-// readerTail sends c's tail check to replica a in the resolution case row, which two of the (24h)
-// inputs make on a's pinned connection: the partial head-subject read cuts the connection while
-// the scan is withheld, and the restore across the reads lands between the scan and the second
-// status read of ENVOY_NOTIFICATIONS.
-func readerTail(t *testing.T, r *rig, a *replica, row string, c *contextClient) listenerwire.CatchupTailAnswer {
+// inRow sends a reader's request to replica a in the resolution case row through start, which sends
+// it and returns what waits for its answer, and makes two of the (24h) inputs on a's pinned
+// connection while it runs: the partial head-subject read cuts the connection while the scan is
+// withheld, and the restore across the reads, recorded under label, lands between the scan and the
+// second status read of ENVOY_NOTIFICATIONS. After the cut it waits for the replica's next pinned
+// connection, so the next reader's request reaches its own scan.
+func inRow[A any](t *testing.T, r *rig, a *replica, row, label string, start func() func() A) A {
 	t.Helper()
-	body := encode(t, listenerwire.CatchupTailRequest{RequestID: newRequestID()})
 	switch row {
 	case "24h partial head-subject read":
 		held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
 		defer held.Release()
-		answer := askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, body)
+		answer := start()
 		testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
 		a.pinned.Cut()
-		return receivedTail(t, "the tail check whose scan was cut", answer)
+		got := answer()
+		held.Release()
+		a.pinned.Restore()
+		awaitServing(t, r, a)
+		return got
 	case "24h restore across the reads":
 		scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
 		defer scan.Release()
-		answer := askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, body)
+		answer := start()
 		testwait.Receive(t, "the scan before the second status read", scan.Held())
 		again := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
 		defer again.Release()
 		scan.Release()
 		testwait.Receive(t, "the second status read", again.Held())
-		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-across-the-tail-reads", PreviousStreamID: r.writer.NotificationsIdentity(), StreamID: "across-the-tail-reads", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
+		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-across-the-" + label + "-reads", PreviousStreamID: r.writer.NotificationsIdentity(), StreamID: "across-the-" + label + "-reads", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
 		again.Release()
-		return receivedTail(t, "the tail check across the restore", answer)
+		return answer()
 	}
-	return c.tailCheck()
+	return start()()
+}
+
+// readerTail sends c's tail check to replica a in the resolution case row (inRow).
+func readerTail(t *testing.T, r *rig, a *replica, row string, c *contextClient) listenerwire.CatchupTailAnswer {
+	t.Helper()
+	requestID := newRequestID()
+	body := encode(t, listenerwire.CatchupTailRequest{RequestID: requestID})
+	return inRow(t, r, a, row, "tail", func() func() listenerwire.CatchupTailAnswer {
+		answer := askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, body)
+		return func() listenerwire.CatchupTailAnswer {
+			got := receivedTail(t, "the tail check of "+row, answer)
+			if got.RequestID != requestID {
+				t.Fatalf("the tail check %s was answered for request %s", requestID, got.RequestID)
+			}
+			return got
+		}
+	})
+}
+
+// readerCase is a merged or a stored read of a context by its client: start sends it and returns
+// what waits for its answer's refusal, nil for a result; label names it in a test-written record.
+type readerCase struct {
+	name, label string
+	start       func() func() *listenerwire.CatchupRefusal
+}
+
+// readersOf are n's merged read from read_seq 0 and its stored read of the project-less alphaTopic
+// from its start, both under the identities the rig's writer reads now.
+func readersOf(t *testing.T, r *rig, n *client) []readerCase {
+	t.Helper()
+	return []readerCase{
+		{name: "merged read", label: "merged", start: func() func() *listenerwire.CatchupRefusal {
+			id := newRequestID()
+			r.idle(n.ctx)
+			n.send(merged(id, r.writer.MailboxIdentity(), 0))
+			return func() *listenerwire.CatchupRefusal {
+				answer, _ := n.answerOf(id)
+				return answer.Refusal
+			}
+		}},
+		{name: "stored read", label: "stored", start: func() func() *listenerwire.CatchupRefusal {
+			answer := n.storedReadLater(readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10))
+			return func() *listenerwire.CatchupRefusal {
+				got := testwait.Receive(t, "the stored read's answer", answer)
+				if got.err != nil {
+					t.Fatal(got.err)
+				}
+				return got.answer.Refusal
+			}
+		}},
+	}
+}
+
+// unavailableRead is a read's unavailable refusal with the one-second retry.
+func unavailableRead() listenerwire.CatchupRefusal {
+	return listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: new(uint64(listenerwire.CatchupUnavailableRetryAfterMs))}
+}
+
+// readRefused fails t unless got is the refusal want.
+func readRefused(t *testing.T, what string, got *listenerwire.CatchupRefusal, want listenerwire.CatchupRefusal) {
+	t.Helper()
+	if got == nil || !reflect.DeepEqual(*got, want) {
+		raw, _ := json.Marshal(got)
+		wanted, _ := json.Marshal(want)
+		t.Errorf("%s was answered the refusal %s, want %s", what, raw, wanted)
+	}
+}
+
+// readServed fails t unless a read was answered no refusal.
+func readServed(t *testing.T, what string, got *listenerwire.CatchupRefusal) {
+	t.Helper()
+	if got != nil {
+		raw, _ := json.Marshal(got)
+		t.Errorf("%s was refused %s, want its result", what, raw)
+	}
+}
+
+// syncPut is the bucket's sequence of the newest put of h.sync, 0 for none.
+func syncPut(t *testing.T, r *rig) uint64 {
+	t.Helper()
+	msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read the newest put of %s: %v", native.ContextSyncKeySubject, err)
+	}
+	return msg.Sequence
+}
+
+// landSync puts h.sync as a test identity and waits until ENVOY_NOTIFICATIONS stores its record,
+// so a reader that proves a head's landing by reads alone finds every earlier bucket write landed.
+func landSync(t *testing.T, r *rig) {
+	t.Helper()
+	before := r.streamInfo(bus.Stream).State.LastSeq
+	r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), syncPut(t, r))
+	testwait.Until(t, "the test-written sync's record to land", func() (uint64, bool) {
+		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+		return msg.Sequence, err == nil && msg.Sequence > before
+	})
 }
 
 // Every reader answers each resolution case as its class says: on each fixture of the resolver's
-// rows, a pair gives the tail check's registered result naming that pair; each (24h) input of the
-// first list gives unavailable with its retry, and writes no confirmation and no witness record,
-// nothing but the landing wait's sync; and each of the four unknown histories gives the unknown
-// challenge whose binding names the head as it stands, with no write but that sync.
+// rows, a pair gives the tail check its registered result naming that pair, and then the merged read
+// and the stored read their result; each (24h) input of the first list gives each reader
+// unavailable with its retry, and writes no confirmation and no witness record, nothing but the
+// tail check's landing wait's sync; and each of the four unknown histories gives the tail check the
+// unknown challenge whose binding names the head as it stands and refuses both reads unknown, with
+// no write but that sync. The reads come after the tail check, whose sync proves the landing of a
+// head whose records have all expired, since a read proves it by reads alone.
 func TestEveryReaderAnswersEachResolutionCase(t *testing.T) {
 	for _, row := range resolutionCases {
 		t.Run(row.name, func(t *testing.T) {
@@ -122,6 +232,21 @@ func TestEveryReaderAnswersEachResolutionCase(t *testing.T) {
 				bindsHead(t, r, c, what, tailChallenge(t, what, native.ContextChallengeUnknown, answer))
 				committedNothing(t, r, c, what, revision, before)
 			}
+			n := r.client(1, c.ctx)
+			for _, read := range readersOf(t, r, n) {
+				what := "the " + read.name + " of " + row.name
+				refusal := inRow(t, r, a, row.name, read.label, read.start)
+				switch state.want.Outcome {
+				case listenerwire.CatchupResolutionPair:
+					readServed(t, what, refusal)
+				case listenerwire.CatchupResolutionUnavailable:
+					readRefused(t, what, refusal, unavailableRead())
+					committedNothing(t, r, c, what, revision, before)
+				default:
+					readRefused(t, what, refusal, listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown})
+					committedNothing(t, r, c, what, revision, before)
+				}
+			}
 		})
 	}
 }
@@ -130,7 +255,8 @@ func TestEveryReaderAnswersEachResolutionCase(t *testing.T) {
 // state with a retirement written over the re-landed head, on that state with the loss mark, and on
 // a restore of the bucket that writes the loss mark on a registration no reader confirmed
 // (restoredHeadHistory), the tail check answers a challenge that binds the head, retired naming the
-// retirement record's seq and stream or unknown, and writes nothing but the landing wait's sync.
+// retirement record's seq and stream or unknown, and the merged read and the stored read are
+// refused, retired naming that seq or unknown; none writes anything but the landing wait's sync.
 func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 	over24d := func(t *testing.T, state func(v *listenerwire.CatchupContextHead)) (*rig, *contextClient, uint64) {
 		r := newRig(t, rigConfig{})
@@ -174,6 +300,15 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 				t.Errorf("%s names the retirement %+v, want its record's pair %+v", what, challenge.Challenge.Retirement, want)
 			}
 			committedNothing(t, r, c, what, revision, before)
+			refusal := listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown}
+			if row.retired {
+				refusal = listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &landed}
+			}
+			for _, read := range readersOf(t, r, r.client(1, c.ctx)) {
+				what := "the " + read.name + " of the " + row.name + " head"
+				readRefused(t, what, read.start()(), refusal)
+				committedNothing(t, r, c, what, revision, before)
+			}
 		})
 	}
 }
@@ -289,4 +424,43 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 	challengeOf(t, r, c, "the registration sent again without acknowledges", again)
 	acknowledged := acknowledging(request, challenge.Challenge)
 	replacedBy(t, r, c, "the registration acknowledging the tail check's binding", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
+}
+
+// A merged read and a stored read of a head whose newest value has not landed answer unavailable,
+// with no landing wait: with the head source paused, a test identity writes a follow over N's head,
+// and each read answers unavailable with the one-second retry, with no landing wait counted under
+// any path and no put of h.sync. Once the source resumes and the value lands, both reads are served.
+func TestAMergedOrStoredReadOfAnUnlandedHeadAnswersUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=250ms", catchup.ClockSkewSetting + "=0s"}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	pauseHeadSource(t, r, 1)
+	h := r.writer.Head(c.sid, c.ctx)
+	v := *h.Value
+	v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+	revision := r.writer.WriteHead(c.sid, c.ctx, v, h.Revision)
+	paths := []string{"step2", "tail_check", "retirement", "collector"}
+	waits := map[string]int64{}
+	for _, path := range paths {
+		waits[path] = landingWaitsOf(t, a, path)
+	}
+	synced := syncPut(t, r)
+	reads := readersOf(t, r, r.client(1, c.ctx))
+	for _, read := range reads {
+		readRefused(t, "the "+read.name+" of the unlanded head", read.start()(), unavailableRead())
+	}
+	for _, path := range paths {
+		if got := landingWaitsOf(t, a, path) - waits[path]; got != 0 {
+			t.Errorf("the reads of the unlanded head counted %d landing waits under %s, want none", got, path)
+		}
+	}
+	if got := syncPut(t, r); got != synced {
+		t.Errorf("the reads of the unlanded head put h.sync at %d, want its newest put still %d", got, synced)
+	}
+	resumeHeadSource(t, r, 1)
+	r.writer.Landed(c.sid, c.ctx, revision)
+	for _, read := range reads {
+		readServed(t, "the "+read.name+" once the head landed", read.start()())
+	}
 }

@@ -195,18 +195,19 @@ func restrictedLane(subject string) bool {
 		native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
 }
 
-// scopeOf is the scope of context cid of session sid, read from the authority parts its head in
-// force names (contextStateOf, authorityScope): a context with no registration in force is refused
-// as the tail check refuses it.
+// scopeOf is the scope of context cid of session sid, read from the authority parts of its
+// registration in force (inForce, authorityScope) on the replica's pinned connection: a context
+// with no registration in force is refused as inForce refuses it.
 func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
-	state, err := s.contextStateOf(ctx, sid, cid)
+	conn, err := s.pinned()
 	if err != nil {
 		return contextScope{}, err
 	}
-	if err := state.refusal(); err != nil {
+	c, err := s.inForce(ctx, conn, sid, cid)
+	if err != nil {
 		return contextScope{}, err
 	}
-	return s.authorityScope(ctx, s.store, state.head)
+	return s.authorityScope(ctx, conn, c.head)
 }
 
 // subjectVisible reports whether a context of session sid under scope may read subject, and which of

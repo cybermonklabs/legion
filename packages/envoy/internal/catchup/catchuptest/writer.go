@@ -217,6 +217,33 @@ func (w *Writer) RegistrationMarker(sid, ctx string, registrationSeq uint64) uin
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header})
 }
 
+// ContextUnknownMarker stores in context ctx's mailbox of session sid fan-out's context_unknown gap
+// marker naming the context other and the loss identity loss, with the header fan-out writes
+// (native.BuildFanoutMarkerHeader) less its mailbox fence, and returns the sequence the stream
+// stored it at.
+func (w *Writer) ContextUnknownMarker(sid, ctx, other, loss string) uint64 {
+	w.t.Helper()
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		w.t.Fatalf("the mailbox of a context_unknown marker: %v", err)
+	}
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind:            native.GapKindContextUnknown,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: w.MailboxIdentity(),
+		GapContext:      other,
+		GapLoss:         loss,
+	})
+	if err != nil {
+		w.t.Fatalf("the header of a context_unknown marker: %v", err)
+	}
+	header := natsgo.Header(headers.Map())
+	// No fan-out runs here to fence, as SessionCopy says.
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	return w.store(&natsgo.Msg{Subject: mailbox, Header: header})
+}
+
 // RoleCopy stores a role copy of the role service's format (native.BuildRoleCopyHeader) on the
 // role's mailbox, after predecessor, the role mailbox's last sequence: its Nats-TTL is never, so it
 // stays below every session copy stored after it while those expire.
@@ -404,6 +431,18 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	}
 	landed := w.Landed(r.SessionID, r.ContextID, head.Revision)
 	value := *head.Value
+	// A change carries the registration as the service's kept value does, each null revision
+	// written as the revision it names, so the resolver can read the registration's identity under
+	// the later change.
+	revision := head.Revision
+	if value.Registration.Identity.Revision == nil {
+		value.Registration.Identity.Revision = &revision
+	}
+	if witness := value.Registration.Witness; witness != nil && witness.Identity.Revision == nil {
+		kept := *witness
+		kept.Identity.Revision = &revision
+		value.Registration.Witness = &kept
+	}
 	value.StatusBefore = value.Status
 	value.Collect = nil
 	change := listenerwire.CatchupHeadChange{ID: cmp.Or(r.Change, id.New()), Identity: listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}}

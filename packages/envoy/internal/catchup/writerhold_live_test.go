@@ -538,7 +538,9 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 // proxy, and every read of the bucket's stream and ENVOY_NOTIFICATIONS goes on the pinned connection,
 // while no admission reading runs. Once admission readings run again, the next tail check, whose
 // landing wait proves the lost head by its sync, classifies the lost head on the replica's next
-// pinned connection and answers the unknown challenge.
+// pinned connection and answers the unknown challenge. A merged read and a stored read on (24d)'s
+// state, each held at its witness record's append, keep the loss mark the same way, and after the
+// next tail check the next read of each kind is refused unknown.
 func TestAReaderHeldBeforeItsWriteKeepsTheLossMark(t *testing.T) {
 	t.Run("tail check", func(t *testing.T) {
 		h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { unconfirmedRegistration(t, r, c) })
@@ -561,4 +563,21 @@ func TestAReaderHeldBeforeItsWriteKeepsTheLossMark(t *testing.T) {
 		tailChallenge(t, "the next tail check over the lost head", native.ContextChallengeUnknown, h.c.tailCheck())
 		h.next()
 	})
+	for i, name := range []string{"merged-view witness", "stored-read witness"} {
+		t.Run(name, func(t *testing.T) {
+			h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { testWrittenResolution(t, r, "24d") })
+			read := readersOf(t, h.r, h.r.client(1, h.c.ctx))[i]
+			h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
+			answer := read.start()
+			h.writerHold()
+			readRefused(t, "the held "+read.name, answer(), unavailableRead())
+			h.ended(0, false)
+			h.offTheReconnectingConnection()
+			h.readsOnThePinnedConnectionAlone()
+			h.ungate()
+			tailChallenge(t, "the next tail check over the lost head", native.ContextChallengeUnknown, h.c.tailCheck())
+			readRefused(t, "the next "+read.name+" over the lost head", read.start()(), listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown})
+			h.next()
+		})
+	}
 }
