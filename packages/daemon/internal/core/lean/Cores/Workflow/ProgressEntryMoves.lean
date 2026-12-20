@@ -43,8 +43,8 @@ theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ((grows_putTask _ _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
   · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
 
-theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (awaitChildren st ti t mb c n) := by
+theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice) :
+    Grows st (awaitChildren st ti t mb c r n) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   split
@@ -59,8 +59,8 @@ theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
     | exact Grows.refl _
     | exact grows_rememberRunningAgent _ _ _ _
 
-theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (holdsStart st t mb c n).2 := by
+theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice) :
+    Grows st (holdsStart st t mb c r n).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -68,7 +68,7 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact Grows.refl _
     | exact grows_putTask _ _ _
     | exact grows_holdRetro _ _ _ _ _
-    | exact grows_awaitChildren _ _ _ _ _ _
+    | exact grows_awaitChildren _ _ _ _ _ _ _
 
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterRest st t mb c reason n) := by
@@ -87,7 +87,7 @@ theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     Grows st (enter st t mb c reason n) := by
   rw [enter_eq]
   dsimp only
-  have h1 := (grows_forgetRunningAgent st t.id).trans (grows_holdsStart (forgetRunningAgent st t.id) t mb c n)
+  have h1 := (grows_forgetRunningAgent st t.id).trans (grows_holdsStart (forgetRunningAgent st t.id) t mb c reason n)
   split
   · exact h1.trans (grows_rememberHeldRetroAgent _ _)
   · exact h1.trans (grows_enterRest _ _ _ _ _ _)
@@ -149,15 +149,15 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
-  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [hra]; exact hbn) (by rw [hra]; exact hrs)
+  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c reason n (by rw [hra]; exact hbn) (by rw [hra]; exact hrs)
     (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
   rw [enter_eq]
   dsimp only
   rw [hH.1]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := hF.fr hH.2
+  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := hF.fr hH.2
   have hSH := hH.2.1
-  generalize (holdsStart (forgetRunningAgent st t.id) t mb c n).2 = H at hKH hSH ⊢
+  generalize (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 = H at hKH hSH ⊢
   have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
   have htiH : taskIndex H.s.tasks t.id = (i, true) := by
     rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti

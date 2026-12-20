@@ -770,13 +770,13 @@ theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ph_step
 
-theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ph st) : Ph (awaitChildren st ti t mb c n) := by
+theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : Ph st) : Ph (awaitChildren st ti t mb c r n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ph_step
 
-theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ph st) :
-    Ph (holdsStart st t mb c n).2 := by
+theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice} (h : Ph st) :
+    Ph (holdsStart st t mb c r n).2 := by
   show PhP _
   ok_unfold [Workflow.holdsStart]
   repeat' ph_step

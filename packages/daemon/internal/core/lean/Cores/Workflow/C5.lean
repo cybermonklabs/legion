@@ -1543,13 +1543,13 @@ theorem Ok.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ok_step
 
-theorem Ok.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (awaitChildren st ti t mb c n) := by
+theorem Ok.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (awaitChildren st ti t mb c r n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ok_step
 
-theorem Ok.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ok s e A st)
-    (ht : C5Frames.Linked s t) : Ok s e A (holdsStart st t mb c n).2 := by
+theorem Ok.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (holdsStart st t mb c r n).2 := by
   show OkP s e A _
   ok_unfold [Workflow.holdsStart]
   repeat' ok_step
@@ -2360,8 +2360,8 @@ theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Strin
   ok_unfold [Workflow.takeMerge]
   repeat' ok_step2
 
-theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (holdsStart st t mb c n).2.s.agentWaiters = st.s.agentWaiters := by
+theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice) :
+    (holdsStart st t mb c r n).2.s.agentWaiters = st.s.agentWaiters := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run]
   repeat' (first | split | rfl | simp only [emit, tellEnded])
@@ -2398,12 +2398,13 @@ theorem Ok.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
 
 /-- `t` stands at `j` of `st`'s tasks, whose ids are distinct: the task `enter` finds again after a
 `holdsStart` that holds nothing is `t`'s id at `t`'s place. -/
-theorem holdsStart_reload {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {j : Nat}
+theorem holdsStart_reload {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice} {j : Nat}
     (hti : taskIndex st.s.tasks t.id = (j, true)) (hjt : st.s.tasks.getD j default = t)
-    (hf : (holdsStart st t mb c n).1 = false) :
-    ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1 default).id =
+    (hf : (holdsStart st t mb c r n).1 = false) :
+    ((holdsStart st t mb c r n).2.s.tasks.getD (taskIndex (holdsStart st t mb c r n).2.s.tasks t.id).1 default).id =
         t.id ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1 default).«at» =
+      ((holdsStart st t mb c r n).2.s.tasks.getD (taskIndex (holdsStart st t mb c r n).2.s.tasks t.id).1
+        default).«at» =
         t.«at» := by
   have hj : j < st.s.tasks.length := by
     have := (C5Frames.taskIndex_found (l := st.s.tasks) (id := t.id) (by rw [hti])).1
@@ -3310,14 +3311,14 @@ theorem invalidAgentWait_at {s : State} {w : AgentWaiter} (h : invalidAgentWait 
     exact hw.2
 
 /-- `holdsStart` that holds nothing keeps the id, line and place of the task at `t`'s index. -/
-theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {ti : Nat}
+theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice} {ti : Nat}
     (hti : (taskIndex st.s.tasks t.id).1 = ti)
     (hat : (st.s.tasks.getD ti default).id = t.id ∧ (st.s.tasks.getD ti default).line = t.line ∧
       (st.s.tasks.getD ti default).«at» = t.«at»)
-    (hf : (holdsStart st t mb c n).1 = false) :
-    ((holdsStart st t mb c n).2.s.tasks.getD ti default).id = t.id ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD ti default).line = t.line ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD ti default).«at» = t.«at» := by
+    (hf : (holdsStart st t mb c r n).1 = false) :
+    ((holdsStart st t mb c r n).2.s.tasks.getD ti default).id = t.id ∧
+      ((holdsStart st t mb c r n).2.s.tasks.getD ti default).line = t.line ∧
+      ((holdsStart st t mb c r n).2.s.tasks.getD ti default).«at» = t.«at» := by
   unfold holdsStart at hf ⊢
   simp only [Id.run] at hf ⊢
   split

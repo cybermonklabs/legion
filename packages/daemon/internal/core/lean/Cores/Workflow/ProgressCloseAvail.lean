@@ -380,13 +380,13 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   fields_unfold [Workflow.holdRetro]
   repeat' fields_step
 
-theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
+theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
+    {n : Notice} (h : Fields a st) : Fields a (awaitChildren st ti t mb c r n) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
-    Fields a (holdsStart st t mb c n).2 := by
+theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : Fields a st) : Fields a (holdsStart st t mb c r n).2 := by
   show FieldsP a _
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
@@ -451,11 +451,11 @@ theorem returnLacking_keeps (st : Stepping) :
 
 /-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
 (`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c n).1 = false ∧
-      ((holdsStart st t mb c n).2 = st ∨
-        (holdsStart st t mb c n).2 =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    (holdsStart st t mb c r n).1 = false ∧
+      ((holdsStart st t mb c r n).2 = st ∨
+        (holdsStart st t mb c r n).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
     unfold retroHoldOf
@@ -560,7 +560,7 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    (heldW st i).start.reason default
 
 /-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
@@ -649,7 +649,7 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report (heldW st i).start.reason default hb hr hc
   have hHr : (heldHold st i).2.s.rows = st.s.rows := by
     rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
@@ -800,7 +800,7 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.restin
     have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.2.1.trans hc
     split
     · rename_i hh
-      rw [(holdsStart_free _ _ _ _ _ hb' hr' hc').1] at hh
+      rw [(holdsStart_free _ _ _ _ _ _ hb' hr' hc').1] at hh
       exact absurd hh (by decide)
     · exact inv2_releaseFree hb hr hc h0 hg.1.1.2 hg.2
 
