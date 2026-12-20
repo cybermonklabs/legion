@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `MergeBotJournalEntryV2`, an entry of `GET /api/v2/merge-bot/journal` in
+  `schemas/dispatch-openapi-v2.json`, gains four required members: `id` (an int64, the row's id),
+  `refused_kind` (`""`, `github_refused`, `stack_merge_failed` or `merged_outside_landing`),
+  `refused_at` and `failure_posted_at` (each a date-time or null). The route also lists a row on
+  the day of its `refused_at` and of its `failure_posted_at`.
+time: 2026-12-20T10:17:33Z
+custom:
+  Issue: pr11145
