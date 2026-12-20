@@ -203,9 +203,7 @@ func askAgain(resp *http.Response, answer []byte) bool {
 	if resp.Header.Get("Retry-After") != "" {
 		return true
 	}
-	var refusal struct {
-		Reason string `json:"reason"`
-	}
+	var refusal listenerwire.DeliveryRefusal
 	return json.Unmarshal(answer, &refusal) == nil && refusal.Reason == "consumer_error"
 }
 
