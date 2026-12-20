@@ -443,12 +443,14 @@ GitHub: if the broker cannot be reached, gh does not run.
   enrollment's, and the airlock refuses a call under a grant whose enrollment has ended, so each
   session holds its own: a box or sign-in session takes its enrollment from its key, and a session
   that signs through `agent-secrets-helper`, which shares the key dir with the machine's other
-  helper sessions, takes the enrollment or runtime id the helper names for it. A call that can
-  learn neither runs no gh. Calls that start together take a flock beside the file and release the
-  grant once. A call reads `GET /v1/enrollments/self` again at most once a minute and runs on only
-  while its grant is among the caller's own live grants; when it is not, the next call releases a
-  new one. When less than 4 hours are left, a call asks for a successor with `--replaces`, so a
-  watch that started under the old grant keeps its placeholder until that grant ends. When an ask
+  helper sessions, takes the enrollment the helper's sign answer names for it. A call that learns
+  none runs no gh, and passes on the helper's own refusal (`NOT_ENROLLED` and its reason, for a
+  session still enrolling or refused enrollment). Calls that start together take a flock beside
+  the file and release the grant once. A call reads `GET /v1/enrollments/self` again at most once
+  a minute and runs on only while its grant is among the caller's own live grants; when it is not,
+  the next call releases a new one. When less than 4 hours are left, a call asks for a successor
+  with `--replaces`, so a watch that started under the old grant keeps its placeholder until that
+  grant ends. When an ask
   gets no successor (`SUCCESSOR_NOT_LATER`, an error, or a successor waiting for a person), no call
   asks again for 5 minutes, and no call runs under a grant whose end has passed.
 - **One step, once.** `--real-gh` must be the real gh: a file whose first 512 bytes hold

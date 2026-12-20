@@ -1319,6 +1319,32 @@ func TestEachHelperSessionHoldsItsOwnGrant(t *testing.T) {
 	}
 }
 
+// TestAHelperSessionNotEnrolledIsRefusedWithTheHelpersReason: a session that signs through the
+// agent-secrets-helper and is still enrolling, or is refused enrollment, gets the helper's own
+// NOT_ENROLLED answer, its reason word for word, exit 1, and no gh run and no broker call. The
+// refusal does not tell the agent to restart the helper: a restart enrolls nothing, and it ends
+// the broker identity of the machine's other unnamed sessions.
+func TestAHelperSessionNotEnrolledIsRefusedWithTheHelpersReason(t *testing.T) {
+	t.Parallel()
+	binary, broker, keyDir, gh := buildAgentSecrets(t), newGhStandIn(t), t.TempDir(), newFakeGh(t)
+	const reason = "this session is still enrolling; last attempt: 2026-12-20T16:00:00Z refused RESTRICTED_MEMBER_ENROLLS_NOTHING"
+	sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotEnrolled, Error: reason})
+	_, stderr := runGhStep(t, binary, broker.URL(), keyDir, ghStepEnv(gh, "", "AGENT_SECRETS_HELPER_SOCK="+sock), 1,
+		ghStepArgs(gh, "/invented/gh-shim", ghTestProfiles, "api", "repos/acme/a")...)
+	if !strings.Contains(stderr, helper.CodeNotEnrolled) || !strings.Contains(stderr, reason) {
+		t.Errorf("stderr %q; want the helper's %s and its reason %q", stderr, helper.CodeNotEnrolled, reason)
+	}
+	if strings.Contains(stderr, "restart the helper") {
+		t.Errorf("stderr %q tells the agent to restart the helper, which enrolls nothing", stderr)
+	}
+	if runs := gh.runs(t); len(runs) != 0 {
+		t.Errorf("gh ran %d times, want never", len(runs))
+	}
+	if _, calls := broker.recorded(); len(calls) != 0 {
+		t.Errorf("the step asked the broker %q, want nothing", calls)
+	}
+}
+
 // TestHeldReleaseRenewsBeforeAWatchCanOutliveIt: a held grant with under 4 hours left is replaced
 // before a call runs: the step asks for a successor of it (--replaces), gh runs under the
 // successor's placeholder, and the old grant is not ended, so a watch still running under it keeps

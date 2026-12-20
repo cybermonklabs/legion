@@ -14,6 +14,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -274,22 +275,23 @@ func ghDepth(environ []string) (int, bool) {
 }
 
 // helperSessionID names the session this process is in, for a call whose signer is the machine's
-// agent-secrets-helper: the helper's own enrollment id for it, else the session's runtime id on
-// this machine, which the helper answers while the session is still enrolling. The helper holds
+// agent-secrets-helper: the enrollment id the helper's sign answer names for it. The helper holds
 // each session's key and resolves the session from the caller's pid, so this is the one source
-// that tells one helper session from another. A helper that names neither is refused: the held
-// release is one session's, and a call that cannot say whose it is runs no gh.
+// that tells one helper session from another. A call that learns no enrollment is refused, since
+// the held release is one session's: the helper's own refusal is passed on as it gave it (a session
+// still enrolling or refused enrollment answers NOT_ENROLLED with its reason), and only an OK
+// answer that names no enrollment, a helper from before this release, is told to restart it.
 func helperSessionID() (string, error) {
 	answer := probeHelper(clock.Real())
 	switch {
 	case !answer.answered():
-		return "", fmt.Errorf("ask the agent-secrets-helper at %s which session this process is in: %w", answer.sock, answer.err)
+		return "", fmt.Errorf("ask the agent-secrets-helper at %s which session this process is in: %w", answer.sock, cmp.Or(answer.err, errors.New("its socket is gone")))
 	case answer.resp.EnrollmentID != "":
 		return answer.resp.EnrollmentID, nil
-	case answer.resp.RuntimeID != "":
-		return answer.resp.RuntimeID, nil
+	case !answer.resp.OK:
+		return "", fmt.Errorf("the agent-secrets-helper at %s does not sign for this session now: %w", answer.sock, helperRefusal(answer.resp))
 	}
-	return "", fmt.Errorf("the agent-secrets-helper at %s names neither an enrollment nor a runtime id for this session, and one session's held grant is never another's to run under; restart the helper so it runs this release", answer.sock)
+	return "", fmt.Errorf("the agent-secrets-helper at %s signed for this session but named no enrollment; restart the helper so it runs this release", answer.sock)
 }
 
 // ghInvocation is a new invocation's word for the proxy's user: 16 random hex digits.
@@ -512,7 +514,7 @@ type heldRelease struct {
 }
 
 // heldFor is what a held release is held for: the session's own enrollment, which in helper mode
-// the helper names (ghCaller's enrollment, else its runtime id), the SHA-256 of the broker's
+// the helper's sign answer names (helperSessionID), the SHA-256 of the broker's
 // address, never the address, and the grant's targets. A grant is one enrollment's, and the
 // airlock refuses a grant whose enrollment has ended, so a release of one enrollment is never
 // another's to run under.
