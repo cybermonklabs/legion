@@ -591,9 +591,9 @@ theorem occupants_of {a b : State} (ht : b.tasks.map view = a.tasks.map view)
   have hm' : o ∈ a.runningAgents := hr ▸ hm
   obtain ⟨t, htm, hid, hidle⟩ := h2 o hm'
   obtain ⟨u, hu, hv⟩ := mem_of_view ht.symm htm
-  obtain ⟨hid', hl, -, hat, hst, hw, -⟩ := view_eq hv
+  obtain ⟨hid', hl, -, hat, hst, hw, -, -, -, -, hrr⟩ := view_eq hv
   refine ⟨u, hu, hid' ▸ hid, ?_⟩
-  rcases hidle with ⟨hi, hs, hn⟩ | ⟨hs', hw'⟩
+  rcases hidle with ⟨hi, hs, hn⟩ | ⟨hs', hw', hph⟩
   · refine Or.inl ⟨?_, ?_, fun w hwm ⟨hra, hW⟩ => ?_⟩
     · unfold Idle at hi ⊢; rw [hst, hw]; exact hi
     · rw [Rows.stepAt_congr hl, hat]; exact hs
@@ -602,7 +602,9 @@ theorem occupants_of {a b : State} (ht : b.tasks.map view = a.tasks.map view)
       · exact hn w hwm' ⟨rerunAt_view hv hra,
           e1.trans hid', e2, e3.trans hg, e4, (invalidAgentWait_view hg ho ht w).symm.trans e5, e6⟩
       · exact hno o hm' (hid.symm.trans (hid'.symm.trans e1.symm))
-  · exact Or.inr ⟨by rw [hst]; exact hs', by rw [hw]; exact hw'⟩
+  · refine Or.inr ⟨by rw [hst]; exact hs', by rw [hw]; exact hw', fun hm => ?_⟩
+    have hm' : phaseAt t = Merging := by unfold phaseAt at hm ⊢; rw [Rows.stepAt_congr hl, hat] at hm; exact hm
+    rw [hrr]; exact hph hm'
 
 /-- `Occupants` in `b` from `a`, where the tasks agree on their views, the running steps and the waits stay, and the
 state agrees on what a held start's validity reads. -/
@@ -1070,7 +1072,7 @@ theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} 
     (ht : ∃ u ∈ st.s.tasks, u.id = t.id ∧
       (Idle u ∧ (stepAt u u.«at»).2 = true ∧
           (∀ w ∈ st.s.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW st.s u w.place w)) ∨
-        u.state = TaskRunning ∧ u.wait = WaitJoin)) :
+        u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))) :
     Keeps P (rememberRunningAgent st t step claim) := by
   rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvc, he⟩
   · rw [he]; exact h
@@ -1426,7 +1428,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     (ho : ∀ o ∈ a.runningAgents, o.task = u.id →
       Idle u ∧ (stepAt u u.«at»).2 = true ∧
           (∀ w ∈ b.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW b u w.place w)) ∨
-        u.state = TaskRunning ∧ u.wait = WaitJoin)
+        u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
@@ -1534,7 +1536,7 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
       Idle u ∧ (stepAt u u.«at»).2 = true ∧
           (∀ w ∈ st.s.agentWaiters, ¬ (MergeRerunAt u w.place ∧
             RerunW { st.s with tasks := putTask st.s.tasks i u } u w.place w)) ∨
-        u.state = TaskRunning ∧ u.wait = WaitJoin)
+        u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q)
     (hc : (u.id, u.«at») ∈ Q ∧ u.wait ≠ WaitAgent ∨
       (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u)) :
@@ -1638,7 +1640,7 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
       exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide, (n5 T hTm).2.2.2⟩
     · intro h; exact absurd h (by dsimp only; decide)
     · intro _ _ _ _
-      exact Or.inr ⟨rfl, rfl⟩
+      exact Or.inr ⟨rfl, rfl, fun _ => rfl⟩
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd rfl hne

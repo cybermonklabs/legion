@@ -372,7 +372,20 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
   · -- the merge's gate is read: the task runs (a passed task stands past its line's end)
     rename_i hg
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
-    obtain ⟨⟨⟨hatt, hmer⟩, -⟩, hlt⟩ := hg
+    obtain ⟨⟨⟨hatt, hmer⟩, hls⟩, hlt⟩ := hg
+    -- the gate is read at the last step place before the merge (`lastStepOf`): a step place, so no merge
+    have hnm : phaseAt T ≠ Merging := by
+      unfold SettleFrame.lastStepOf isStepPlace at hls
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hls
+      intro hm
+      unfold phaseAt at hm
+      have h1 := hls.1
+      revert h1 hm
+      generalize stepAt T T.«at» = p
+      obtain ⟨step, ok⟩ := p
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
+      intro hm h1
+      exact h1.2 hm
     have hrun : T.state = TaskRunning ∧ (stepAt T T.«at»).2 = true := by
       rcases hT with hT | ⟨-, hlt2, -⟩
       · exact hT
@@ -405,7 +418,11 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           exact absurd hs (by decide)
         · intro _ _ _ _
           have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
-          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
+          have hph : phaseAt { t with wait := "" } ≠ Merging := by
+            unfold phaseAt
+            rw [Rows.stepAt_congr (show ({ t with wait := "" } : Task).line = T.line from hline), hat]; exact hnm
+          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs,
+            fun w _ hc => noRerun (Or.inl hph) hc.1⟩
         · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
       · exact ⟨hKM _ hQ, fun hb => Bool.noConfusion hb⟩
   · split
@@ -426,20 +443,40 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         · rw [hline, hat]
           exact hT.2
       · intro hI o ho hoid
-        by_cases hr : T.state = TaskRunning
-        · refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
-          rcases hT with hT | hT
-          · have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hT.2
-            exact hs
-          · exact absurd (hT.1.symm.trans hr) (by decide)
-        · exfalso
-          have hc := (invAt_iff.mp hI).1
-          obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
-          have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
-          rw [he] at hui
+        have hc := (invAt_iff.mp hI).1
+        obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
+        have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
+        rw [he] at hui
+        have hr : T.state = TaskRunning := by
           rcases hui with hui | hui
-          · exact hr hui.1.1
-          · exact hr hui.1
+          · exact hui.1.1
+          · exact hui.1
+        have hs : (stepAt t t.«at»).2 = true := by
+          rcases hT with hT | hT
+          · rw [Rows.stepAt_congr hline, hat]; exact hT.2
+          · exact absurd (hT.1.symm.trans hr) (by decide)
+        obtain ⟨-, -, -, -, -, hwv, -, -, -, -, hrrv⟩ := view_eq hv
+        -- the cleared task stands where `T` stands and owes `T`'s reruns
+        have hph : phaseAt { t with wait := "" } = phaseAt T := by
+          unfold phaseAt
+          rw [Rows.stepAt_congr (show ({ t with wait := "" } : Task).line = T.line from hline), hat]
+        refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, hs, fun w hw hcl => ?_⟩
+        obtain ⟨⟨-, hm, hh⟩, hW⟩ := hcl
+        rcases hui with ⟨hidle, -, hn⟩ | ⟨-, -, hjr⟩
+        · -- `T` was idle: the cleared task is `T`'s view, so the held start was valid for `T`
+          have htw : t.wait = "" := hwv.trans hidle.2
+          have hteq : ({ t with wait := "" } : Task) = t := by rw [← htw]
+          rw [hteq] at hm hh hW
+          obtain ⟨e1, e2, e3, e4, e5, e6⟩ := hW
+          refine hn w hw ⟨⟨hidle, by rw [← hph, hteq]; exact hm, by rw [← hrrv]; exact hh⟩,
+            e1.trans hid, e2, e3, e4, ?_, e6⟩
+          rw [← e5]
+          exact (invalidAgentWait_view (a := st.s) (b := { st.s with tasks := putTask st.s.tasks ti t }) rfl rfl
+            (map_view_set (by rw [hT0]; exact hv)) w).symm
+        · -- `T` waited for its join: at its merge it owes no rerun
+          have hrr : T.reruns = [] := hjr (hph ▸ hm)
+          rw [show ({ t with wait := "" } : Task).reruns = T.reruns from hrrv, hrr] at hh
+          exact absurd hh (by simp)
       · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
     · exact ⟨hQ, fun hb => Bool.noConfusion hb⟩
 

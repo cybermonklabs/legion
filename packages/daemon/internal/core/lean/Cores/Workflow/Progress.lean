@@ -533,13 +533,18 @@ record holds that wait as the task's own (`step_wait = 'agent'`, `rerunWait`,
 `corerun/workflowcore/settle_inputs.go:115-117`), the running column lists no task that waits
 (`pods/pods.go:389-391`), and the loader skips the running step of such a task (`corerun/workflowcore/load.go:116-118`,
 all at CoreDeletions-2's fa84a527); in the core the rerun's start forgets the task's running agent before it holds
-(`oweRerun`) and a passed rerun forgets it (`rerunPassed`). -/
+(`oweRerun`) and a passed rerun forgets it (`rerunPassed`). A task an occupant names while it waits for its join owes
+no rerun where it stands at its merge: the join is the rejoin's (`rejoinAttester`, `Step.lean:704-726`; Go
+`core/workflow/attest.go:1152-1175` at CoreDeletions-2's 095e77b9), which clears the reruns, at the task's first
+attesting place (an attester) or, for a sink task whose line only merges, at its merge (`firstAttesting` is 1); a reset
+joins reruns only to a task standing at its merge (`resetApproval`, Go `approval.go` at 095e77b9), which a task waiting
+for its join is not. -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
       (Idle t ∧ (stepAt t t.«at»).2 = true ∧ (∀ w ∈ s.agentWaiters, ¬ (MergeRerunAt t w.place ∧ RerunW s t w.place w)) ∨
-        t.state = TaskRunning ∧ t.wait = WaitJoin)
+        t.state = TaskRunning ∧ t.wait = WaitJoin ∧ (phaseAt t = Merging → t.reruns = []))
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
