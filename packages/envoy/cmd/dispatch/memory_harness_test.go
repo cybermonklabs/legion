@@ -851,17 +851,11 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 	}
 	// The window opens once the lease is held, so no block-index pass runs from here to the end.
 	opened := time.Now()
-	// The window's output starts at the end of a collection's report, not at the output's length
-	// (noBlockIndexPass), and the collection gives the server's free heap back before the peak is
-	// reset, as awaitReady's did before it read the idle.
-	_, written, err := p.tryCollect()
-	if err != nil {
-		return 0, err
-	}
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
 	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.pid), []byte("5"), 0); err != nil {
 		return 0, fmt.Errorf("reset the server's peak memory: %w", err)
 	}
+	written := p.output.Len()
 	operationErr := during()
 	peak, _, err := p.tryResident("VmHWM")
 	if err == nil && onClose != nil {
@@ -888,15 +882,14 @@ func (p *memoryServer) refuseWriter() error {
 // window measured that pass's memory rather than the request's. The lease holds every pass off for
 // the window's length, and this guard stays as the proof that it did.
 //
-// A pass can run just before the window opens: a pass logs a line whenever what it did or what it
-// leaves owed differs from the last line it logged, and the first tick of a fresh server compares
-// with nothing logged, so it logs one even with nothing to do where another build serves
-// (another_build=true, registerOtherBuild). That pass holds the lease while it logs, so
-// holdBlockIndexLease waits it out, but its line goes through the pipe that cmdtest copies into
-// the server's output and can land after a read of the output's length. So each window starts at
-// the end of a collection's report asked for once the lease is held (tryCollect), which comes down
-// the same pipe after that line, and the guard also places each line by its own time
-// (blockIndexPassIn).
+// A line in window can still come from a pass that ran before the window opened. A pass logs a
+// line whenever what it did or what it leaves owed differs from the last line it logged, and the
+// first tick of a fresh server compares with nothing logged, so it logs one even with nothing to
+// do where another build serves (another_build=true, registerOtherBuild). That pass holds the
+// lease while it logs, so holdBlockIndexLease waits it out, but its line goes through the pipe
+// that cmdtest copies into the server's output and can land after the window read its start
+// offset. So the window's offset alone does not place a line in the window, and the guard reads
+// each line's own time instead (blockIndexPassIn).
 //
 // The handler is the slog.NewTextHandler main installs with slog.SetDefault in
 // cmd/dispatch/startup_preflight.go, which writes the message mid-line as msg="dispatch: block index", so the
