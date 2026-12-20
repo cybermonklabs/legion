@@ -273,12 +273,14 @@ type Provider struct {
 }
 
 // ModelEntry is what a deployment knows of one model: what it charges, whether it reads images and
-// how many one request may carry, and whether its provider compacts its context remotely.
+// how many one request may carry, whether its provider compacts its context remotely, and its
+// context window in tokens, 0 where the deployment does not know it.
 type ModelEntry struct {
 	Price            agentloop.Price
 	Vision           bool
 	ImageLimit       int
 	RemoteCompaction bool
+	ContextWindow    int
 }
 
 // Entry is the deployment's entry for the route's model.

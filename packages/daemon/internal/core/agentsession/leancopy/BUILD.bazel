@@ -27,14 +27,15 @@ go_test(
         "inputs_test.go",
         "gen_test.go",
         "lean_test.go",
+        "replay_test.go",
         "schedule_test.go",
         "step_lean_test.go",
     ],
     # copy_test.go reads the copy's .lean files and its entry.
     data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/lean:all_files"],
-    embed = [":leancopy"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
     deps = [
+        ":leancopy",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",

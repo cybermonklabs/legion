@@ -13,32 +13,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// definitionsDir is where the agent definitions a test reads as fixtures are:
-// LEGION_TEST_AGENT_DEFINITIONS, else the dev box's ~/.dotfiles/omp/agents.
-func definitionsDir(t *testing.T) string {
+// definitionsDir is where the agent definitions a test reads are, and how many it holds:
+// LEGION_TEST_AGENT_DEFINITIONS, else the dev box's ~/.dotfiles/omp/agents, each the dev box's 24;
+// else, as in CI, testdata/agents, a byte-for-byte copy of three of them (sol, the owner's default
+// subagent; deep, for the role form; code-reviewer, for the opus alias twelve of the 24 use).
+func definitionsDir(t *testing.T) (string, int) {
 	t.Helper()
 	if dir := os.Getenv("LEGION_TEST_AGENT_DEFINITIONS"); dir != "" {
-		return dir
+		return dir, 24
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skipf("no LEGION_TEST_AGENT_DEFINITIONS and no home directory (%v): no agent definitions to read", err)
+	if home, err := os.UserHomeDir(); err == nil {
+		dir := filepath.Join(home, ".dotfiles", "omp", "agents")
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir, 24
+		}
 	}
-	return filepath.Join(home, ".dotfiles", "omp", "agents")
+	return filepath.Join("testdata", "agents"), 3
 }
 
-// TestTheDevBoxDefinitionsResolve reads every agent definition of the dev box by its path, and
-// resolves each through a deployment table: each forms of model the set uses (a role, a list,
-// an effort suffix, a bare alias) lands on routes the definition or the table lists, in order.
+// TestTheDevBoxDefinitionsResolve reads every agent definition of the dev box by its path (the
+// fixture copy of three where the dev box's are absent), and resolves each through a deployment
+// table: each form of model the set uses (a role, a list, an effort suffix, a bare alias) lands on
+// routes the definition or the table lists, in order.
 func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 	t.Parallel()
-	dir := definitionsDir(t)
+	dir, count := definitionsDir(t)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) == 0 {
-		t.Skipf("UNKNOWN: no agent definition under %s, so none was read; set LEGION_TEST_AGENT_DEFINITIONS", dir)
+	if len(paths) != count {
+		t.Fatalf("%d agent definitions under %s; want %d, so the set read is not the one this test is for", len(paths), dir, count)
 	}
 	defs := make([]Definition, 0, len(paths))
 	for _, path := range paths {
@@ -51,9 +56,6 @@ func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 			t.Errorf("%s: name %q, want the file's stem %q", path, def.Name, want)
 		}
 		defs = append(defs, def)
-	}
-	if len(paths) != 24 {
-		t.Errorf("%d agent definitions under %s; the dev box holds 24", len(paths), dir)
 	}
 
 	// The table maps every role and alias the definitions name to a model of its own, so each
