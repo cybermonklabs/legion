@@ -352,7 +352,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
 		}
-		if heldRecords > 0 {
+		if effect == "ci-recorded" && heldRecords > 0 {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, heldRecords)
 		} else {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
