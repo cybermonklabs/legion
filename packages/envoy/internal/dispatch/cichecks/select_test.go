@@ -76,7 +76,7 @@ func openHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run)
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", mapText, err)
 	}
-	return Head{Map: ciMap, Runs: runs, Suites: suites, OpenCurrent: true, RunsWhole: true, Repo: selectRepo, Place: selectPlace}
+	return Head{Map: ciMap, Runs: runs, Suites: suites, OpenCurrent: true, Repo: selectRepo, Place: selectPlace}
 }
 
 // closedHead is openHead at a head that is no open pull request's current head.
@@ -92,7 +92,6 @@ type answerWant struct {
 	runs       []int64
 	conclusion string
 	mapped     bool
-	missing    []int64
 	unrecorded bool
 	says       []string
 	saysNot    []string
@@ -131,10 +130,10 @@ func checkRows(t *testing.T, rows []selectRow) {
 				ids[index] = run.ID
 			}
 			if got.Case != row.want.ciCase || !slices.Equal(ids, row.want.runs) || got.Conclusion != row.want.conclusion ||
-				got.Mapped != row.want.mapped || !slices.Equal(got.Missing, row.want.missing) || got.AttemptsUnrecorded != row.want.unrecorded {
-				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t\ndetail: %s",
-					got.Case, ids, got.Conclusion, got.Mapped, got.Missing, got.AttemptsUnrecorded,
-					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.missing, row.want.unrecorded, got.Detail)
+				got.Mapped != row.want.mapped || got.AttemptsUnrecorded != row.want.unrecorded {
+				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t\ndetail: %s",
+					got.Case, ids, got.Conclusion, got.Mapped, got.AttemptsUnrecorded,
+					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.unrecorded, got.Detail)
 			}
 			for _, part := range row.want.says {
 				if !strings.Contains(got.Detail, part) {
@@ -199,15 +198,54 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	})
 }
 
-func TestRunsThatAreNotWholeDecideNothing(t *testing.T) {
+// touching is head with Unread answering reason for each of names and for no other name, as
+// Dispatch's CI record answers a gap that touches those check-run names.
+func touching(head Head, reason string, names ...string) Head {
+	head.Unread = func(name string) (string, bool) {
+		if slices.Contains(names, name) {
+			return reason, true
+		}
+		return "", false
+	}
+	return head
+}
+
+// A gap of the record touches some check-run names: each of them reads unread with the gap's
+// reason, whatever its runs say, and a name resolved through the map reads unread where a gap
+// touches a mapped name and no mapped name failed; every other name decides from its runs. Mutant:
+// a gap read as one mark of the whole head (every name unread; fails the untouched rows).
+func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	t.Parallel()
-	head := openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}, ran(10, selectName, 100, "success", 0))
-	head.RunsWhole = false
-	checkRows(t, []selectRow{{
-		name: "a pass in a record whose runs are not whole reads unread",
-		head: head,
-		want: answerWant{ciCase: CaseReadFailed},
-	}})
+	suites := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}
+	short := "check suite 100 holds fewer runs than it counts"
+	mapText := "checks:\n  test:\n    - go / unit\n    - go / race\n"
+	checkRows(t, []selectRow{
+		{
+			name: "a pass of a name a gap touches reads unread, naming the gap",
+			head: touching(openHead(t, "", suites, ran(10, selectName, 100, "success", 0)), short, selectName),
+			want: answerWant{ciCase: CaseReadFailed, says: []string{selectName, short}},
+		},
+		{
+			name: "a pass of a name no gap touches decides beside a gap of another name",
+			head: touching(openHead(t, "", suites, ran(10, selectName, 100, "success", 0)), short, "lint"),
+			want: answerWant{runs: []int64{10}, conclusion: "success"},
+		},
+		{
+			name: "an asked name a gap touches is not read through the map",
+			head: touching(openHead(t, mapText, suites, ran(11, "go / unit", 100, "success", 0), ran(12, "go / race", 100, "success", 0)), short, selectName),
+			want: answerWant{ciCase: CaseReadFailed, says: []string{short}},
+		},
+		{
+			name: "a mapped name a gap touches holds the name unread",
+			head: touching(openHead(t, mapText, suites, ran(11, "go / unit", 100, "success", 0), ran(12, "go / race", 100, "success", 0)), short, "go / race"),
+			want: answerWant{ciCase: CaseReadFailed, mapped: true, says: []string{"go / race (unread)", short}},
+		},
+		{
+			name: "a mapped fail decides beside a mapped name a gap touches",
+			head: touching(openHead(t, mapText, suites, ran(11, "go / unit", 100, "failure", 0), ran(12, "go / race", 100, "success", 0)), short, "go / race"),
+			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
+		},
+	})
 }
 
 func TestRunsOfTwoWorkflowsOfOneNameReadAsAmbiguous(t *testing.T) {
@@ -348,28 +386,23 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		{
 			name: "at an open head, a suite whose event the record lacks holds the name unread",
 			head: openHead(t, "", counted, ran(10, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{200}, says: []string{id(200)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(200)}},
 		},
 		{
 			name: "INFRA-6274 with its deliveries withheld reads unread",
 			ask:  shareName,
 			head: openHead(t, "", nil, shareRuns()...),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{shareSkippedSuite, shareHandSuite}},
-		},
-		{
-			name: "a suite the listing did not give holds the name unread and asks no second read",
-			head: openHead(t, "", map[int64]Suite{100: counted[100], 200: {State: SuiteListed}}, ran(10, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(200)}},
+			want: answerWant{ciCase: CaseReadFailed},
 		},
 		{
 			name: "at an open head, the one run of a suite whose delivery is late reads unread",
 			head: openHead(t, "", nil, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300)}},
 		},
 		{
-			name: "at an open head, a run that names no check suite reads unread and asks a whole read",
+			name: "at an open head, a run that names no check suite reads unread",
 			head: openHead(t, "", nil, ran(30, selectName, 0, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{0}, says: []string{id(30)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30)}},
 		},
 		{
 			name: "at a closed head, the one suite whose event is not known counts",
@@ -380,7 +413,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 			name: "at a closed head, runs in two suites need their facts",
 			ask:  shareName,
 			head: closedHead(t, "", nil, shareRuns()...),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{shareSkippedSuite, shareHandSuite}},
+			want: answerWant{ciCase: CaseReadFailed},
 		},
 		{
 			name: "at a closed head, the facts of the two suites decide",
@@ -443,7 +476,7 @@ func TestTheMapsWorkflowProvesTheCheckAtEveryHead(t *testing.T) {
 			name: "at a closed head, the entry needs the suite's facts",
 			ask:  linuxName,
 			head: closedHead(t, linuxEntry, nil, prRun),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{linuxPRSuite}},
+			want: answerWant{ciCase: CaseReadFailed},
 		},
 	})
 }
@@ -454,22 +487,16 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 	ossEntry := "apps:\n  test: 5447700\n" + entry
 	checkRows(t, []selectRow{
 		{
-			name: "a run whose suite the listing did not give reads unread and asks no second read",
-			head: openHead(t, entry, map[int64]Suite{300: {State: SuiteListed}}, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300), "not known"}},
-		},
-		{
-			name: "the named workflow's pass beside a run whose suite the listing did not give",
+			name: "the named workflow's pass beside a run whose suite the record lacks",
 			head: openHead(t, entry, map[int64]Suite{
 				300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0)),
-				400: {State: SuiteListed},
 			}, ran(30, selectName, 300, "success", 0), ran(40, selectName, 400, "failure", 1)),
 			want: answerWant{ciCase: CaseReadFailed, says: []string{id(400), "not known"}},
 		},
 		{
-			name: "a run whose suite the record lacks reads unread and asks a read",
+			name: "a run whose suite the record lacks reads unread",
 			head: openHead(t, entry, nil, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300), "not known"}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300), "not known"}},
 		},
 		{
 			name: "a run of another App, which has no workflow, reads unread",
@@ -786,7 +813,7 @@ func TestARunOfNoRecordedAttemptStopsTheAttemptsFromReplacingRuns(t *testing.T) 
 		{
 			name: "at a closed head, runs of one suite that did not conclude alike need its facts",
 			head: closedHead(t, "", nil, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 2)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{100}, says: []string{id(100)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(100)}},
 		},
 	})
 }
@@ -883,19 +910,19 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			name: "a fail precedes an unread name",
 			ask:  old,
 			head: at(unitUnread, raceFail),
-			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true, missing: []int64{400}},
+			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
 		},
 		{
 			name: "an ambiguous name precedes an unread one",
 			ask:  old,
 			head: at(append(ambiguousUnit, raceUnread)...),
-			want: answerWant{ciCase: CaseAmbiguous, mapped: true, missing: []int64{400}},
+			want: answerWant{ciCase: CaseAmbiguous, mapped: true},
 		},
 		{
 			name: "an unread name precedes one not completed",
 			ask:  old,
 			head: at(unitRunning, raceUnread),
-			want: answerWant{ciCase: CaseReadFailed, mapped: true, missing: []int64{400}, says: []string{id(400)}},
+			want: answerWant{ciCase: CaseReadFailed, mapped: true, says: []string{id(400)}},
 		},
 		{
 			name: "a name not completed precedes one with no run",
