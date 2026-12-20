@@ -1563,11 +1563,34 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
       room - up,
       `once both have gone the window can scroll ${room - up} px further, more than the cut and the ${FOOT_PADDING_PX} px foot padding`
     ).toBeGreaterThan(coming.cutBelow + FOOT_PADDING_PX);
+    const probe = () =>
+      page.evaluate((id) => {
+        const list = document.querySelector('[data-testid="inbox-list"]');
+        const target = document.querySelector(`[data-inbox-row="${id}"]`);
+        const parts: string[] = [];
+        let at: Element | null = list;
+        while (at !== null && at !== document.body) {
+          for (let s = at.previousElementSibling; s !== null; s = s.previousElementSibling) {
+            const r = s.getBoundingClientRect();
+            const marks = [...s.attributes]
+              .filter((a) => a.name.startsWith("data-") || a.name === "aria-label")
+              .map((a) => `${a.name}=${a.value.slice(0, 24)}`)
+              .join(" ");
+            parts.push(`${s.tagName} [${marks}] h=${r.height.toFixed(1)} top=${(r.top + window.scrollY).toFixed(1)}`);
+          }
+          at = at.parentElement;
+        }
+        const top = list === null ? null : (list.getBoundingClientRect().top + window.scrollY).toFixed(1);
+        const rowTop = target === null ? null : (target.getBoundingClientRect().top + window.scrollY).toFixed(1);
+        return { list: top, parts, row: rowTop, scroll: window.scrollY };
+      }, landing);
+    console.log(`LANDING-PROBE before: ${JSON.stringify(await probe())}`);
     const before = await scrollPositions(page);
     await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
     await page.mouse.move(0, 0);
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
+    console.log(`LANDING-PROBE after: ${JSON.stringify(await probe())}`);
 
     // Row 12's own row holds the focus, and is shown whole with its bottom edge at the window's:
     // the window scrolled down by the cut alone. A scroll that kept the foot padding would leave
