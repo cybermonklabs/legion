@@ -195,7 +195,8 @@ interface LogFields {
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
-  const fields = typeof line === "string" ? textFields(line) : (record(entry?.jsonPayload) ?? entry);
+  const fields =
+    typeof line === "string" ? textFields(line) : (record(entry?.jsonPayload) ?? entry);
   return { fields, entry, message: fields?.message ?? fields?.msg };
 }
 

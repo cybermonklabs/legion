@@ -380,9 +380,9 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		}
 		body = bytes.TrimSpace(body)
 		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
-		// A receipt is a log line in either envelope; a record that JSONRecord refuses as a log
-		// line still comes with its members, and receiptFields takes it only where every member is
-		// one of Receipt's, so a refused envelope's time, level or message makes it malformed.
+		// A bare receipt, written with no log envelope, is read too: JSONRecord refuses it as a log
+		// line but returns its members, which receiptFields takes only where each is one of
+		// Receipt's, so a refused envelope's time, level or message still makes the line malformed.
 		if attrs == nil || logErr == nil && message != ReceiptMsg {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue

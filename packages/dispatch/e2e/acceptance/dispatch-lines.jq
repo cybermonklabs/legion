@@ -1,8 +1,3 @@
-# The jq definitions every shell and jq read of Dispatch's lines takes: lib.sh's `entry_fields`,
-# which the acceptance drivers put before their programs, and the same file read by the scripts
-# outside this package (scripts/e2e/lib/rig.sh's read_entry_fields, dev-stack.sh, excerpt-writes.sh,
-# dispatch-doc-links.sh). A read of a file, unlike a source of lib.sh, runs none of its driver steps.
-#
 # `fields` is a Cloud Logging entry's line as its fields, and `line_fields` a line of a server's
 # stderr as its fields, each in either form a build of the server writes it. This tree's server
 # writes each line as one JSON object (packages/envoy/internal/logging's NewCloudHandler), which
