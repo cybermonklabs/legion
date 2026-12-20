@@ -61,6 +61,13 @@
     "refused_reason": {
       "type": "string"
     },
+    "request_lost_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "staging": {
       "type": "string"
     }
@@ -77,7 +84,8 @@
     "posted_at",
     "confirmed_at",
     "refused_at",
-    "failure_posted_at"
+    "failure_posted_at",
+    "request_lost_at"
   ],
   "type": "object"
 }

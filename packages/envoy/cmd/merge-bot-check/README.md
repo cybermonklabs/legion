@@ -99,9 +99,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   gives UNKNOWN.
 
   The rows are the day's journal: the route lists a row on each UTC day of its `intended_at`,
-  `posted_at` or `confirmed_at`, and of any layer's `landed_at`, and on each day it is open at the
-  start, a unit row written before the day that the bot had neither confirmed nor posted failure
-  for by then. So a landing in flight for the whole day is in the answer. A row an older release
+  `posted_at` or `confirmed_at`, and of any layer's `landed_at` or `watch_ended_at`, and on each
+  day it is open at the start, a unit row written before the day that the bot had neither
+  confirmed nor posted failure for by then, and, for a row whose stack request id the bot did not
+  record (`request_lost_at`), with a layer whose watch had not ended by then. So a landing in
+  flight for the whole day is in the answer. A row an older release
   wrote holds no `failure_posted_at` or `landed_at`, so it is missing from a day
   that only those times would name: a later day on which a layer of a row whose failure it posted
   merged, or the merge day of a row it found merged and wrote afterwards. A layer of such a row
@@ -117,8 +119,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `refused_kind` is `merged_outside_landing`, `mergebot.RefusedMergedOutside`), which fails. A
   layer of a row the journal has not settled (no confirmation, no failure posted, not
   drained, as the bot's own `settled()` decides) that merged with nothing wrong gives UNKNOWN: the
-  bot can still confirm it. `main_before` must be the commit `main` held at the row's write: it
-  landed no later than the write, and nothing replaced it before. The next row must read the
+  bot can still confirm it. A layer the bot found merged under the watch of a row with
+  `request_lost_at` (its commit recorded and its `watch_ended_at` set) is the bot's merge, held to
+  the same rules, whether or not the row is confirmed. `main_before` must be the commit `main`
+  held at the row's write: it landed no later than the write, and nothing replaced it before. The
+  next row must read the
   commit the bot's last merge made, unless a row that confirmed no merge or a `drained` row lies
   between them. At each merged head, the newest `merge-bot` check run of App 5341240 posted no
   later than the merge must be a success posted no earlier than the row's write, and no later run
@@ -131,6 +136,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   success (it started no earlier than the row's write, and no run of the App that is not a success
   came after the write and before it); and its merge was confirmed at or after the end, the head
   is a layer of its merged run that merged then, or the bot gave the merge up at or after the end.
+  A layer of a row with `request_lost_at` before the end counts as one the bot is merging until its
+  watch ends: a success standing at the end on its head passes while its `watch_ended_at` is null
+  or not before the end, and fails where the watch ended before the end, with that time.
   The bot gives a merge up when it records its refusal (`refused_at`), or its failure post where
   it records no refusal (`failure_posted_at`): a success that stands at the end on a head the bot
   gave up before the end fails, with that time. Where only a row the journal has not settled

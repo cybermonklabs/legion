@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The merge bot's journal keeps the commit the bot read on `main` for a refused merge it then
+  finds done on a same-tree head, instead of writing the staging's base back into the row. For a
+  stack's unit, a run of layers from the lowest one, each merged at its tested head on the commit
+  below it, counts as the bot's merges, keeps its `merge-bot` success and leaves no layer of it
+  departing, when GitHub refuses the unit's `merge-async` call or a step finds only that run
+  merged; the layers above it get failure and go back for another test. Where the bot recorded no
+  request id for the call (its 202 answer was lost, or the process stopped before it recorded the
+  id), it stops the group and sends the unmerged layers back for another test, but posts no
+  failure on them, and watches each until GitHub shows it merged at its tested head, closed
+  without merging or at a new head, or a newer row journals that layer and head: a layer found
+  merged so, its squash commit on the layer below's from the commit the row read, is the bot's,
+  and the row is confirmed as `found_done` once every layer merged. `GET /api/v2/merge-bot/journal`
+  answers each row's `request_lost_at` and each layer's `watch_ended_at`, and lists a watched row
+  on each day its watch runs and on the day a layer's watch ends. `merge-bot-check writer` counts a
+  watched layer as one the bot is merging until its watch ends.
+time: 2026-12-20T19:34:12Z
+custom:
+  Issue: INFRA-7964

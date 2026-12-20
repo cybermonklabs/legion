@@ -123,14 +123,16 @@ const (
 // holds "".
 var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
 
-// MergeLayer is one layer of a journalled unit: pull request Number at Head, the head its staging
-// tested, Commit, the squash commit its merge made on the default branch, "" while it has not
-// merged, and LandedAt, when it merged, zero where it did not or no release recorded it.
+// MergeLayer is one layer of a journalled unit. WatchStartedAt and WatchEndedAt bound the watch
+// of a stack merge whose request id was not recorded; a zero end means the watch is still open.
 type MergeLayer struct {
-	Number   int       `json:"number"`
-	Head     string    `json:"head"`
-	Commit   string    `json:"commit"`
-	LandedAt time.Time `json:"landed_at,omitzero"`
+	Number            int       `json:"number"`
+	Head              string    `json:"head"`
+	Commit            string    `json:"commit"`
+	LandedAt          time.Time `json:"landed_at,omitzero"`
+	WatchStartedAt    time.Time `json:"watch_started_at,omitzero"`
+	WatchEndedAt      time.Time `json:"watch_ended_at,omitzero"`
+	WatchClearPending bool      `json:"watch_clear_pending,omitempty"`
 }
 
 // MergeAction is one row of the bot's merge journal: one unit of a staging, a pull request or a
@@ -155,10 +157,24 @@ type MergeAction struct {
 	Layers                            []MergeLayer
 }
 
-// settled is whether the row needs nothing more: its merge is confirmed, merge-bot went back to
-// failure on each of its heads that did not merge, or it is no unit's.
+// requestLost marks an asynchronous stack call whose request id was not recorded.
+func (a MergeAction) requestLost() bool {
+	return len(a.Layers) > 0 && !a.Layers[0].WatchStartedAt.IsZero()
+}
+
+func (a MergeAction) watching() bool {
+	return slices.ContainsFunc(a.Layers, func(l MergeLayer) bool {
+		return !l.WatchStartedAt.IsZero() && l.WatchEndedAt.IsZero()
+	})
+}
+
+func (a MergeAction) pendingWatchClear() bool {
+	return slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return l.WatchClearPending })
+}
+
+// settled is whether the row needs no further merge or lost-request observation.
 func (a MergeAction) settled() bool {
-	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
+	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained || a.requestLost() && !a.watching() && !a.pendingWatchClear()
 }
 
 // top is the row's top layer.
@@ -187,6 +203,12 @@ type LandStore interface {
 	// PostedSuccess records that merge-bot success went out on every head of row id.
 	PostedSuccess(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
+	// StartStackWatch is written before an asynchronous call, so a lost reply or process stop
+	// leaves its layers watchable. A recorded request or definite refusal clears it.
+	StartStackWatch(context.Context, int64) error
+	ClearStackWatch(context.Context, int64) error
+	SaveStackWatch(context.Context, int64, []MergeLayer, []bool, bool) error
+	NewerMergeHeads(context.Context, string, int64) ([]MergeLayer, error)
 	// ConfirmMerge confirms row id's merge with layers, the row's layers bottom first, each with its
 	// squash commit and when it landed, found where the bot found it merged rather than read its
 	// own call's answer.

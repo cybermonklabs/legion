@@ -68,6 +68,7 @@ type writerJournalRow struct {
 	ConfirmedAt     *time.Time            `json:"confirmed_at"`
 	RefusedAt       *time.Time            `json:"refused_at"`
 	FailurePostedAt *time.Time            `json:"failure_posted_at"`
+	RequestLostAt   *time.Time            `json:"request_lost_at"`
 }
 
 // unsettled is whether the journal has not settled the row yet, as mergebot's MergeAction.settled
@@ -636,7 +637,8 @@ func (d *writerDay) checkRows(out *result) {
 		}
 		below := row.MainBefore
 		for i := range run {
-			if d.checkLayer(out, row, prefix, i, commits[i], below) && row.unsettled() {
+			recordedWatchMerge := row.RequestLostAt != nil && row.Layers[i].Commit != "" && !row.Layers[i].WatchEndedAt.IsZero()
+			if d.checkLayer(out, row, prefix, i, commits[i], below) && row.unsettled() && !recordedWatchMerge {
 				out.unread("commit %s on main is the merge of #%d at %s, whose journal row the bot has not confirmed", commits[i], row.Layers[i].Number, row.Layers[i].Head)
 			}
 			below = commits[i]
@@ -854,10 +856,12 @@ func (d *writerDay) checkStanding(out *result) {
 // it posted runs[i]: a success started no earlier than the row's write, with no run of the App
 // that is not a success after the write and before it. It holds the landing when its merge was
 // confirmed at or after the end, when head is a layer of its merged run that merged then
-// (checkRows), or when the bot gave the merge up (gaveUp) at or after the end. A row that gave it
-// up before the end held nothing, and gaveUp names when. Where a row the journal has not settled
-// could hold it, or a row whose give-up time the journal does not hold and whose success a later
-// run replaced, unknown says so.
+// (checkRows), or when the bot gave the merge up (gaveUp) at or after the end. A row whose stack
+// request id the bot did not record before the end (request_lost_at) holds it while head's layer
+// is watched at the end, and gave it up when that layer's watch ended before the end (spec "A
+// merge found done", c-writer). A row that gave it up before the end held nothing, and gaveUp
+// names when. Where a row the journal has not settled could hold it, or a row whose give-up time
+// the journal does not hold and whose success a later run replaced, unknown says so.
 func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (landing bool, unknown string, gaveUp *time.Time) {
 	for _, row := range d.rows {
 		j := slices.IndexFunc(row.Layers, func(layer mergebot.MergeLayer) bool { return layer.Head == head })
@@ -868,6 +872,14 @@ func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (lan
 		if !runs[i].passed() || runs[i].StartedAt.Before(written) || slices.ContainsFunc(runs[i+1:], func(run writerCheckRun) bool {
 			return !run.passed() && run.StartedAt.After(written)
 		}) {
+			continue
+		}
+		if row.RequestLostAt != nil && row.RequestLostAt.Before(d.end) {
+			end := row.Layers[j].WatchEndedAt
+			if end.IsZero() || !end.Before(d.end) {
+				return true, "", nil
+			}
+			gaveUp = &end
 			continue
 		}
 		commits := layerCommits(row, d.ix.byHead)

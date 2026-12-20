@@ -177,6 +177,53 @@ func runWriter(t *testing.T, r writerRecord) (int, string) {
 	return code, stdout.String() + stderr.String()
 }
 
+func TestWriterLostRequestWatchAtDayEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name, ended string
+		want        int
+	}{
+		{name: "watch still open", want: 0},
+		{name: "watch ended before day end", ended: "2026-12-22T23:00:00Z", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[writerRecord](t, "writer", "day-pass")
+			stackPartial(&r)
+			j := &r.Journal[0]
+			j.Action, j.RefusedKind, j.RefusedReason = "success_posted", "", ""
+			j.RefusedAt, j.FailurePostedAt = nil, nil
+			r.Checks[sha("a103")] = slices.DeleteFunc(r.Checks[sha("a103")], withoutRun(9113))
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record map[string]any
+			if err := json.Unmarshal(b, &record); err != nil {
+				t.Fatal(err)
+			}
+			row := record["journal"].([]any)[0].(map[string]any)
+			row["request_lost_at"] = "2026-12-22T02:00:02Z"
+			row["layers"].([]any)[0].(map[string]any)["watch_ended_at"] = "2026-12-22T02:00:07Z"
+			if tc.ended != "" {
+				layer := row["layers"].([]any)[1].(map[string]any)
+				layer["watch_ended_at"] = tc.ended
+			}
+			b, err = json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"writer", "--from-file", path}, &stdout, &stderr)
+			if code != tc.want || (tc.want == 1 && !strings.Contains(stdout.String()+stderr.String(), "stands at the day's end")) {
+				t.Fatalf("writer exit = %d, want %d; %s%s", code, tc.want, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func TestWriterFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
