@@ -149,7 +149,7 @@ instance : Wire Event where
     | .toolStarted q c => tag 5 <| Wire.put q <| Wire.put c rest
     | .toolResult q c st => tag 6 <| Wire.put q <| Wire.put c <| Wire.put st rest
     | .cancelRequested q => tag 7 <| Wire.put q rest
-    | .cancelApplied q t => tag 8 <| Wire.put q <| Wire.put t rest
+    | .cancelApplied q t c => tag 8 <| Wire.put q <| Wire.put t <| Wire.put c rest
     | .turnEnded q t c => tag 9 <| Wire.put q <| Wire.put t <| Wire.put c rest
     | .checkpoint q c => tag 10 <| Wire.put q <| Wire.put c rest
     | .sessionEnded q c => tag 11 <| Wire.put q <| Wire.put c rest
@@ -201,7 +201,8 @@ instance : Wire Event where
       else if i = 8 then do
         let (q, bs) ← Wire.get bs
         let (t, bs) ← Wire.get bs
-        pure (.cancelApplied q t, bs)
+        let (c, bs) ← Wire.get bs
+        pure (.cancelApplied q t c, bs)
       else if i = 9 then do
         let (q, bs) ← Wire.get bs
         let (t, bs) ← Wire.get bs
@@ -245,7 +246,7 @@ instance : Wire Effect where
     | .planTool c p => tag 2 <| Wire.put c <| Wire.put p rest
     | .runTool c => tag 3 <| Wire.put c rest
     | .killTool c => tag 4 <| Wire.put c rest
-    | .applyCancel t k => tag 5 <| Wire.put t <| Wire.put k rest
+    | .applyCancel t k c => tag 5 <| Wire.put t <| Wire.put k <| Wire.put c rest
     | .markMayHaveRun c => tag 6 <| Wire.put c rest
     | .attach c => tag 7 <| Wire.put c rest
     | .endTurn c i b => tag 8 <| Wire.put c <| Wire.put i <| Wire.put b rest
@@ -276,7 +277,8 @@ instance : Wire Effect where
       else if i = 5 then do
         let (t, bs) ← Wire.get bs
         let (k, bs) ← Wire.get bs
-        pure (.applyCancel t k, bs)
+        let (c, bs) ← Wire.get bs
+        pure (.applyCancel t k c, bs)
       else if i = 6 then do
         let (c, bs) ← Wire.get bs
         pure (.markMayHaveRun c, bs)
@@ -377,7 +379,8 @@ instance : Mark Event where
     | .toolStarted q c => .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
     | .toolResult q c st => .toolResult (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) st)
     | .cancelRequested q => .cancelRequested (Mark.mark (p + 1) q)
-    | .cancelApplied q t => .cancelApplied (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
+    | .cancelApplied q t c =>
+      .cancelApplied (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)
     | .turnEnded q t c => .turnEnded (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)
     | .checkpoint q c => .checkpoint (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
     | .sessionEnded q c => .sessionEnded (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
@@ -396,7 +399,7 @@ instance : Mark Effect where
     | .planTool c pl => .planTool (Mark.mark (p + 1) c) (Mark.mark (p + 2) pl)
     | .runTool c => .runTool (Mark.mark (p + 1) c)
     | .killTool c => .killTool (Mark.mark (p + 1) c)
-    | .applyCancel t k => .applyCancel (Mark.mark (p + 1) t) (Mark.mark (p + 2) k)
+    | .applyCancel t k c => .applyCancel (Mark.mark (p + 1) t) (Mark.mark (p + 2) k) (Mark.mark (p + 3) c)
     | .markMayHaveRun c => .markMayHaveRun (Mark.mark (p + 1) c)
     | .attach c => .attach (Mark.mark (p + 1) c)
     | .endTurn c i b => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i) (Mark.mark (p + 3) b)

@@ -52,6 +52,7 @@ var (
 	openedAtPlanned     = fault("OpenedAtPlanned", "breaks_checkpointKeepsPairs")
 	endsTurnIgnored     = fault("EndsTurnIgnored", "breaks_endsTurnAfterAllResults")
 	limitKillsNothing   = fault("LimitKillsNothing", "breaks_limitKillsRunning")
+	compactFailedAtOnce = fault("CompactFailedEndsAtOnce", "breaks_limitKillsRunning")
 )
 
 func TestLean_Faults_NoLeaseCheck_breaks(t *testing.T) {
@@ -107,4 +108,10 @@ func TestLean_Faults_LimitKillsNothing_breaks(t *testing.T) {
 }
 func TestLean_Faults_LimitKillsNothing_valid(t *testing.T) {
 	limitKillsNothing.Check(t, "AgentSession.Faults.LimitKillsNothing.valid")
+}
+func TestLean_Faults_CompactFailedEndsAtOnce_breaks(t *testing.T) {
+	compactFailedAtOnce.Check(t, "AgentSession.Faults.CompactFailedEndsAtOnce.breaks_limitKillsRunning")
+}
+func TestLean_Faults_CompactFailedEndsAtOnce_valid(t *testing.T) {
+	compactFailedAtOnce.Check(t, "AgentSession.Faults.CompactFailedEndsAtOnce.valid")
 }

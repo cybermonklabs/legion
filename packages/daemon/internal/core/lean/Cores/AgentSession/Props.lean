@@ -1,7 +1,7 @@
 import Cores.AgentSession.Step
 
 /-!
-# `AgentSession.Props`: the six properties, each of any step, accept or admit
+# `AgentSession.Props`: the eight properties, each of any step, accept or admit
 
 Each property takes the function it holds of, so a planted fault (`Faults/`) can state that its
 faulted function breaks it, and `Proofs` that the copy's own holds it. The words are those of the
@@ -52,12 +52,13 @@ def Splits (c : Call) (b : Int64) : Prop :=
 instance (c : Call) (b : Int64) : Decidable (Splits c b) := by unfold Splits; infer_instance
 
 /-- `checkpointKeepsPairs`: no `Compact.CoversTo` between the reply that made a call (the last
-`Reply` before its `ToolPlanned`) and the call's result, and none at or below the newest
-checkpoint's. The second half ties a call's `opened` to that reply: the step of a reply records
-each call it plans with `opened` = the reply's seq, before its `ToolPlanned`. -/
+`Reply` before its `ToolPlanned`) and the call's result, none at or below the newest checkpoint's,
+and none above the newest event applied. The second half ties a call's `opened` to that reply: the
+step of a reply records each call it plans with `opened` = the reply's seq, before its
+`ToolPlanned`. -/
 def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (e : Event) (m : String) (b : Int64),
-    .compact m b ∈ (st s e).2 → s.floor < b ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
+    .compact m b ∈ (st s e).2 → s.floor < b ∧ b ≤ s.seq ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
   (∀ (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
       (p : Placement),
     .planTool id p ∈ (st s (.reply q t k cs f u)).2 →
@@ -91,18 +92,27 @@ def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Pr
     ∃ who, (st s (.toolResult q id r)).2 = [.endTurn .done s.taken who] ∧
       ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true
 
-/-- `limitKillsRunning`: the step of a limit on the starting or running turn kills each call that
-may have a process and runs none, sets the turn's code to `cost_limit` under a standing cancel
-(so `cancelKillsRunning` keeps every later step from running a call), and ends a running turn
-`cost_limit` at once when no call has a process left. -/
+/-- The driver events that stop a turn with their own code: a cost limit (`cost_limit`) and a
+failed compaction (`context_overflow`). -/
+def StopsWith (s : State) : Event → TurnCode → Prop
+  | .limitReached t, code => t = s.turn ∧ code = .costLimit
+  | .compactFailed, code => code = .contextOverflow
+  | _, _ => False
+
+/-- `limitKillsRunning`: the step of a cost limit or a failed compaction on the starting or running
+turn writes `cancel_applied` with its code, kills each call that may have a process, runs none,
+leaves a standing cancel with that code (so `cancelKillsRunning` keeps every later step from
+running a call, and the turn ends with that code), and ends a running turn with the code at once
+when no call is open. -/
 def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State), s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
-    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.limitReached s.turn)).2) ∧
-    (∀ id, .runTool id ∉ (st s (.limitReached s.turn)).2) ∧
-    (st s (.limitReached s.turn)).1.cancel ≠ .none ∧
-    (st s (.limitReached s.turn)).1.code = .costLimit ∧
-    (s.phase = .running → (∀ c ∈ s.calls, c.status ≠ .started ∧ c.status ≠ .marking) →
-      ∃ ins, .endTurn .costLimit ins "" ∈ (st s (.limitReached s.turn)).2)
+  ∀ (s : State) (e : Event) (code : TurnCode), StopsWith s e code →
+    s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks code ∈ (st s e).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s e).2) ∧
+    (∀ id, .runTool id ∉ (st s e).2) ∧
+    (st s e).1.cancel ≠ .none ∧ (st s e).1.code = code ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
+      ∃ ins, .endTurn code ins "" ∈ (st s e).2)
 
 /-- `ackAfterCommit`: the gateway's ack carries only the seq of the entry the input reached. -/
 def AckAfterCommit (adm : Entry → Ack) : Prop :=

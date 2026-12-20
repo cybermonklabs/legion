@@ -16,6 +16,7 @@
       "Cores.AgentSession.Faults.AckNextSeq",
       "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
       "Cores.AgentSession.Faults.CancelKillsNothing",
+      "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
       "Cores.AgentSession.Faults.CompactSplits",
       "Cores.AgentSession.Faults.EndsTurnIgnored",
       "Cores.AgentSession.Faults.LimitKillsNothing",
@@ -179,6 +180,28 @@
       "test": "TestLean_Faults_LimitKillsNothing_breaks",
       "valid": "AgentSession.Faults.LimitKillsNothing.valid",
       "valid_test": "TestLean_Faults_LimitKillsNothing_valid"
+    },
+    {
+      "id": "lean-compact-failed-ends-at-once",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.CompactFailedEndsAtOnce.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_CompactFailedEndsAtOnce_breaks",
+      "valid": "AgentSession.Faults.CompactFailedEndsAtOnce.valid",
+      "valid_test": "TestLean_Faults_CompactFailedEndsAtOnce_valid"
+    },
+    {
+      "id": "go-cancel-closes-started",
+      "kind": "go",
+      "test": "TestCompactKeepsEachCallWithItsReply",
+      "refutes": "TestCompactKeepsEachCallWithItsReply"
+    },
+    {
+      "id": "go-old-turn-ended",
+      "kind": "go",
+      "test": "TestAcquireResumesNoEndedTurn",
+      "refutes": "TestAcquireResumesNoEndedTurn"
     },
     {
       "id": "go-opened-at-planned",

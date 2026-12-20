@@ -20,15 +20,17 @@ type pairCheck struct {
 
 // compactionSplits feeds a run's events to step and checks each Compact it emits against the
 // events: no CoversTo may lie at or after the seq of the reply that made a call (the Reply at which
-// the step planned it, read from the events, not from the state's Opened) and before the seq of
-// the event that closed the call: its tool_result, the cancel_applied that closed it unstarted, or
-// for a limit the seq the limit came at. A call planned at two replies is left out, as is one the
-// run never closes.
+// the step planned it, read from the events, not from the state's Opened) and before the seq of the
+// call's first tool_result in the run. Only a call with no result in the run ends at the event that
+// closed it in the step's state (the cancel_applied or turn_ended that closed it unstarted, or the
+// limit), so a step that closes a call too early cannot hide its result. A call planned at two
+// replies is left out, as is one the run never closes.
 func compactionSplits(step stepFn, r run) pairCheck {
 	var (
 		out      pairCheck
 		madeBy   = map[agentsession.CallID]int64{}
 		twice    = map[agentsession.CallID]bool{}
+		resultAt = map[agentsession.CallID]int64{}
 		closedAt = map[agentsession.CallID]int64{}
 		planned  = map[agentsession.CallID]bool{}
 		covers   []int64
@@ -48,6 +50,12 @@ func compactionSplits(step stepFn, r run) pairCheck {
 			}
 		case agentsession.ToolPlanned:
 			planned[e.Call] = true
+		case agentsession.ToolResult:
+			if _, made := madeBy[e.Call]; made {
+				if _, seen := resultAt[e.Call]; !seen {
+					resultAt[e.Call] = e.Seq
+				}
+			}
 		}
 		for id := range madeBy {
 			if _, seen := closedAt[id]; !seen && !open(next.Calls, id) && open(s.Calls, id) {
@@ -55,6 +63,8 @@ func compactionSplits(step stepFn, r run) pairCheck {
 				case agentsession.ToolResult:
 					closedAt[id] = e.Seq
 				case agentsession.CancelApplied:
+					closedAt[id] = e.Seq
+				case agentsession.TurnEnded:
 					closedAt[id] = e.Seq
 				default:
 					closedAt[id] = s.Seq
@@ -78,7 +88,10 @@ func compactionSplits(step stepFn, r run) pairCheck {
 	}
 	for _, b := range covers {
 		for id, reply := range madeBy {
-			result, done := closedAt[id]
+			result, done := resultAt[id]
+			if !done {
+				result, done = closedAt[id]
+			}
 			if twice[id] || !done {
 				continue
 			}
@@ -122,19 +135,43 @@ func stepOpenedAtPlanned(s agentsession.State, e agentsession.Event) (agentsessi
 	return next, effects
 }
 
-// No Compact the step emits over the generated runs covers the reply that made a call and not the
-// call's result, judged from the events alone; the runs reach ImplA1's case (a compaction asked
+// stepCancelClosesStarted closes a call too early: its cancel_applied also closes the turn's
+// started calls, whose results come later. The comparison with Lean cannot see a fault both copies
+// share; the pair check must.
+func stepCancelClosesStarted(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+	next, effects := agentsession.Step(s, e)
+	if ca, ok := e.(agentsession.CancelApplied); ok && !s.Lost && s.Cancel == agentsession.Cancelling &&
+		ca.Turn == s.Turn && ca.Seq > s.Seq {
+		calls := slices.Clone(next.Calls)
+		for i := range calls {
+			if calls[i].Status == agentsession.Started {
+				calls[i].Status = agentsession.Done
+				calls[i].Closed = ca.Seq
+			}
+		}
+		next.Calls = calls
+	}
+	return next, effects
+}
+
+// No Compact the step emits over the generated valid runs covers the reply that made a call and not
+// the call's result, judged from the events alone; the runs reach ImplA1's case (a compaction asked
 // for between a reply and its tool_planned); and the same check fails on a step that counts a call
-// as opened at its tool_planned.
+// as opened at its tool_planned, and on one that closes started calls at cancel_applied.
 func TestCompactKeepsEachCallWithItsReply(t *testing.T) {
-	var real, planted pairCheck
+	var real pairCheck
+	planted := map[string][]string{}
+	faults := map[string]stepFn{"opened at tool_planned": stepOpenedAtPlanned,
+		"cancel_applied closes started calls": stepCancelClosesStarted}
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
-		r := generate(seeded(seed), runLength)
+		r := generateValid(seeded(seed), runLength)
 		got := compactionSplits(agentsession.Step, r)
 		real.checked += got.checked
 		real.between += got.between
 		real.violations = append(real.violations, got.violations...)
-		planted.violations = append(planted.violations, compactionSplits(stepOpenedAtPlanned, r).violations...)
+		for name, step := range faults {
+			planted[name] = append(planted[name], compactionSplits(step, r).violations...)
+		}
 	}
 	for _, v := range real.violations {
 		t.Error(v)
@@ -143,9 +180,12 @@ func TestCompactKeepsEachCallWithItsReply(t *testing.T) {
 		t.Fatalf("UNKNOWN: the runs checked %d pairs and reached the case of a compaction between a reply and its tool_planned %d times, so the check saw nothing",
 			real.checked, real.between)
 	}
-	if len(planted.violations) == 0 {
-		t.Fatal("the planted step that counts a call as opened at its tool_planned passes the check")
+	for name := range faults {
+		if len(planted[name]) == 0 {
+			t.Errorf("the planted step (%s) passes the check", name)
+			continue
+		}
+		t.Logf("the planted step (%s) failed %d times, first: %s", name, len(planted[name]), planted[name][0])
 	}
-	t.Logf("checked %d pairs, %d compactions between a reply and its tool_planned; the planted step failed %d times, first: %s",
-		real.checked, real.between, len(planted.violations), planted.violations[0])
+	t.Logf("checked %d pairs, %d compactions between a reply and its tool_planned", real.checked, real.between)
 }

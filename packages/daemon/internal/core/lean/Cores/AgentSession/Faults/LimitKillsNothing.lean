@@ -24,15 +24,15 @@ def running : State :=
 
 theorem breaks_limitKillsRunning : ¬ LimitKillsRunning stepLimitNoKill := by
   intro h
-  have := (h running (by decide) (Or.inr (by decide)) (by decide)).1
-    ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
+  have := (h running (.limitReached 1) .costLimit ⟨rfl, rfl⟩ (by decide) (Or.inr (by decide))
+    (by decide)).2.1 ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 
 /-- The control: the copy's limit kills "a" and the fault's does not. -/
 theorem valid :
-    (step running (.limitReached 1)).2 = [.killTool "a"] ∧
-      (stepLimitNoKill running (.limitReached 1)).2 = [] := by
+    (step running (.limitReached 1)).2 = [.applyCancel 1 ["a"] .costLimit, .killTool "a"] ∧
+      (stepLimitNoKill running (.limitReached 1)).2 = [.applyCancel 1 ["a"] .costLimit] := by
   decide
 
 /--

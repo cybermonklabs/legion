@@ -5,8 +5,6 @@ package leancopy_test
 import (
 	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -114,31 +112,6 @@ func runs() []run {
 			s, _ = agentsession.Step(s, e)
 		}
 		out = append(out, run{start: s, events: r.events[half:]})
-	}
-	return out
-}
-
-// schedules are the saved schedules of testdata/schedules, by file name.
-func schedules(t testing.TB) map[string]run {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("testdata", "schedules", "*.sched"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) == 0 {
-		t.Fatal("UNKNOWN: testdata/schedules holds no saved schedule, so no saved schedule was compared")
-	}
-	out := map[string]run{}
-	for _, file := range files {
-		text, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		start, events, err := leancopy.ParseSchedule(string(text))
-		if err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
-		out[filepath.Base(file)] = run{start: start, events: events}
 	}
 	return out
 }

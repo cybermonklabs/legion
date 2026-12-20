@@ -229,6 +229,9 @@ MODULES = {
     "Cores.AgentSession.Faults.CancelKillsNothing": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.CompactFailedEndsAtOnce": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.CompactSplits": [
         "Cores.AgentSession.Props",
     ],
@@ -1687,6 +1690,7 @@ ENTRIES = {
             "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
             "Cores.AgentSession.Faults.AckNextSeq",
             "Cores.AgentSession.Faults.CancelKillsNothing",
+            "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
             "Cores.AgentSession.Faults.CompactSplits",
             "Cores.AgentSession.Faults.EndsTurnIgnored",
             "Cores.AgentSession.Faults.LimitKillsNothing",

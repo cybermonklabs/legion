@@ -55,24 +55,57 @@ type run struct {
 // now and then an event no correct log holds (a repeat, an old seq, an unknown call), since Step
 // must agree with its copy on every event.
 func generate(src source, length int) run {
-	g := &gen{src: src}
-	if src.intn(3) == 0 {
+	return draw(&gen{src: src}, length)
+}
+
+// generateValid draws a run whose log the system can write: no event a correct log refuses (no
+// junk, no reused call id, no tool_started or result for a call already closed, no second result),
+// a compaction_failed only for a compaction that ran, and nothing after the lease is lost.
+func generateValid(src source, length int) run {
+	return draw(&gen{src: src, valid: true}, length)
+}
+
+func draw(g *gen, length int) run {
+	if g.src.intn(3) == 0 {
 		g.add(agentsession.Opened{Parent: g.pick("", "parent-1", "père")})
 	}
-	for len(g.events) < length && !src.done() {
+	for len(g.events) < length && !g.src.done() && !g.stopped {
 		g.next()
 	}
 	return run{start: g.start, events: g.events}
 }
 
 type gen struct {
-	src    source
-	start  agentsession.State
-	s      agentsession.State
-	seq    int64
-	calls  int
-	owed   []agentsession.Effect
-	events []agentsession.Event
+	src     source
+	valid   bool
+	stopped bool
+	start   agentsession.State
+	s       agentsession.State
+	seq     int64
+	calls   int
+	owed    []agentsession.Effect
+	events  []agentsession.Event
+}
+
+// isLogEvent says that e stands for a log record, as a replay feeds it; the others are the driver's
+// own (doc.go, Acquire).
+func isLogEvent(e agentsession.Event) bool {
+	switch e.(type) {
+	case agentsession.Opened, agentsession.LeaseLost, agentsession.LimitReached, agentsession.ContextFull,
+		agentsession.Recovered:
+		return false
+	}
+	return true
+}
+
+// closed says that the step's state holds call id as done, or does not hold it.
+func (g *gen) closed(id agentsession.CallID) bool {
+	for _, c := range g.s.Calls {
+		if c.ID == id {
+			return c.Status == agentsession.Done
+		}
+	}
+	return true
 }
 
 func (g *gen) pick(options ...string) string { return options[g.src.intn(len(options))] }
@@ -82,16 +115,55 @@ func (g *gen) nextSeq() int64 {
 	return g.seq
 }
 
-// add feeds e to Step and keeps each effect a later event may answer.
+// add feeds e to Step and keeps each effect a later event may answer. In a valid run the driver's
+// own writes (and the executor's tool_started, which Run waits for) are answered at once, in
+// order, as the driver carries a step's effects out before it reads a later event; only a model
+// reply, a tool's result and a compaction wait. The gateway appends on its own, so now and then a
+// gateway input commits just before a driver write, and the driver feeds it first (seq order):
+// that is how a compact_requested comes between a reply and its tool_planned.
 func (g *gen) add(e agentsession.Event) {
 	g.events = append(g.events, e)
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
-	g.owed = append(g.owed, effects...)
+	for _, effect := range effects {
+		if g.valid && synchronous(effect) {
+			if g.src.intn(6) == 0 {
+				g.gatewayInput()
+			}
+			g.answer(effect)
+			continue
+		}
+		g.owed = append(g.owed, effect)
+	}
+}
+
+// gatewayInput adds an input the gateway commits: a wake or quiet input, a cancel, a compaction
+// request, or now and then a close.
+func (g *gen) gatewayInput() {
+	switch g.src.intn(12) {
+	case 0, 1, 2:
+		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
+	case 3:
+		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
+	case 4:
+		g.add(agentsession.CloseRequested{Seq: g.nextSeq()})
+	default:
+		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+	}
+}
+
+// synchronous says that the driver writes the effect's record before it reads a later event.
+func synchronous(e agentsession.Effect) bool {
+	switch e.(type) {
+	case agentsession.CallModel, agentsession.Attach, agentsession.KillTool, agentsession.Compact,
+		agentsession.CompactSkipped:
+		return false
+	}
+	return true
 }
 
 func (g *gen) callID() agentsession.CallID {
-	if g.calls > 0 && g.src.intn(20) == 0 {
+	if !g.valid && g.calls > 0 && g.src.intn(20) == 0 {
 		return agentsession.CallID(fmt.Sprintf("call-%d", g.src.intn(g.calls)+1))
 	}
 	g.calls++
@@ -118,18 +190,22 @@ func (g *gen) next() {
 		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
 	case choice == 14:
 		g.restart()
-	case choice == 15 && g.src.intn(3) == 0:
+	case choice == 15 && !g.valid && g.src.intn(3) == 0:
 		g.add(agentsession.CompactFailed{})
 	case choice == 15:
 		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
 	case choice == 16 && len(g.events) > 0:
 		// A repeat of an earlier event: a log event at or below the state's seq changes nothing
-		// but a call's status.
-		g.add(g.events[g.src.intn(len(g.events))])
-	case choice == 17:
+		// but a call's status. A valid log repeats only log records, as a driver feeds its own
+		// write and then reads it.
+		if e := g.events[g.src.intn(len(g.events))]; !g.valid || isLogEvent(e) {
+			g.add(e)
+		}
+	case choice == 17 && !g.valid:
 		g.junk()
 	case choice == 18 && g.src.intn(8) == 0:
 		g.add(agentsession.LeaseLost{})
+		g.stopped = g.valid
 	default:
 		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: true})
 	}
@@ -158,6 +234,10 @@ func (g *gen) answer(e agentsession.Effect) {
 	case agentsession.PlanTool:
 		g.add(agentsession.ToolPlanned{Seq: g.nextSeq(), Call: e.Call, EndsTurn: g.src.intn(6) == 0})
 	case agentsession.RunTool:
+		if g.valid && g.closed(e.Call) {
+			// The call's turn was cancelled or ended first: the log refuses its tool_started.
+			return
+		}
 		if g.src.intn(6) == 0 {
 			// A before-tool hook refused the call: it ends with a result and never starts.
 			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultError})
@@ -168,17 +248,28 @@ func (g *gen) answer(e agentsession.Effect) {
 			g.owed = append(g.owed, agentsession.Attach{Call: e.Call})
 		}
 	case agentsession.Attach:
-		g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call,
-			Status: agentsession.ResultStatus(g.src.intn(int(agentsession.ResultTimeout) + 1))})
+		if !g.valid || !g.closed(e.Call) {
+			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call,
+				Status: agentsession.ResultStatus(g.src.intn(int(agentsession.ResultTimeout) + 1))})
+		}
 	case agentsession.KillTool:
-		g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultCancelled})
+		if !g.valid || !g.closed(e.Call) {
+			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultCancelled})
+		}
 	case agentsession.ApplyCancel:
-		g.add(agentsession.CancelApplied{Seq: g.nextSeq(), Turn: e.Turn})
+		g.add(agentsession.CancelApplied{Seq: g.nextSeq(), Turn: e.Turn, Code: e.Code})
 	case agentsession.MarkMayHaveRun:
-		g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultMayHaveRun})
+		if !g.valid || !g.closed(e.Call) {
+			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultMayHaveRun})
+		}
 	case agentsession.EndTurn:
 		g.add(agentsession.TurnEnded{Seq: g.nextSeq(), Turn: g.s.Turn, Code: e.Code})
 	case agentsession.Compact:
+		if g.valid && g.src.intn(4) == 0 {
+			// No method produced a checkpoint: the driver writes compaction_failed.
+			g.add(agentsession.CompactFailed{})
+			return
+		}
 		g.add(agentsession.Checkpoint{Seq: g.nextSeq(), CoversTo: e.CoversTo})
 	case agentsession.EndSession:
 		g.add(agentsession.SessionEnded{Seq: g.nextSeq(), Code: e.Code})
@@ -188,12 +279,13 @@ func (g *gen) answer(e agentsession.Effect) {
 }
 
 // restart drops what the driver owed, as a crash does, and feeds Recovered with each open call
-// found live, exited or missing, or left out.
+// found live, exited or missing, or left out. In a valid run the executor finds a process only for
+// a call whose tool_started is in.
 func (g *gen) restart() {
 	g.owed = nil
 	var r agentsession.Recovered
 	for _, c := range g.s.Calls {
-		if c.Status == agentsession.Done {
+		if c.Status == agentsession.Done || (g.valid && c.Status != agentsession.Started) {
 			continue
 		}
 		switch g.src.intn(4) {
@@ -228,7 +320,7 @@ func (g *gen) junk() {
 	case 4:
 		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, Final: true})
 	case 5:
-		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn})
+		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
 	case 6:
 		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
 	case 7:

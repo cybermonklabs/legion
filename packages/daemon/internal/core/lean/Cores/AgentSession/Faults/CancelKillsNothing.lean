@@ -31,8 +31,8 @@ theorem breaks_cancelKillsRunning : ¬ CancelKillsRunning stepNoKill := by
 
 /-- The control: the copy's cancel kills "a" and the fault's does not. -/
 theorem valid :
-    (step running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"], .killTool "a"] ∧
-      (stepNoKill running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"]] := by
+    (step running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"] .cancelled, .killTool "a"] ∧
+      (stepNoKill running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"] .cancelled] := by
   decide
 
 /--
