@@ -2,12 +2,13 @@
 # Harness for bazel/change-base.sh over scratch repositories: the bytes of a file, a nested file,
 # an executable file and a file of NUL, CR and non-UTF-8 bytes, each as the commit holds it, and
 # nothing for a path the commit lacks; a directory's path, which writes each file below it as the
-# commit holds them; a file's path the commit holds as a directory, a symbolic link or a submodule
+# commit holds them but its Bazel BUILD files; a file's path the commit holds as a directory, a
+# symbolic link or a submodule
 # refused by name, and a directory's path it holds as a file or with a symbolic link or a
 # submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
 # shallow list or object of the clone's written and no scratch left, also where the origin is a
 # path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
+# that is no checkout, and bad arguments, a BUILD file's path among them, refused.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -39,9 +40,10 @@ run() {
   [ -d "$out" ] || mkdir -p "$out"
 }
 
-# The origin: a first commit holding a file of each kind, a directory with a nested directory, a
-# symbolic link and a directory holding one, and a second that changes the baseline, removes one
-# file of the directory and adds another, and adds a submodule and a directory holding one.
+# The origin: a first commit holding a file of each kind, a directory with a nested directory, each
+# with a Bazel BUILD file, a symbolic link and a directory holding one, and a second that changes
+# the baseline, removes one file of the directory and adds another, and adds a submodule and a
+# directory holding one.
 origin=$work/origin
 mkdir -p "$origin/web/scripts" "$origin/dir/nested" "$origin/linked"
 printf '{"version": 1, "fingerprints": {}}\n' > "$origin/web/scripts/baseline.json"
@@ -51,6 +53,8 @@ chmod +x "$origin/run.sh"
 printf 'a\0b\r\n\377\376\n' > "$origin/bytes.bin"
 printf 'inside\n' > "$origin/dir/inside.txt"
 printf 'deep\n' > "$origin/dir/nested/deep.txt"
+printf 'filegroup(name = "dir")\n' > "$origin/dir/BUILD.bazel"
+printf 'filegroup(name = "nested")\n' > "$origin/dir/nested/BUILD"
 ln -s top.txt "$origin/link"
 printf 'beside\n' > "$origin/linked/beside.txt"
 ln -s beside.txt "$origin/linked/link"
@@ -78,6 +82,8 @@ done
 check "the file of NUL, CR and non-UTF-8 bytes keeps its 8 bytes" "$(is "$(wc -c < "$out/files/bytes.bin")" 8)"
 check "it writes nothing for the paths the commit lacks" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./bytes.bin ./run.sh ./top.txt ./web/scripts/baseline.json")"
+check "written names each file it wrote, in the order of its paths" \
+  "$(is "$(paste -sd ' ' "$out/written")" "web/scripts/baseline.json top.txt run.sh bytes.bin")"
 out=$work/second
 run "$out" "$origin" "$second" "$out" web/scripts/baseline.json
 check "another commit's bytes are its own" \
@@ -95,12 +101,14 @@ echo "case: a directory's path"
 out=$work/tree-first
 run "$out" "$origin" "$first" "$out" dir/ web/ missing/
 check "it exits 0" "$(is "$status" 0)"
-check "it writes each file below each directory the commit holds, and nothing for the one it lacks" \
+check "it writes each file below each directory the commit holds but its BUILD files, and nothing for the one it lacks" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt ./web/scripts/baseline.json")"
 for path in dir/inside.txt dir/nested/deep.txt web/scripts/baseline.json; do
   check "it writes $path as the commit holds it" \
     "$(cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") && echo true || echo false)"
 done
+check "written names each file below the directories, and no BUILD file" \
+  "$(is "$(paste -sd ' ' "$out/written")" "dir/inside.txt dir/nested/deep.txt web/scripts/baseline.json")"
 out=$work/tree-second
 run "$out" "$origin" "$second" "$out" dir/
 check "another commit's directory holds its own files" \
@@ -179,7 +187,7 @@ echo "case: bad arguments"
 out=$work/bad
 run "$out" "$origin" "$first" "$out"
 check "no path: it exits 2" "$(is "$status" 2)"
-for path in ../top.txt /top.txt / dir// ../ dir/./inside.txt dir//inside.txt ''; do
+for path in ../top.txt /top.txt / dir// ../ dir/./inside.txt dir//inside.txt '' dir/BUILD.bazel dir/nested/BUILD; do
   run "$out" "$origin" "$first" "$out" "$path"
   check "the path '$path': it exits 2" "$(is "$status" 2)"
 done

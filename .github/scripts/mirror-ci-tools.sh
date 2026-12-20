@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fills the copy of every `second_source: ghcr-mirror` row of .github/ci-tools.yaml in the
+# Fills the copy of every `second_source: ghcr-mirror` row of .github/ci-tools.yaml, and of every
+# package of bazel/tools/alpine-tools.lock.json for each CPU (THE ALPINE PACKAGES, below), in the
 # package that file's `registry:` names.
 # An hour of 504s on GitHub's release assets holds every merge of this repository, because each
 # of those installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
@@ -301,6 +302,105 @@ PY
   fi
 }
 
+# fill <name> <digest> <tag> <blob url> <url> <fetch url> <max_time> <member> <media type> <title>
+# <verify>: one copy, through the five steps of the header: the copy's state from its blob and its
+# tag, the fetch of <url> at <fetch url> (the same address, with a seam applied), <member> taken
+# out of it where one is named, the digest check, the pushes and the read-back. <verify> is `row`
+# to hold the bytes to the row <name> of the manifest with ci_tools_verify, as every install of a
+# row's copy does, or `sha256` to hold them to <digest> alone, as Bazel holds an Alpine package.
+# It counts the copy in held, filled or cold, and exits the run on a refusal.
+fill() {
+  local name=$1 digest=$2 tag=$3 blob_url=$4 from=$5 fetch_url=$6 max_time=$7 member=$8 media=$9 title=${10} verify=${11}
+  local tag_url="$registry_url/manifests/$tag" blob_status blob_size tag_status asset bytes status size got
+  blob_status=$(registry_head "$blob_url")
+  blob_size=$(header_value content-length)
+  tag_status=$(registry_head "$tag_url" -H "Accept: $MANIFEST_TYPE")
+  case "$blob_status" in
+    200 | 404) ;;
+    *)
+      error "$name: a HEAD of $blob_url answered $blob_status, and this run reads 200 for a blob the package holds and 404 for one it does not. It cannot tell what this row's copy is, so it fills nothing."
+      exit 1
+      ;;
+  esac
+  case "$tag_status" in
+    200 | 404) ;;
+    *)
+      error "$name: a HEAD of $tag_url answered $tag_status, and this run reads 200 for a tag the package resolves and 404 for one it does not. It cannot tell what this row's copy is, so it fills nothing."
+      exit 1
+      ;;
+  esac
+
+  if [ "$blob_status" = 200 ]; then
+    if [ "$tag_status" = 404 ]; then
+      # The blob is there and nothing names it. A package version nothing names is one a
+      # retention policy may take, and the tag is what keeps this blob.
+      push_copy "$name" "$digest" "$blob_size" "$media" "$title" "$tag"
+    fi
+    echo "held $name sha256:$digest ($tag)"
+    held=$((held + 1))
+    return 0
+  fi
+
+  if [ "$tag_status" = 200 ]; then
+    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run the ci-images job."
+    exit 1
+  fi
+
+  asset="$work/$name.asset"
+  status=0
+  ci_tools_curl "$asset" "$max_time" "$fetch_url" || status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
+    printf '::warning::%s\n' \
+      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
+    rm -f -- "$asset"
+    cold=$((cold + 1))
+    return 0
+  fi
+
+  bytes="$asset"
+  if [ -n "$member" ]; then
+    bytes="$work/$name.member"
+    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
+      error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
+      exit 1
+    fi
+  fi
+  # The digest check every reader of this copy makes on what it fetched: for a row, the one
+  # digest check this repository has, ci_tools_verify, which names the row and both digests; for
+  # an Alpine package, the sha256 alone, which is what Bazel holds the package to. The URL that
+  # served the bytes is this script's to add, and so is what a mismatch means here: nothing is
+  # pushed.
+  if [ "$verify" = row ]; then
+    if ! ci_tools_verify "$name" "$bytes" "$(ci_tools_source_name "$name" primary)"; then
+      error "$name: $from served those bytes, and they are not the ones this row pins, so nothing is pushed."
+      exit 1
+    fi
+  else
+    got=$(sha256sum -- "$bytes")
+    got=${got%% *}
+    if [ "$got" != "$digest" ]; then
+      error "$name: $from served bytes whose sha256 is $got, and bazel/tools/alpine-tools.lock.json pins $digest, so nothing is pushed."
+      exit 1
+    fi
+  fi
+  size=$(wc -c < "$bytes")
+
+  push_blob "$name" "$bytes" "$digest" "layer of the copy"
+  push_copy "$name" "$digest" "$size" "$media" "$title" "$tag"
+
+  # The one read that says the fill landed. The asset answered, so an absent blob here is a
+  # defect of this run and never an outage.
+  blob_status=$(registry_head "$blob_url")
+  if [ "$blob_status" != 200 ]; then
+    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    exit 1
+  fi
+  echo "filled $name sha256:$digest ($tag)"
+  filled=$((filled + 1))
+  rm -f -- "$asset" "$work/$name.member"
+}
+
 held=0
 filled=0
 cold=0
@@ -321,36 +421,12 @@ for name in $rows; do
   version=$(ci_tools_field "$name" version)
   from=$(ci_tools_field "$name" mirror_from)
   member=$(ci_tools_field "$name" mirror_member)
-  max_time=$(ci_tools_field "$name" max_time)
   # The copy's tag in the package, `tool-<name>-<version>-<the first eight hex characters of the
   # digest>`, so one tag names one digest and a row that moves to a new digest takes a new tag
   # with it. The tag also keeps the blob from being a package version nothing names, which a
   # retention policy may remove.
   # It is derived here and written in no row: a field that can hold one string is a field a gate
   # has to police, and the rule it would be policed against is this line.
-  tag="tool-$name-$version-${digest:0:8}"
-  # The address every install reads this copy at, which is the one this run writes and reads
-  # back: the helper builds it, so neither side can address a blob the other does not.
-  blob_url=$(ci_tools_blob_url "$name")
-  tag_url="$registry_url/manifests/$tag"
-  blob_status=$(registry_head "$blob_url")
-  blob_size=$(header_value content-length)
-  tag_status=$(registry_head "$tag_url" -H "Accept: $MANIFEST_TYPE")
-  case "$blob_status" in
-    200 | 404) ;;
-    *)
-      error "$name: a HEAD of $blob_url answered $blob_status, and this run reads 200 for a blob the package holds and 404 for one it does not. It cannot tell what this row's copy is, so it fills nothing."
-      exit 1
-      ;;
-  esac
-  case "$tag_status" in
-    200 | 404) ;;
-    *)
-      error "$name: a HEAD of $tag_url answered $tag_status, and this run reads 200 for a tag the package resolves and 404 for one it does not. It cannot tell what this row's copy is, so it fills nothing."
-      exit 1
-      ;;
-  esac
-
   if [ -n "$member" ]; then
     media=$MEMBER_LAYER
     title=$(basename -- "$member")
@@ -358,64 +434,45 @@ for name in $rows; do
     media=$ARCHIVE_LAYER
     title=$(basename -- "$from")
   fi
-
-  if [ "$blob_status" = 200 ]; then
-    if [ "$tag_status" = 404 ]; then
-      # The blob is there and nothing names it. A package version nothing names is one a
-      # retention policy may take, and the tag is what keeps this blob.
-      push_copy "$name" "$digest" "$blob_size" "$media" "$title" "$tag"
-    fi
-    echo "held $name sha256:$digest ($tag)"
-    held=$((held + 1))
-    continue
-  fi
-
-  if [ "$tag_status" = 200 ]; then
-    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run the ci-images job."
-    exit 1
-  fi
-
-  asset="$work/$name.asset"
-  status=0
-  ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
-  if [ "$status" -ne 0 ]; then
-    printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
-    printf '::warning::%s\n' \
-      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
-    rm -f -- "$asset"
-    cold=$((cold + 1))
-    continue
-  fi
-
-  bytes="$asset"
-  if [ -n "$member" ]; then
-    bytes="$work/$name.member"
-    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
-      error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
-      exit 1
-    fi
-  fi
-  # The one digest check this repository has, the same call every install of this copy makes on
-  # what it fetched. It names the row and both digests; the URL that served the bytes is this
-  # script's to add, and so is what a mismatch means here: nothing is pushed.
-  if ! ci_tools_verify "$name" "$bytes" "$(ci_tools_source_name "$name" primary)"; then
-    error "$name: $from served those bytes, and they are not the ones this row pins, so nothing is pushed."
-    exit 1
-  fi
-  size=$(wc -c < "$bytes")
-
-  push_blob "$name" "$bytes" "$digest" "layer of the copy"
-  push_copy "$name" "$digest" "$size" "$media" "$title" "$tag"
-
-  # The one read that says the fill landed. The asset answered, so an absent blob here is a
-  # defect of this run and never an outage.
-  blob_status=$(registry_head "$blob_url")
-  if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
-    exit 1
-  fi
-  echo "filled $name sha256:$digest ($tag)"
-  filled=$((filled + 1))
-  rm -f -- "$asset" "$work/$name.member"
+  # The address every install reads this copy at, which is the one this run writes and reads
+  # back: the helper builds it, so neither side can address a blob the other does not.
+  fill "$name" "$digest" "tool-$name-$version-${digest:0:8}" "$(ci_tools_blob_url "$name")" "$from" \
+    "$(ci_tools_github_url "$from")" "$(ci_tools_field "$name" max_time)" "$member" "$media" "$title" row
 done
+
+# THE ALPINE PACKAGES of bazel/tools/alpine-tools.lock.json, for both CPUs: Bazel's alpine_tools
+# repositories (bazel/tools/alpine_tools.bzl) read each from Alpine's CDN, and where that fails from
+# the blob of this package whose digest is the APK's, because a stable Alpine branch keeps only
+# the newest build of a package and the locked one goes when the next lands. The blob is the APK
+# whole, held to the lock's sha256, under the tag `alpine-<package>-<version>-<arch>-<the first
+# eight hex characters of the digest>`. ALPINE_TOOLS_LOCK and ALPINE_CDN_BASE are the two seams
+# .github/scripts/mirror-ci-tools.test.sh serves them through.
+alpine_lock=${ALPINE_TOOLS_LOCK:-bazel/tools/alpine-tools.lock.json}
+alpine_cdn=${ALPINE_CDN_BASE:-https://dl-cdn.alpinelinux.org}
+alpine_rows=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$alpine_lock" <<'PY'
+import json
+import re
+import sys
+
+lock = json.load(open(sys.argv[1]))
+word = re.compile(r"^[A-Za-z0-9._+-]+$")
+if not word.match(lock["release"]):
+    sys.exit(f"{sys.argv[1]}: release {lock['release']!r} is no plain word")
+for package, entry in sorted(lock["packages"].items()):
+    for arch in ("x86_64", "aarch64"):
+        digest = entry[arch]
+        if not (word.match(package) and word.match(entry["version"]) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            sys.exit(f"{sys.argv[1]}: {package} {arch} is no plain package, version and sha256")
+        print(lock["release"], package, entry["version"], arch, digest)
+PY
+) 2>&1 || {
+  error "$alpine_lock could not be read as the Alpine lock: $alpine_rows"
+  exit 1
+}
+while read -r release package version arch digest; do
+  [ -n "$release" ] || continue
+  apk="$alpine_cdn/alpine/$release/main/$arch/$package-$version.apk"
+  fill "alpine-$package-$arch" "$digest" "alpine-$package-$version-$arch-${digest:0:8}" \
+    "$registry_url/blobs/sha256:$digest" "$apk" "$apk" 60 "" "$ARCHIVE_LAYER" "$package-$version.apk" sha256
+done <<< "$alpine_rows"
 echo "$held ghcr-mirror row(s) held, $filled filled, $cold cold, and $uncopied row(s) that need no copy"

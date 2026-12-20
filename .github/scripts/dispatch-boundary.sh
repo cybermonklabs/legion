@@ -108,10 +108,17 @@ esac
     export GIT_INDEX_FILE=$root/.git/index-base
     git read-tree "$head_tree"
     git rm -q --cached --ignore-unmatch -- "$config" "$list" ':(glob)tools/moves/registry/*/manifest.json'
-    for file in "$base_files/$config" "$base_files/$list" "$base_files"/tools/moves/registry/*/manifest.json; do
-      [ -f "$file" ] || continue
-      git update-index --add --cacheinfo "100644,$(git hash-object -w -- "$file"),${file#"$base_files"/}"
-    done
+    # Each file the change base repository wrote at the paths the mode reads (its written list),
+    # from the runfiles; one the list names and the runfiles lack fails the run, since the mode
+    # would read a base without it.
+    while IFS= read -r path; do
+      case $path in "$config" | "$list" | tools/moves/registry/*/manifest.json) ;; *) continue ;; esac
+      [ -f "$base_files/$path" ] || {
+        echo "dispatch-boundary.sh: the change base holds $path, and the target's runfiles lack $base_files/$path" >&2
+        exit 1
+      }
+      git update-index --add --cacheinfo "100644,$(git hash-object -w -- "$base_files/$path"),$path"
+    done < "$(dirname "$base_state")/written"
     base_tree=$(git write-tree)
     unset GIT_INDEX_FILE
     rm -f "$root/.git/index-base"

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # change-base.sh <checkout> <commit> <out> <path>...: writes <out>/files/<path>, the bytes the
-# commit holds at each path it holds as a file, for the repository of the change base
+# commit holds at each path it holds as a file, and <out>/written, each such path a line, in the
+# order written, for the repository of the change base
 # (bazel/change_base.bzl). A path that ends in / names a directory: it writes each file the commit
-# holds below it, at any depth, so a test reads a set whose members the base alone decides. A path
+# holds below it, at any depth, so a test reads a set whose members the base alone decides, but no
+# Bazel BUILD file (BUILD or BUILD.bazel): one would make its directory of files/ a package of its
+# own, where the repository's glob of files/ stops, and the test would read none of the files
+# below it. A file's path that names a BUILD file is a usage error, for the same reason. A path
 # the commit does not hold writes nothing. A file's path the commit holds as a directory, a
 # symbolic link or a submodule fails, as does a directory's path it holds as no directory or a
 # symbolic link or a submodule below one, and a commit that neither the checkout nor its origin
@@ -41,6 +45,11 @@ for path in "$@"; do
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
     exit 2
   fi
+  case ${path##*/} in BUILD | BUILD.bazel)
+    echo "change-base.sh: $path is a Bazel BUILD file, which would make its directory of the change base's files a package of its own" >&2
+    exit 2
+    ;;
+  esac
 done
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
   fail "$commit is not a full commit id"
@@ -68,15 +77,20 @@ if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
 fi
 
 # write_file <path> <mode> <type> <oid>: writes the blob oid, which the commit holds at path, to
-# <out>/files/<path>, and fails on an entry that is no file.
+# <out>/files/<path>, names path in <out>/written, and fails on an entry that is no file.
 write_file() {
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
+  [[ $1 != *$'\n'* ]] || fail "$commit holds a file whose path holds a line break, which <out>/written cannot name"
   mkdir -p "$(dirname "$out/files/$1")"
   "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||
     fail "could not read $1 ($4) at $commit"
+  printf '%s\n' "$1" >> "$out/written"
 }
+
+mkdir -p "$out"
+: > "$out/written"
 
 for path in "$@"; do
   name=${path%/}
@@ -94,6 +108,8 @@ for path in "$@"; do
     fail "could not list the files below $name at $commit"
   while IFS= read -r -d '' line; do
     read -r mode type oid <<< "${line%%$'\t'*}"
-    write_file "${line#*$'\t'}" "$mode" "$type" "$oid"
+    file=${line#*$'\t'}
+    case ${file##*/} in BUILD | BUILD.bazel) continue ;; esac
+    write_file "$file" "$mode" "$type" "$oid"
   done < "$listing"
 done

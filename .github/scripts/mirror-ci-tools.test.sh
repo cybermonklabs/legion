@@ -411,12 +411,14 @@ fixture() {
     echo "  FAIL: the fixture name '$name' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$state/blobs" "$state/manifests" "$state/flags" \
+  mkdir -p "$root/.github/scripts" "$root/bazel/tools" "$state/blobs" "$state/manifests" "$state/flags" \
     "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
   ln -s "$helper_script" "$root/.github/scripts/ci-tools.sh"
   : > "$log"
   printf 'registry: %s\n\ntools:\n' "$REGISTRY" > "$root/.github/ci-tools.yaml"
+  # An Alpine lock of no package, which the case "the packages of the Alpine lock" fills.
+  printf '{"release": "v3.22", "packages": {}}\n' > "$root/bazel/tools/alpine-tools.lock.json"
   for which in "$@"; do
     row "$which" >> "$root/.github/ci-tools.yaml"
     case "$which" in
@@ -676,6 +678,42 @@ check "says the row needs no copy" \
   "$(contains "$out" '^none packaged needs no copy: its second source is npm, which serves the bytes itself$')"
 check "counts it" "$(contains "$out" '^0 ghcr-mirror row(s) held, 0 filled, 0 cold, and 1 row(s) that need no copy$')"
 check "and reads nothing for it" "$(is "$(requests HEAD)$(requests 'GET asset')" "")"
+
+echo "case: the packages of the Alpine lock"
+# Each package of bazel/tools/alpine-tools.lock.json is copied for each CPU, the APK whole, as a
+# blob whose digest is the lock's sha256, under its own tag; the CDN is served through the
+# ALPINE_CDN_BASE seam.
+fixture alpine-lock packaged
+apk_x86=$(sha256sum < "$work/payloads/whole.tar.gz")
+apk_x86=${apk_x86%% *}
+apk_arm=$(sha256sum < "$work/payloads/other.tar.gz")
+apk_arm=${apk_arm%% *}
+printf '{"release": "v3.22", "packages": {"fixpkg": {"version": "1.0-r0", "x86_64": "%s", "aarch64": "%s"}}}\n' \
+  "$apk_x86" "$apk_arm" > "$root/bazel/tools/alpine-tools.lock.json"
+mkdir -p "$state/assets/alpine/v3.22/main/x86_64" "$state/assets/alpine/v3.22/main/aarch64"
+cp "$work/payloads/whole.tar.gz" "$state/assets/alpine/v3.22/main/x86_64/fixpkg-1.0-r0.apk"
+cp "$work/payloads/other.tar.gz" "$state/assets/alpine/v3.22/main/aarch64/fixpkg-1.0-r0.apk"
+run_mirror ALPINE_CDN_BASE="$base/github"
+check "exits 0" "$(is "$status" 0)"
+check "fills the x86_64 APK under its tag" \
+  "$(contains "$out" "^filled alpine-fixpkg-x86_64 sha256:$apk_x86 (alpine-fixpkg-1.0-r0-x86_64-${apk_x86:0:8})$")"
+check "fills the aarch64 APK under its tag" \
+  "$(contains "$out" "^filled alpine-fixpkg-aarch64 sha256:$apk_arm (alpine-fixpkg-1.0-r0-aarch64-${apk_arm:0:8})$")"
+check "the package holds each APK's bytes at the APK's digest" \
+  "$(cmp -s "$state/blobs/sha256:$apk_x86" "$work/payloads/whole.tar.gz" && cmp -s "$state/blobs/sha256:$apk_arm" "$work/payloads/other.tar.gz" && echo true || echo false)"
+check "counts them" "$(contains "$out" '^0 ghcr-mirror row(s) held, 2 filled, 0 cold, and 1 row(s) that need no copy$')"
+
+echo "case: an Alpine CDN that serves other bytes than the lock pins"
+fixture alpine-wrong-bytes packaged
+printf '{"release": "v3.22", "packages": {"fixpkg": {"version": "1.0-r0", "x86_64": "%s", "aarch64": "%s"}}}\n' \
+  "$apk_x86" "$apk_arm" > "$root/bazel/tools/alpine-tools.lock.json"
+mkdir -p "$state/assets/alpine/v3.22/main/aarch64" "$state/assets/alpine/v3.22/main/x86_64"
+cp "$work/payloads/other.tar.gz" "$state/assets/alpine/v3.22/main/x86_64/fixpkg-1.0-r0.apk"
+run_mirror ALPINE_CDN_BASE="$base/github"
+check "fails" "$(is "$status" 1)"
+check "names the package, the URL, both digests and the lock" \
+  "$(contains "$out" "alpine-fixpkg-x86_64: $base/github/alpine/v3.22/main/x86_64/fixpkg-1.0-r0.apk served bytes whose sha256 is $apk_arm, and bazel/tools/alpine-tools.lock.json pins $apk_x86, so nothing is pushed")"
+check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 
 echo "case: a run with no GITHUB_TOKEN"
 fixture no-push-credential whole

@@ -14,11 +14,14 @@ A change_base repository holds:
              bazel-diff, the repository-cache fill);
   paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
-             each file below a directory's path, which bazel/change-base.sh reads from the
-             checkout's objects, or from its origin where the checkout lacks the commit;
-and one target, :base, whose file is state and whose runfiles hold paths and files/. None of them
-holds the base's commit id: a test's key holds the bytes it compares, so a new base that holds the
-same bytes leaves the key, and the cached result, as they were.
+             each file below a directory's path but its BUILD files, which would end the glob of
+             :base at their directory; bazel/change-base.sh reads them from the checkout's
+             objects, or from its origin where the checkout lacks the commit;
+  written    each path p of files/<p>, a line (empty but under `base`), so a test can tell a base
+             that holds no file at a path from runfiles that lack one;
+and one target, :base, whose file is state and whose runfiles hold paths, written and files/. None
+of them holds the base's commit id: a test's key holds the bytes it compares, so a new base that
+holds the same bytes leaves the key, and the cached result, as they were.
 
 A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base
 change-base.sh cannot read (a LEGION_BASE_SHA that is no full commit id among them: a key on a ref
@@ -29,7 +32,7 @@ _BUILD = """\
 filegroup(
     name = "base",
     srcs = ["state"],
-    data = ["paths"] + glob(["files/**"], allow_empty = True),
+    data = ["paths", "written"] + glob(["files/**"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """
@@ -55,6 +58,8 @@ def _change_base_impl(rctx):
             fail("change_base: cannot read the change base LEGION_BASE_SHA=%s: %s" % (commit, result.stderr.strip()))
     else:
         state = "unset"
+    if state != "base":
+        rctx.file("written", "", executable = False)
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
     rctx.file("BUILD.bazel", _BUILD, executable = False)
