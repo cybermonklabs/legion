@@ -268,3 +268,8 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
 // of this module with no workspace; its k8s.io/client-go requires a later one.
 // With the later one ygo's closing handshake ends on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// nats-server from the nats-server fork's release, as packages/envoy/go.mod holds it, for a build
+// of this module with no workspace. Keep it equal to envoy's: the root go.work refuses
+// conflicting replacements.
+replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261220080139-aa03a259eddf

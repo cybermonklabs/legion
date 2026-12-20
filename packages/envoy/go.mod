@@ -224,6 +224,13 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
+// nats-server from the nats-server fork's release release/v2.15/2026-12-20 (sjawhar/nats-server
+// aa03a259: v2.15.4 with its interest-retention fixes, bound upstream), the server the clustered
+// hub runs and testnats.HubImage holds: every in-process server and the build below run it.
+// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace;
+// moving it changes all three: Go refuses a workspace whose modules disagree on a replace.
+replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261220080139-aa03a259eddf
+
 // The nats-server built at this module's pin, here, with `GOWORK=off go build
 // github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
 // scripts and the load test's stack), the natslive tests of infra/gcp and the command

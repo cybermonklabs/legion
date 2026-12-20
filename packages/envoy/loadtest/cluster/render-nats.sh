@@ -8,8 +8,9 @@
 # and refuses that archive, naming it, before helm reads it when its sha256 is not b209c627…58cc1,
 # the digest the chart index at https://nats-io.github.io/k8s/helm/charts/ and the GitHub release
 # both publish (the value INFRA-549 records). It renders it with `helm template --skip-tests` at
-# the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
-# registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
+# the helm version HELM names below and nats-values.yaml, with each image pinned by digest (the
+# nats-server to the digest cluster.sh's NATS_SERVER_IMAGE names, each other image to the digest a
+# registry manifest read gives its tag), and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
@@ -52,11 +53,11 @@ CHART=$here/nats-$CHART_VERSION.tgz
 # version, and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise moves this line
 # and that row (its version, digest and URLs) in one commit.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
-# Each image: the chart value that names it, and the tag render-nats.sh pins, on mirror.gcr.io: the
-# chart's own defaults, except nats-server, which is the release the clustered hub runs (2.15.4) in
-# place of the chart's default 2.15.1-alpine.
+# Each image: the chart value that names it, and the ref render-nats.sh pins: on mirror.gcr.io by
+# tag, the chart's own defaults, except nats-server, which is the server the clustered hub runs,
+# cluster.sh's NATS_SERVER_IMAGE by digest, in place of the chart's default 2.15.1-alpine.
 IMAGES=(
-  "container.image mirror.gcr.io/library/nats:2.15.4-alpine"
+  "container.image $NATS_SERVER_IMAGE"
   "reloader.image mirror.gcr.io/natsio/nats-server-config-reloader:0.24.0"
   "natsBox.container.image mirror.gcr.io/natsio/nats-box:0.20.0"
 )
@@ -105,7 +106,9 @@ sets=()
 pins=()
 for entry in "${IMAGES[@]}"; do
   read -r key ref <<<"$entry"
-  if [ -n "$pin_from" ]; then
+  if [[ $ref == *@sha256:* ]]; then
+    pinned=$ref
+  elif [ -n "$pin_from" ]; then
     repo=${ref%:*}
     pinned=$(grep -oE "image: ${repo//./\\.}@sha256:[0-9a-f]{64}" "$pin_from" | head -n1 || true)
     [ -n "$pinned" ] || die "--pin-from $pin_from pins no $repo"

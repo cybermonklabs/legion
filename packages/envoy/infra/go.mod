@@ -237,3 +237,8 @@ replace github.com/sjawhar/envoy => ../
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
 // handshake end on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// nats-server from the nats-server fork's release, as packages/envoy/go.mod holds it, for this
+// module's builds with no workspace. Keep it equal to envoy's: the root go.work refuses
+// conflicting replacements.
+replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261220080139-aa03a259eddf
