@@ -140,13 +140,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 // rebuilds the document ahead of the write where no room of it may be open, and writes again. A
 // write its route did not prepare asks the other processes inside its transaction.
 func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
-	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
-		if prepared.rebuild == nil || !prepared.rebuild.ready {
-			prepared.rebuild = &preparedRebuild{}
-			return "", prepared.stale("its rebuild has not yet asked the other processes whether they hold its room")
-		}
-		return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
-	}
 	return s.holdRoomForRebuild(ctx, tx, artifactID, s.roomHeld, true)
 }
 
