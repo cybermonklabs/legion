@@ -603,14 +603,15 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil || !fresh {
 		return false, err
 	}
-	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
-		"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.",
-		pull, head, s.walk.Task, sorted)
-	if len(sorted) == 1 && sorted[0] == s.walk.Task {
+	var body string
+	if len(failed) == 1 && failed[0] == s.walk.Task {
 		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. Task %s's own work is already on main, "+
 			"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. "+
 			"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, s.walk.Task, s.walk.Task)
+	} else {
+		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
+			"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.",
+			pull, head, s.walk.Task, slices.Sorted(slices.Values(failed)))
 	}
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }

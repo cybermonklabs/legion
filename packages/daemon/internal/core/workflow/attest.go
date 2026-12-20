@@ -870,7 +870,7 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 // review passes at the head its approval names, but a review of a task whose own work is on main at
 // the head its report names, since that report alone decides it (spec v135, "A review round": "The
 // report of the step's agent moves the commit that the review step read to the head at which the
-// agent reported").
+// agent reported"), and at the approval's head only where no report names one, as endingOf ends it.
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -880,7 +880,7 @@ func (st *stepping) passAttested(ti int) bool {
 		step := t.Line[t.At-1]
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved && !onMain(t) {
+		if step.Phase == Reviewing && row.Decision.State == DecisionApproved && (!onMain(t) || row.Commit == "") {
 			head = row.Decision.Head
 		}
 		if head == "" && t.PullState != "" {
