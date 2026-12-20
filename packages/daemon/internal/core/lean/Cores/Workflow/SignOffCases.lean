@@ -1,7 +1,7 @@
 import Cores.Workflow.SignOffRules
 
 /-!
-# The owner's sign-off on a plan that does not attest: table cases (INFRA-6532 S4)
+# The owner's sign-off: table cases (INFRA-6532 S4)
 
 Kernel-checked runs of a whole `Settle` (`step s (NewSettle t)`) for the rule of [SignOffRules.lean](SignOffRules.lean),
 the cases the Go note gives LEGION's Slices worker. Each fixture is task `a` of `L-7` on the default steps' line
@@ -18,7 +18,9 @@ not attest, unless the case says otherwise.
 - `last_step_done`: an acceptance that is the last place of a line with no retro and no merge leaves the task done.
 - `held_stays`, `no_step_before_stays`: a task held at its acceptance, and an acceptance with no step before it, are
   left.
-- `attesting_left`: on an attesting plan this pass moves nothing; a task there with no wait stays (today's engine path).
+- `attesting_held`: on an attesting plan the pass moves the task as every move on moves it; on the default steps' line
+  the move reads the merge's gate, which nothing opens, so the task waits for its attestation at its acceptance.
+- `attesting_moves`: on an attesting plan whose line holds no merge, the pass moves the task on to its retro.
 - `attesting_moves_silently`: on an attesting plan, the attestation settle moves the task signed off at its acceptance
   and tells no phase-finished notice of the sign-off (LEGION, 2026-12-16).
 -/
@@ -97,13 +99,26 @@ def firstState : State := { signedState with
 
 theorem no_step_before_stays : step firstState (NewSettle 300) = (firstState, []) := by decide +kernel
 
-/-- On an attesting plan this pass moves nothing; the task, signed off with no wait, stays where it stands. -/
-def attestingState : State := { signedState with attests := true }
+/-- On an attesting plan the pass moves the task signed off as every move on moves it (the review of
+cybermonklabs/legion#11047, M1): on the default steps' line the acceptance is its last step and the line merges, so
+the move reads the merge's gate, which nothing opens; the task waits for its attestation at its acceptance, and its
+acceptance's run ends passed. -/
+theorem attesting_held :
+    let out := settleSignOffs attestingAt
+    (out.s.tasks.getD 0 default).«at» = 3 ∧ (out.s.tasks.getD 0 default).wait = WaitAttestation ∧
+    out.effects.any (fun f => f.kind == EffectEndStep && f.step.place == 3 && f.step.result == ResultPassed) =
+      true := by
+  decide +kernel
 
-theorem attesting_left :
-    (settleSignOffs { s := attestingState, effects := [], «at» := 300 }).s = attestingState ∧
-    (settleSignOffs { s := attestingState, effects := [], «at» := 300 }).effects = [] ∧
-    ((step attestingState (NewSettle 300)).1.tasks.getD 0 default).«at» = 3 := by
+/-- An attesting plan whose line holds no merge (implementer, reviewer, the acceptance, retro): `a` signed off at its
+acceptance with no wait. -/
+def attestingNoMerge : State := { attestingState with
+  tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskRunning, line := defaultLine.take 4 }] }
+
+/-- With no merge's gate to read, the pass moves the task on to its retro and tells no phase-finished notice. -/
+theorem attesting_moves :
+    let out := settleSignOffs { s := attestingNoMerge, effects := [], «at» := 300 }
+    (out.s.tasks.getD 0 default).«at» = 4 ∧ out.effects.all (·.kind != EffectNotice) = true := by
   decide +kernel
 
 /-- An attesting plan: `a` waits for attestation at its acceptance, signed off, on a line with no merge (implementer,
@@ -142,8 +157,10 @@ theorem attesting_moves_silently :
 #guard_msgs in #print axioms held_stays
 /-- info: 'Workflow.SignOffCases.no_step_before_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms no_step_before_stays
-/-- info: 'Workflow.SignOffCases.attesting_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attesting_left
+/-- info: 'Workflow.SignOffCases.attesting_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms attesting_held
+/-- info: 'Workflow.SignOffCases.attesting_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms attesting_moves
 /-- info: 'Workflow.SignOffCases.attesting_moves_silently' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attesting_moves_silently
 

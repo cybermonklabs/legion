@@ -5,13 +5,11 @@ import Cores.Workflow.SettleAttest
 # The start a sign-off's move enters names the step the owner accepted (INFRA-6532 S4)
 
 LEGION's decision of 2026-12-18 (00:59Z, and 01:16Z on the busy agent): the workflow core's start effect names the
-owner's sign-off, where the engine inferred it from the state's shape (`signedOffFrom` in `corerun/workflowcore/
-carry.go`, `keepAcceptedRows` in `save.go`). `Owe.accepted` is the place of the step the sign-off accepted, set on the
-start of the step a sign-off's move enters, an `owe_task` or the `await_agent` that holds it for its busy agent, and 0
-on every other owe.
+owner's sign-off. `Owe.accepted` is the place of the step the sign-off accepted, set on the start of the step a
+sign-off's move enters, an `owe_task` or the `await_agent` that holds it for its busy agent, and 0 on every other owe.
 
-Two moves make a sign-off: the sign-off pass of a plan that does not attest (`settleSignOffs`, the rule
-`SignOffRules.SignOffOne`), and the attestation settle's move out of an owner's acceptance (`settleAttestations`, the
+Two moves make a sign-off: the sign-off pass (`settleSignOffs`, the rule `SignOffRules.SignOffOne`), and, where the
+merge's gate held that move, the attestation settle's move out of an owner's acceptance (`settleAttestations`, the
 rule `SettleAttest.MovedStep`). Each rule now states the move's effects with the place marked (`markAccepted`,
 `acceptedEffects`). `signOffOne_names` and `movedStep_names` read the rules: every start of the moved task that the move
 emits carries the place before the acceptance, and on a sign-off that place is a step of the task's line, the step the
@@ -46,13 +44,22 @@ def SignOffNames (X Y : Stepping) (T : Task) : Prop :=
     (stepAt T (T.«at» - 1 + 1)).1.phase = Accepting
 
 /-- The sign-off pass's rule names the accepted place: every start a sign-off's move emits carries the place of the
-step the owner accepted. -/
-theorem signOffOne_names {k : Nat} {X Y : Stepping} (h : SignOffOne k X Y)
+step the owner accepted. A move the merge's gate holds emits no start. -/
+theorem signOffOne_names {k : Nat} {X Y : Stepping} (h : SignOffOne k X Y) (hk : k < X.s.tasks.length)
     (hs : SignedOff X.s (X.s.tasks.getD k default)) : SignOffNames X Y (X.s.tasks.getD k default) := by
-  obtain ⟨-, effs, -, hY⟩ := h.1 hs
   refine ⟨?_, hs.2.2.2.2.1, ?_⟩
-  · rw [hY]
-    exact markAccepted_names _ _ _ _
+  · cases hp : (passAttested X k).1
+    · obtain ⟨-, effs, -, hY⟩ := (h.1 hs).1 hp
+      rw [hY]
+      exact markAccepted_names _ _ _ _
+    · intro f hf hkind _
+      rw [(h.1 hs).2 hp] at hf
+      obtain ⟨l, he, hq⟩ := held_quiet (E := endStepOf (workedEnd (AcceptanceEnd X.s (X.s.tasks.getD k default))))
+        hk hp rfl
+      rw [he, List.drop_left] at hf
+      rcases hkind with h2 | h2
+      · exact absurd h2 (hq f hf).1
+      · exact absurd h2 (hq f hf).2
   · rw [Int64.sub_add_cancel]
     exact hs.2.2.2.1
 
@@ -73,13 +80,20 @@ theorem movedStep_names {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
 
 /-- The copy's sign-off pass names the accepted place, at every stepping whose task ids are distinct: along the pass,
 each task signed off when the pass reaches it is moved by a move whose starts name the step the owner accepted. -/
-theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = false)
-    (hl : st.s.lingers = false) (hh : ¬ AcceptanceHeld st.s) :
+theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
+    (hh : ¬ AcceptanceHeld st.s) :
     ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = settleSignOffs st ∧
       ∀ k < st.s.tasks.length, SignedOff (X k).s ((X k).s.tasks.getD k default) →
         SignOffNames (X k) (X (k + 1)) ((X k).s.tasks.getD k default) := by
-  obtain ⟨X, h0, hn, hX⟩ := (signOffs_settled st hN).2 ha hl hh
-  exact ⟨X, h0, hn, fun k hk hs => signOffOne_names (hX k hk) hs⟩
+  obtain ⟨X, h0, hn, hX⟩ := (signOffs_settled st hN).2 hl hh
+  have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
+    intro m
+    induction m with
+    | zero => intro _; rw [h0]
+    | succ m ih =>
+      intro hm
+      exact (signOffOne_frame (hX m (by omega))).2.trans (ih (by omega))
+  exact ⟨X, h0, hn, fun k hk hs => signOffOne_names (hX k hk) (by rw [hlen k (by omega)]; exact hk) hs⟩
 
 /-- The copy's attestation settle names the accepted place, at every stepping whose task ids are distinct: along the
 pass, each task that moves on by the rule out of an owner's acceptance, where the merge's gate lets it through, is

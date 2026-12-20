@@ -1758,7 +1758,8 @@ var s4SignOffRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffR
 	"Workflow.SignOffRules.signOffs_settled", "Workflow.SignOffRules.signOffsFor_copy",
 	"Workflow.SignOffRules.signOffs_unique", "Workflow.SignOffRules.signOffs_is_the_copy",
 	"Workflow.SignOffRules.refutes_of_differs", "Workflow.SignOffRules.signOffs_frame",
-	"Workflow.SignOffRules.signOffs_none", "Workflow.SignOffRules.signed_place_left")
+	"Workflow.SignOffRules.signOffs_none", "Workflow.SignOffRules.signed_place_left",
+	"Workflow.SignOffRules.signOffOne_held")
 
 func TestLean_SignOffRules_signOffs_settled(t *testing.T) {
 	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffs_settled")
@@ -1792,13 +1793,17 @@ func TestLean_SignOffRules_signed_place_left(t *testing.T) {
 	s4SignOffRules.Check(t, "Workflow.SignOffRules.signed_place_left")
 }
 
+func TestLean_SignOffRules_signOffOne_held(t *testing.T) {
+	s4SignOffRules.Check(t, "Workflow.SignOffRules.signOffOne_held")
+}
+
 var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffCases",
 	"Workflow.SignOffCases.moves_on", "Workflow.SignOffCases.beneath_refuses", "Workflow.SignOffCases.resting_refuses",
 	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
 	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
 	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
-	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_left",
-	"Workflow.SignOffCases.attesting_moves_silently")
+	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_held",
+	"Workflow.SignOffCases.attesting_moves", "Workflow.SignOffCases.attesting_moves_silently")
 
 func TestLean_SignOffCases_moves_on(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.moves_on")
@@ -1840,8 +1845,12 @@ func TestLean_SignOffCases_no_step_before_stays(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.no_step_before_stays")
 }
 
-func TestLean_SignOffCases_attesting_left(t *testing.T) {
-	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_left")
+func TestLean_SignOffCases_attesting_held(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_held")
+}
+
+func TestLean_SignOffCases_attesting_moves(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_moves")
 }
 
 func TestLean_SignOffCases_attesting_moves_silently(t *testing.T) {
@@ -1877,7 +1886,8 @@ func TestLean_Faults_SignOffIgnored_copy_meets(t *testing.T) {
 var s4FaultsSignOffMutants = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffMutants",
 	"Workflow.Faults.SignOffMutants.pastHold_differs", "Workflow.Faults.SignOffMutants.acceptanceReport_differs",
 	"Workflow.Faults.SignOffMutants.tellsEnd_differs", "Workflow.Faults.SignOffMutants.refutes_pastHold",
-	"Workflow.Faults.SignOffMutants.refutes_acceptanceReport", "Workflow.Faults.SignOffMutants.refutes_tellsEnd")
+	"Workflow.Faults.SignOffMutants.refutes_acceptanceReport", "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
+	"Workflow.Faults.SignOffMutants.attestingLeft_differs", "Workflow.Faults.SignOffMutants.refutes_attestingLeft")
 
 func TestLean_Faults_SignOffMutants_pastHold_differs(t *testing.T) {
 	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.pastHold_differs")
@@ -1901,6 +1911,14 @@ func TestLean_Faults_SignOffMutants_refutes_acceptanceReport(t *testing.T) {
 
 func TestLean_Faults_SignOffMutants_refutes_tellsEnd(t *testing.T) {
 	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_tellsEnd")
+}
+
+func TestLean_Faults_SignOffMutants_attestingLeft_differs(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.attestingLeft_differs")
+}
+
+func TestLean_Faults_SignOffMutants_refutes_attestingLeft(t *testing.T) {
+	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_attestingLeft")
 }
 
 // INFRA-6532 S4, LEGION 2026-12-16: the attestation settle tells no phase-finished notice of a sign-off.

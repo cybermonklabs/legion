@@ -6,10 +6,12 @@ import Cores.Workflow.C5
 # The owner's sign-off keeps the invariant within a fact (INFRA-6532 S4)
 
 The sign-off pass (`settleSignOffs`, `Step.lean`) moves on each task that stands signed off at its owner's acceptance
-(`signedOff`: running there, waiting for nothing, at a step), in task order, by `moveOn` (`moveOn_keeps`), then marks
-the accepted place on the starts that move emitted (`acceptedMove`, which writes no field the invariant reads and keeps
-every effect's id, `ProgressReport.acceptedMove_keeps`): `settleSignOffs_keeps`. A `Settle` runs the pass after the
-settle of the attestations (`ProgressEventsWhole.eventKeeps_settle`).
+(`signedOff`: running there, waiting for nothing, at a step), in task order, on every plan, by `moveOn`
+(`moveOn_keeps`: on a plan that attests the move records the pass and may hold the task waiting for its attestation at
+the merge's gate, which the lemma covers as it covers every move on), then marks the accepted place on the starts that
+move emitted (`acceptedMove`, which writes no field the invariant reads and keeps every effect's id,
+`ProgressReport.acceptedMove_keeps`): `settleSignOffs_keeps`. A `Settle` runs the pass after the settle of the
+attestations (`ProgressEventsWhole.eventKeeps_settle`).
 
 The event `sign_off` (`signOff`, `signOff_cases`) is refused, which adds its refusal alone; or, where the acceptance has
 no step before it, changes nothing; or writes the acceptance's row, which no part of the invariant reads

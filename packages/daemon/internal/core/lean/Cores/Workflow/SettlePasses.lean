@@ -5,8 +5,8 @@ import Cores.Workflow.SignOffRules
 /-!
 # The six passes of a `Settle`, in the order doc.go gives them
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then, on a plan that does not attest, the owner's
-sign-offs (INFRA-6532 S4, `SignOffRules.lean`); then each open run that is over ends; then, where the issue is in the
+doc.go "A Settle at time t" (lines 671-695): the attestations settle; then the owner's sign-offs (INFRA-6532 S4,
+`SignOffRules.lean`); then each open run that is over ends; then, where the issue is in the
 workflow and its tree neither lingers nor waits, each task held for its children at its retro (or at its merge on the
 line of the retro beside the merge) is released; then, where the tree does not linger, each carried join is made again;
 then, on an attesting plan, each task whose own head's read lacks an input or cannot be read returns or is rejoined
@@ -425,9 +425,10 @@ open SettleRules SettleKeeps SettlePasses SignOffRules
 
 /--
 doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: what `settle_moves` states, keeping the
-event's time, `OpenRuns` and the settings); then, on a plan that does not attest, each task signed off at its owner's
-acceptance moves on unless a hold on the acceptance refuses it (`SignOffsSettled`, INFRA-6532 S4); then each open run
-that is over ends, in `OpenRuns`' order (`RunsEnded`); then each task held for its children at its retro, or at its
+event's time, `OpenRuns` and the settings); then each task signed off at its owner's acceptance moves on, or waits at
+the merge's gate for its attestation, unless a hold on the acceptance refuses it (`SignOffsSettled`, INFRA-6532 S4);
+then each open run that is over ends, in `OpenRuns`' order (`RunsEnded`); then each task held for its children at its
+retro, or at its
 merge on the line of the retro beside the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false
 (`HeldReleased`); then each carried join is made again where Lingers is false (`JoinedAgain`); then each task whose own
 head's read lacks an input, and each task that implements, passed or at the merge's gate, no run of which stands at

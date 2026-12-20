@@ -740,11 +740,6 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   dsimp only [Id.run, pure, bind]
   split
   · exact h
-  rename_i hg
-  have hxa : x.s.attests = false := by
-    cases ha : x.s.attests
-    · rfl
-    · simp [ha] at hg
   refine (forIn_range_inv (fun b : Stepping => AccIn s b ∧ KeepsDone x b) ⟨h, KeepsDone.refl x hN⟩
     fun ti b hb => ?_).1
   obtain ⟨hb, hk⟩ := hb
@@ -754,6 +749,12 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   rename_i hsigned
   have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
   have hlt : ti < b.s.tasks.length := StartAgentSettle.index_lt_of_signedOff hs
+  have hr : (b.s.tasks.getD ti default).state = TaskRunning := by
+    unfold signedOff at hs
+    generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs
+    obtain ⟨step, ok⟩ := p
+    simp only [Bool.and_eq_true, beq_iff_eq] at hs
+    exact hs.1.1.1.1.2
   have hbsh : b.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans hsh
   have hT := linked_of_shapes hbsh hlt
   generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
@@ -765,7 +766,7 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   dsimp only
   try dsimp only [ForInStep.value]
   exact ⟨AccIn.acceptedMove (AccIn.moveOn hb) hT (fun e => e),
-    KeepsDone.acceptedMove (KeepsDone.moveOn hk fun _ => Or.inr (Or.inr hxa))⟩
+    KeepsDone.acceptedMove (KeepsDone.moveOn hk fun hd => absurd (hr.symm.trans hd) (by decide))⟩
 
 /-- The settle of the attestations, from a stepping whose tasks have the input's shapes: each task it moves out of an
 owner's acceptance is one of the tasks the rounds leave, of the input's line. -/

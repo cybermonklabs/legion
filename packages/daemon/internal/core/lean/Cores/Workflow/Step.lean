@@ -1132,16 +1132,18 @@ def acceptedReport (s : State) (t : Task) : Handoff :=
   { word, version := row.version, role := row.role, session := row.session, head := row.commit,
     verdict := row.verdict, summary := row.summary, body := row.report }
 
-/-- The owner's sign-off on a plan that does not attest (INFRA-6532 S4, written in the copy first; today the engine's
-`signOff`, `workflow/engine.go:3764-3851`, through `transition` on `TriggerSignOff`). Where the plan does not attest,
-the tree does not linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`),
-in task order, moves on carrying the report of the step it accepted (`acceptedReport`), the run of its acceptance
-ended passed, with no phase-finished notice (the engine's `noticeFor` tells none of a sign-off,
-`workflow/engine.go:4802-4803`), and the start of the step it enters names the place of the step it accepted
-(`acceptedMove` from the acceptance, `markAccepted`). A hold refuses every sign-off, and a task that stands anywhere
-else is left. An attesting plan's sign-off stays `settleAttestations`'. -/
+/-- The owner's sign-off (INFRA-6532 S4, written in the copy first; today the engine's `signOff`,
+`workflow/engine.go:3764-3851`, through `transition` on `TriggerSignOff`). Where the tree does not linger and no hold
+on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`), in task order, moves on carrying the
+report of the step it accepted (`acceptedReport`), the run of its acceptance ended passed, with no phase-finished
+notice (the engine's `noticeFor` tells none of a sign-off, `workflow/engine.go:4802-4803`), and the start of the step
+it enters names the place of the step it accepted (`acceptedMove` from the acceptance, `markAccepted`). On a plan that
+attests the move is `moveOn`'s too: `passAttested` writes the task's passed and joined heads and holds a task that
+merges at the merge's gate, where it waits for its attestation at the acceptance (the review of
+cybermonklabs/legion#11047, M1: the core takes the sign-off's move on every plan). A hold refuses every sign-off, and
+a task that stands anywhere else is left. -/
 def settleSignOffs (st : Stepping) : Stepping := Id.run do
-  if st.s.attests || st.s.lingers || signOffHeld st.s then
+  if st.s.lingers || signOffHeld st.s then
     return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do

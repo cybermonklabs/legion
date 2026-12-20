@@ -221,8 +221,10 @@ theorem planted_passes_rejected :
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
     obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
-    have hc := settled_chain (moves_of_settled hA)
-    rw [hA'.1 (Or.inl (gate_kept hc.1).2.2.2.1)] at hB
+    have hAc : A = settleAttestations gateBase := by
+      obtain ⟨-, -, -, -, -, -, -, -, hr⟩ := hA
+      exact chain_is_the_copy (by decide +kernel) rfl rfl (hr rfl rfl).2
+    rw [SignOffRules.signOffs_none hA' (by rw [hAc]; decide +kernel)] at hB
     rw [settleWith_patched_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)

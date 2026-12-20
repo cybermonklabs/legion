@@ -205,11 +205,11 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
 /-- A sign-off moves a task on from its owner's acceptance (`settleSignOffs`, which a `Settle` and the sign-off event
-both run): on a plan that does not attest, whose tree does not linger, the place after an acceptance on the line of a
-task of the input. Which tasks it moves, the sign-off rule fixes (`SignOffRules.SignOffsSettled`, read by the settle
-statement `SettlePassesAt` and the sign-off event's statement `SignOffEvent.SignOffApplied`). -/
+both run): on a plan whose tree does not linger, the place after an acceptance on the line of a task of the input.
+Which tasks it moves, the sign-off rule fixes (`SignOffRules.SignOffsSettled`, read by the settle statement
+`SettlePassesAt` and the sign-off event's statement `SignOffEvent.SignOffApplied`). -/
 def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
-  s.attests = false ∧ s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
+  s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request

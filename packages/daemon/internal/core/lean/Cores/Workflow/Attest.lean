@@ -916,6 +916,26 @@ It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
   { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
 
+/-- The head a pass of `t` at its step `step` records, its row there `row`: the row's commit, or the approved head of a
+review. At the owner's acceptance it is the head the accepted step's reviewer approved, else the pull request's head,
+else the task's joined head (LEGION's ruling of 2026-12-20 04:37:26Z on the review of cybermonklabs/legion#11047; main's
+`transitionReporting` takes the reviewer's approved `Decision.Head` of the report a sign-off carries, then the pull
+request's head, `workflow/engine_transition.go:141-148` at 7e7470c1). Elsewhere it is the row's commit or the approved
+head, else the pull request's head. -/
+def passHead (s : State) (t : Task) (step : LineStep) (row : Row) : String := Id.run do
+  let mut head := row.commit
+  if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    head := row.decision.head
+  if step.phase == Accepting then
+    let accepted := rowAt s.rows t.id (t.«at» - 1) (stepAt t (t.«at» - 1)).1.role
+    head := if accepted.role == Reviewer && accepted.decision.state == DecisionApproved then accepted.decision.head
+      else ""
+  if head == "" && t.pullState != "" then
+    head := t.pullHead
+  if step.phase == Accepting && head == "" then
+    head := t.joinedHead
+  return head
+
 def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -925,11 +945,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s t step row
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then

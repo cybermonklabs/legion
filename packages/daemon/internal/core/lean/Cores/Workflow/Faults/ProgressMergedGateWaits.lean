@@ -67,11 +67,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -178,7 +174,7 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
 
 /-- `settleSignOffs` (`Step.lean:1143-1156`) over the gate `gate`. -/
 def settleSignOffsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
-  if st.s.attests || st.s.lingers || signOffHeld st.s then
+  if st.s.lingers || signOffHeld st.s then
     return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do

@@ -3786,8 +3786,8 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
 /-- A `Settle`'s sign-offs (`settleSignOffs`): each task signed off at its owner's acceptance moves on to the place after
-it, an entry of the event (`C5Frames.SignOffEntry`), on a plan that does not attest and whose tree does not linger; and
-the pass keeps every task's id. -/
+it, an entry of the event (`C5Frames.SignOffEntry`), on a plan whose tree does not linger; and the pass keeps every
+task's id. -/
 theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle ∨ e.kind = EventSignOff)
     (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id)) :
     Ok s e A (settleSignOffs st) ∧
@@ -3798,15 +3798,10 @@ theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = Event
   split
   · exact ⟨h, hids⟩
   rename_i hg
-  have hga : st.s.attests = false := by
-    cases ha : st.s.attests
-    · rfl
-    · simp [ha] at hg
   have hgl : st.s.lingers = false := by
     cases hl : st.s.lingers
     · rfl
     · simp [hl] at hg
-  have hsa : s.attests = false := h.settings.1.symm.trans hga
   have hsl : s.lingers = false := h.settings.2.symm.trans hgl
   refine forIn_range_inv P ⟨h, hids⟩ fun ti b hb => ?_
   obtain ⟨hb, hbi⟩ := hb
@@ -3843,7 +3838,7 @@ theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = Event
     have hN : (b.s.tasks.map (·.id)).Nodup := by rw [hbi hd]; exact hd
     refine ⟨C5Frames.taskIndex_nodup hN hlt, ?_⟩
     have hentry : C5Frames.SignOffEntry s (b.s.tasks.getD ti default).id ((b.s.tasks.getD ti default).«at» + 1) := by
-      refine ⟨hsa, hsl, ?_⟩
+      refine ⟨hsl, ?_⟩
       rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
       · have h1 := hstep.1
         rw [stepAt_nil hl] at h1

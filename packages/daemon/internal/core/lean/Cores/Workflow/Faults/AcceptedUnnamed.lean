@@ -6,8 +6,7 @@ import Cores.Workflow.AcceptedPlaceCases
 # Planted faults: the start effect does not name the owner's sign-off, or names a place it was handed
 
 Before LEGION's decision of 2026-12-18 (00:59Z), the workflow core's start effect named no sign-off: the move out of an
-owner's acceptance owed the next step's start with no accepted place, and the engine inferred the sign-off from the
-state's shape (`signedOffFrom` in `corerun/workflowcore/carry.go`, `keepAcceptedRows` in `save.go`).
+owner's acceptance owed the next step's start with no accepted place.
 `signOffsUnnamed` and `attestationsUnnamed` are the copy's two sign-off moves with that behaviour: each moves as the
 copy moves, and no effect it writes names an accepted place (`unaccepted`).
 

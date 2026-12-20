@@ -52,7 +52,7 @@ theorem skip_fails_settle_passes :
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
-  rw [hA'.1 (Or.inl (by rw [hAc]; decide +kernel))] at hB
+  rw [SignOffRules.signOffs_none hA' (by rw [hAc]; decide +kernel)] at hB
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]
     decide +kernel

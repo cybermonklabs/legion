@@ -5692,6 +5692,11 @@
       "test": "TestLean_SignOffRules_signed_place_left"
     },
     {
+      "name": "Workflow.SignOffRules.signOffOne_held",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffOne_held"
+    },
+    {
       "name": "Workflow.SignOffCases.moves_on",
       "module": "Cores.Workflow.SignOffCases",
       "test": "TestLean_SignOffCases_moves_on"
@@ -5742,9 +5747,14 @@
       "test": "TestLean_SignOffCases_no_step_before_stays"
     },
     {
-      "name": "Workflow.SignOffCases.attesting_left",
+      "name": "Workflow.SignOffCases.attesting_held",
       "module": "Cores.Workflow.SignOffCases",
-      "test": "TestLean_SignOffCases_attesting_left"
+      "test": "TestLean_SignOffCases_attesting_held"
+    },
+    {
+      "name": "Workflow.SignOffCases.attesting_moves",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_attesting_moves"
     },
     {
       "name": "Workflow.SignOffCases.attesting_moves_silently",
@@ -5805,6 +5815,16 @@
       "name": "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
       "module": "Cores.Workflow.Faults.SignOffMutants",
       "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.attestingLeft_differs",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_attestingLeft_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.refutes_attestingLeft",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_refutes_attestingLeft"
     },
     {
       "name": "Workflow.Faults.AttestSignOffTold.differs",
@@ -10084,6 +10104,16 @@
       "refutes": "Workflow.SignOffRules.signOffs_settled",
       "witness": "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
       "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "sign-off-attesting-left",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffMutants.refutes_attestingLeft",
+      "test": "TestLean_Faults_SignOffMutants_refutes_attestingLeft",
       "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
       "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
     },
