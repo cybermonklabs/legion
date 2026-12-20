@@ -471,7 +471,7 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			stateClock := &heldClock{now: first.Time.Add(-time.Millisecond)}
 			var logs logtest.Buffer
 			// The pass's status read waits until the test's shared give-up, not the registry's 10 s.
-			r := reapingRegistry(t, client, stateClock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			r := reapingRegistry(t, client, stateClock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
