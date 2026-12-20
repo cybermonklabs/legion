@@ -287,9 +287,13 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig.github.head(s3, &fakeHead{statuses: []map[string]any{fakeStatus(32, "ci/z", "success", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(former, &fakeHead{statuses: []map[string]any{fakeStatus(42, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(group, &fakeHead{statuses: []map[string]any{fakeStatus(62, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
+	// The head with no row is, on GitHub, one completed GitHub Actions suite of one run, so the full
+	// run's reads make it whole.
 	rig.github.head(unheld, &fakeHead{
-		runs:     []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
-		statuses: []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
+		runs:         []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
+		suites:       []map[string]any{fakeCheckSuite(51, unheld, 1)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(951, 51, unheld)},
+		statuses:     []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
 	})
 	rig.startIntake()
 
