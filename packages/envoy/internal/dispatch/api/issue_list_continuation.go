@@ -151,13 +151,20 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 // cannot take the earlier values as parameters.
 //
 // issueKeyStatementPinsStatement turns enable_seqscan, enable_bitmapscan and enable_sort off (the
-// plan pins). With them Postgres reads issues_list_order or issues_project_list_order by an
-// index-only scan with no sort however many of the heap's pages are not all-visible; without them,
-// where many are not, it plans a sequential scan and an external sort of the whole list, which is
-// slower (dispatch://INFRA-7641/spec, "The key statement reads through the list-order indexes,
-// under plan pins"). issueKeyStatementWorkMemStatement sets work_mem to issueKeyStatementWorkMem
-// for a key statement whose planner may sort the list's matches: at the default 4 MB, the sort of
-// the 51,099 open issues at ten times spilled to disk.
+// plan pins) for the index form. With them Postgres reads issues_list_order or
+// issues_project_list_order by an index-only scan with no sort however many of the heap's pages
+// are not all-visible; without them, where many are not, it plans a sequential scan and an
+// external sort of the whole list, which is slower (dispatch://INFRA-7641/spec, "The key statement
+// reads through the list-order indexes, under plan pins").
+//
+// issueKeyStatementPlannerStatement sets work_mem to issueKeyStatementWorkMem and
+// random_page_cost to issueKeyStatementRandomPageCost for every other key statement of the plain
+// list, and the planner chooses its plan. work_mem holds the largest sort of a list's matches
+// measured at ten times (15,031 kB, the 160,597 issues a window keeps) and the hash of the stored
+// keys of every issue, which at the default 4 MB is tested row by row instead. random_page_cost
+// states that a read of an issue's row by an index costs about what a sequential read does, as
+// it does when issues is in memory: under it the planner walks the list-order index for a filter
+// that keeps most of the list, and scans and sorts the matches of one that keeps few.
 const (
 	issueKeyStatementPinsStatement = `with before as materialized (
 		select current_setting('enable_seqscan') as seqscan,
@@ -176,16 +183,21 @@ const (
 	       set_config('enable_bitmapscan', current_setting('dispatch.restore_enable_bitmapscan'), true),
 	       set_config('enable_sort', current_setting('dispatch.restore_enable_sort'), true)`
 
-	issueKeyStatementWorkMem = "64MB"
+	issueKeyStatementWorkMem        = "64MB"
+	issueKeyStatementRandomPageCost = "1.1"
 
-	issueKeyStatementWorkMemStatement = `with before as materialized (
-		select current_setting('work_mem') as work_mem
+	issueKeyStatementPlannerStatement = `with before as materialized (
+		select current_setting('work_mem') as work_mem,
+		       current_setting('random_page_cost') as random_page_cost
 	)
 	select set_config('dispatch.restore_work_mem', b.work_mem, true),
-	       set_config('work_mem', '` + issueKeyStatementWorkMem + `', true)
+	       set_config('dispatch.restore_random_page_cost', b.random_page_cost, true),
+	       set_config('work_mem', '` + issueKeyStatementWorkMem + `', true),
+	       set_config('random_page_cost', '` + issueKeyStatementRandomPageCost + `', true)
 	from before b`
 
-	issueKeyStatementWorkMemRestoreStatement = `select set_config('work_mem', current_setting('dispatch.restore_work_mem'), true)`
+	issueKeyStatementPlannerRestoreStatement = `select set_config('work_mem', current_setting('dispatch.restore_work_mem'), true),
+	       set_config('random_page_cost', current_setting('dispatch.restore_random_page_cost'), true)`
 )
 
 // issueContinuationAsyncCommitStatement is the first statement of a first page's transaction with
@@ -200,23 +212,19 @@ const (
 const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
 
 // keyStatementSettings answers the statements that set and restore the settings read's key
-// statement (or its routes form under route_status) runs under, "" for none. The plan pins go
-// around the index form, which reads the list-order index alone, and around a list filtered by a
-// time window, which can keep most of the list and whose sort of most of it costs more than a walk
-// of the index in order that reads each issue's row. Any other key statement of the plain list
-// runs without them, with work_mem raised: its filter can need each issue's row, which a sequential
-// scan reads alike whatever share of the heap is all-visible, and the planner sorts only the
-// matches. Under ancestor= or key= the key statement starts from the tree or the named keys and
-// sorts that small set, where disabling sort could push the planner onto a full walk of the
-// list-order index instead, so it takes neither.
+// statement (or its routes form under route_status) runs under, "" for none: the plan pins around
+// the index form, which reads the list-order index alone, and the planner's settings around any
+// other key statement of the plain list (issueKeyStatementPlannerStatement), filtered, stored or a
+// routes form. Under ancestor= or key= the key statement starts from the tree or the named keys and
+// sorts that small set, so it takes neither.
 func keyStatementSettings(read v2IssueListRead) (set, restore string) {
 	switch {
 	case read.filters.Ancestor || read.filters.Key:
 		return "", ""
-	case read.index || read.windowed:
+	case read.index:
 		return issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement
 	default:
-		return issueKeyStatementWorkMemStatement, issueKeyStatementWorkMemRestoreStatement
+		return issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement
 	}
 }
 

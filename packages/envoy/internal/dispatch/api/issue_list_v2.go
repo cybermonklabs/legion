@@ -228,12 +228,13 @@ func (o v2Order) name() string {
 // its count, that cuts route_status in SQL (routeStatusPredicate). continued is the key statement
 // of a first page with continuation=true (dispatch://INFRA-7641), in its order, which reads the
 // list's keys once: for the plain set across every project and over one project (ProjectScan), the
-// index form plus each form of the filter terms (terms, v2IssueFilterTermsForms), pinned or not,
-// and for each set with ancestor= or key= each form of the filter terms, pinned or not, each
-// answering the page's keys and the count and keeping the list where more keys stand than the page
-// takes; and with routes its routes form, which reads the keys and routes of a route_status read's
-// candidates and writes nothing (issueContinuedListingV2Query). keptKeys is the statement that
-// keeps the keys a route_status read's roster chose (issueRouteStatusContinuedV2Query).
+// index form, the stored form (stored, issueStoredContinuedV2Query) and each form of the filter
+// terms (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key=
+// each form of the filter terms, pinned or not, each answering the page's keys and the count and
+// keeping the list where more keys stand than the page takes; and with routes its routes form,
+// which reads the keys and routes of a route_status read's candidates and writes nothing
+// (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a route_status
+// read's roster chose (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -1846,11 +1847,8 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 	// stored is a first page of the plain list with continuation=true whose key statement reads
 	// priority= and advances= from the stored membership, as the same list read without
-	// continuation=true does (issueStoredContinuedV2Query), and windowed one whose filters hold a
-	// time window (updated_from, updated_to, closed_from or closed_to), whose key statement keeps the
-	// plan pins (keyStatementSettings).
-	stored   bool
-	windowed bool
+	// continuation=true does (issueStoredContinuedV2Query).
+	stored bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes, in its order.

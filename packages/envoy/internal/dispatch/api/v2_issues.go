@@ -839,6 +839,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 		noProjectSeen = len(projects) == 0
 	}
+	// A union that keeps every issue the reader may read is no filter: advances=none with
+	// advances=any (without own=true), and priority= of every level with none. Read as none, the
+	// list takes the form of a list with no such filter, the index form where nothing else filters,
+	// rather than test each issue against the stored or walked membership of every issue.
+	if noAdvances && anyAdvances && !filters.Own {
+		advances, noAdvances, anyAdvances = []string{}, false, false
+	}
+	if unsetPriority && namesEveryPriorityLevel(priorities) {
+		priorities, unsetPriority = []int16{}, false
+	}
 	// Every text of the list but a plain index text binds these first ($1 to $19): the filters'
 	// parameters (issuePlainFiltersV2), then the reader's visibility (issueListAccessFilterV2).
 	common := []any{
@@ -882,7 +892,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			read.filters.ProjectScan = len(projects) == 1
 			read.index = index && routeStatus == ""
 			read.stored = stored
-			read.windowed = filters.UpdatedFrom != nil || filters.UpdatedTo != nil || filters.ClosedFrom != nil || filters.ClosedTo != nil
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
