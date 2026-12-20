@@ -457,3 +457,27 @@ func rerunNote(r *missedRig, h head) {
 	r.record(actionsRun(h, "a", 100, "20001", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z"))
 	r.attempt(h, "20001", 2, "2026-11-19T16:00:00Z")
 }
+
+// A head whose GitHub Actions suite GitHub never completes stays held: its run names a suite the
+// record never holds, since GitHub sends a suite's completion alone to every App. The hold lasts
+// until the bucket's MaxAge expires the record, and then ends: the copy drops the row, so no pass
+// holds, logs or settles the head (D21's liveness bound). The store's MaxAge is set to a
+// millisecond once the head is held, as the expiry sweep sets it from the bucket's status.
+func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) {
+	r, h := newMissedRig(t), missedHead(30)
+	r.record(actionsRun(h, "build", 3001, "30001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a run names suite 30001, which GitHub never completes: %d settlements, want none", got)
+	}
+	r.wantHeld(h, heldSuiteMissing)
+	r.store.maxAge.Store(1)
+	testwait.Until(t, "the copy to drop the expired record of "+h.key(), func() (bool, bool) {
+		_, held := r.store.cached(h.key())
+		return held, !held
+	})
+	lines := len(r.heldLines())
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	if got := r.pub.count(); got != 0 || len(r.heldLines()) != lines {
+		t.Fatalf("after the record expired the pass published %d settlements and wrote %d held lines more, want none of either", got, len(r.heldLines())-lines)
+	}
+}
