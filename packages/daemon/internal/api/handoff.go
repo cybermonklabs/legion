@@ -586,7 +586,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// applied and answered as it would be with the record; a completion the core takes is applied
 	// nothing yet, and only then is its record written and the fact, which names it, applied under
 	// the same key. The requester's stream is waited for and the agents' totals are read once, for
-	// both applies (readOnce), so a read that waits out its bound waits once.
+	// both applies (readOnce), so a read that waits out its bound waits once. A server with no
+	// workflow core (s.completions nil) judges nothing and writes first, as before; every daemon
+	// that runs the workflow has one (daemon_api.go).
 	judged := recordBacked && s.completions != nil
 	ctx := r.Context()
 	if judged {
@@ -639,7 +641,9 @@ type appliedCompletion struct {
 // issue while Dispatch took the record. That refusal names the record and says the workflow did not
 // take it, and one line is logged for it, naming the issue and the record, so how often a record is
 // left that no step names is counted. A FACT_APPLY_FAILED is not counted so: the same completion
-// sent again writes under its key, which Dispatch replays, and the core may take it then.
+// sent again writes under its key, which Dispatch replays, and the core may take it then, or refuse
+// it at its judgment, which then names no record and logs no line, so that record stays named by
+// no step, as every refused completion's did before the judgment.
 func (s *server) answerApplied(w http.ResponseWriter, r *http.Request, c appliedCompletion, result intake.Result, err error, wrote dispatch.Handoff) []claim.Role {
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a completion", "issue", c.issue, "role", c.role)
