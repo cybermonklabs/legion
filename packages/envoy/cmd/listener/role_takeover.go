@@ -1201,9 +1201,19 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
 }
 
+// roleFrameResult distinguishes a successful takeover from a refusal. A full rewind replaces
+// the consumer and its server-side NAK timer, so a probe must preserve that timer's deadline.
+// ended is set once the frame is copied and acknowledged, so the consumer holds it no more.
+type roleFrameResult struct {
+	handled  bool
+	ended    bool
+	nakUntil time.Time
+}
+
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
-// reports whether it took the frame, which the relay then does not send, and whether it ended the
-// frame: copied it and acknowledged it, so the consumer holds it no more. It reads the frame's role
+// reports whether it handled the frame, which the relay then does not send, whether it ended the
+// frame: copied it and acknowledged it, so the consumer holds it no more, and a refusal's NAK
+// deadline when it gave the frame back. It reads the frame's role
 // first (readRoleFrame), from its topic and its role mark alone, each by its exact key, keeping its
 // event id and its two eligibility timestamps beside them and no other field, so that read makes
 // no allocation for each key a frame holds: a frame that is no role message is not taken, at the
@@ -1248,23 +1258,25 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // (natsgrant.Edge), so a copy would never store and the frame would be given back at every
 // delivery. It still reads a role message's withdrawal fact and recovers a withdrawn original;
 // any other frame goes to the session as every frame does.
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) (taken, ended bool) {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) roleFrameResult {
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
-		return false, false
+		return roleFrameResult{}
 	}
 	role := frame.role
 	// The id the relay's lines name; one that is not a string reads as none.
 	eventID, _ := fieldText("event_id", frame.eventID)
-	giveBack := func(why string, err error) (bool, bool) {
-		nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
+	giveBack := func(why string, err error) roleFrameResult {
+		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
+		nakErr := msg.NakWithDelay(delay)
+		until := m.clk().Now().Add(delay)
 		m.logger.Warn("listener session relay gave a role message back to the server: "+why,
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
-		return true, false
+		return roleFrameResult{handled: true, nakUntil: until}
 	}
 	stored := m.cfg.takeoverFaults.withStoredAt(bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Data: msg.Data,
 		Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Header)})
@@ -1279,25 +1291,25 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		if err := msg.Ack(); err != nil {
 			m.logger.Warn("listener session relay could not acknowledge a recovered role frame",
 				slog.String("event_id", eventID), slog.String("error", err.Error()))
-			return true, false
+			return roleFrameResult{handled: true}
 		}
-		return true, true
+		return roleFrameResult{handled: true, ended: true}
 	}
 	if m.cfg.edge != nil {
-		return false, false
+		return roleFrameResult{}
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)
 	}
 	if holder == sessionID {
-		return false, false
+		return roleFrameResult{}
 	}
 	original = roleStoredFrame{frame: frame.envelope(), stored: stored}
 	if err := relayCopyFrame(ctx, m.cfg, role, original); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
-	ended = true
+	ended := true
 	if err := msg.Ack(); err != nil {
 		ended = false
 		m.logger.Warn("listener session relay could not acknowledge a role message it copied to the role's kept lane",
@@ -1313,7 +1325,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		slog.String("event_id", eventID),
 		slog.Uint64("stream_seq", msg.StreamSeq))
 	startHandover(m.cfg, role, runKeptRoleDrain)
-	return true, ended
+	return roleFrameResult{handled: true, ended: ended}
 }
 
 // relayClaimHolder is the session role's claim names for the session relay

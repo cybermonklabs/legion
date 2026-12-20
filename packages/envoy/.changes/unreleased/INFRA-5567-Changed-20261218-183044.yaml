@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.26` in place of `v1.55.1-legion.20`.
+  A commit whose observer events ygo cannot build at all runs no observer, so ygo never hands it
+  to the room's persistence; ygo's update log now marks it unobserved. A document room whose log
+  holds such a commit now fails and reloads from the store, and its browsers reconnect and send
+  what they hold. No later update of the failed room is stored, not even one ygo hands on after
+  the room has reloaded, since such an update can build on the commit the store does not hold.
+  Before, the room queued a class for the commit, which ygo never hands to the room's
+  persistence, so the class was never taken and the room never went idle. A commit where
+  only one shared type's observer event cannot be built now runs every other observer, so the
+  room stores it. Under `AnswerOnceStored`, ygo numbers a room's commits from the document's
+  update log: an edit is answered 1 only once every commit the room made before the answer was
+  decided is stored, including one whose observers had not run yet. The fork's RELEASE_NOTES.md
+  lists the opt-in APIs, which Dispatch does not use. No other module version changes.
+time: 2026-12-18T18:30:44Z
+custom:
+  Issue: INFRA-5567
