@@ -869,50 +869,62 @@ func TestAddCommentGraphQLIsKeyedLikeREST(t *testing.T) {
 
 // TestGraphQLQueryIsNotKeyed: two identical GraphQL queries at once both reach GitHub, and no key
 // row is written for either; a query whose answer is dropped, run again, is sent again, never
-// answered unknown. A proxy that keyed a query would hold the second behind the first.
+// answered unknown. A proxy that keyed a query would hold the second behind the first. The rows
+// are an App installation's call, whose body the chooser reads, and a stored token's with no
+// github block, which no chooser reads and the keyed transport parses itself: read as a body of
+// no operation, the token's query would be an unmarked write.
 func TestGraphQLQueryIsNotKeyed(t *testing.T) {
-	r, st, stand := keyedRig(t, Options{}, true)
-	const query = `{"query":"{ viewer { login } }"}`
-	var arrived atomic.Int32
-	both := make(chan struct{})
-	stand.set(func(s *githubWriteStand) {
-		s.hold = func(proxyrulestest.Request) {
-			if arrived.Add(1) == 2 {
-				close(both)
+	for _, row := range []struct {
+		name string
+		app  bool
+	}{{"an App installation", true}, {"a stored token with no github block", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			r, st, stand := keyedRig(t, Options{}, row.app)
+			const query = `{"query":"{ viewer { login } }"}`
+			var arrived atomic.Int32
+			var heldAlone atomic.Bool
+			both := make(chan struct{})
+			stand.set(func(s *githubWriteStand) {
+				s.hold = func(proxyrulestest.Request) {
+					if arrived.Add(1) == 2 {
+						close(both)
+					}
+					select {
+					case <-both:
+					case <-time.After(3 * time.Second):
+						heldAlone.Store(true)
+					}
+				}
+			})
+			first := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
+			second := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
+			for i, answer := range []called{testwait.Receive(t, "the first query", first), testwait.Receive(t, "the second query", second)} {
+				if answer.err != nil || answer.answer.StatusCode != http.StatusOK {
+					t.Fatalf("query %d = %v %v, want 200", i+1, answer.answer, answer.err)
+				}
 			}
-			select {
-			case <-both:
-			case <-time.After(3 * time.Second):
+			if n := arrived.Load(); n != 2 || heldAlone.Load() {
+				t.Fatalf("the stand-in was sent %d queries, one of them held 3 s waiting for the other: %t; want both at once", n, heldAlone.Load())
 			}
-		}
-	})
-	first := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
-	second := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
-	for i, answer := range []called{testwait.Receive(t, "the first query", first), testwait.Receive(t, "the second query", second)} {
-		if answer.err != nil || answer.answer.StatusCode != http.StatusOK {
-			t.Fatalf("query %d = %v %v, want 200", i+1, answer.answer, answer.err)
-		}
-	}
-	if n := arrived.Load(); n != 2 {
-		t.Fatalf("the stand-in was sent %d queries, want both", n)
-	}
-	stand.set(func(s *githubWriteStand) {
-		s.hold, s.drop = nil, func(proxyrulestest.Request) standDrop { return standDropAfter }
-	})
-	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query); lost.StatusCode != http.StatusBadGateway {
-		t.Fatalf("the dropped query = %d, want 502", lost.StatusCode)
-	}
-	stand.set(func(s *githubWriteStand) { s.drop = nil })
-	again, body := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
-	if again.StatusCode != http.StatusOK || again.Header.Get(codeHeader) != "" {
-		t.Fatalf("the query run again = %d %q, want 200 from GitHub", again.StatusCode, body)
-	}
-	if n := len(sentTo(r, http.MethodPost, "/graphql")); n != 4 {
-		t.Errorf("the stand-in was sent %d queries, want 4", n)
-	}
-	var rows int
-	if err := st.Pool.QueryRow(t.Context(), `select count(*) from github_write_keys`).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("the keys table holds %d rows (%v), want none", rows, err)
+			stand.set(func(s *githubWriteStand) {
+				s.hold, s.drop = nil, func(proxyrulestest.Request) standDrop { return standDropAfter }
+			})
+			if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query); lost.StatusCode != http.StatusBadGateway {
+				t.Fatalf("the dropped query = %d, want 502", lost.StatusCode)
+			}
+			stand.set(func(s *githubWriteStand) { s.drop = nil })
+			again, body := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", query)
+			if again.StatusCode != http.StatusOK || again.Header.Get(codeHeader) != "" {
+				t.Fatalf("the query run again = %d %q, want 200 from GitHub", again.StatusCode, body)
+			}
+			if n := len(sentTo(r, http.MethodPost, "/graphql")); n != 4 {
+				t.Errorf("the stand-in was sent %d queries, want 4", n)
+			}
+			var rows int
+			if err := st.Pool.QueryRow(t.Context(), `select count(*) from github_write_keys`).Scan(&rows); err != nil || rows != 0 {
+				t.Errorf("the keys table holds %d rows (%v), want none", rows, err)
+			}
+		})
 	}
 }
 
