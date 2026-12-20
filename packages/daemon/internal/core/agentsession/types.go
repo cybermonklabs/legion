@@ -74,8 +74,9 @@ const (
 )
 
 // ResultStatus is the status of a tool_result. Step reads none of them: any result closes its call.
-// ResultNotStarted is a call that ended without starting (a before-tool hook refused it, or the
-// driver closed it unstarted), as a result after cancel_applied closes a call that never started.
+// ResultNotStarted says the tool never ran: the executor writes it when its executor ended, or a
+// kill came, before the tool was released, so its tool_started may already be in. A call that
+// cancel_applied closes as never started gets no tool_result at all.
 type ResultStatus uint8
 
 const (
