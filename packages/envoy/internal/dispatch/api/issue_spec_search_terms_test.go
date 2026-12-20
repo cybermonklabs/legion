@@ -56,23 +56,31 @@ func TestTheTermPassComposesAnIssuesTwoPartsAsAFullRebuildCountsThem(t *testing.
 	stepped("a spec save before the cutover")
 
 	noEarlier := func(context.Context, store.Queryer) (bool, error) { return false, nil }
-	for step := 0; ; step++ {
-		got, err := database.StepIssueSpecSearch(ctx, noEarlier)
-		if err != nil {
-			t.Fatalf("step the issue spec passes: %v", err)
-		}
-		if got.Done {
-			break
-		}
-		if step > 100 {
-			t.Fatal("the issue spec passes never finished")
+	stepUntil := func(what string, done func(store.IssueSpecSearchStep) bool) {
+		t.Helper()
+		for step := 0; ; step++ {
+			got, err := database.StepIssueSpecSearch(ctx, noEarlier)
+			if err != nil {
+				t.Fatalf("step the issue spec passes to %s: %v", what, err)
+			}
+			if done(got) {
+				return
+			}
+			if step > 100 {
+				t.Fatalf("the issue spec passes never reached %s", what)
+			}
 		}
 	}
+	stepUntil("the cutover", func(got store.IssueSpecSearchStep) bool { return got.Cut })
+	if pass := refreshTermStatsPass(t, database, fixture.project); pass.Mode != searchTermModeFull {
+		t.Fatalf("the first pass after the cutover ran in mode %q; want %q, since the cutover clears the project's snapshot", pass.Mode, searchTermModeFull)
+	}
+	stepUntil("the narrowing's end", func(got store.IssueSpecSearchStep) bool { return got.Done })
 	var narrowed bool
 	if err := database.Pool.QueryRow(ctx, `select not issue_search_whole(search) from issues where key = $1`, fixture.issueKey).Scan(&narrowed); err != nil || !narrowed {
 		t.Fatalf("after the passes %s's row is narrowed %t (%v); want it narrowed", fixture.issueKey, narrowed, err)
 	}
-	stepped("the cutover and the narrowing")
+	stepped("the narrowing")
 
 	retitle("Sextant survey")
 	stepped("a title write after the cutover")

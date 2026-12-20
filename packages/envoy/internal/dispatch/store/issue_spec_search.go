@@ -342,7 +342,10 @@ func (s *Store) StepIssueSpecSearch(ctx context.Context, earlier func(context.Co
 				return nil
 			}
 			step.Cut = true
-			_, err = tx.Exec(ctx, `update issue_spec_search_state set cut_at = now()`)
+			if _, err := tx.Exec(ctx, `update issue_spec_search_state set cut_at = now()`); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, issueSearchTermsReset)
 			return err
 		case !narrowed:
 			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecNarrowCandidates, IssueSpecSearchNarrowBudget,
@@ -405,11 +408,14 @@ const issueSearchWidenOwe = `
 			owed_at = greatest(excluded.owed_at, o.owed_at + interval '1 microsecond'),
 			next_attempt_at = excluded.next_attempt_at`
 
-// issueSearchWidenReset clears the term snapshot of each project with an issue that has a spec
-// row, so the next term pass of either build counts the project in full: a queue row of a whole
-// rewrite describes a narrowed issue's old vector as its head alone, which a build before
-// 20261220105300 reads as the issue's whole old vector.
-const issueSearchWidenReset = `
+// issueSearchTermsReset clears the term snapshot of each project with an issue that has a spec row,
+// so the next term pass of either build counts the project in full. The cutover runs it: a pass
+// composes an issue's old vector from its head and its spec row only after the cutover, and a
+// window of queue rows written on both sides of it would hold an issue's first spec save before it
+// read as a narrowed head. The widen runs it last: a queue row of its whole rewrites describes a
+// narrowed issue's old vector as its head alone, which a build before 20261220105300, and this one
+// once the cutover is refused, reads as the issue's whole old vector.
+const issueSearchTermsReset = `
 	update search_term_totals t set snapshot = null
 	where t.snapshot is not null and exists (
 		select from issues i join issue_spec_search s on s.issue_key = i.key where i.project_key = t.project_key)`
@@ -457,7 +463,7 @@ func (s *Store) StepIssueSearchWiden(ctx context.Context) (IssueSearchWidenStep,
 		if owed {
 			return nil
 		}
-		tag, err := tx.Exec(ctx, issueSearchWidenReset)
+		tag, err := tx.Exec(ctx, issueSearchTermsReset)
 		step.Reset, step.Done = tag.RowsAffected(), err == nil
 		return err
 	})
