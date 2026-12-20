@@ -406,12 +406,36 @@ func insertChunk(ctx context.Context, tx pg.Tx, ev event.Event) error {
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if b.CallID == "" || b.N < 0 || ev.Raw == nil {
+	return storeChunk(ctx, tx, ev.Session, b.CallID, b.N, ev.Raw)
+}
+
+// storeChunk stores chunk n of call's output, keeping a chunk already stored under (call, n).
+func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int, chunk []byte) error {
+	if call == "" || n < 0 || chunk == nil {
 		return fmt.Errorf("%w: a chunk needs a call, an n >= 0 and its bytes", ErrWriter)
 	}
 	_, err := tx.Exec(ctx, pg.Write(`insert into output_chunks (session_id, call_id, n, bytes) values ($1, $2, $3, $4)
-		on conflict do nothing`, ev.Session, b.CallID, b.N, ev.Raw))
+		on conflict do nothing`, sid, call, n, chunk))
 	return err
+}
+
+// WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
+func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error {
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := lockHead(ctx, tx, sid, &epoch); err != nil {
+			return err
+		}
+		for i, chunk := range chunks {
+			if err := storeChunk(ctx, tx, sid, callID, from+i, chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: write chunks of %s call %s at epoch %d: %w", sid, callID, epoch, err)
+	}
+	return nil
 }
 
 // deliverySeq is the seq of session sid's input of delivery id, if it holds one.

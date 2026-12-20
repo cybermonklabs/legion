@@ -252,6 +252,19 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, third, started("c2")); !errors.Is(err, ErrStarted) {
 		t.Fatalf("a second tool_started: %v, want ErrStarted", err)
 	}
+	exact := [][]byte{[]byte("mcp\x00out"), []byte("\xff\xfe")}
+	if err := l.WriteChunks(ctx, sid, second, "c2", 0, exact); !errors.Is(err, ErrFenced) {
+		t.Fatalf("chunks at a stale epoch: %v, want ErrFenced", err)
+	}
+	if out, err := l.Chunks(ctx, sid, "c2", 0, 2); err != nil || len(out) != 0 {
+		t.Fatalf("a fenced chunk write stored %q, %v", out, err)
+	}
+	if err := l.WriteChunks(ctx, sid, third, "c2", 0, exact); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Chunks(ctx, sid, "c2", 0, 2); err != nil || string(out) != "mcp\x00out\xff\xfe" {
+		t.Fatalf("chunks at the live epoch read back %q, %v", out, err)
+	}
 	snap, err := l.Load(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
@@ -458,6 +471,15 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	epoch := acquire(t, l, sid, "driver")
+	head := &event.WindowHead{
+		SystemPrompt: "role prompt",
+		Tools:        []event.ToolSpec{{Name: "bash", Description: "run a command", Schema: json.RawMessage(`{"type":"object"}`)}},
+		Digest:       "sha256:head",
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver,
+		event.Checkpoint{Method: event.MethodOpen, WindowHead: head})); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, _, err := l.AppendInput(ctx, sid, input(t, "early", true, "an input no turn took")); err != nil {
 		t.Fatal(err)
@@ -509,8 +531,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	}
 	covers := seqs[0] - 1
 	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: event.MethodSoft, CoversToSeq: covers, CoreState: []byte{1, 2, 3},
+		Method: event.MethodSoft, CoversToSeq: covers, CoreState: []byte{1, 2, 3}, WindowHead: head,
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, "summary")},
+		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
 	})
 	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
 	if err != nil {
@@ -544,6 +567,11 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	if snap.Checkpoint == nil || snap.Checkpoint.Seq != cpSeqs[0] {
 		t.Fatalf("checkpoint %+v, want seq %d", snap.Checkpoint, cpSeqs[0])
 	}
+	newest, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+	if err != nil || newest.Method != event.MethodSoft || newest.WindowHead == nil ||
+		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" {
+		t.Fatalf("the newest checkpoint read back %+v, %v", newest, err)
+	}
 	var tail []int64
 	for _, ev := range snap.Tail {
 		tail = append(tail, ev.Seq)
@@ -552,8 +580,8 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	if !slices.Equal(tail, wantTail) {
 		t.Fatalf("tail %v, want %v", tail, wantTail)
 	}
-	if len(snap.Inputs) != 1 || snap.Inputs[0].Seq != 1 || len(snap.Calls) != 1 || snap.Calls[0].Seq != 2 {
-		t.Fatalf("unfinished inputs %v and calls %v, want seq 1 and seq 2", seqsOf(snap.Inputs), seqsOf(snap.Calls))
+	if len(snap.Inputs) != 1 || snap.Inputs[0].Seq != 2 || len(snap.Calls) != 1 || snap.Calls[0].Seq != 3 {
+		t.Fatalf("unfinished inputs %v and calls %v, want seq 2 and seq 3", seqsOf(snap.Inputs), seqsOf(snap.Calls))
 	}
 	if !bytes.Equal(snap.Tail[0].Raw, tailBefore[0].Raw) {
 		t.Fatal("the tail's raw output is not the bytes written")
