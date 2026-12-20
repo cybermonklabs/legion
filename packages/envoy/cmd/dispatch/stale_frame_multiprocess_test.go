@@ -527,11 +527,10 @@ func (c *staleFrameCase) reconnectRefused(t *testing.T, process *dispatchProcess
 		return nil
 	}
 	expectClosed(t, c.stale, socket, contracts.DocumentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, "the reconnect to "+name)
+	// The process writes the line before its close, but the test reads its output through a pipe,
+	// so the close can reach the page first.
+	process.waitForLog(t, 30*time.Second, staleFrameBelowLine, "room="+c.id)
 	lines := process.logLines(staleFrameBelowLine, "room="+c.id)
-	if len(lines) == 0 {
-		t.Errorf("%s closed the stale page's reconnect and logged no line %q", name, staleFrameBelowLine)
-		return nil
-	}
 	fields := logAttributes(lines[len(lines)-1])
 	t.Logf("%s's refusal: %s", name, strings.TrimSpace(lines[len(lines)-1]))
 	if fields["schema_version"] != strconv.Itoa(c.page.version) {
