@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Every outbox kind that publishes a role message on the daemon's own behalf meets each answer the
@@ -48,6 +51,9 @@ import (
 // answer, so a row turns on how the daemon reads the answer's status and body. The 409
 // stream_refused body uses listenerwire.CodeStreamRefused; only a listener that tells the stream's
 // refusal apart gives that answer.
+//
+// A final answer's ERROR line is logged by the finish that ends the row under its lease, once that
+// finish commits, never by a run whose finish did not land (terminal_refusal_commits_once).
 //
 // The test first walks every kind of every lane (record.OutboxLanes, record.LaneKinds), as
 // TestEveryOutboxKindIsInExactlyOneLane does, and fails a kind its tables name neither as a role
@@ -151,6 +157,10 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 	t.Run("stale_lease_receipt_timeout_rehold_changes_nothing", func(t *testing.T) {
 		t.Parallel()
 		runStaleLeaseReceiptTimeoutRehold(t)
+	})
+	t.Run("terminal_refusal_commits_once", func(t *testing.T) {
+		t.Parallel()
+		runTerminalRefusalCommitsOnce(t, flows)
 	})
 }
 
@@ -861,6 +871,656 @@ func outboxRowStands(t *testing.T, pool *store.Pool, id int64) bool {
 		t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	return rows == 1
+}
+
+// A final answer's one ERROR line says the row ended, so only the finish that ends the row under
+// its lease logs it, once that finish commits. Each case meets the final answer through the
+// outbox's own execute and settle, on a row leased as a lane leases it (claimedRow) on a held
+// clock, and makes the row's finish fail to land once:
+//   - lost_finish_then_replay: the finish fails before its transaction (failFinish), the lease
+//     lapses, and the row's next claim, under a lease of its own, meets the same answer and
+//     finishes the row;
+//   - replaced_lease_then_winner: runner A is held at its finish (failFinish) while its lease lapses
+//     and runner B claims the row, meets the answer and finishes the row; then A's finish runs,
+//     under the lease it no longer holds;
+//   - finish_transaction_rolls_back: the database refuses the row's delete inside the finish's
+//     transaction, after the kind's follow-up wrote (refuseOutboxDelete), and the row's next claim,
+//     once the database takes the delete again, finishes the row.
+//
+// Until a finish commits, no terminal line is logged and nothing of the kind's follow-up stands;
+// the finish that commits logs the line once, with the follow-up, beside settle's own line about
+// the finish that did not land. Each flow meets the stream's refusal, and the notice and the
+// plain role message also the two 403s their executors answer on arms of their own; the last
+// schedule also runs the notices whose finish writes more than the row's end (terminalVariants).
+func runTerminalRefusalCommitsOnce(t *testing.T, flows []roleFlow) {
+	for _, flow := range flows {
+		t.Run(flow.name, func(t *testing.T) {
+			t.Parallel()
+			for _, answer := range terminalAnswers(t, flow) {
+				t.Run(answer.name, func(t *testing.T) {
+					t.Parallel()
+					for _, schedule := range terminalSchedules {
+						t.Run(schedule.name, func(t *testing.T) {
+							t.Parallel()
+							if schedule.variants && answer.name == "409_stream_refused" {
+								for _, variant := range terminalVariants(flow.name) {
+									t.Run(variant.name, func(t *testing.T) {
+										t.Parallel()
+										schedule.run(t, variant.build(t))
+									})
+								}
+							}
+							schedule.run(t, flowCase(t, flow, answer))
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+// terminalAnswers is the final answers flow meets in runTerminalRefusalCommitsOnce.
+func terminalAnswers(t *testing.T, flow roleFlow) []roleAnswer {
+	t.Helper()
+	answers := []roleAnswer{roleAnswerNamed(t, "409_stream_refused")}
+	if flow.name == "notice" || flow.name == "role_message" {
+		answers = append(answers, roleAnswerNamed(t, "403_capability"), roleAnswerNamed(t, "403_publish_denied"))
+	}
+	return answers
+}
+
+// roleAnswerNamed is the answer of roleAnswers named name.
+func roleAnswerNamed(t *testing.T, name string) roleAnswer {
+	t.Helper()
+	for _, answer := range roleAnswers {
+		if answer.name == name {
+			return answer
+		}
+	}
+	t.Fatalf("roleAnswers names no answer %s", name)
+	return roleAnswer{}
+}
+
+// terminalSchedules are the schedules of runTerminalRefusalCommitsOnce; variants is whether the
+// schedule also runs its flow's terminalVariants.
+var terminalSchedules = []struct {
+	name     string
+	run      func(t *testing.T, c *terminalCase)
+	variants bool
+}{
+	{name: "lost_finish_then_replay", run: runLostFinishThenReplay},
+	{name: "replaced_lease_then_winner", run: runReplacedLeaseThenWinner},
+	{name: "finish_transaction_rolls_back", run: runFinishTransactionRollsBack, variants: true},
+}
+
+// terminalVariant is a notice whose finish writes more than its row's end.
+type terminalVariant struct {
+	name  string
+	build func(t *testing.T) *terminalCase
+}
+
+// terminalVariants is flow's notices whose finish writes more than the row's end: a catch-up that
+// claims a kept decision, an owner-step that ends its run's notice, and the architect's notice of a
+// pod no path can read, a copy of it and the controller's, each of which writes how it ended on
+// the store's record of that read.
+func terminalVariants(flow string) []terminalVariant {
+	switch flow {
+	case "notice":
+		return []terminalVariant{
+			{"kept_catch_up", keptCatchUpCase},
+			{"owner_step", ownerStepCase},
+			{"no_reader_architect", func(t *testing.T) *terminalCase {
+				return noReaderTerminalCase(t, queueNoReaderNotice, store.NoReaderArchitect)
+			}},
+			{"no_reader_architect_copy", func(t *testing.T) *terminalCase {
+				return noReaderTerminalCase(t, queueNoReaderNoticeCopy, store.NoReaderArchitect)
+			}},
+		}
+	case "controller_notice":
+		return []terminalVariant{
+			{"no_reader_controller", func(t *testing.T) *terminalCase {
+				return noReaderTerminalCase(t, queueNoReaderControllerNotice, store.NoReaderController)
+			}},
+		}
+	}
+	return nil
+}
+
+// injectedFinishFailure and injectedDeleteRefusal are the failures runTerminalRefusalCommitsOnce
+// injects into a finish. A line whose error names one, or a lost lease, is settle's own line about
+// a finish that did not land, not the answer's.
+const (
+	injectedFinishFailure = "the test fails this finish before its transaction"
+	injectedDeleteRefusal = "the test refuses the delete of this outbox row"
+)
+
+// terminalCase is one row whose publish meets a final answer: the outbox that runs it, on clock,
+// and its pool; the row, the key each publish of it goes under and the answer; the log the outbox
+// writes; the keys of the publishes the listener took (sent); and committed, which fails the test
+// unless what the kind's finish commits beside the row's delete stands.
+type terminalCase struct {
+	runner    *outbox
+	pool      *store.Pool
+	clock     *heldClock
+	id        int64
+	key       string
+	answer    roleAnswer
+	logs      *syncBuffer
+	sent      func() []string
+	committed func(t *testing.T)
+}
+
+// lines sorts the ERROR lines of the case's log: recording, settle's lines about a finish that did
+// not land, whose error names an injected failure or a lost lease; terminal, every other line about
+// the row, which only the final answer's line is; and other, every other line.
+func (c *terminalCase) lines(t *testing.T) (terminal, recording, other []map[string]any) {
+	t.Helper()
+	for _, line := range loggedLines(t, c.logs.String(), `"level":"ERROR"`) {
+		failed := fmt.Sprint(line["error"])
+		switch {
+		case strings.Contains(failed, injectedFinishFailure), strings.Contains(failed, injectedDeleteRefusal),
+			strings.Contains(failed, record.ErrOutboxLeaseLost.Error()):
+			recording = append(recording, line)
+		case line["row"] == float64(c.id):
+			terminal = append(terminal, line)
+		default:
+			other = append(other, line)
+		}
+	}
+	return terminal, recording, other
+}
+
+// noTerminalYet fails the test if the row's terminal line is logged, when no finish of the row has
+// committed.
+func (c *terminalCase) noTerminalYet(t *testing.T, when string) {
+	t.Helper()
+	if terminal, _, _ := c.lines(t); len(terminal) != 0 {
+		t.Fatalf("terminal refusal logged before its leased finish committed: %s, row %d logged %v", when, c.id, terminal)
+	}
+}
+
+// unfinished fails the test unless the row stands under lease, the lease of the run whose finish
+// did not land, and what a finish commits is as it was before the run (terminalState).
+func (c *terminalCase) unfinished(t *testing.T, when, lease, before string) {
+	t.Helper()
+	if got := leaseOf(t, c.pool, c.id); got != lease {
+		t.Fatalf("%s: row %d stands under the lease %q, want %q, the lease of the run whose finish did not land", when, c.id, got, lease)
+	}
+	if after := terminalState(t, c.pool); after != before {
+		t.Fatalf("%s: what the finish of row %d commits stands with no finish:\nbefore:\n%s\nafter:\n%s", when, c.id, before, after)
+	}
+}
+
+// endedOnce fails the test unless the row is finished with its one terminal line, which names the
+// answer's status and codes, beside settle's recorded lines about the finishes that did not land,
+// no other ERROR line, two publishes under the row's key, one by each run, and the follow-up its
+// kind's finish commits.
+func (c *terminalCase) endedOnce(t *testing.T, recorded int) {
+	t.Helper()
+	if outboxRowStands(t, c.pool, c.id) {
+		t.Fatalf("row %d stands after the finish that ends it", c.id)
+	}
+	terminal, recording, other := c.lines(t)
+	if len(terminal) != 1 {
+		t.Fatalf("row %d logged the terminal refusal lines %v, want exactly one, from the finish that committed", c.id, terminal)
+	}
+	if c.answer.namesStatus && !lineNames(terminal[0], regexp.MustCompile(`\b`+strconv.Itoa(c.answer.status)+`\b`)) {
+		t.Fatalf("the terminal refusal line %v does not name the status %d", terminal[0], c.answer.status)
+	}
+	for _, name := range c.answer.names {
+		if !lineNames(terminal[0], regexp.MustCompile(regexp.QuoteMeta(name))) {
+			t.Fatalf("the terminal refusal line %v does not name the code %q", terminal[0], name)
+		}
+	}
+	if len(recording) != recorded {
+		t.Fatalf("settle's lines about a finish that did not land = %v, want %d", recording, recorded)
+	}
+	if len(other) != 0 {
+		t.Fatalf("ERROR lines %v, want none but the row's terminal line and settle's lines about its finishes", other)
+	}
+	if sent := c.sent(); len(sent) != 2 || sent[0] != c.key || sent[1] != c.key {
+		t.Fatalf("the publishes of row %d went under the keys %q, want two, one from each run, under its key %q", c.id, sent, c.key)
+	}
+	c.committed(t)
+}
+
+// rest is what the finish of the case's row finds beside it: every other outbox row and every
+// pull request's record.
+func (c *terminalCase) rest(t *testing.T) string {
+	t.Helper()
+	var rows string
+	if err := c.pool.QueryRow(t.Context(), `select coalesce(string_agg(concat_ws(' ', id, kind, attempts, payload), E'\n' order by id), '')
+		from outbox where id <> $1`, c.id).Scan(&rows); err != nil {
+		t.Fatalf("read the outbox rows beside row %d: %v", c.id, err)
+	}
+	return rows + "\n" + pullRequestsState(t, c.pool)
+}
+
+// restIs fails the test unless the rows beside the case's row and the pull requests' records are
+// before.
+func (c *terminalCase) restIs(t *testing.T, before string) {
+	t.Helper()
+	if after := c.rest(t); after != before {
+		t.Fatalf("the finish of row %d changed the rows beside it or a pull request's record:\nbefore:\n%s\nafter:\n%s", c.id, before, after)
+	}
+}
+
+// runLostFinishThenReplay is lost_finish_then_replay (runTerminalRefusalCommitsOnce).
+func runLostFinishThenReplay(t *testing.T, c *terminalCase) {
+	ctx := testwait.Context(t)
+	var fired atomic.Int32
+	c.runner.failFinish = func(row record.OutboxRow) error {
+		if row.ID == c.id && fired.Add(1) == 1 {
+			return errors.New(injectedFinishFailure)
+		}
+		return nil
+	}
+	before := terminalState(t, c.pool)
+	first := claimedRow(t, c.runner, c.id)
+	err := c.runner.execute(ctx, first)
+	c.noTerminalYet(t, "after the answer, before the run's settle")
+	c.runner.settle(ctx, first, err)
+	c.noTerminalYet(t, "after the settle whose finish failed")
+	if got := fired.Load(); got != 1 {
+		t.Fatalf("the finish of row %d reached its seam %d times, want once", c.id, got)
+	}
+	c.unfinished(t, "after the settle whose finish failed", first.LeaseToken, before)
+	if _, recording, _ := c.lines(t); len(recording) != 1 {
+		t.Fatalf("settle's lines about the finish that failed = %v, want one", recording)
+	}
+	c.clock.advance(outboxLease + time.Second)
+	replay := claimedRow(t, c.runner, c.id)
+	if replay.LeaseToken == first.LeaseToken {
+		t.Fatalf("row %d was claimed again under its first run's lease %q, want a lease of its own", c.id, first.LeaseToken)
+	}
+	err = c.runner.execute(ctx, replay)
+	c.noTerminalYet(t, "after the replay's answer, before its settle")
+	c.runner.settle(ctx, replay, err)
+	c.endedOnce(t, 1)
+}
+
+// runReplacedLeaseThenWinner is replaced_lease_then_winner (runTerminalRefusalCommitsOnce). Both
+// runners are the case's outbox, as two lanes of one daemon run rows on one outbox; the seam holds
+// the finish of A's lease alone.
+func runReplacedLeaseThenWinner(t *testing.T, c *terminalCase) {
+	ctx := testwait.Context(t)
+	a := claimedRow(t, c.runner, c.id)
+	entered, release, settled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var enter, free sync.Once
+	c.runner.failFinish = func(row record.OutboxRow) error {
+		if row.ID == c.id && row.LeaseToken == a.LeaseToken {
+			enter.Do(func() { close(entered) })
+			<-release
+		}
+		return nil
+	}
+	before := terminalState(t, c.pool)
+	errA := c.runner.execute(ctx, a)
+	c.noTerminalYet(t, "after runner A's answer, before its settle")
+	go func() {
+		defer close(settled)
+		c.runner.settle(ctx, a, errA)
+	}()
+	t.Cleanup(func() {
+		free.Do(func() { close(release) })
+		testwait.Receive(t, "runner A's settle", settled)
+	})
+	testwait.Receive(t, "runner A at its finish", entered)
+	c.noTerminalYet(t, "while runner A is held at its finish")
+	c.unfinished(t, "while runner A is held at its finish", a.LeaseToken, before)
+	c.clock.advance(outboxLease + time.Second)
+	b := claimedRow(t, c.runner, c.id)
+	if b.LeaseToken == a.LeaseToken {
+		t.Fatalf("runner B claimed row %d under runner A's lease %q, want a lease of its own", c.id, a.LeaseToken)
+	}
+	errB := c.runner.execute(ctx, b)
+	c.noTerminalYet(t, "after runner B's answer, before its settle")
+	c.runner.settle(ctx, b, errB)
+	if terminal, _, _ := c.lines(t); len(terminal) != 1 {
+		t.Fatalf("runner B's finish logged the terminal refusal lines %v, want exactly one", terminal)
+	}
+	won := terminalState(t, c.pool)
+	free.Do(func() { close(release) })
+	testwait.Receive(t, "runner A's settle under the lease it lost", settled)
+	if after := terminalState(t, c.pool); after != won {
+		t.Fatalf("runner A's finish under the lease it lost changed what runner B's finish committed:\nB's:\n%s\nafter A's:\n%s", won, after)
+	}
+	c.endedOnce(t, 1)
+}
+
+// runFinishTransactionRollsBack is finish_transaction_rolls_back (runTerminalRefusalCommitsOnce).
+func runFinishTransactionRollsBack(t *testing.T, c *terminalCase) {
+	ctx := testwait.Context(t)
+	open := refuseOutboxDelete(t, c.pool, c.id)
+	before := terminalState(t, c.pool)
+	first := claimedRow(t, c.runner, c.id)
+	err := c.runner.execute(ctx, first)
+	c.noTerminalYet(t, "after the answer, before the run's settle")
+	c.runner.settle(ctx, first, err)
+	c.noTerminalYet(t, "after the settle whose finish transaction rolled back")
+	c.unfinished(t, "after the settle whose finish transaction rolled back", first.LeaseToken, before)
+	if _, recording, _ := c.lines(t); len(recording) != 1 || !strings.Contains(fmt.Sprint(recording[0]["error"]), injectedDeleteRefusal) {
+		t.Fatalf("settle's lines about the finish that rolled back = %v, want one naming the refused delete", recording)
+	}
+	open()
+	c.clock.advance(outboxLease + time.Second)
+	replay := claimedRow(t, c.runner, c.id)
+	if replay.LeaseToken == first.LeaseToken {
+		t.Fatalf("row %d was claimed again under its first run's lease %q, want a lease of its own", c.id, first.LeaseToken)
+	}
+	err = c.runner.execute(ctx, replay)
+	c.noTerminalYet(t, "after the replay's answer, before its settle")
+	c.runner.settle(ctx, replay, err)
+	c.endedOnce(t, 1)
+}
+
+// refuseOutboxDelete makes pool's database refuse the delete of outbox row id, inside whatever
+// transaction makes it, until the open it returns is called. pool must be a database of the test's
+// own (isolatedOutboxPool), since the trigger stays on it.
+func refuseOutboxDelete(t *testing.T, pool *store.Pool, id int64) (open func()) {
+	t.Helper()
+	for _, statement := range []string{
+		`create table outbox_delete_gate (opened boolean not null)`,
+		`insert into outbox_delete_gate (opened) values (false)`,
+		`create function refuse_outbox_delete() returns trigger language plpgsql as $$
+			begin
+				if not (select opened from outbox_delete_gate) then
+					raise exception '` + injectedDeleteRefusal + `';
+				end if;
+				return old;
+			end $$`,
+		fmt.Sprintf(`create trigger refuse_outbox_delete before delete on outbox for each row when (old.id = %d)
+			execute function refuse_outbox_delete()`, id),
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make the delete of outbox row %d fail: %v", id, err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `update outbox_delete_gate set opened = true`); err != nil {
+			t.Fatalf("let the delete of outbox row %d through: %v", id, err)
+		}
+	}
+}
+
+// flowCase is flow's row, due on a held clock, answered answer by a listener that answers as the
+// real one writes it, with the follow-up its kind's finish commits.
+func flowCase(t *testing.T, flow roleFlow, answer roleAnswer) *terminalCase {
+	t.Helper()
+	listener := &answeringListener{answer: answer}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	logs := &syncBuffer{}
+	rig, issue, payload := flow.rig(t, notify.NewWithTransport(server.URL, server.Client().Transport), jsonLogger(logs))
+	listener.mu.Lock()
+	listener.holder = rig.holder
+	listener.mu.Unlock()
+	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
+	rig.runner.now = clock.Now
+	id := enqueueRoleAnswerRow(t, rig, issue, payload, clock.Now().Add(-time.Minute))
+	c := &terminalCase{runner: rig.runner, pool: rig.pool, clock: clock, id: id, key: rig.keyOf(id), answer: answer, logs: logs,
+		sent: func() []string {
+			published, _ := listener.answered()
+			keys := make([]string, 0, len(published))
+			for _, p := range published {
+				keys = append(keys, p.key)
+			}
+			return keys
+		}}
+	switch flow.name {
+	case "notice":
+		rest := c.rest(t)
+		c.committed = func(t *testing.T) {
+			t.Helper()
+			c.restIs(t, rest)
+			if !noticeEnded(t, c.pool, c.id) {
+				t.Fatalf("the logical notice of row %d did not end with its finish", c.id)
+			}
+		}
+	case "role_message":
+		next := enqueueRoleAnswerRow(t, rig, issue, record.RoleMessage{Role: payload.(record.RoleMessage).Role, Body: "the role's next message"},
+			clock.Now().Add(time.Hour))
+		rest := c.rest(t)
+		c.committed = func(t *testing.T) {
+			t.Helper()
+			c.restIs(t, rest)
+			if due := dueAt(t, c.pool, next); due.After(c.clock.Now()) {
+				t.Fatalf("the role's next message, row %d, is due at %s, want it made due by the finish at %s", next, due, c.clock.Now())
+			}
+		}
+	case "hook_prompt":
+		prompt := payload.(record.HookPrompt)
+		c.committed = func(t *testing.T) {
+			t.Helper()
+			messages := issueMessages(t, c.pool)
+			if len(messages) != 1 || !strings.Contains(messages[0], strconv.Itoa(answer.status)) || !strings.Contains(messages[0], prompt.Prompt) {
+				t.Fatalf("the issue's messages = %q, want one, naming the prompt's words and the status %d", messages, answer.status)
+			}
+			for _, name := range answer.names {
+				if !strings.Contains(messages[0], name) {
+					t.Fatalf("the issue's message %q does not name the code %q", messages[0], name)
+				}
+			}
+			var notices int
+			if err := c.pool.QueryRow(t.Context(), `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
+				string(record.OutboxKindNotice), string(record.HookPromptUndeliveredNotice)).Scan(&notices); err != nil {
+				t.Fatal(err)
+			}
+			if notices != 1 {
+				t.Fatalf("the architect's notices of the undelivered prompt = %d, want one", notices)
+			}
+			var warned int
+			for _, line := range loggedLines(t, c.logs.String(), `"level":"WARN"`) {
+				if line["row"] == float64(c.id) {
+					warned++
+				}
+			}
+			if warned != 1 {
+				t.Fatalf("WARN lines about row %d = %d, want one, the line that says the issue's message names the prompt", c.id, warned)
+			}
+		}
+	case "update_ask":
+		token := mustClaimToken(t, issue, claim.RoleTester)
+		rest := c.rest(t)
+		c.committed = func(t *testing.T) {
+			t.Helper()
+			c.restIs(t, rest)
+			if asked := c.runner.supervisedClaim(token).UpdateTaskedAt; asked != nil {
+				t.Fatalf("the tester's claim is marked asked at %s, want no mark: the ask reached no session", asked)
+			}
+		}
+	default:
+		rest := c.rest(t)
+		c.committed = func(t *testing.T) {
+			t.Helper()
+			c.restIs(t, rest)
+		}
+	}
+	return c
+}
+
+// standInCase is the case of row id that runner runs on clock, answered by listener, a listener
+// stand-in that answers the stream's refusal.
+func standInCase(t *testing.T, listener *listenerStandIn, runner *outbox, id int64, clock *heldClock) *terminalCase {
+	t.Helper()
+	logs := &syncBuffer{}
+	runner.log, runner.now = jsonLogger(logs), clock.Now
+	return &terminalCase{runner: runner, pool: runner.pool, clock: clock, id: id, key: publishKey(t, runner.pool, id),
+		answer: roleAnswerNamed(t, "409_stream_refused"), logs: logs,
+		sent: func() []string {
+			var keys []string
+			for _, published := range listener.publishes() {
+				keys = append(keys, published.DedupeKey)
+			}
+			return keys
+		}}
+}
+
+// streamRefusingStandIn is a listener stand-in that answers every publish the stream's refusal.
+func streamRefusingStandIn(t *testing.T) *listenerStandIn {
+	t.Helper()
+	return newListenerStandIn(t, http.StatusConflict, streamRefusedBody)
+}
+
+// noReaderTerminalCase is the notice queue queues of LEGION-1's pod pod-a, a read no path can make
+// (newNoReaderReholdRig), whose finish writes recipient's end on the store's record of that read.
+func noReaderTerminalCase(t *testing.T, queue func(*testing.T, *listenerStandIn) (*outbox, int64, string), recipient store.NoReaderRecipient) *terminalCase {
+	t.Helper()
+	listener := streamRefusingStandIn(t)
+	runner, id, _ := queue(t, listener)
+	c := standInCase(t, listener, runner, id, &heldClock{at: runner.now().UTC()})
+	logical := logicalNotice(t, c.pool, id)
+	_, otherBefore := noReaderEnds(noReaderObservation(t, c.pool), recipient)
+	rest := c.rest(t)
+	c.committed = func(t *testing.T) {
+		t.Helper()
+		c.restIs(t, rest)
+		if recipient == store.NoReaderArchitect && !noticeEnded(t, c.pool, logical) {
+			t.Fatalf("the logical notice of row %d did not end with its finish", logical)
+		}
+		mine, other := noReaderEnds(noReaderObservation(t, c.pool), recipient)
+		if !strings.Contains(mine.Outcome, streamRefusal) || !mine.DeliveredAt.IsZero() || other != otherBefore {
+			t.Fatalf("the %s's end of the record = %+v and the other end %+v; want the stream's refusal with no moment of delivery, and the other end as it was: %+v",
+				recipient, mine, other, otherBefore)
+		}
+	}
+	return c
+}
+
+// keptCatchUpCase is the catch-up a ready of LEGION-1's architect writes, which names and claims
+// one kept decision (keptCatchUp). Its finish forgets no decision it did not tell and hands none
+// over to a fresh catch-up: the decision stays kept, and the delete of the row releases its claim.
+func keptCatchUpCase(t *testing.T) *terminalCase {
+	t.Helper()
+	listener := streamRefusingStandIn(t)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
+	const ask = "dispatch://LEGION-1/ask/ask-terminal"
+	keepDecision(t, pool, records, "LEGION-1", ask, clock.Now().Add(-time.Hour))
+	keptCatchUp(t, pool, records, "LEGION-1", 1, clock.Now())
+	rows := catchUpRows(t, pool, "LEGION-1")
+	if len(rows) != 1 {
+		t.Fatalf("%d catch-ups of LEGION-1, want the one the ready wrote", len(rows))
+	}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
+		project: "legion", engine: wakeEngine(records, nil, clock.Now)}
+	c := standInCase(t, listener, runner, rows[0].ID, clock)
+	rest := c.rest(t)
+	c.committed = func(t *testing.T) {
+		t.Helper()
+		c.restIs(t, rest)
+		if !noticeEnded(t, c.pool, c.id) {
+			t.Fatalf("the logical notice of row %d did not end with its finish", c.id)
+		}
+		var claimedBy int64
+		if err := c.pool.QueryRow(t.Context(), `select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1`,
+			ask).Scan(&claimedBy); err != nil {
+			t.Fatalf("read the kept decision %s: %v", ask, err)
+		}
+		if claimedBy != 0 {
+			t.Fatalf("the kept decision %s is claimed by row %d after the catch-up's finish, want it kept and claimed by no row", ask, claimedBy)
+		}
+	}
+	return c
+}
+
+// ownerStepCase is the owner-step of the open run of LEGION-208's acceptance (newEndCase). Its
+// finish ends the run's notice at the finish's moment, and marks no session told.
+func ownerStepCase(t *testing.T) *terminalCase {
+	t.Helper()
+	listener := streamRefusingStandIn(t)
+	owner := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
+	id := enqueueNoticeRow(t, owner.pool, owner.records, owner.key, ownerStepOf("default", 1, 0), owner.at.Add(-time.Minute))
+	c := standInCase(t, listener, ownerRunner(owner.pool, owner.records, listener.publisher, owner.sup, owner.clock.Now), id, owner.clock)
+	rest := c.rest(t)
+	c.committed = func(t *testing.T) {
+		t.Helper()
+		c.restIs(t, rest)
+		if !noticeEnded(t, c.pool, c.id) {
+			t.Fatalf("the logical notice of row %d did not end with its finish", c.id)
+		}
+		if ended, at := noticeEndedOf(t, c.pool, owner.key, 1), c.clock.Now().Truncate(time.Microsecond); !ended.Equal(at) {
+			t.Fatalf("owner_notice_ended_at of the run = %s, want %s, the moment of the finish that ended the owner-step", ended, at)
+		}
+		var launch int64
+		var session string
+		if err := c.pool.QueryRow(t.Context(), `select owner_told_launch, owner_told_session from step_starts
+			where issue = $1 and kind = 'step' and place = 5 and starts = 1`, owner.key).Scan(&launch, &session); err != nil {
+			t.Fatalf("read the owner's told mark: %v", err)
+		}
+		if launch != 0 || session != "" {
+			t.Fatalf("the run's owner is marked told (launch %d, session %q), want no mark: the owner-step reached no session", launch, session)
+		}
+	}
+	return c
+}
+
+// terminalState is what a finish may commit beside its row's delete: the kept settlement, the
+// record of a read of a pod no path can read (noticeReportSettlementState) and every pull
+// request's record.
+func terminalState(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	return noticeReportSettlementState(t, pool) + "\n" + pullRequestsState(t, pool)
+}
+
+// pullRequestsState is every pull request's record, one line each.
+func pullRequestsState(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	var pulls string
+	if err := pool.QueryRow(t.Context(), `select coalesce(string_agg(to_jsonb(p)::text, E'\n' order by p.issue), '') from pull_requests p`).Scan(&pulls); err != nil {
+		t.Fatalf("read the pull requests' records: %v", err)
+	}
+	return pulls
+}
+
+// leaseOf is the lease that holds outbox row id, "" for a row gone or unleased.
+func leaseOf(t *testing.T, pool *store.Pool, id int64) string {
+	t.Helper()
+	var lease string
+	if err := pool.QueryRow(t.Context(), `select coalesce((select lease_token from outbox where id = $1), '')`, id).Scan(&lease); err != nil {
+		t.Fatalf("read the lease of outbox row %d: %v", id, err)
+	}
+	return lease
+}
+
+// dueAt is when outbox row id is due.
+func dueAt(t *testing.T, pool *store.Pool, id int64) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&at); err != nil {
+		t.Fatalf("read when outbox row %d is due: %v", id, err)
+	}
+	return at
+}
+
+// logicalNotice is the row of the logical notice outbox row id tells: the row a copy names
+// (record.Notice.ResendOf), else id.
+func logicalNotice(t *testing.T, pool *store.Pool, id int64) int64 {
+	t.Helper()
+	var logical int64
+	if err := pool.QueryRow(t.Context(), `select coalesce((payload->>'resend_of')::bigint, id) from outbox where id = $1`, id).Scan(&logical); err != nil {
+		t.Fatalf("read the logical notice of outbox row %d: %v", id, err)
+	}
+	return logical
+}
+
+// noticeEnded is whether the logical notice of row logical has ended (record.NoticeSendState).
+func noticeEnded(t *testing.T, pool *store.Pool, logical int64) bool {
+	t.Helper()
+	var ended bool
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		state, err := record.NoticeSendState(ctx, tx, logical)
+		ended = state.Ended
+		return err
+	}); err != nil {
+		t.Fatalf("read the end of the logical notice of row %d: %v", logical, err)
+	}
+	return ended
 }
 
 func runBrokerModeInactiveTokenRow(t *testing.T) {
