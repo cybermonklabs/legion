@@ -364,3 +364,16 @@ def ci_run_targets():
         ],
         tools = ["pyyaml"],
     )
+
+    harness_test(
+        name = "ci_log_command_test",
+        src = "ci-log-command.test.sh",
+        data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-command.test.py",
+            "ci-log-parse.py",
+            "ci-log-templates.txt",
+            "test-lib.sh",
+        ],
+    )
