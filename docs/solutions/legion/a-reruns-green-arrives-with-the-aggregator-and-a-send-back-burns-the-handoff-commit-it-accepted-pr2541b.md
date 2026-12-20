@@ -8,7 +8,7 @@ tags:
   - checks-verdict
   - skip-checks
 date: 2026-10-31
-status: active
+status: superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
 module: packages/daemon/internal/classify
 related_issues:
   - "sjawhar/legion#2541"

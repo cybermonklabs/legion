@@ -34,6 +34,7 @@ const report: MergeBotShadowV2 = {
     {
       id: "0193f0aa-0000-7000-8000-000000000001",
       pass_at: "2026-12-07T00:30:00Z",
+      judgement: 1,
       base_sha: "b".repeat(40),
       members: [
         {
@@ -54,13 +55,30 @@ const report: MergeBotShadowV2 = {
         {
           number: 13,
           head: "h13",
+          rank,
           reason: "check_not_passed",
           check: "e2e private-name",
           behind: 0,
           fact: "",
         },
-        { number: 14, head: "h14", reason: "waits_for_layer", check: "", behind: 11, fact: "" },
-        { number: 15, head: "h15", reason: "fact_not_read", check: "", behind: 0, fact: "reviews" },
+        {
+          number: 14,
+          head: "h14",
+          rank,
+          reason: "waits_for_layer",
+          check: "",
+          behind: 11,
+          fact: "",
+        },
+        {
+          number: 15,
+          head: "h15",
+          rank,
+          reason: "fact_not_read",
+          check: "",
+          behind: 0,
+          fact: "reviews",
+        },
       ],
       mode: "print",
       waits: null,
