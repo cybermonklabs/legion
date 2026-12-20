@@ -274,9 +274,11 @@ type Decision struct {
 	State     string
 	GrantID   string
 	// Detail is what the decision recorded beside the request's new state, empty when it
-	// recorded none. An approval ends denied with one of two: the requesting enrollment was no
-	// longer live, or the secret's requesters tag no longer lists the session
-	// ("<NAME>: requester-not-listed"). The approval page answers the approver with it, so the
+	// recorded none. An approval ends denied when the requesting enrollment was no longer live,
+	// or when the current policy denies one of its names whoever decides, such as a requesters
+	// tag that no longer lists the session ("<NAME>: requester-not-listed") or a profile whose
+	// podNamespaces lists no namespace the session is an admitted pod of
+	// ("<NAME>: pod-namespace-not-listed"). The approval page answers the approver with it, so the
 	// person who pressed approve reads why the broker denied it instead.
 	Detail string
 }
@@ -2203,8 +2205,9 @@ func (m *Machine) endPending(ctx context.Context, scope store.PendingScope, arg 
 // login the current policy would not have approve one of the request's names
 // (currentPolicyAdmits). A denial releases nothing, so the record's approver may still deny a
 // request an owner change left them unable to approve. An approval of a name the current policy
-// denies because the secret's
-// requesters tag no longer lists the session is neither refused nor granted: nobody could
+// denies because the secret's requesters tag no longer lists the session, or because its
+// profile's podNamespaces lists no namespace the session is an admitted pod of, is neither
+// refused nor granted: nobody could
 // approve it back, so the request is recorded denied by the broker itself (PolicyDeniedActor)
 // with that reason as its detail, and the event still names the person who pressed approve.
 // It re-verifies the embedded request object, and writes the event (naming
@@ -3007,7 +3010,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		lifetime = defaultLifetime(set, names, nil)
 	}
 	// denied is set when the current policy denies one of the names because the secret's
-	// requesters tag no longer lists this session, or because Dispatch calls the session's person
+	// requesters tag no longer lists this session, because its profile's podNamespaces lists no
+	// namespace this session is an admitted pod of, or because Dispatch calls the session's person
 	// a restricted member: the approval is recorded as the request's own denial below rather than
 	// refused, since no login could approve such a name. A restricted member's approval is that
 	// denial before the policy is read, naming the request's first name, so it writes no grant
@@ -3195,9 +3199,11 @@ func decidedUnder(ctx context.Context, tx pgx.Tx, requestID string, granted []re
 
 // policyDenial is currentPolicyAdmits' answer for a name the current policy denies whoever
 // decides: the secret's requesters tag no longer lists this session's person or its pod's service
-// (policy.ReasonRequesterNotListed), the secret belongs to a private project the session does not
-// name (or to one Dispatch does not hold), or Dispatch calls the session's person a restricted
-// member (policy.ReasonRestrictedMember). applyDecisionAttempt makes the last one itself too, ahead
+// (policy.ReasonRequesterNotListed), its profile's podNamespaces lists no namespace this session
+// is an admitted pod of (policy.ReasonPodNamespaceNotListed), the secret belongs to a private
+// project the session does not name (or to one Dispatch does not hold), or Dispatch calls the
+// session's person a restricted member (policy.ReasonRestrictedMember). applyDecisionAttempt
+// makes the last one itself too, ahead
 // of currentPolicyAdmits, so that a request whose names the policy no longer serves is denied too.
 // It is deliberately not a record.ErrNotApprover: no login could approve such a name, so leaving
 // the card pending would wait on a person who can do nothing with it. applyDecisionAttempt records
