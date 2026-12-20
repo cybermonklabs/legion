@@ -107,8 +107,8 @@ func returnNotBeforeWords(n int64, role, task, issue, sent string) string {
 const failedTasksUnexpectedWords = "this completion attests no current inputs; nothing was recorded"
 
 func reportRequiredWords(role string, reported Phase, issue, word string) string {
-	return fmt.Sprintf("the %s's completion of phase %s of %s carries no report: phase %s of %s ends with its %s handoff, which the completion carries as one JSON object in report; nothing was recorded",
-		role, reported, issue, reported, issue, word)
+	return fmt.Sprintf("the %s's completion of phase %s of %s carries no report: phase %s of %s ends with its %s handoff, so the completion carries its %s handoff report as one JSON object in report; nothing was recorded",
+		role, reported, issue, reported, issue, word, word)
 }
 
 func reportUnexpectedWords(role string, reported Phase, issue string) string {
