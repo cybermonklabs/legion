@@ -2884,6 +2884,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/sockettest$
             - pkg: github.com/sjawhar/envoy/internal/stacktest$
             - pkg: github.com/sjawhar/envoy/internal/testnats/hooktest$
+            - pkg: github.com/sjawhar/envoy/listenerservertest$
             - pkg: github.com/sjawhar/envoy/lockwaittest$
             - pkg: github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest$
             - pkg: github.com/sjawhar/envoy/tlsalert/tlsalerttest$
