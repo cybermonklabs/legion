@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
 // recordingObserver keeps each delivery the route tells it of, and fails with err.
@@ -28,7 +30,7 @@ func (o *recordingObserver) Observe(_ context.Context, event string, body map[st
 func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *testing.T) {
 	post := func(t *testing.T, observer *recordingObserver, pub *mockPublisher, event, delivery, body string) int {
 		t.Helper()
-		handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithMergeState(observer))
+		handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithMergeState(observer))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", delivery)
 		req.Header.Set("X-GitHub-Event", event)
