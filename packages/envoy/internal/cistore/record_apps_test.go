@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -168,5 +169,84 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	}
 	if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
 		t.Fatalf("after the named App's run is written again, check_runs is %+v, want %+v", got, wantRuns)
+	}
+}
+
+// The merge window's and the merge bot's own checks keep no run of another App beside the name's
+// own run: no reader takes either by App, and a run the store marks as the window's or the bot's
+// changes the record by its mark alone. The window's or the bot's run 300 still runs when another
+// App posts a newer run of the same name, 400, which takes its place as any newer run does; run
+// 300 then completes. As in the release before, an older run of a name changes nothing where the
+// name's own run concluded: the record is not written again and the settled head stays settled.
+func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
+	const at = "2026-12-20T00:0"
+	for _, row := range []struct {
+		name, app string
+		option    Option
+	}{
+		{contracts.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp)},
+		{contracts.MergeBotCheck, appsOther, WithMergeBotApp(appsOther)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openStore(t, conn, WithClock(stampsOn(t, fake)), row.option)
+			own := func(status, conclusion, observedAt string) contracts.CIObservation {
+				run := recordRunsCheck(row.name, 300, status, conclusion, observedAt)
+				run.AppID = row.app
+				return run
+			}
+			foreign := recordRunsCheck(row.name, 400, "completed", "success", at+"5:00Z")
+			foreign.AppID = foreignApp
+			recordAll(t, s, recordRunsCheck("build", 50, "completed", "success", at+"1:00Z"), own("in_progress", "", at+"3:00Z"), foreign)
+			settled, revision := settleRecordRunsHead(t, s, fake)
+			if got := settled.Checks[row.name]; got.CheckRunID != 400 || got.MergeWindow || got.MergeBot {
+				t.Fatalf("%s is %+v, want App %s's newer run 400, unmarked", row.name, got, foreignApp)
+			}
+			fake.Advance(time.Second)
+			recordAll(t, s, own("completed", "success", at+"6:00Z"))
+			if st, again := recordRunsStored(t, s); again != revision || !st.SettledEmitted {
+				t.Fatalf("the %s App's run 300 completing after App %s's newer run wrote the record again (revision %d, then %d) or left it unsettled: %+v",
+					row.name, foreignApp, revision, again, st)
+			}
+		})
+	}
+}
+
+// Records of one commit fold into the same runs by App in any order (MergeStates). One record
+// keeps App 5341240's run 200 of ci-ok as its own and Actions' run 100 beside it; another, last
+// written by a writer that dropped the run's App, holds run 100 as its own with no App; a third
+// holds Actions' newer run 150 as its own. A run that names no App can stand for no App's run, so
+// the fold keeps Actions' run 150 beside run 200, and nothing for run 100 without its App, in
+// every order.
+func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
+	head := func() State {
+		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
+	}
+	check := func(id checkRunID, app, observedAt string) Check {
+		return Check{Name: appsCIOK, CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: observedAt, AppID: app}
+	}
+	twoApps := head()
+	twoApps.Checks = map[string]Check{appsCIOK: check(200, appsOther, "2026-12-20T00:05:00Z")}
+	twoApps.ChecksByApp = map[string]map[string]AppRun{appsCIOK: {appsActions: check(100, appsActions, "2026-12-20T00:04:00Z").appRun()}}
+	noApp := head()
+	noApp.Checks = map[string]Check{appsCIOK: check(100, "", "2026-12-20T00:04:00Z")}
+	newer := head()
+	newer.Checks = map[string]Check{appsCIOK: check(150, appsActions, "2026-12-20T00:04:30Z")}
+	want := map[string]map[string]AppRun{appsCIOK: {appsActions: newer.Checks[appsCIOK].appRun()}}
+	for _, order := range [][]State{
+		{twoApps, noApp, newer}, {twoApps, newer, noApp}, {noApp, twoApps, newer},
+		{noApp, newer, twoApps}, {newer, twoApps, noApp}, {newer, noApp, twoApps},
+	} {
+		ids := make([]checkRunID, len(order))
+		for k, st := range order {
+			ids[k] = st.Checks[appsCIOK].CheckRunID
+		}
+		merged := MergeStates(order...)
+		if !reflect.DeepEqual(merged.ChecksByApp, want) || merged.Checks[appsCIOK].CheckRunID != 200 {
+			t.Errorf("records whose own runs of ci-ok are %v, folded in that order, keep run %d and the runs by App %+v; want run 200 and %+v",
+				ids, merged.Checks[appsCIOK].CheckRunID, merged.ChecksByApp, want)
+		}
 	}
 }
