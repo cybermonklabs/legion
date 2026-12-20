@@ -87,7 +87,6 @@ test(
         async () => controlSubscriptions() === 1,
         "the live view's control subject",
         state,
-        PROCESS_WAIT_MS,
       )
       const firstEpoch = run.deliveries.at(-1)?.epoch
       await run.closeForGood()
@@ -101,7 +100,6 @@ test(
           notices("Envoy inbound unavailable").length > 0,
         "refused redials, a refused heartbeat and the outage notice",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(stderr()).toContain(
         "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
@@ -128,13 +126,11 @@ test(
           run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch),
         "the relay subscription on a new connection and a registration of a new epoch",
         state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => controlSubscriptions() === 2,
         "the live view's control subject on the new connection",
         state,
-        PROCESS_WAIT_MS,
       )
 
       broker.deliverRelay(SESSION, {
@@ -159,7 +155,6 @@ test(
         async () => answers().includes("done"),
         "the frame relayed on the new connection to be written and answered done",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(shown("evt-after-reopen")).toHaveLength(1)
       expect(answers()).toEqual(["received", "done"])
@@ -170,7 +165,6 @@ test(
           stderr().includes("envoy-channel: this session receives again"),
         "the restored notice, in the session and on stderr",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(notices("Envoy inbound restored")).toHaveLength(1)
       expect(
@@ -197,19 +191,13 @@ test(
         async () => count(stderr(), "; dialing again in") >= 1,
         "a refused redial",
         state,
-        PROCESS_WAIT_MS,
       )
       // The next dial reaches the hub, which withholds its INFO, so the dial is still in flight
       // when the stop lands.
       const accepted = broker.connections
       broker.holdNext()
       gate.open()
-      await waitFor(
-        async () => broker.connections > accepted,
-        "a redial in flight",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => broker.connections > accepted, "a redial in flight", state)
       const registered = run.deliveries.length
 
       server.kill("SIGTERM")
@@ -224,12 +212,7 @@ test(
       await run.stderrEnded
 
       broker.release()
-      await waitFor(
-        async () => broker.liveConnections === 0,
-        "no connection left open",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => broker.liveConnections === 0, "no connection left open", state)
       expect(run.requests).toContain(`DELETE /v1/sessions/${SESSION}`)
       expect(run.relaySubscriptions()).toBe(1)
       expect(run.deliveries).toHaveLength(registered)
@@ -374,7 +357,6 @@ test(
         async () => broker.connections > acceptedAt,
         "the reconnect the hub greeted with no nonce",
         state,
-        PROCESS_WAIT_MS,
       )
       broker.nonce = "fake-nonce"
       await waitFor(
@@ -384,7 +366,6 @@ test(
           started.deliveries.some((asked) => asked.epoch !== firstEpoch),
         "the relay on a new connection, registered at a new epoch",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(stderr()).toContain(
         "envoy-channel: the NATS connection closed for good (NATS_AUTH is broker, but the NATS server sent no nonce to sign",
@@ -408,7 +389,6 @@ test(
           stderr().includes(`envoy: session id changed ${SESSION} -> ${next}; re-registered`),
         "the new id's relay subject and registration",
         state,
-        PROCESS_WAIT_MS,
       )
       const traded = tokens.minted.slice(tradedAt)
       expect(traded.length).toBeGreaterThan(0)
@@ -450,7 +430,6 @@ test(
           stderr().includes(`envoy: session id changed ${SESSION} -> ${next}; re-registered`),
         "the /clear completed on the new connection",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(broker.liveConnections).toBe(1)
       expect(run.deliveries[run.sessions.lastIndexOf(next)]).toMatchObject({ consumer: true })
