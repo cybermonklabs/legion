@@ -137,6 +137,7 @@ _WALK_CHECKS = {
                 ".bazelversion",
                 ".bun-version",
                 "packages/daemon/docker/worker.Dockerfile",
+                "packages/envoy/alerts/test-rules.sh",
                 "packages/envoy/infra/internal/pulumitest/pulumitest.go",
                 "packages/envoy/loadtest/cluster/render-nats.sh",
             ],
