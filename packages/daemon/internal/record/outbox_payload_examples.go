@@ -12,6 +12,7 @@ import (
 func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPayload {
 	project := claim.ProjectOfKey(issue)
 	const run = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
+	obligation := ObligationRef{Kind: "step", Subject: issue + "/default/2/implementer/1", Episode: 1}
 	payloads := []OutboxPayload{
 		OrdinaryStatusWrite("testing", "in_progress", ""),
 		MessagePost{Body: "message"},
@@ -56,6 +57,8 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		DesignNewsReconcile{}, PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
+		CoreOutage{Project: project, Action: "join", Item: 1, Effect: 4, Obligation: &obligation, LastError: "no start error is recorded"},
+		CorePoint{Core: "workflow", Project: project, ID: 2, Due: at.UnixMilli(), Obligation: obligation, Point: "work"},
 	}
 	result := make(map[OutboxKind]OutboxPayload, len(payloads))
 	for _, payload := range payloads {

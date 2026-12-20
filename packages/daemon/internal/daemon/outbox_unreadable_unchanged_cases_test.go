@@ -473,6 +473,26 @@ func unchangedCases() []unchangedCase {
 			changed: rowGone,
 		},
 		{
+			owner: "internal/record/store_outbox_queue.go:DropEndedCorePoints", name: "an ended obligation drops its readable point",
+			kind: record.OutboxKindCorePoint, issue: oneIssue("LEGION-1"),
+			payload: func(env *unchangedEnv, _ string) record.OutboxPayload {
+				return record.CorePoint{Core: "workflow", Project: "LEGION", ID: 2, Due: env.now.UnixMilli(), Obligation: endedObligation, Point: "work"}
+			},
+			causes: map[unreadableCause]causeEdit{
+				causeCrit:        critEdit,
+				causeEnum:        setKey("point", `"probe-unknown-word"`),
+				causeType:        setKey("project", `5`),
+				causeRequired:    {drop: []string{"point"}},
+				causeCombination: setKey("due", `-1`),
+				causeUndecodable: setKey("id", `1.5`),
+			},
+			cannot: map[unreadableCause]string{causeGrammar: "a core point holds no word of a grammar"},
+			run: once(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx) error {
+				return env.records.DropEndedCorePoints(env.ctx, tx, "LEGION", "workflow", endedObligation)
+			}),
+			changed: rowGone,
+		},
+		{
 			owner: "internal/record/store_outbox_queue.go:DropOutboxRow", name: "a drop deletes the readable row",
 			kind: record.OutboxKindSupervise, issue: issuePerRow("LEGION-"), payload: superviseStart, causes: allCauses,
 			run: eachRow(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx, row unchangedRow, readable bool) error {

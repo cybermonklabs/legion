@@ -139,6 +139,9 @@ var mergeReadCauses = map[unreadableCause]causeEdit{
 
 var taskBranchHead = "0123456789abcdef0123456789abcdef01234567"
 
+// endedObligation is the obligation whose points the drop of an ended obligation's points selects.
+var endedObligation = record.ObligationRef{Kind: "step", Subject: "LEGION-1/default/2/implementer/1", Episode: 1}
+
 // withCauses is base with overrides written over it and the causes of cannot removed.
 func withCauses(base, overrides map[unreadableCause]causeEdit, cannot map[unreadableCause]string) map[unreadableCause]causeEdit {
 	causes := maps.Clone(base)

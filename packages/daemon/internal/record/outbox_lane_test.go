@@ -146,6 +146,20 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-1005", Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec"}}}, now))
 		_, err = store.EnqueueRoleHolders(ctx, tx, "legion", "LEGION-1006", now)
 		must(t, err)
+		// The composed core's three writers (corerun/workflowcore: composed.go's point and its
+		// outage's join and end, carry.go's two cap_prompts) reach this one insert through Enqueue;
+		// the walk above finds no other outbox insert in internal/.
+		for issue, payload := range map[string]OutboxPayload{
+			"LEGION-1009": CorePoint{Core: "workflow", Project: "LEGION", ID: 2, Due: now.UnixMilli(),
+				Obligation: ObligationRef{Kind: "step", Subject: "LEGION-1009/default/2/implementer/1", Episode: 1}, Point: "work"},
+			"LEGION-1010": CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 4,
+				Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-1010/default/2/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
+			"LEGION-1011": CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-1011-reviewer", Body: "Review cap reached."},
+		} {
+			queued, err := NewOutboxRow(issue, payload, now)
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, queued))
+		}
 	})
 	for _, issue := range []string{"LEGION-1001", "LEGION-1002", "LEGION-1003"} {
 		assert(issue, OutboxKindClaimRelease)
@@ -155,6 +169,19 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 	assert("LEGION", OutboxKindProjectControllerPublish)
 	assert("LEGION-1005", OutboxKindDesignGatesPublish)
 	assert("LEGION-1006", OutboxKindRoleHoldersPublish)
+	for issue, want := range map[string]struct {
+		kind OutboxKind
+		lane OutboxLane
+	}{
+		"LEGION-1009": {OutboxKindCorePoint, LaneCorePoint},
+		"LEGION-1010": {OutboxKindCoreOutage, LaneBoard},
+		"LEGION-1011": {OutboxKindCapPrompt, LaneRoleMessage},
+	} {
+		if LaneOf(want.kind) != want.lane {
+			t.Errorf("%s runs on lane %q, want %q", want.kind, LaneOf(want.kind), want.lane)
+		}
+		assert(issue, want.kind)
+	}
 
 	const issue = "LEGION-1007"
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue, "workflow"); err != nil {
