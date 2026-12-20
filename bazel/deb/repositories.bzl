@@ -1,6 +1,5 @@
-"""The pinned packages of a lock file, unpacked without installation or maintainer scripts: the
-Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch) and Debian's
-qemu-user of bazel/qemu/packages.lock.json."""
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch),
+unpacked without installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
