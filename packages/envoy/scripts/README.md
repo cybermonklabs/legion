@@ -997,7 +997,10 @@ the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-serv
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
-`stream.apply`, and `dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
+`stream.apply`, `vote.request` (2.15.4: a vote request one copy of a Raft group is about to
+judge, in the group's own goroutine, named by the group that `meta.apply` gives a consumer; a hold
+on each copy but the candidate's keeps a new group from electing its first leader), and
+`dedupe.reset` and `dedupe.purged` (2.15.4: a stream update past its
 re-arm of the purge of remembered duplicate ids and before it stores the new window, and a purge
 that has done its work with the dedupe lock held; 2.10.29's purge takes the lock its update holds
 across both steps, so no purge runs between them there), and `system.account` (2.10.29 alone: a
@@ -1037,6 +1040,10 @@ The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMember
 It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
+candidate's group but the candidate's, so the candidate answers its info with no leader, and it
+deletes the candidate only once its votes are released and it is led: no member answers a
+delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 `forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
