@@ -15,7 +15,6 @@ import {
   E1,
   entry,
   RECORD,
-  RUNNER_SESSION,
   recordsOf,
   SHADOW,
   SHADOW_B,
@@ -23,13 +22,14 @@ import {
   shadowArgs,
   UNPARSED_BLOCK,
   UNTIL,
+  WAKE_SESSION,
 } from "./fixtures/graph-items-audit.ts";
 
 const { run, repo, scratch, writeRuns, writeSnapshot, decideArgs, recordArgs, allReads } =
   auditHarness();
 
 test("check-shadow passes when every snapshot path has a shadow verdict and nothing was written", async () => {
-  // The log holds a comment of the runner's actor before the window, one after it, and its edit
+  // The log holds a comment of a wake's actor before the window, one after it, and its edit
   // of the kind's own record document inside it: none of them is the window's write.
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain("check-shadow: PASS");
@@ -42,7 +42,7 @@ test("check-shadow passes when every snapshot path has a shadow verdict and noth
     (call) => call.startsWith("GET /api/v1/events/log?") && call.endsWith("limit=1000")
   );
   expect(pages).toEqual(["GET /api/v1/events/log?after=20&limit=1000"]);
-  expect(r.output).toContain(`the runner's Dispatch actors: session ${RUNNER_SESSION}`);
+  expect(r.output).toContain(`the wakes' Dispatch actors: session ${WAKE_SESSION}`);
   expect(r.code).toBe(0);
 });
 
