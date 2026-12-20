@@ -477,13 +477,14 @@ theorem guard_attester_review_passes_at_approval_head :
 
 Go's `TestAReviewerFailOffMainWithNoDecisionTellsTheStuckRound`: off main a reviewer's verdict is read as none
 (`verdictOf`), so its fail with no decision on GitHub leaves the round undecided, and Legion tells the owner the
-review-stuck notice, as for a completion with no verdict (the control). The wait is not silent. -/
+review-stuck notice, as for a completion with no verdict (the control). The wait is not silent. It held before the rule
+too (`dt-20261220t171614-aefbca80-run-compare-2985`): the fault it catches is the stuck round told to nobody. -/
 
 /-- Whether the step told someone the review-stuck notice. -/
 def toldStuck (out : State × List Effect) : Bool :=
   out.2.any fun e => e.kind == EffectNotice && e.notice.kind == NoticeReviewStuck && e.notice.to != ""
 
-theorem case_reviewer_fail_off_main_tells_stuck :
+theorem guard_reviewer_fail_off_main_tells_stuck :
     toldStuck (step (start implReview Reviewer "v" default [] true false) (review VerdictFail)) = true := by
   decide +kernel
 
@@ -703,11 +704,11 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_appr
 -/
 #guard_msgs in #print axioms guard_attester_review_passes_at_approval_head
 /--
-info: 'Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck' depends on axioms: [propext,
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_reviewer_fail_off_main_tells_stuck' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms case_reviewer_fail_off_main_tells_stuck
+#guard_msgs in #print axioms guard_reviewer_fail_off_main_tells_stuck
 /--
 info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck' depends on axioms: [propext,
  Classical.choice,

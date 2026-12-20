@@ -8500,9 +8500,9 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_attester_review_passes_at_approval_head"
     },
     {
-      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck",
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_reviewer_fail_off_main_tells_stuck",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
-      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_fail_off_main_tells_stuck"
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_reviewer_fail_off_main_tells_stuck"
     },
     {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck",

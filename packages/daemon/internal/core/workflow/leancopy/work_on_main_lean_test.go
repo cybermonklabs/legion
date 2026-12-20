@@ -49,7 +49,7 @@ var wovWitnesses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.
 	"Workflow.Witnesses.WorkOnMainVerdict.case_approval_without_report_waits_on_main",
 	"Workflow.Witnesses.WorkOnMainVerdict.control_approval_ends_at_its_head_off_main",
 	"Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_approval_head",
-	"Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck",
+	"Workflow.Witnesses.WorkOnMainVerdict.guard_reviewer_fail_off_main_tells_stuck",
 	"Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck",
 	"Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head")
 
@@ -155,8 +155,8 @@ func TestLean_Witnesses_WorkOnMainVerdict_control_approval_ends_at_its_head_off_
 func TestLean_Witnesses_WorkOnMainVerdict_guard_attester_review_passes_at_approval_head(t *testing.T) {
 	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_approval_head")
 }
-func TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_fail_off_main_tells_stuck(t *testing.T) {
-	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck")
+func TestLean_Witnesses_WorkOnMainVerdict_guard_reviewer_fail_off_main_tells_stuck(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.guard_reviewer_fail_off_main_tells_stuck")
 }
 func TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_none_off_main_tells_stuck(t *testing.T) {
 	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck")
