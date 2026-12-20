@@ -40,6 +40,7 @@ go_test(
         "-test.skip",
         anchored(MODULE_READERS),
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":cievidence"],
 )
 
