@@ -35,7 +35,8 @@ The proof reads each open attesting task `t`:
   (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
-  would rejoin it or move it on.
+  would rejoin it or move it on. On main its review holds nothing and a request for changes on GitHub rejects nothing
+  (`rowRejects`), so there the settle's next pass moves it on unless it rejoins it (`movesOn_onMain`).
 * waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
   due, or the last pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
   (`fix_rule`).
@@ -583,7 +584,9 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
       · exact Or.inl (AttestReach.via hv' hl' hcS hrS (by rw [hai]; exact hy) (by rw [hai]; exact hx))
     · exact Or.inr hU
 
-/-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`. -/
+/-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`: off main on a completed row or the
+reviewer's own approval, and on main only on a completed row (`WorkStandsDoc`, the new on-main guard). `onMain` reads
+the task alone, so `hrowZ` carries the whole reading and no frame fact is needed. -/
 theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
     (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
@@ -591,12 +594,16 @@ theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.step
   unfold WorkUnstood at hns
   by_cases hc : (rowHere s v).completed = 0
   · right
-    by_cases hd : (rowHere s v).decision.state = DecisionApproved
-    · refine ⟨hd, ?_⟩
-      cases hp : (rowHere s v).decision.person
+    refine ⟨?_, ?_, ?_⟩
+    · by_cases hm : onMain v = true
+      · exact absurd ⟨hc, Or.inl hm⟩ hns
+      · simpa using hm
+    · by_cases hd : (rowHere s v).decision.state = DecisionApproved
+      · exact hd
+      · exact absurd ⟨hc, Or.inr (Or.inl hd)⟩ hns
+    · cases hp : (rowHere s v).decision.person
       · rfl
-      · exact absurd ⟨hc, Or.inr hp⟩ hns
-    · exact absurd ⟨hc, Or.inl hd⟩ hns
+      · exact absurd ⟨hc, Or.inr (Or.inr hp)⟩ hns
   · exact Or.inl hc
 
 /-- The work `S` reads of a waiting task does not stand on `Z`, where it does not stand on `S`. -/
@@ -605,11 +612,33 @@ theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.
   unfold SettleAttest.WorkStandsDoc
   rw [h]
   obtain ⟨hc, hd⟩ := hu
-  rintro (h0 | ⟨ha, hp⟩)
+  rintro (h0 | ⟨hm, ha, hp⟩)
   · exact h0 hc
-  · rcases hd with hd | hd
+  · rcases hd with hd | hd | hd
+    · rw [hd] at hm; exact absurd hm (by decide)
     · exact hd ha
     · rw [hp] at hd; exact absurd hd (by decide)
+
+/-- **A task whose own work is on main moves on at the settle, whatever GitHub decided** (INFRA-3570 spec v135, "A
+review round": no request for changes on GitHub decides a round of work on main). Waiting for its attestation where its
+work stands (on main, only on a completed report), its join current, its row's verdict no fail and not the completion a
+rejoin kept alone, the settle neither rejoins it (`rowRejects` reads a request for changes only off main; on main a fail
+verdict is read as reported, and this row holds none) nor holds it for its review (`ReviewLets` reads only work off
+main): it moves it on (`moveOn`). A request for changes on its own pull request is no stall. -/
+theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s t) (hon : onMain t = true)
+    (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
+    (hj : joinedCurrent s.tasks t = true) : SettleAttest.MovesOn s x t := by
+  refine ⟨hws, fun ⟨-, h⟩ => ?_, fun _ h _ => by rw [hon] at h; exact absurd h (by decide)⟩
+  rcases h with h | ⟨-, hwr⟩
+  · rw [hj] at h; exact absurd h (by decide)
+  · rcases hwr with hwr | hwr
+    · unfold SettleAttest.WorkRejected at hwr
+      have e : rowRejects t (SettleAttest.stepRow s t) = ((SettleAttest.stepRow s t).verdict == VerdictFail) := by
+        simp [rowRejects, verdictOf, hon]
+      rw [e] at hwr
+      exact hv (beq_iff_eq.mp hwr.1)
+    · unfold SettleAttest.WorkUnreported at hwr
+      rw [hu] at hwr; exact absurd hwr (by decide)
 
 /-- A task that runs and waits for its attestation stands at a step (`Carried`). -/
 theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.tasks) (hrun : v.state = TaskRunning)
@@ -872,9 +901,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
     unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
     rw [hrowZ, hJCZ']
-    rcases h2 with h | h | h | h
-    · exact Or.inr ⟨hMR hnm, Or.inl ⟨Or.inl h, hnm⟩⟩
-    · exact Or.inr ⟨hMR hnm, Or.inl ⟨Or.inr h, hnm⟩⟩
+    rcases h2 with h | h | h
+    · exact Or.inr ⟨hMR hnm, Or.inl ⟨h, hnm⟩⟩
     · exact Or.inr ⟨hMR hnm, Or.inr h⟩
     · exact Or.inl h
   -- a task that waits for its attestation and does not merge: its join is ready, or it waits for an input that has not
