@@ -164,9 +164,9 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
-# of the package runs each once.
+# The full-size memory, render-reuse and settlement tests that cannot run under the race detector:
+# docs_norace_test runs them, and docs_test skips them, so a plain run of the package runs each
+# once.
 # keep
 _NORACE_TESTS = [
     "TestABlocksReadInstallsAndReusesTheResidentEntry",
@@ -174,13 +174,39 @@ _NORACE_TESTS = [
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
+
+# The tests of the decode cap whose documents stand at or near it, about a million ygo writes
+# each, which the race build cannot run: the rebuilds of an upload and of the decisions step past
+# it, the server's own writes and the placement retry at it, and a write the room counts past it.
+# docs_norace_decode_cap_test runs them, and docs_test skips them. They are a target of their own
+# so neither plain target comes near its deadline: together they took 455 s of one target's 480 on
+# a build-nosandbox pod.
+# keep
+_NORACE_DECODE_CAP_TESTS = [
+    "TestAPlacementRetryIsWeighedAgainstTheRoomAtTheDecodeCap",
+    "TestAWriteIsRefusedAsUndecodableByTheRoomItsForkUndercounts",
+    "TestAWriteLeavingParkedStructsPastTheDecodeCapIsRefusedAsUndecodable",
+    "TestAnIssuesCloseOrReopenLeavesADocumentAtTheDecodeCapAsItWas",
+    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestOneBuildsSettlementLeavesADecidedAsksBlockAtTheDecodeCapAsItWas",
+    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
+    "TestSettlementCountsNoFailureForARepeatedAskBlockIDAtTheDecodeCap",
+    "TestSettlementLeavesACopyAtTheDecodeCapAsItWasOnceItsSourceIsResolved",
+    "TestSettlementLeavesADecisionsAttributeAtTheDecodeCapAsItWas",
+    "TestSettlementStillDeletesABrokenCICheckAtTheDecodeCap",
+    "TestSettlementTakesAnUnreadableAskBlocksStoredStateOffAtTheDecodeCap",
+    "TestSettlementVersionsADocumentAtTheDecodeCapAsTheRoomHoldsIt",
+    "TestSettlementVersionsTheRoomsTokenWhenItWithholdsADecidedWordingAtTheDecodeCap",
+    "TestSettlementWithholdsAnAnswerFromADocumentAtOrPastTheDecodeCapAndCountsNoFailure",
+    "TestTheBlockIDStampLeavesADocumentAtOrPastTheDecodeCapAsItWas",
+    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
+    "TestTheMarkSweepLeavesADocumentAtOrPastTheDecodeCapAsItWas",
+    "TestTheMarkSweepStillSweepsADocumentAtTheDecodeCapWhereItAddsNoStruct",
 ]
 
 go_test(
@@ -282,6 +308,8 @@ go_test(
         "decision_step_lock_steps_test.go",
         "decision_step_test.go",
         "decision_unplaced_test.go",
+        "decode_cap_plain_test.go",
+        "decode_cap_test.go",
         "decode_reason_test.go",
         "deep_delete_test.go",
         "default_logger_test.go",
@@ -520,10 +548,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The third group of test_groups.bzl, and every test no group names, less the tests
-    # docs_norace_test runs. The block-path test runs in docs_block_path_test, since it runs go.
+    # docs_norace_test and docs_norace_decode_cap_test run. The block-path test runs in
+    # docs_block_path_test, since it runs go.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + BLOCK_PATH),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + _NORACE_DECODE_CAP_TESTS + BLOCK_PATH),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -625,7 +654,8 @@ go_test(
 
 # The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
 # detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
-# _NORACE_TESTS, which docs_norace_test runs.
+# _NORACE_TESTS and _NORACE_DECODE_CAP_TESTS, which docs_norace_test and
+# docs_norace_decode_cap_test run.
 # merge-group-placement: as before the port, a pull request runs docs_test's group alone.
 # keep
 go_test_part(
@@ -721,6 +751,21 @@ go_test_part(
     # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
     # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
     # infra-legion-envoygo-proof-d6bg8).
+    tags = ["cpu:4"],
+)
+
+# The tests of _NORACE_DECODE_CAP_TESTS, which the race build cannot run: docs_test skips them, so
+# this target is their one run. Its tags are docs_norace_test's, for the same reasons.
+# keep
+go_test_part(
+    name = "docs_norace_decode_cap_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_NORACE_DECODE_CAP_TESTS),
+        "-test.v",
+    ],
+    deadline = 480,
     tags = ["cpu:4"],
 )
 

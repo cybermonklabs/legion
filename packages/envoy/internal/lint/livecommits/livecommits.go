@@ -95,15 +95,15 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 // NonRoomCommitSites are the functions of package docs whose commit calls commit into a document
 // that is no room's, with the document and where it comes from.
 var NonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":         "a document of the stored history it folds",
-	"stateTree":                  "a fresh copy of a read point's encoded state",
-	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
-	"refuseRetryPastDecodeCap":   "a placement trial's private copy of the write's fork",
-	"Service.rebuildFork":        "the write's fork it rebuilds",
-	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
-	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation": "the write's fork",
-	"Service.applyMargin":        "the margin write's fork",
+	"storedHistoryHolds":               "a document of the stored history it folds",
+	"stateTree":                        "a fresh copy of a read point's encoded state",
+	"Service.structsAfter":             "a fresh copy of a room's document, which a server write's decode-cap count writes on",
+	"Service.refuseRetryPastDecodeCap": "a placement trial's private copy of the write's fork",
+	"applyTransactionWrites":           "the write's fork it rebuilds, or the decode-cap count's copy of its room",
+	"lostWithSharedUpdates":            "a scratch document of the write's base and the answers",
+	"Service.mergedSinceRead":          "a scratch document merging the write's fork with the stored state",
+	"Service.applyLiveOperation":       "the write's fork",
+	"Service.applyMargin":              "the margin write's fork",
 	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
 	// hands their callback; the room takes the write's publish (publishLiveWrite).
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",

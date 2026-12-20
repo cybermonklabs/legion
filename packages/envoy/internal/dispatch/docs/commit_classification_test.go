@@ -1544,7 +1544,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "Service.stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+
 				":::ask{#dup urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"+
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
@@ -1635,7 +1635,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "Service.stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
 			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}

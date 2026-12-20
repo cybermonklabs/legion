@@ -101,6 +101,10 @@ type roomState struct {
 	// (settlesBeforeForTest).
 	settleDue  time.Time
 	unrecorded map[pmdoc.MarkRef]time.Time
+	// pastDecodeCap names each write of the server's own state - the stamp, the sweep, an ask
+	// route's or an issue's ask-state write - that has logged leaving this room's document alone
+	// because the write would carry it past the decode cap (logPastDecodeCap), nil until one has.
+	pastDecodeCap map[string]struct{}
 	// departed is when each user whose browsers have all left this room lost the last of them,
 	// under both spellings a mark's `by` can carry (recordMarkAuthorDeparture). An unrecorded
 	// mark ages from its author's entry rather than from the sweep that last saw that author, so

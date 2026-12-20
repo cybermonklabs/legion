@@ -207,14 +207,15 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // rendering the room after the update (publishedRendering), the zero value for a fork read cold
 // and for a margin write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
-	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload or the decisions step's
-	// own write, which rebuilds where nothing may hold its room (rebuildUpload) or is refused.
-	// The caller has let go of whatever tree it held from before the change, so the decode runs
-	// beside the fork and the tree the change left, not a third tree (LEGION-504).
+	// Every write is refused when the live state it leaves in its room could not be decoded,
+	// except an upload or the decisions step's own write, which rebuilds where nothing may hold its
+	// room (rebuildUpload) or is refused. Only a write near the cap decodes a second copy of the
+	// room to count it (refuseUndecodable); the caller has let go of whatever tree it held from
+	// before the change, so that copy runs beside the fork and the tree the change left, not a
+	// third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
-	if refusal := refuseUndecodable(op.fork); refusal != nil {
+	if refusal := s.refuseUndecodable(op.write, op.fork, op.updates); refusal != nil {
 		// kept for one release: decisions-step
 		if !op.upload && !op.decisionsStep {
 			return refusal
@@ -424,7 +425,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			err := start()
 			return beforeMarkdown, err
-		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
+		}, func() (*liveWrite, *crdt.Doc, error) { return write, fork, nil }, mutateErr), start)
 	}
 	// A write whose transactions changed nothing made no update and writes nothing. Appended, an
 	// empty update would refresh the anchors and mark the document owing a settlement again
@@ -552,12 +553,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // (stampAskBlockIDs), on a tree no trial ran on: a tried refusal then names no anchor and gives
 // ErrUnkeptBlockIDs as each anchor's cause, before any store read. A missing before is answered the
 // same way, as a guard: no batch runs on a tree the reader refuses. Otherwise the stamp mints
-// nothing, and before is the tree each trial ran on. fork is the request's copy of the live
-// document, which a passing trial's write is weighed over for the decode cap
-// (refuseRetryPastDecodeCap). Where previous finds the document outside the schema, a write at any
-// anchor is a repair, so each trial is judged as applyLiveOperation judges one: against no previous
-// text and no prior tree.
-func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
+// nothing, and before is the tree each trial ran on. fork gives the request's write and its copy
+// of the live document, over which a passing trial's write is made and weighed against the room
+// for the decode cap (refuseRetryPastDecodeCap). Where previous finds the document outside the
+// schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation judges
+// one: against no previous text and no prior tree.
+func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*liveWrite, *crdt.Doc, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
 		return err
@@ -638,11 +639,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
 				return checkErr
 			}
-			live, forkErr := fork()
+			opened, openedFork, forkErr := fork()
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
+			return s.refuseRetryPastDecodeCap(opened, openedFork, retry.valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -2350,7 +2351,10 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
+		}, func() (*liveWrite, *crdt.Doc, error) {
+			fork, err := s.joinRead(ctx, artifactID)
+			return joinedLiveWrite(ctx, artifactID), fork, err
+		}, err)
 	}
 	return snapshots, nil
 }
@@ -2793,8 +2797,11 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 // block the document no longer holds as an ask, are written nothing, and so is a block whose
 // document is retired (RetireDocument), read under the document owner's lock
 // (retiredUnderOwnerLock): the answer, resolution or decline is taken, and the retired document,
-// which takes no new text, gets none. It serves the roll window's write and the form a version
-// keeps (root-deletes.txt lists it under stored-ask-state), so it goes with the last of those.
+// which takes no new text, gets none. A block whose write would carry its document past the
+// decode cap (refuseUndecodable, errPastDecodeCap) is written nothing either: the ask keeps all of
+// it, and the route takes it, logged once a room (logPastDecodeCap). It serves the roll window's
+// write and the form a version keeps (root-deletes.txt lists it under stored-ask-state), so it
+// goes with the last of those.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
@@ -2872,6 +2879,13 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		})
 		return updateErr
 	})
+	if errors.Is(err, errPastDecodeCap) {
+		// The block is the ask's copy of its state, and the document has no room for it: the
+		// block stays as it was, the ask keeps the answer, resolution or decline whole, and the
+		// route takes it, as an answer the document has no room for is taken without its words.
+		s.logPastDecodeCap(*ask.BlockArtifactID, "an ask route's write of its block")
+		return nil
+	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return wrapUnlessTooLarge(err, "keep an ask block in step with its ask")
 	}

@@ -625,10 +625,14 @@ func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQues
 	return lenient, true, nil
 }
 
+// collectedAskBlock is the ask block carrying blockID in tree as settlement collects it
+// (collectAskBlocksForSettlement), or the reason the parse refuses it. A document holding an ask
+// block id twice is refused whole, as the collector once refused it: a write addressed by that id
+// would land on its first holder.
 func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
-	blocks, invalid, err := collectAskBlocksForSettlement(tree)
-	if err != nil {
-		return askBlock{}, nil, err
+	blocks, invalid, repeated := collectAskBlocksForSettlement(tree)
+	if len(repeated) > 0 {
+		return askBlock{}, nil, fmt.Errorf("duplicate ask block id %q", repeated[0])
 	}
 	for index, candidate := range invalid {
 		if candidate.id == blockID {

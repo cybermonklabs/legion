@@ -156,7 +156,9 @@ func isLifecycleWrite(ctx context.Context) bool {
 // pending author, leaves the authors already pending and the document's latest edit source as they
 // were, and writes no version itself: the settlement it leaves owed writes the one version of it,
 // and none whose markdown repeats the latest version is written. A document it changes nothing in
-// is written nothing.
+// is written nothing, and so is one its write would carry past the decode cap
+// (refuseUndecodable): that document's blocks stay as they were, its asks keep their states, and
+// it is logged once a room (logPastDecodeCap).
 func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -256,6 +258,13 @@ func (s *Service) writeDocumentAskStates(
 			logged = []any{"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err)}
 		}
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
+		return nil, nil
+	case errors.Is(err, errPastDecodeCap):
+		// The document has no room for the blocks' states (refuseUndecodable): its blocks stay as
+		// they were, each ask keeps its state, and the close, reopen or repair goes on without the
+		// document, as an ask route leaves a block it has no room for (KeepAskBlockInStep). Its
+		// settlement reconciles the blocks once the document has room again.
+		s.logPastDecodeCap(artifactID, "an issue's ask-state write")
 		return nil, nil
 	default:
 		return nil, err
@@ -794,7 +803,7 @@ func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
 
 // readableAskBlocks is every ask block of tree settlement reads (parseAskBlock), each id's first
 // holder alone: a write addressed by id lands on the first block carrying it (repairLive), and a
-// later block repeating it is no ask until settlement stamps it an id of its own. Unlike
+// later block repeating it is no ask until settlement stamps it an id of its own. As in
 // collectAskBlocksForSettlement, a repeated id leaves the rest of the document readable, so a
 // browser's paste does not stop an issue from closing.
 //

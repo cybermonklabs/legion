@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,14 +19,16 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The record step refuses a write whose live state ygo could not decode in one update
-// (refuseUndecodable), a step no trial reaches. Each passing trial's write is weighed over a copy
-// of the request's fork, so on a document a few items below the cap a refusal names no anchor whose
-// retry the cap refuses, and gives that refusal as the anchor's cause. On the same document far
-// below the cap the anchor is named, and its retry is taken.
+// (refuseUndecodable), a step no trial reaches. Each passing trial's write is weighed as the record
+// step weighs it, against the request's room (refuseRetryPastDecodeCap), so on a document a few
+// items below the cap a refusal names no anchor whose retry the cap refuses, and gives that
+// refusal as the anchor's cause. On the same document far below the cap the anchor is named, and
+// its retry is taken.
 func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) {
 	// Not parallel: the near-cap document holds about a million CRDT items.
 	for _, nearCap := range []bool{false, true} {
@@ -60,8 +63,8 @@ func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) 
 				if count := loaded.Doc.StructCount(); count != maxUpdateItems-margin {
 					t.Fatalf("the stored document holds %d items, want %d", count, maxUpdateItems-margin)
 				}
-				if err := refuseUndecodable(loaded.Doc); err != nil {
-					t.Fatalf("the fixture is past the cap before any write: %v", err)
+				if ceiling := structCeiling(loaded.Doc); ceiling > maxUpdateItems {
+					t.Fatalf("the fixture is past the cap before any write: %d structs", ceiling)
 				}
 			}
 			service := newTestServiceOnTo(t, database, nil)
@@ -97,6 +100,66 @@ func TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap(t *testing.T) 
 			if !nearCap && len(offered) != 1 {
 				t.Fatalf("the refusal offers %v, want the requirement's holder anchor: %v", offered, err)
 			}
+		})
+	}
+}
+
+// A placement retry is weighed as the record step weighs a write: against the room the request's
+// fork was read from (refuseRetryPastDecodeCap). A room whose keystrokes each stay a struct counts
+// far more than its decoded fork, so a retry the fork's count clears can still carry the room past
+// the decode cap, where the record step would refuse it once made. The retry is refused there too,
+// so a refusal names no anchor whose retry the record step refuses. Well short of the cap the same
+// retry passes both.
+func TestAPlacementRetryIsWeighedAgainstTheRoomAtTheDecodeCap(t *testing.T) {
+	// Not parallel: a row holds a room of about a million structs and decoded copies of it.
+	retried, err := pmdoc.Parse("## H\n\n" + strings.Repeat("More.\n\n", 200))
+	if err != nil {
+		t.Fatalf("parse the retry's document: %v", err)
+	}
+	valid, err := pmdoc.ValidateDocument(retried, "the retry")
+	if err != nil {
+		t.Fatalf("validate the retry's document: %v", err)
+	}
+	held := &pmdoc.Node{Type: "doc"}
+	for _, test := range []struct {
+		name          string
+		structs, runs int
+		refused       bool
+	}{
+		{"past the cap on the room, within it on the fork", maxUpdateItems - 100, 30_000, true},
+		{"well short of the cap", 2_000, 1_000, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			live := typedRoom(t, test.structs, test.runs)
+			service := &Service{}
+			write, fork, _ := liveWriteOn(t, live, func(*crdt.Doc) {})
+			retryErr := service.refuseRetryPastDecodeCap(write, fork, valid, held)
+			// The record step's answer on the same write, made on a fork of its own.
+			made, madeFork, updates := liveWriteOn(t, live, func(fork *crdt.Doc) {
+				fragment := fork.GetXmlFragment(fragmentName)
+				if err := fork.TransactE(func(transaction *crdt.Transaction) error {
+					return pmdoc.UpdateDocument(transaction, fragment, valid, held)
+				}); err != nil {
+					t.Fatalf("make the retry's write: %v", err)
+				}
+			})
+			recordErr := service.refuseUndecodable(made, madeFork, updates)
+			if !test.refused {
+				if retryErr != nil || recordErr != nil {
+					t.Fatalf("the retry was refused with %v and the record step with %v, want both to pass", retryErr, recordErr)
+				}
+				return
+			}
+			if forked := countRoomStructs(madeFork); forked > maxUpdateItems {
+				t.Fatalf("the written fork holds %d structs, want it within the %d cap: the fork alone would refuse the retry", forked, maxUpdateItems)
+			}
+			if !IsTooLarge(recordErr) {
+				t.Fatalf("the record step answered the retry's write %v, want the decode cap's refusal", recordErr)
+			}
+			if !IsTooLarge(retryErr) || !errors.Is(retryErr, errPastDecodeCap) {
+				t.Fatalf("the retry was answered %v, want the decode cap's refusal the record step gives", retryErr)
+			}
+			runtime.KeepAlive(live)
 		})
 	}
 }

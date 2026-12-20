@@ -4,6 +4,18 @@
 // API calls write rows and the marks projection, while agent quote anchors are
 // marked by Go. Markdown is canonically rendered from the tree for reads and
 // versions.
+//
+// A write through applyLive or applyMargin is weighed against the decode cap,
+// the 1,048,576 structs ygo decodes in one update (maxUpdateItems), in the room
+// it publishes into (refuseUndecodable). The block-id stamp, the sweep of
+// unrecorded marks and settlement's repairs of the typed blocks it reconciles
+// ask the same question of the document before they write, and leave one they
+// would carry past it as it was (leavesPastDecodeCap, growth.go). A settlement
+// repair that only deletes attributes adds no struct and is still written: the
+// deletion of a check's broken ci_check or ci_repo, and of the stored attributes
+// of an invalid ask block with no ask row that is no copy. A browser's update,
+// and one landing between such a count and its write, is the peer update hook's
+// to bound.
 package docs
 
 import (

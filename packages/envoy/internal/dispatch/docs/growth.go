@@ -3,6 +3,7 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
@@ -46,12 +47,49 @@ import (
 // attributes off every ask block and answer each ask beside the text (TextWithAsks). Of the
 // other writes that run through none of these, a rebuild weighs the
 // markdown a caller supplies as SeedText weighs a new document's, and restores a latest version
-// whatever it weighs, since that is the server's own text (RebuildDocument); the block-id backfill
-// (stampBlockIDs) and the sweep of unrecorded marks (unmarkExpired) add no caller text. None of
-// these calls refuseGrowth, so none reaches refuseUndecodable either: a document already past the
-// decode cap still accepts them, unrefused (LEGION-545). Each is a narrow trigger: the block-id
-// backfill runs only for a duplicate or missing id a browser edit left (LEGION-487's gap), and the
-// mark sweep only for a mark a browser race left with no comment, ask or suggestion row to match.
+// whatever it weighs, since that is the server's own text (RebuildDocument). Three more add no
+// caller text and call no refuseGrowth, so they never reach refuseUndecodable either: the block-id
+// stamp of settlement and of the backfill (stampBlockIDs), the sweep of unrecorded marks
+// (unmarkExpired), and settlement's repairs of the typed blocks it reconciles - an ask's state,
+// answer or invalid flag, a decided ask's wording, a copy's state from its source, a new ask's
+// attributes, a decision's server attributes and a check's broken ci_check or ci_repo
+// (withholdRepairsPastDecodeCap). Each writes into the live document itself rather than a fork it
+// could drop, so each asks before it writes whether the document its write would leave stays
+// within the cap (Service.leavesPastDecodeCap), and leaves one it would carry past as it was
+// (LEGION-545): settlement writes none of its repairs that can add a struct, so each ask keeps its
+// answer or resolution, the store each decision's attributes, and the settlement counts no
+// failure, while a repair that only deletes attributes adds no struct and is still written - the
+// deletion of a check's broken ci_check or ci_repo, and of the stored attributes of an invalid ask
+// block with no ask row that is no copy; an ask block whose id is missing or repeated is left out
+// of the reconciliation until the stamp gives it one; the stamp and the sweep write nothing,
+// settlement carries on without them, and the backfill reports the document skipped. The stamp
+// and the sweep log it once a room rather than on every pass (errPastDecodeCap,
+// logPastDecodeCap), and settlement logs each pass that withholds
+// repairs. An issue's close, reopen or repair of its ask blocks writes through applyLive, whose
+// refusal it takes the same way: it goes on without that document, logged once a room
+// (writeDocumentAskStates).
+// Asking of the document as it stands would not do: one at exactly the cap decodes, and each of
+// the three would push it past. The question is asked first of the
+// document's own struct total, which costs neither an encode nor a decode, and only where that
+// cannot clear the write is the write made on a copy and counted there (leavesPastDecodeCap gives
+// the steps). The total is ygo's own count of the structs its store holds with what the room has
+// parked, not a count of characters (structCeiling, crdt.Doc.StructCount): a string's length is
+// its UTF-16 length (ContentString.Len, crdt/content.go:122 in cybermonklabs/ygo
+// v1.55.1-legion.18), and one struct holds a whole run of typing, so a sum of the state vector's
+// clocks - each client's last item's clock plus that item's length (StructStore.StateVector,
+// crdt/store.go:493-502) - bounds the structs from above and clears nothing past the cap. Measured
+// on 2026-10-25, the shape room_heap_test.go builds, typed over as benchmarkLiveDocument types,
+// sums to 52,575 clocks at 51 KiB, 538,306 at 524 KiB and 1,050,470 at a mebibyte, past the
+// 1,048,576 cap, where it holds 77,600 structs; a 256 KiB document after a mebibyte of typing and
+// deleting sums to 1,310,720, and 1.5 MiB written in 1 KiB inserts to 1,572,864; and every one of
+// them decodes. A document's clocks never fall, so refusing on the sum alone would stop the stamp,
+// the sweep and settlement's repairs for good on the documents people work in hardest. Each
+// write's trigger is narrow: the stamp runs only for a duplicate or missing id a browser edit left
+// (LEGION-487's gap), the sweep only for a mark a browser race left with no comment, ask or
+// suggestion row to match, and the repairs only for a typed block settlement finds out of step
+// with what the store holds of it, or breaking a rule of its type. A rebuild is not asked: it
+// replaces the document's history with one fresh update of the server's own text rather than
+// adding to it.
 // What the bound weighs is the document a write leaves, not the history its store keeps - that
 // is now compaction's (LEGION-496), which folds the document's rows older than compactTail into
 // its state once they are due (the compaction queue, checkCompaction) and at the hourly sweep
@@ -322,48 +360,271 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-// refuseUndecodable is the refusal of a write that leaves fork, its transaction's copy of the live
-// document, a state ygo could not decode as one update, or nil. ygo decodes at most maxUpdateItems
-// structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
-// to no more than that is not decoded. A state past the cap is refused whether or not the write
-// grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh history
-// instead, unless a room of the document may be open in a case holdRoomForRebuild names
-// (recordLiveOperation, rebuildUpload).
-func refuseUndecodable(fork *crdt.Doc) error {
-	var clocks uint64
-	for _, clock := range fork.StateVector() {
-		clocks += clock
-	}
-	if clocks <= maxUpdateItems {
+// refuseUndecodable is the refusal of an operation of write's transaction that would leave the
+// room's live document past the decode cap, or nil: a struct total (structCeiling) past the
+// maxUpdateItems structs ygo decodes in one update. The operation ran on fork, its transaction's
+// copy of the room, and recorded updates there; write.updates are the transaction's earlier
+// operations, which are in the fork and in no room until the transaction publishes, and the
+// publish applies every one of them to the room (publishLiveWrite), so the question is asked of
+// all of them together. An upload's state past the cap, or the decisions step's own write
+// (applyDecisionsStep), is stored as a fresh history instead, unless a room of the document may be
+// open in a case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
+//
+// The fork cannot answer for the room. It is a decode of the room's state, and a decode merges
+// into one struct each run of typing it delivers at once, where the room, which took them
+// keystroke by keystroke, holds a struct a keystroke (leavesPastDecodeCap, which names ygo's
+// merge and what the difference measures), so a fork can count far below the room it was forked
+// from, and a write the fork's count clears could carry the room past the cap once published.
+// The room is asked instead, by leavesPastDecodeCap's two steps, as the server's own writes
+// outside applyLive ask it: its own struct total with what the transaction's updates added to the
+// fork (updatesAdd), then the transaction's updates applied to a copy of the room, the second step
+// answering only where the first cannot (structsAfter). Nothing the
+// operation holds here is a transaction on the room: it wrote the fork, and the fork's read of
+// the room ended before the operation began (warmFork), so the copy can take the room document's
+// lock. A browser's edit landing between the count and the publish is the peer update hook's to
+// bound.
+//
+// A write with no room behind it - a cold fork, built from the store while no room held the
+// document (coldFork), or a room evicted since the fork read it - reaches a room that loads from
+// the store once it publishes, and a load decodes the store's state in one update, the way the
+// fork was decoded, with the transaction's updates folded into it, where the fork took each as a
+// transaction of its own and so merged no run a decode would not. So the fork's own total answers
+// for that room: its structs as the next load's decode meets them (structCeiling), which costs
+// neither an encode nor a walk.
+//
+// A state past the cap is refused whether or not the write grew the document: storing it would
+// leave every read unable to load it. The refusal is ErrDocumentTooLarge, and it is
+// errPastDecodeCap too, so a writer of the server's own state into a block can leave the block as
+// it was rather than fail its caller (KeepAskBlockInStep).
+func (s *Service) refuseUndecodable(write *liveWrite, fork *crdt.Doc, updates [][]byte) error {
+	if !s.leavesRoomPastDecodeCap(write, fork, updates, 0) {
 		return nil
 	}
-	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
-		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, maxUpdateItems)
+	return undecodableRefusal()
+}
+
+// undecodableRefusal is the refusal of a write the decode cap refuses (refuseUndecodable,
+// refuseRetryPastDecodeCap).
+func undecodableRefusal() error {
+	return pastDecodeCapRefusal{fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+		ErrDocumentTooLarge, maxUpdateItems)}
+}
+
+// pastDecodeCapRefusal is refuseUndecodable's refusal: ErrDocumentTooLarge, with its message,
+// and errPastDecodeCap to errors.Is, so a writer of the server's own state into a block can tell
+// it apart and leave the block as it was: an ask route's (KeepAskBlockInStep) and an issue's
+// close, reopen or repair of its ask blocks (writeDocumentAskStates).
+type pastDecodeCapRefusal struct{ error }
+
+func (r pastDecodeCapRefusal) Unwrap() error { return r.error }
+
+func (pastDecodeCapRefusal) Is(target error) bool { return target == errPastDecodeCap }
+
+// leavesRoomPastDecodeCap is refuseUndecodable's question: whether updates, with write's earlier
+// updates, leave the room write's fork was read from past the decode cap. pending bounds what
+// updates add that fork does not hold: none for an operation's own updates, which ran on fork, and
+// what a placement retry's trial added to its copy of fork (refuseRetryPastDecodeCap).
+func (s *Service) leavesRoomPastDecodeCap(write *liveWrite, fork *crdt.Doc, updates [][]byte, pending uint64) bool {
+	live := write.forkedFrom.Value()
+	if live == nil {
+		return plusCapped(structCeiling(fork), pending) > maxUpdateItems
 	}
-	return nil
+	unapplied := false
+	counted := serverWrite{adds: plusCapped(write.updatesAdd(fork), pending), bounded: true, apply: func(copied *crdt.Doc) {
+		transaction := append(append(make([][]byte, 0, len(write.updates)+len(updates)), write.updates...), updates...)
+		if err := applyTransactionWrites(copied, transaction); err != nil {
+			// Each update applied to the fork, a decode of the same room; one that does not
+			// apply to the copy leaves a count that cannot be trusted to hold all of it.
+			s.log().Error("dispatch: apply a transaction's writes to a copy of its room to count them", "room", write.artifactID, "error", err)
+			unapplied = true
+		}
+	}}
+	// unapplied is set only by apply, which runs only on the copy, before || reads it.
+	return s.leavesPastDecodeCap(live, counted) || unapplied
+}
+
+// updatesAdd is how many structs the transaction's own writes have added to fork, its copy of
+// the room: what fork holds now (structCeiling) less what it held when it was built
+// (liveWrite.forkStructs), never below nothing. Every struct the transaction wrote is in the
+// fork, since the fork is where its operations ran, so the two counts either side of them are
+// what they added, splits of items the fork already held included, and the same items
+// integrate into the room when the transaction publishes.
+//
+// It is read from the two counts rather than from the updates themselves because a count costs
+// a walk of the store's client slices and the updates would cost a decode of every struct they
+// carry. A split the room makes that the fork did not is seen by the next write's count rather
+// than guessed at by this one.
+func (w *liveWrite) updatesAdd(fork *crdt.Doc) uint64 {
+	held := structCeiling(fork)
+	if held <= w.forkStructs {
+		return 0
+	}
+	return held - w.forkStructs
+}
+
+// plusCapped is a + b, capped at the largest uint64 rather than wrapped, so a bound that
+// overflowed reads as the largest, never as a small one.
+func plusCapped(a, b uint64) uint64 {
+	if sum := a + b; sum >= a {
+		return sum
+	}
+	return math.MaxUint64
+}
+
+// structCeiling is how many items doc is weighed at against the decode cap, the one measure of a
+// document against that cap that costs neither an encode nor a decode: the structs its store
+// holds (crdt.Doc.StructCount, a walk of the handful of client slices), with each struct its
+// pending queue holds counted twice. Every sum here is capped rather than wrapped (plusCapped).
+// It is read on a live write's fork, the copy a server write's count is taken on (structsAfter),
+// and the room that count compares with that copy (leavesPastDecodeCap), which must weigh the two
+// alike.
+//
+// The pending queue's structs are in the state a load decodes - ygo encodes them beside what its
+// store holds, and the room stores the bytes that parked them (storeParked) - so each counts once
+// against the cap where a load meets it, though the state vector counts none of them. And each
+// can still split a struct the store holds once what it waits for arrives, so each counts once
+// more for that split. The guarded queue's structs are in no state encode (crdt.PendingStats,
+// crdt/doc.go:2220-2222 in cybermonklabs/ygo v1.55.1-legion.18), so no load decodes them, and they
+// are not counted. A parked delete range adds no struct to what the store holds, so it is counted
+// nowhere here.
+func structCeiling(doc *crdt.Doc) uint64 {
+	parked := uint64(doc.PendingStats().Items)
+	return plusCapped(plusCapped(uint64(doc.StructCount()), parked), parked)
+}
+
+// serverWrite is one of the server's writes into a room's live document outside applyLive - the
+// block-id stamp (stampBlockIDs), the sweep of unrecorded marks (unmarkExpired) and settlement's
+// repairs (withholdRepairsPastDecodeCap) - as leavesPastDecodeCap asks the decode cap of it, or
+// the updates of an applyLive transaction, as refuseUndecodable asks it of them.
+type serverWrite struct {
+	// adds is the most structs the write can add to the document, derived by its writer from what
+	// it writes and stated where it is derived; bounded is false for a write no such count bounds,
+	// which is always counted.
+	adds    uint64
+	bounded bool
+	// apply makes the write on doc, a copy of the room's document, as the writer would make it on
+	// the room's own. Whatever it leaves there, refused or not, is what is counted, since that is
+	// what the same write would leave on the room's.
+	apply func(doc *crdt.Doc)
+}
+
+// leavesPastDecodeCap reports whether write would leave doc, a room's live document, with a
+// struct total (structCeiling) past the decode cap: the question each server write outside
+// applyLive asks before it writes (errPastDecodeCap), and the one an API write's transaction
+// asks of its updates and the room its fork was read from, by the same two steps
+// (leavesRoomPastDecodeCap). The server writes write into the live document itself, where the
+// sweep's single transaction (unmarkExpired) cannot be rolled back once it has begun, so the
+// question is answered before the write rather than of what it left. Each step answers only where
+// the one before cannot:
+//
+//   - doc's own struct total (structCeiling) and what the write adds at most: within the cap,
+//     the write fits. It costs a walk of the document's client slices and nothing else, and
+//     clears every document well short of the cap.
+//   - the write made on a copy of doc (structsAfter), whose struct total it raises by as much as
+//     it would raise doc's at least: within the cap with that added, the write fits.
+//
+// The copy cannot be counted for doc's own total: it is a decode of doc's state, and ygo merges
+// into one struct each run of typing a decode delivers at once (squashRuns, crdt/transaction.go:424
+// in cybermonklabs/ygo v1.55.1-legion.18), which the room took keystroke by keystroke and holds a
+// struct a keystroke - a thousand one-character transactions counted 1,000 structs on the
+// document they were typed into and 1 on its copy. What the write adds to the copy bounds what it
+// adds to doc instead. The copy holds doc's structs with some runs merged, so every boundary
+// between two of its structs is one of doc's: the write inserts the same items into both, and
+// each split it makes in doc, at a point no boundary of doc's holds, it makes in the copy too.
+//
+// No answer is kept between writes. The question turns on the write, so one write's answer does
+// not answer another's. The copy is paid for only by a write on a document already within what
+// it adds of the cap, and only by a write that has something to write - an id to mint, an
+// expired mark, a repair to make. It lives for the one count and is dropped.
+//
+// The caller holds no transaction on doc, since the copy encodes doc under its lock. The answer
+// is of doc as it is when it is counted: a browser's edit landing between that and the write is
+// the peer update hook's to bound. The stamp and the sweep keep what they write within the
+// bound they were answered on whatever such an edit leaves (stampBlockIDs, unmarkExpired), and
+// each of settlement's repairs lands on the one block its id names (repairLive).
+func (s *Service) leavesPastDecodeCap(doc *crdt.Doc, write serverWrite) bool {
+	held := structCeiling(doc)
+	if held > maxUpdateItems {
+		return true
+	}
+	if write.bounded && plusCapped(held, write.adds) <= maxUpdateItems {
+		return false
+	}
+	return s.structsAfter(doc, write) > maxUpdateItems
+}
+
+// structsAfter is the struct total doc, a room's live document, would hold after write: doc's
+// own total with what the write added to a copy of doc, the copy's total after the write less
+// its total before. A write the copy shows taking structs away is credited none of them. The
+// copy is a decode of doc's state into a fresh document with doc's client id, so the write's own
+// items take the clocks they would take in doc; it holds a whole second document while it is
+// counted, and is dropped when this returns.
+func (s *Service) structsAfter(doc *crdt.Doc, write serverWrite) uint64 {
+	live := structCeiling(doc)
+	copied := newDocumentCopy(crdt.WithClientID(doc.ClientID()))
+	if s.afterDecodeCapCopy != nil {
+		s.afterDecodeCapCopy()
+	}
+	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		// A state whose total is within the cap is within what a decode reads; one that still
+		// does not decode cannot be written to and loaded again.
+		s.log().Error("dispatch: copy a room's document to count a server write on it", "error", err)
+		return maxUpdateItems + 1
+	}
+	before := structCeiling(copied)
+	write.apply(copied)
+	return live + max(structCeiling(copied), before) - before
+}
+
+// errPastDecodeCap is the refusal of a server write outside applyLive - the block-id stamp
+// (stampBlockIDs) and the sweep of unrecorded marks (unmarkExpired) - that would leave its live
+// document past the decode cap (leavesPastDecodeCap), made before the write so it leaves the
+// document as it was. Neither write is a caller's, so neither answers it to one: settlement carries
+// on without the write, the backfill reports the document skipped, and each logs it once a room
+// (logPastDecodeCap). Settlement's repairs ask the same question, and settlement withholds each
+// that can add a struct instead (withholdRepairsPastDecodeCap). refuseUndecodable's refusal of an
+// API write is this error too (pastDecodeCapRefusal).
+var errPastDecodeCap = fmt.Errorf("the write would leave the document's live state holding more than the %d items ygo decodes in one update", maxUpdateItems)
+
+// logPastDecodeCap logs that write, a write of the server's own - the stamp, the sweep, or an
+// applyLive write of an ask's state into its block that the cap refused - left room's document
+// alone because the write would carry it past the decode cap (errPastDecodeCap). A document at the
+// cap stays there, short of a rebuild or a deletion ygo folds into fewer structs, and these writes
+// would otherwise log it on every pass: each write logs it once while the room's state lasts
+// (roomState.pastDecodeCap), and again only once a release or a restart has dropped that state.
+func (s *Service) logPastDecodeCap(room, write string) {
+	state := s.lockState(room)
+	_, logged := state.pastDecodeCap[write]
+	if !logged {
+		if state.pastDecodeCap == nil {
+			state.pastDecodeCap = make(map[string]struct{})
+		}
+		state.pastDecodeCap[write] = struct{}{}
+	}
+	s.unlockState(room, state)
+	if !logged {
+		s.log().Warn("dispatch: leave a document the write would carry past the decode cap as it is", "room", room, "write", write, "reason", errPastDecodeCap)
+	}
 }
 
 // refuseRetryPastDecodeCap is refuseUndecodable's refusal of a placement retry, the identical batch
-// at an anchor a refusal names, which writes valid over fork, the request's copy of the live
-// document, judged against held, the tree the retry's batch starts from, as the write judges its
-// own (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
+// at an anchor a refusal names, which writes valid over fork, write's copy of the live document,
+// judged against held, the tree the retry's batch starts from, as the write judges its own
+// (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
 // trial reaches. It writes valid over a private copy of fork, so fork and any room publishing it
-// never see the trial, and judges the copy as the record step judges the write. It runs only on the
-// refusal path.
-func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
-	if fork == nil {
+// never see the trial, and weighs the trial as the record step weighs a write: against the room
+// write's fork was read from (leavesRoomPastDecodeCap), with the transaction's earlier updates and
+// the trial's own update, and what the trial added to the copy as its bound (leavesPastDecodeCap
+// gives why that bounds what it adds to the room). It runs only on the refusal path.
+func (s *Service) refuseRetryPastDecodeCap(write *liveWrite, fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+	if write == nil || fork == nil {
 		return errors.New("a placement retry has no live document to weigh against the decode cap")
-	}
-	if err := refuseUndecodable(fork); err != nil {
-		return err
 	}
 	copied := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(fork, nil), nil); err != nil {
 		return err
 	}
+	before, vector := structCeiling(copied), copied.StateVector()
 	// GetXmlFragment takes the document lock, which the transaction holds.
 	fragment := copied.GetXmlFragment(fragmentName)
 	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
@@ -371,5 +632,9 @@ func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument, held *p
 	}); err != nil {
 		return err
 	}
-	return refuseUndecodable(copied)
+	trial := crdt.EncodeStateAsUpdateV1(copied, vector)
+	if s.leavesRoomPastDecodeCap(write, fork, [][]byte{trial}, max(structCeiling(copied), before)-before) {
+		return undecodableRefusal()
+	}
+	return nil
 }

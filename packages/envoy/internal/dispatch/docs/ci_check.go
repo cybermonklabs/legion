@@ -411,13 +411,13 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 		if rule == "" {
 			continue
 		}
-		if r.repair(node, block.BlockID, repair(check)) {
-			r.events = append(r.events, documentAskEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
+		if r.repairDeleting(node, block.BlockID, repair(check)) {
+			r.emit(documentAskEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
 				BlockID:     block.BlockID,
 				Reason:      rule,
 				DisturbedBy: actor,
 				BlockType:   "check",
-			}))
+			}), len(r.repairs)-1)
 		}
 	}
 	return nil

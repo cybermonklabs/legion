@@ -66,9 +66,9 @@ func storedHistoryHolds(state []byte) error {
 	return crdt.ApplyUpdateV1(crdt.NewDoc(), state, nil) // allowed: a function NonRoomCommitSites names, which commits into a document no room's
 }
 
-// rebuildFork rebuilds the write's fork.
-func (s *Service) rebuildFork(fork *crdt.Doc) error {
-	return fork.ApplyGuardedUpdateV1(nil) // allowed: a method NonRoomCommitSites names
+// structsAfter counts a write on a copy of the room.
+func (s *Service) structsAfter(copied *crdt.Doc) error {
+	return copied.ApplyGuardedUpdateV1(nil) // allowed: a method NonRoomCommitSites names
 }
 
 // warmLiveDocument loads the room and commits nothing.

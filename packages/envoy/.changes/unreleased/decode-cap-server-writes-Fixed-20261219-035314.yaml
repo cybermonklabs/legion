@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  Dispatch's own writes now ask, before they write, whether they would carry a document past the
+  decode cap, the 1,048,576 structs ygo decodes in one update, after which no load of the document
+  succeeds. The block-id stamp of settlement and of the backfill, the sweep of unrecorded marks,
+  and settlement's repairs of the typed blocks it reconciles (an ask's state, answer or invalid
+  flag, a decided ask's wording, a copy's state from its source, a new ask's attributes, a
+  decision's server attributes) leave a document they would carry past the cap as it was: the
+  stamp and the sweep write nothing and log it once a room, the backfill reports the document
+  skipped, and settlement writes none of those repairs, logs that it withheld them, counts no
+  failure and goes on, while the ask keeps its answer or resolution. A repair that only deletes
+  attributes adds no struct and is still written: the deletion of a check's broken ci_check or
+  ci_repo, and of the stored attributes of an invalid ask block with no ask row that is no copy.
+  An ask block whose id is missing or repeated where the stamp could not run is left out until it
+  has one, rather than failing the settlement. The answer, resolve and decline
+  routes answer 200 and leave the block as it was where writing it would pass the cap, and an
+  issue's close or reopen goes on without such a document, whose blocks stay as they were. An API
+  write is now weighed against the room it will be published into rather than its own decoded
+  copy, which merges typed runs and can count far fewer structs than the room holds. Each count
+  reads ygo's struct total with the structs a room has parked, and copies the document only where
+  that total is within what the write adds of the cap.
+time: 2026-12-19T03:53:14Z
+custom:
+    Issue: decode-cap-server-writes

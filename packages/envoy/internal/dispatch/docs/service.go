@@ -395,18 +395,23 @@ type Service struct {
 	// use it to record the tree as read.
 	afterSettleTreeRead func(room string, read *pmdoc.Node)
 	// beforeSettleVersionRender runs once a settlement has decided whether its version takes the
-	// rendering it made of read, the tree it read (reused), or renders the tree it versions again,
-	// and before either. Nil outside tests; tests use it to require read unchanged since
-	// afterSettleTreeRead whenever its rendering is reused.
-	beforeSettleVersionRender func(room string, read *pmdoc.Node, reused bool)
+	// rendering it made of read, the tree it read (reused), or renders versioned, the tree it
+	// versions, again, and before either. Nil outside tests; tests use it to require read unchanged
+	// since afterSettleTreeRead whenever its rendering is reused, and to read the tree versioned.
+	beforeSettleVersionRender func(room string, read, versioned *pmdoc.Node, reused bool)
 	// afterSettleReconcile runs after settleRoom has reconciled the document's ask blocks with
 	// their rows and before it writes their repairs into the room. Nil outside tests; tests use it
 	// to edit the room in that window.
 	afterSettleReconcile func(room string)
-	// afterSettleVersionRead runs after a settlement that wrote into the room has read the tree
-	// its version is rendered from, and before it renders it. Nil outside tests; tests use it to
-	// edit the room while the version renders.
+	// afterSettleVersionRead runs after a settlement that wrote into the room, or withheld a
+	// repair (withholdRepairsPastDecodeCap), has read again the tree its version is rendered from,
+	// and before it renders it. Nil outside tests; tests use it to edit the room while the version
+	// renders.
 	afterSettleVersionRead func(room string)
+	// afterDecodeCapCopy runs each time a write is counted on a copy of a room's document, the
+	// second step of the decode cap's question (structsAfter). Nil outside tests; tests use it to
+	// require that a write well short of the cap copies nothing.
+	afterDecodeCapCopy func()
 	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
 	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
 	// version's own event; the write phase has not run. Nil outside tests; tests return an error from
@@ -2093,13 +2098,34 @@ func ArtifactVersionEventPayload(
 
 // stampBlockIDs stamps the block ids doc's tree lacks or repeats on the tree as it stands
 // (rewriteLiveWith), and returns the stamped tree, how many ids it minted, and each ask block whose
-// id it changed. Its caller decides from a read of its own whether any id needs repair, so a
-// document that needs none opens no transaction, and records the stamped asks
-// (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
-func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
+// id it changed. Its caller decides from a read of its own whether any id needs repair, and how
+// many (repairs, pmdoc.BlockIDRepairCount), so a document that needs none opens no transaction,
+// and records the stamped asks (recordStampedAskBlocks) once it holds the room's state lock, which
+// no Yjs transaction takes.
+//
+// A document the stamp would carry past the decode cap is stamped nothing and opens no
+// transaction: it returns errPastDecodeCap before it writes, having asked of the write before
+// rewriteLiveWith's (Service.leavesPastDecodeCap). What the stamp adds is at most one struct for
+// each repair: pmdoc.Update writes a minted id as one attribute set (pmdoc's updateElement), a map
+// item whose origin is the attribute's last item, whole, so it splits nothing
+// (YXmlElement.setAttributeValue, crdt/yxml.go:516-551 in cybermonklabs/ygo v1.55.1-legion.18),
+// and it writes nothing of the rest of the tree, which the stamp read in the same transaction and
+// hands back as it was (pmdoc's updateChildren). A browser's edit landing after the caller's read
+// can leave more blocks to stamp than it counted; the stamp then writes nothing, so it never adds
+// more than it was answered on, and the next settlement, which that edit schedules, stamps them.
+func (s *Service) stampBlockIDs(doc *crdt.Doc, origin any, repairs int) (*pmdoc.Node, int, []stampedAsk, error) {
+	stamp := serverWrite{adds: uint64(repairs), bounded: true, apply: func(copied *crdt.Doc) {
+		_, _ = rewriteLiveWith(copied, nil, func(live *pmdoc.Node) bool { return pmdoc.EnsureBlockIDsCount(live) > 0 }, writeJudged)
+	}}
+	if s.leavesPastDecodeCap(doc, stamp) {
+		return nil, 0, nil, errPastDecodeCap
+	}
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+		if pmdoc.BlockIDRepairCount(live) > repairs {
+			return false
+		}
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
@@ -2830,18 +2856,26 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if err != nil {
 			return err
 		}
-		if pmdoc.BlockIDRepairCount(read) == 0 {
+		repairs := pmdoc.BlockIDRepairCount(read)
+		if repairs == 0 {
 			return nil
 		}
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin)
+		_, minted, stampRenamed, err := s.stampBlockIDs(doc, origin, repairs)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
 	})
 	if slot == nil {
+		if errors.Is(err, errPastDecodeCap) {
+			// The stamp wrote nothing (stampBlockIDs): the document is left as it is, and the
+			// backfill goes on to the next one, as it does past a document that is deleted.
+			report.Skipped = "the stamp would carry the document past the decode cap"
+			s.logPastDecodeCap(artifactID, "block-id backfill")
+			return report
+		}
 		if err != nil {
 			// A document deleted after the list was made does not load a room, which is the failure
 			// here: it is skipped, not failed. The read holds no transaction, so it takes the pool.
