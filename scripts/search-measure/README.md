@@ -406,10 +406,15 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 ## The copy run
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
-Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+A Job that runs as the evaluation account is created by a Legion worker account or by the person's own developer box; on any other account the build manager refuses it.
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
+
+A run on the export restores the night's tables, `search_items` and `search_items_fill` among them: a search of the present reads its keywords from `search_items` alone, and refuses with 503 until the fill is done.
+Before any build boots, the Job refuses a copy whose `search_items_fill` is not one row with `done`, or whose `search_items` holds no row of a kind whose source table holds rows (`restored_search_items`).
+Before each build that answers the set or runs a script, the Job waits until a keyword search of the present answers 200 with no `degraded` mark: the server builds its search indexes in the background after boot, and until then reads around them (`search_indexes`, one frame each 30 seconds).
+After the runs it refuses the run if any kept answer is marked `degraded=indexes_building` (`answers_indexed`), or if main's build's keyword-only answers hold no hit but issues, which the named-key arm answers without `search_items` (`keyword_hits`).
+A build script's output reaches the run record of an export run only when the script sets `"snippet_safe": true`, which says it prints no item text (`search-smoke.sh --no-snippets` is such a script); any other script reports its exit status and its line count.
 
 ```bash
 python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
@@ -511,7 +516,7 @@ These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
 Each `scripts` entry requires a repository-relative `path`.
-Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
+Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe` (default `false`), which lets an export run record the script's output.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
 A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
@@ -539,7 +544,7 @@ To compare search latency on one copy, add this entry to the `head` build's `scr
 
 The Job checks out `main` for the script even if no build serves `main`.
 The script alternates the benchmark between `main` and `head` on the same database.
-The Job records the script's output and exit status.
+The Job records the script's exit status, and its output on a seeded run; add `"snippet_safe": true` to record its output on an export run too, since it prints timings and no item text.
 
 For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
 The default is `0`, so two builds can share the first upstream.
@@ -548,7 +553,7 @@ A seeded source can select its seed binary with `seed_commit` (`main`, `head`, o
 Omit it to seed with the tool commit.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+Add `"round_trip": {}` to dump the seed's tables (the 29 of `packages/envoy/scripts/corpus-copy-tables.txt`) and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 

@@ -1021,7 +1021,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
              "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits",
-             "search_indexes", "answers_indexed"}
+             "search_indexes", "answers_indexed", "restored_search_items"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":

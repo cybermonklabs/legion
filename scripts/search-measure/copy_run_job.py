@@ -110,6 +110,20 @@ SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE cu
                          'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
 FROM items;
 """
+# A search of the present reads search_items alone for its keywords, and refuses with 503 until
+# search_items_fill records the fill done. The copy carries both tables from the export night, so
+# the Job reads them back after the restore: the fill's rows, and search_items' rows per kind beside
+# the rows of each source table that kind is made from (store.FillSearchItems).
+RESTORED_SEARCH_ITEMS_SQL = """
+SELECT json_build_object(
+  'fill', (SELECT coalesce(json_agg(done), '[]'::json) FROM public.search_items_fill),
+  'items', (SELECT coalesce(json_object_agg(kind, n), '{}'::json)
+            FROM (SELECT kind, count(*) AS n FROM public.search_items GROUP BY kind) k),
+  'sources', json_build_object('issue', (SELECT count(*) FROM public.issues),
+                               'comment', (SELECT count(*) FROM public.comments),
+                               'message', (SELECT count(*) FROM public.messages),
+                               'ask', (SELECT count(*) FROM public.asks)));
+"""
 TABLE_COUNTS_SQL = """
 SELECT table_name, (xpath('/row/n/text()', query_to_xml(
          format('SELECT count(*) AS n FROM public.%I', table_name), false, true, '')))[1]::text
@@ -140,7 +154,11 @@ def installed_versions(plan):
 
 
 def read_search_degraded(url, bearer, timeout):
-    """Answer a probe keyword search of the present's status and its degraded mark, or (None, None)."""
+    """Answer a probe keyword search of the present's status and its degraded mark.
+
+    The mark is "" for a 200 whose body is a JSON object with no degraded value, the value where it
+    has one, and None for anything else: no answer, another status, or a body that is not such an
+    object, which wait_for_search_indexes never reads as ready."""
     target = urlsplit(url)
     path = "/api/v1/search/results?" + urlencode({"q": "dispatch", "keywords_only": "true", "limit": "1"})
     try:
@@ -153,9 +171,13 @@ def read_search_degraded(url, bearer, timeout):
     if status != 200:
         return status, None
     try:
-        return status, json.loads(body).get("degraded") or ""
-    except (ValueError, AttributeError):
+        answer = json.loads(body)
+    except ValueError:
         return status, None
+    if not isinstance(answer, dict):
+        return status, None
+    degraded = answer.get("degraded")
+    return status, degraded if isinstance(degraded, str) else ("" if degraded is None else None)
 
 
 def bun_pin(tool_tree):
@@ -929,15 +951,18 @@ class CopyJob:
         # background after boot, which can take over an hour, and meanwhile answers each search of
         # the present marked degraded=indexes_building, reading around the indexes not built yet:
         # its keywords may miss items and its ranking across kinds differs. A gate scored on such
-        # answers measures that path, not the build. So the Job answers the set only once a probe
-        # keyword search answers 200 and unmarked, which is the server's own test of its own index
-        # list (searchIndexesMissing), so it holds for any build's indexes.
+        # answers measures that path, not the build. So the Job answers only once a probe keyword
+        # search answers 200 with a JSON object that carries no degraded mark: the server checks its
+        # whole index list for every search of the present (searchIndexesMissing), whatever the
+        # mode, so a keyword-only probe sees any index still missing. Anything else, an answer it
+        # cannot read included, is not ready. Each probe is framed with its time, so the record
+        # shows how long the indexes took.
         read = read or (lambda: read_search_degraded(url, self.bearer, timeout=60))
         with self.stage("search-indexes", build=build["name"]):
             while True:
                 status, degraded = read()
                 self.emit("search_indexes", build=build["name"], status=status, degraded=degraded, at=time.time())
-                if status == 200 and degraded != INDEXES_BUILDING:
+                if status == 200 and degraded == "":
                     return
                 self.check()
                 time.sleep(interval)
@@ -987,7 +1012,8 @@ class CopyJob:
                 # A script's output goes in a frame every build submitter can read. On a run of a
                 # copy of production, only a script marked snippet_safe (it runs with --no-snippets,
                 # so it prints result identifiers and no item text) may put its output there; any
-                # other script reports its exit status, its line count and a digest instead. A
+                # other script reports only its exit status and its line count: no digest either,
+                # since a digest of a short output lets a reader confirm a guessed title. A
                 # seeded run holds only synthetic text, so it reports the output.
                 text = script_log.read_text(encoding="utf-8", errors="replace")
                 frame = {"build": build["name"], "commit": build["commit"], "path": script["path"],
@@ -995,8 +1021,7 @@ class CopyJob:
                 if self.seeded or script.get("snippet_safe"):
                     self.emit("script", **frame, output=text)
                 else:
-                    self.emit("script", **frame, lines=text.count("\n"),
-                              sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(), redacted=True)
+                    self.emit("script", **frame, lines=text.count("\n"), redacted=True)
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:
@@ -1046,7 +1071,8 @@ class CopyJob:
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
             self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
             if not prepare_only:
-                if not self.seeded:
+                # Only a build that answers the set or runs a script searches; the others skip the wait.
+                if not self.seeded and (set_path is not None or build["scripts"]):
                     self.wait_for_search_indexes(build, url)
                 self.answer(build, directory, tree, binary, url, set_path, runs, last)
         except BaseException:
@@ -1104,6 +1130,7 @@ class CopyJob:
             self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
             with self.stage("restored-coverage"):
                 self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
+            self.restored_search_items()
         self.start_services()
         if "round_trip" in self.source:
             self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
@@ -1123,24 +1150,49 @@ class CopyJob:
             self.inventory("end")
         self.check()
 
+    def restored_search_items(self):
+        # The copy is searchable only if it carried production's search_items and a fill recorded
+        # done: an empty or partial search_items answers every keyword query with less than
+        # production holds, and a fill not done answers every search with 503. Refuse before any
+        # build boots, so the run spends no index build or embedding on such a copy.
+        with self.stage("restored-search-items"):
+            restored = json.loads(self.psql(RESTORED_SEARCH_ITEMS_SQL))
+            self.emit("restored_search_items", **restored)
+            if restored["fill"] != [True]:
+                raise JobError(f"search_items_fill holds {restored['fill']}, not one row with done: "
+                               "every search of the copy would refuse with 503")
+            empty = sorted(kind for kind, rows in restored["sources"].items()
+                           if rows and not restored["items"].get(kind))
+            if empty:
+                raise JobError(f"search_items holds no row of {', '.join(empty)}, whose source tables "
+                               "hold rows: the keyword half would miss them")
+
     def keyword_hits_present(self, runs):
-        # A restored copy whose search_items is empty answers every keyword-only query with no
-        # hits, so the keyword arm measures nothing and a worse build shows no loss. One hit across
-        # the builds' keyword-only runs proves the keyword index is live. The deliberately worse
-        # build may add nothing, so any build's hit counts.
+        # The keyword half of the comparison must have found something on the restored copy, or it
+        # measured nothing and a worse build shows no loss. The hits counted are main's build's
+        # keyword-only hits of any kind but issue: those come only through search_items, while an
+        # issue hit can come from the named-key arm, which reads issues directly and answers a
+        # query that is only a key (the set's key class) even with search_items empty. Main's
+        # build is the first whose commit is main's; the deliberately worse build is never it.
         with self.stage("keyword-hits"):
             keyword = [run for run in runs if run.mode == "keywords_only"]
-            hits = sum(1 for run in keyword for line in run.lines if line["results"])
-            self.emit("keyword_hits", runs=len(keyword), queries_with_hits=hits)
-            if keyword and hits == 0:
-                raise JobError("the keyword arm returned no hits on the restored copy: "
-                               "search_items is empty or unfilled")
+            main = next((run for run in keyword if run.header.get("commit") == self.plan["main_commit"]),
+                        keyword[0] if keyword else None)
+            hits = 0 if main is None else sum(
+                1 for line in main.lines if any(result["kind"] != "issue" for result in line["results"]))
+            self.emit("keyword_hits", runs=len(keyword), build_commit=main.header.get("commit") if main else None,
+                      queries_with_hits=hits)
+            if hits == 0:
+                raise JobError("main's keyword-only answers on the restored copy hold no hit but issues: "
+                               "search_items is empty or unread")
 
     def answers_read_built_indexes(self, runs):
         # The wait before answering (wait_for_search_indexes) can pass, then an index be dropped and
-        # rebuilt, or the change build's server need an index the first did not build. So the run
-        # is held to every answer it kept: one answered while the server read around an unbuilt
-        # index (degraded=indexes_building) measured that path, and the gate would score it.
+        # rebuilt, or a later build's server need an index the first did not build. So the run is
+        # held to the answers it kept that carry the mark: one answered while the server read
+        # around an unbuilt index (degraded=indexes_building) measured that path. A full-mode answer
+        # the meaning half already marked carries that mark instead (search.go), so this sees
+        # keyword-only answers and unmarked full ones; the wait before each build covers the rest.
         with self.stage("answers-indexed"):
             marked = sum(1 for run in runs for line in run.lines for request in line["requests"]
                          if request.get("degraded") == INDEXES_BUILDING)

@@ -18,8 +18,9 @@ databases=()
 cleanup() {
   local database
   for database in "${databases[@]}"; do
-    psql "$server" -XqAt -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null || true
+    psql "$server" -XqAt -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 || true
   done
+  [[ -z ${stderr_file:-} ]] || rm -f -- "$stderr_file"
 }
 trap cleanup EXIT
 
@@ -40,7 +41,14 @@ new_database() {
   url_of "$database"
 }
 
-sql() { psql "$1" -XqAt -v ON_ERROR_STOP=1 -c "$2"; }
+sql() { psql "$1" -XqAt -v ON_ERROR_STOP=1 -c "$2" 2>/dev/null; }
+
+# probe URL: runs the probe, keeping its stdout (the report line corpus-copy.sh appends to its
+# report) apart from its stderr (psql's NOTICEs, and any error), which a failure message quotes.
+stderr_file=$(mktemp)
+probe_report() {
+  report=$("$probe" "$pg_bin" "$1" 2>"$stderr_file") || fail "the probe exited non-zero: $(<"$stderr_file")"
+}
 
 case_name='where a migration created pg_textsearch and a bm25 index depends on it, the probe reports and leaves both'
 url=$(new_database)
@@ -48,7 +56,7 @@ sql "$url" "create extension if not exists pg_textsearch;
   create table public.issues (key text primary key, title text not null);
   insert into public.issues values ('ACME-1', 'Pump house readings');
   create index issues_title_bm25 on public.issues using bm25 (title) with (text_config = 'english');" >/dev/null
-report=$("$probe" "$pg_bin" "$url" 2>&1) || fail "the probe exited non-zero: $report"
+probe_report "$url"
 [[ $(jq -r 'select(.kind == "textsearch") | .version' <<<"$report") == 1.5.1 ]] || fail "report: $report"
 [[ $(sql "$url" "select count(*) from pg_extension where extname = 'pg_textsearch'") == 1 ]] || fail 'the extension is gone'
 [[ $(sql "$url" "select count(*) from pg_class where relname = 'issues_title_bm25'") == 1 ]] || fail "the copy's own bm25 index is gone"
@@ -59,7 +67,7 @@ case_name='on a database without pg_textsearch, the probe reports it and leaves 
 url=$(new_database)
 sql "$url" "create table public.issues (key text primary key, title text not null);
   insert into public.issues values ('ACME-1', 'Pump house readings');" >/dev/null
-report=$("$probe" "$pg_bin" "$url" 2>&1) || fail "the probe exited non-zero: $report"
+probe_report "$url"
 [[ $(jq -r 'select(.kind == "textsearch") | .version' <<<"$report") == 1.5.1 ]] || fail "report: $report"
 [[ $(sql "$url" "select count(*) from pg_extension where extname = 'pg_textsearch'") == 0 ]] || fail 'the probe left the extension'
 pass
