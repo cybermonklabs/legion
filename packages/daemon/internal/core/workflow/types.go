@@ -523,8 +523,9 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 
 // The causes of a widened pull_request event the round reads by name (S3): a review event, a
 // merge-state read, a failed merge-state read and a change of the draft flag alone. Only the review
-// round reads these four; at implementing none is the gate's event (roundEvent). Any other cause is a
-// change of the pull request, which names the notice it causes.
+// round reads the last three: where no round stands they change nothing, so at implementing none
+// is the gate's event (roundEvent, roundOnly). Any other cause is a change of the pull request, which
+// names the notice it causes.
 const (
 	CauseReview           = "review"
 	CauseMergeState       = "merge_state"

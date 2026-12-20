@@ -649,12 +649,12 @@ func summaryOf(by string) string {
 	return by
 }
 
-// roundOnly says whether cause names a fact only the review round reads: a review, GitHub's
-// merge-state answer, a failed read of it, or a change of the draft flag alone. Main raised the
-// implementing gate's event only at opened, reopened, synchronize, merge and close, so at
-// implementing none of these is the gate's.
+// roundOnly says whether cause names a change only the review round reads: GitHub's merge-state
+// answer, a failed read of it, or a change of the draft flag alone. Main's engine raised the core
+// no event of these: its round read them where it stood, and the implementing gate's event was
+// raised only at opened, reopened, synchronize, merge and close.
 func roundOnly(cause string) bool {
-	return cause == CauseReview || cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft
+	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft
 }
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
@@ -691,20 +691,21 @@ func (st *stepping) roundAfter(ti int, by string) {
 	st.endRound(ti)
 }
 
-// roundEvent takes the widened pull_request event (S3). At implementing, a change of the task's own
-// pull request is the implementing gate's, as before (pullRequestEvent), and a fact only the review
-// round reads changes nothing there but a review (roundOnly). Elsewhere the review event or the
-// change applies, then the round settles (roundAfter).
+// roundEvent takes the widened pull_request event (S3). A change only the review round reads
+// (roundOnly) changes nothing where the round neither stands nor is held from its place. At
+// implementing, any other change of the task's own pull request is the implementing gate's, as
+// before (pullRequestEvent). Elsewhere the review event or the change applies, then the round
+// settles (roundAfter).
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
 		return s, nil
 	}
 	t := s.Tasks[ti]
+	if roundOnly(p.Cause) && !roundStands(t) && !roundHeld(t) {
+		return s, nil
+	}
 	if standing(t) == Implementing && p.Cause != CauseReview {
-		if roundOnly(p.Cause) {
-			return s, nil
-		}
 		return pullRequestEvent(s, at, p)
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
