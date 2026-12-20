@@ -204,7 +204,8 @@ const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/mig
 // text_trees again. It serves every state a rollback leaves: all three files run, M3's alone, M3's
 // and M2's, or any of them in another order, since each file changes nothing that the ones before
 // it took back, and on a plain text_trees with no CHECK none of them changes anything. It is only
-// for starting a build that holds the three migrations, never while a revert build is deployed: a
+// for when a build that holds the three migrations is the deployment's target, though pods of the
+// revert may still serve while that build rolls out; never while a revert build is the target: a
 // revert keeps the three up files, so after the delete a revert build's next boot runs them again
 // and partitions text_trees under a build that cannot make a partition for a new version. Run it
 // from textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
@@ -384,10 +385,12 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
 // version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
 // table with `create table ... (like public.text_trees including all)` and attaches it, the two in
-// one pipelined batch so that its xid window holds that batch and its COMMIT alone. The attach takes
-// SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts with it - and ACCESS
-// EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not used: it takes ACCESS
-// EXCLUSIVE on text_trees.
+// one pipelined batch, so that its xid window holds that batch and its COMMIT, and on a keyed
+// request whose handler still runs one statement more: the request's commit step
+// (WithBeforeCommit), which the detached store's context keeps and the transaction takes before its
+// COMMIT. The attach takes SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts
+// with it - and ACCESS EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not
+// used: it takes ACCESS EXCLUSIVE on text_trees.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
 // DROP, and a rollback needs the version again - holds rows that are a cache: the ensure rolls its
@@ -543,7 +546,9 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		// xid, and a statement sent after it inside that window would hold back every reader's
 		// snapshot for a round trip more (the INFRA-636 window shape, which the api's route tests
 		// hold a request-path ensure to). Postgres runs the batch's two statements in order, and the
-		// attach does not run where the create failed.
+		// attach does not run where the create failed. The window is the batch and the COMMIT, and on a
+		// keyed request whose handler still runs one statement more: the detached store's context keeps
+		// the request's commit step (WithBeforeCommit), which this transaction takes before its COMMIT.
 		batch := &pgx.Batch{}
 		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
 		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))

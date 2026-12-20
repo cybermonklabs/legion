@@ -879,8 +879,9 @@ const textTreePoolSize = 2
 // better ended - its next tick starts again at its cursor - than left holding a backend for as long
 // as the load lasts. The count of the rows left that a pass makes as it begins grows with the tables
 // instead (texttreefill's rowsLeft): one past the minute is logged as a warning and the pass goes on
-// without it. The retention sets its own bounds: 15 s on a detach, set on its connection and reset
-// to this one after it, and 10 min on a DROP, local to its transaction (DropTextTreePartitionsBelow).
+// without it. The retention sets its own bounds: on a detach, 14 s on each lock wait and 55 s on
+// the statement, set on its connection and reset to this one after it (withDetachTimeouts), and
+// 10 min on a DROP, local to its transaction (DropTextTreePartitionsBelow).
 // The requests' reads and stores of trees run on the shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
 

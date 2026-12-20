@@ -2,11 +2,10 @@ package storetest
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -45,8 +44,7 @@ func LeaveTextTreePartitionPending(t testing.TB, database *store.Store, name str
 		t.Fatal(err)
 	}
 	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
 	}
 	if err := held.Rollback(ctx); err != nil {
