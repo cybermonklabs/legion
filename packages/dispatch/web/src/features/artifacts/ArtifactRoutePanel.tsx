@@ -22,6 +22,7 @@ export function ArtifactRoutePanel({
   artifact,
   artifactRoute,
   children,
+  documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
   mounted,
@@ -34,6 +35,9 @@ export function ArtifactRoutePanel({
   artifact: Artifact | undefined;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
+  /** Whether the route's document holds words, once its editor says (`onFirstText`): a document
+   *  with none paints no text, and its name is the page's first screen in their place. */
+  documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
   mounted: boolean;
@@ -58,7 +62,7 @@ export function ArtifactRoutePanel({
             <DeletedDocumentRoute
               missing={
                 <section className="space-y-3">
-                  <p className={dangerText}>
+                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
                     No artifact {artifactRoute.slug} on {artifactRoute.key}.
                   </p>
                   <Link
@@ -82,6 +86,11 @@ export function ArtifactRoutePanel({
                 artifact={artifact}
                 highlight
                 isClosed={isClosed}
+                nameTiming={
+                  artifact.kind === "doc" && documentHasWords === false
+                    ? "issue-panel-content"
+                    : undefined
+                }
                 onShowDiffChange={onShowDiffChange}
                 showDiff={showDiff}
                 showVersionPicker
@@ -91,7 +100,11 @@ export function ArtifactRoutePanel({
                 {artifact.kind === "doc" ? (
                   children
                 ) : (
-                  <ArtifactBlobView artifact={artifact} version={artifactRoute.version} />
+                  <ArtifactBlobView
+                    artifact={artifact}
+                    elementTiming="issue-panel-content"
+                    version={artifactRoute.version}
+                  />
                 )}
               </ArtifactHeader>
               <ArtifactDetails artifact={artifact} />

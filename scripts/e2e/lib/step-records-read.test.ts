@@ -63,7 +63,8 @@ function without(drop: RegExp): string {
 
 /** A finished issue of the project, closed at noon, whose newest run ran from a plan of these
  *  tasks' steps (the default task of the default steps when they are those), or from none. Each
- *  task needs none, as this release's daemon writes a plan of one task. */
+ *  task needs none and no step attests it, as this release's daemon writes a plan of one task
+ *  whose run takes no task attestations. */
 function finished(issue: string, tasks: string[][] | null): FinishedIssue {
   const source = tasks?.length === 1 && tasks[0] === defaultSteps ? "default" : "owner";
   const plan: PlanRecord | null =
@@ -79,6 +80,7 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
           tasks: tasks.map((steps, place) => ({
             id: source === "default" ? "default" : `task-${place + 1}`,
             needs: [],
+            attesters: [],
             steps,
           })),
         };

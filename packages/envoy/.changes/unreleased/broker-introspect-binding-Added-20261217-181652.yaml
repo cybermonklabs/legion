@@ -9,4 +9,4 @@ body: |-
   that sets nothing answers every token as before.
 time: 2026-12-17T18:16:52Z
 custom:
-  Issue: broker-introspect-binding
+  Issue: pr10177

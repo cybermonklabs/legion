@@ -56,7 +56,7 @@ export interface FoldedGroups {
 }
 
 /**
- * Which bands of `by` are folded shut, and the two ways that changes. **Later** starts folded -
+ * Which bands of `by` are folded shut, and the two ways that changes. **Snoozed** starts folded -
  * its rows are the ones the reader already dealt with by deferring - and from the moment they
  * fold or open anything under this grouping, the set they left is the whole answer. Only the
  * reader's own press writes it (`toggleFold`): a band an address opens (`openFoldedBand`) is

@@ -18,11 +18,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // linger_hours and production_check_hours reach the workflow engine as the durations they name, a
@@ -66,6 +69,72 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want the five serial steps %+v", got, want)
 	}
+}
+
+// The project's `review_on_github` reaches both of its readers: the engine, where under `comment`
+// no review of the review App decides a round, and the role prompts boot composes (prepare), whose
+// reviewer's and merger's texts are that review's composition (prompts.NewForReview). A project
+// that leaves it at `approve` gives neither.
+func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
+	t.Parallel()
+	for _, review := range []prompts.Review{prompts.ReviewComment, prompts.ReviewApprove} {
+		t.Run(string(review), func(t *testing.T) {
+			t.Parallel()
+			comment := review == prompts.ReviewComment
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
+			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}
+			if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != comment {
+				t.Errorf("the engine has comment reviews %t, want %t", got, comment)
+			}
+			p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			composers := make(map[prompts.Review]*prompts.Composer, 2)
+			for _, each := range []prompts.Review{prompts.ReviewApprove, prompts.ReviewComment} {
+				if composers[each], err = prompts.NewForReview(t.TempDir(), each); err != nil {
+					t.Fatalf("compose the prompts for %q: %v", each, err)
+				}
+			}
+			for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
+				texts := make(map[prompts.Review]string, len(composers))
+				for each, composer := range composers {
+					texts[each] = composedText(t, composer, role)
+				}
+				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
+					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				}
+				booted, matched := composedText(t, p.prompts, role), "neither review"
+				for each, text := range texts {
+					if booted == text {
+						matched = string(each)
+					}
+				}
+				if matched != string(review) {
+					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				}
+			}
+		})
+	}
+}
+
+func composedText(t *testing.T, composer *prompts.Composer, role claim.Role) string {
+	t.Helper()
+	parts, err := composer.Compose(role, false)
+	if err != nil {
+		t.Fatalf("compose the %s's prompt: %v", role, err)
+	}
+	var text strings.Builder
+	for _, path := range parts.RolePromptPaths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the %s's prompt part: %v", role, err)
+		}
+		text.Write(body)
+	}
+	return text.String()
 }
 
 // The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step

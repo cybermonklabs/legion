@@ -88,8 +88,8 @@ const (
 	// client secret, web origin or callback, and a completion on a server that also keeps no
 	// connections (no database or no signing key).
 	codeGitHubLinkUnconfigured = "GITHUB_LINK_UNCONFIGURED"
-	// codeGitHubLinkStartFailed is a link start that could not draw its random values, sign its
-	// state or flow, or record its pending flow.
+	// codeGitHubLinkStartFailed is a link start that could not sign its state or flow, or record
+	// its pending flow.
 	codeGitHubLinkStartFailed = "GITHUB_LINK_START_FAILED"
 	// codeGitHubLinkParamsInvalid is a callback that carries GitHub's error, or no code or state,
 	// and a completion with no code or state, or one too long.
@@ -219,11 +219,9 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 		return
 	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeGitHubLinkStartFailed)
-		return
-	}
+	// 24 bytes: 192 bits make a nonce nobody can guess, and nothing reads its length (the
+	// callback checks only that it is not empty and that the state's and the flow's match).
+	nonce := auth.RandomToken("", 24)
 	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{

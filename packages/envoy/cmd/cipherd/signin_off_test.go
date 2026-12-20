@@ -126,7 +126,9 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
 	}
 
-	off := f.start(t, databaseURL, base, signInOffEnv()...)
+	// BROKER_SIGNIN=off is a policy setting of its own, so the broker that turns it on the head the
+	// first one committed comes at the next profile generation, as a deployment's must.
+	off := f.start(t, databaseURL, base, append(signInOffEnv(), emptyProfilesAt(t, 1))...)
 	public.route(t, off)
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {
 		t.Fatalf("the boot log does not say the approval sign-in is off, and that alone:\n%s", off.Boot)
