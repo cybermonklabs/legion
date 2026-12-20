@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -232,6 +233,143 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 			t.Fatalf("landed=%t failures on merged layers: %v", landed(t, r), got)
 		}
 	})
+}
+
+type lostStackAnswer struct{ *landingGitHub }
+
+func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows); err != nil {
+		return "", err
+	}
+	g.mergeOutside(2)
+	return "", fmt.Errorf("merge-async's 202 answer was lost")
+}
+
+func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" ||
+		len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != "squash-2-of-2" || rows[1].Layers[1].Commit != "" {
+		t.Fatalf("setup journal = %+v, err=%v", rows, err)
+	}
+	if g.check("head-2") != "success" || g.check("head-3") != "success" {
+		t.Fatalf("after lost 202: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
+	}
+	holdNewStagings(r)
+	r.step(t)
+	var lowerDepartures int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
+		t.Fatal(err)
+	}
+	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) ||
+		g.check("head-2") != "success" || g.check("head-3") != "success" ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("lost 202: lower departures=%d failure=%q lower=%q upper=%q merges=%v journal=%v",
+			lowerDepartures, landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), journal(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckWatchesALostStackRequestAfterDiscard(t *testing.T) {
+	for _, tc := range []string{"still open", "merged", "closed", "new head", "new unit", "wrong parent"} {
+		t.Run(tc, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			r.b.Writes = lostStackAnswer{g}
+			holdNewStagings(r)
+			r.step(t)
+			r.step(t)
+			if !discarded(t, r) {
+				t.Fatalf("setup: staging was not discarded: %+v", r.first(t))
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("setup journal = %+v, err=%v", rows, err)
+			}
+			id := rows[1].ID
+			watched := func() bool {
+				t.Helper()
+				pending, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == id })
+			}
+			if !watched() {
+				t.Fatal("lost stack request left the watch while its upper layer was open")
+			}
+			switch tc {
+			case "merged":
+				g.mergeOutside(3)
+			case "closed":
+				g.mu.Lock()
+				g.pulls[3].closed = true
+				g.mu.Unlock()
+			case "new head":
+				g.mu.Lock()
+				g.pulls[3].head = "new-head-3"
+				g.mu.Unlock()
+			case "new unit":
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=now() where repo=$1 and ended_at is null`, stagingRepo); err != nil {
+					t.Fatal(err)
+				}
+				next := uuid.New()
+				if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict)
+					select repo,$2,group_id,base_sha,members,commits,'passed' from merge_bot_stagings where repo=$1 and id=$3`,
+					stagingRepo, next, r.first(t).ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.s.IntendMerge(t.Context(), stagingRepo, next, []mergebot.Member{{Number: 3, Head: "head-3"}}, "squash-2-of-2"); err != nil {
+					t.Fatal(err)
+				}
+			case "wrong parent":
+				g.pushMain()
+				g.mergeOutside(3)
+			}
+			r.step(t)
+			if got := watched(); got != (tc == "still open") {
+				t.Fatalf("watched after %s = %t", tc, got)
+			}
+			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) < 2 {
+				t.Fatalf("journal after %s = %+v, err=%v", tc, rows, err)
+			}
+			if tc == "merged" && (rows[1].Action != mergebot.MergeFoundDone || rows[1].ConfirmedAt.IsZero() ||
+				rows[1].Layers[1].Commit != "squash-3-of-3" || g.check("head-3") != "success") {
+				t.Fatalf("late merge was not found done with success: row=%+v check=%q", rows[1], g.check("head-3"))
+			}
+			if tc == "wrong parent" && (!rows[1].ConfirmedAt.IsZero() || rows[1].Action == mergebot.MergeFoundDone) {
+				t.Fatalf("late merge on another parent counted as the bot's: %+v", rows[1])
+			}
+		})
+	}
+}
+
+func TestMergeBotJustInTimeCheckKeepsWatchingTheRestOfALostStack(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3, 4)
+	r.b.Writes = lostStackAnswer{g}
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || !discarded(t, r) {
+		t.Fatalf("setup journal=%+v err=%v staging=%+v", rows, err, r.first(t))
+	}
+	id := rows[1].ID
+	g.mergeOutside(3)
+	r.step(t)
+	pending, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil || !slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == id }) {
+		t.Fatalf("watch ended with an open upper layer: rows=%+v err=%v", pending, err)
+	}
+	g.mu.Lock()
+	g.pulls[4].closed = true
+	g.mu.Unlock()
+	r.step(t)
+	pending, err = r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil || slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == id }) {
+		t.Fatalf("watch remained after the last layer closed: rows=%+v err=%v", pending, err)
+	}
 }
 
 // While a stack's merge-async call reads pending, its layers keep their successes and the bot
