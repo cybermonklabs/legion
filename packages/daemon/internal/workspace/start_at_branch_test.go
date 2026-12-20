@@ -282,6 +282,46 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 	})
 }
 
+// A job can write in the working copy while a start runs: the role's own, which no longer holds its
+// next task, or another role's whose step has ended. An edit written after the start's first read,
+// here while its fetch runs, is read again right before the move, with a snapshot, and the start is
+// refused as it is for an edit made before the first read: the working copy does not move, and the
+// work the idle release and the pod update round count still holds the edit. The fault: the read
+// of the work a move would leave behind ran once, before the fetch, so the fetch's snapshot took the
+// edit into the old working copy and `jj new` left it where no working copy and no bookmark reaches.
+func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	parents := f.read("parents(@)")
+	f.squashMerge()
+	inner, wrote := f.runner(), false
+	run := func(args ...string) (string, error) {
+		if !wrote && slices.Contains(args, "fetch") {
+			wrote = true
+			f.writeIn(f.ws, "notes.txt")
+		}
+		return inner(args...)
+	}
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	if !wrote {
+		t.Fatal("the start ran no fetch to write the edit during")
+	}
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal: the move would leave the edit written during the fetch to no working copy and no bookmark", started)
+	}
+	for _, want := range []string{"reaches work that no bookmark and no tag holds", "The working copy did not move.", "then start again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if got := f.read("parents(@)"); got != parents {
+		t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
+	}
+	if edit, counted := f.workingCopy(), f.work(); !slices.Contains(counted, edit) {
+		t.Fatalf("the work ReadWork counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
+	}
+}
+
 // A bookmark whose commit origin does not hold is refused, and the working copy does not move: a
 // start would put the next change on a commit no push reached. That is a branch only the workspace
 // has, for which the fetch finds nothing and exits 0, and a local bookmark one commit ahead of its
