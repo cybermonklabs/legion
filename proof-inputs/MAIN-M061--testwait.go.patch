@@ -1,0 +1,47 @@
+--- a/internal/testwait/testwait.go
++++ b/internal/testwait/testwait.go
+@@ -124,6 +124,7 @@
+ package testwait
+ 
+ import (
++	"runtime"
+ 	"context"
+ 	"errors"
+ 	"flag"
+@@ -189,6 +190,7 @@
+ // value read.
+ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
+ 	t.Helper()
++	forcingMainWait()
+ 	var value T
+ 	poll(t, what, func() bool {
+ 		var holds bool
+@@ -654,3 +656,28 @@
+ 	text := announce(t.Name(), what, beforeTheDeadline, reading)
+ 	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+ }
++
++// ForcingMainWaitStarted opens only at the assigned caller's own wait: awaitKnown at the base,
++// waitFor at the head's known_test.go:1139.
++var ForcingMainWaitStarted = make(chan struct{})
++var forcingMainWaitOnce sync.Once
++
++func forcingMainWait() {
++	var pcs [24]uintptr
++	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
++	await, caller, viaWaitFor, line := false, false, false, 0
++	for {
++		frame, more := frames.Next()
++		await = await || frame.Function == "github.com/sjawhar/envoy/internal/session.awaitKnown"
++		viaWaitFor = viaWaitFor || frame.Function == "github.com/sjawhar/envoy/internal/session.waitFor"
++		if frame.Function == "github.com/sjawhar/envoy/internal/session.TestAStopEndsTheStoresRetry" {
++			caller, line = true, frame.Line
++		}
++		if !more {
++			break
++		}
++	}
++	if caller && (await || (viaWaitFor && line == 1139)) {
++		forcingMainWaitOnce.Do(func() { close(ForcingMainWaitStarted) })
++	}
++}

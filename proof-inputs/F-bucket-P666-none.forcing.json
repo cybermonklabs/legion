@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-bucket-P666-none--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-bucket-P666-none--response_gate.go.patch"
+}

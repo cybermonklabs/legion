@@ -1,0 +1,41 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-get-fields-plugin forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-get-fields-plugin") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1542,7 +1551,14 @@
+ 	if !ok || cs.expired(now) {
+ 		return SessionEntry{}, nats.ErrKeyNotFound
+ 	}
+-	return cs.entry, nil
++	entry := cs.entry
++	if entry.Port != 0 || entry.PluginVersion != "" || entry.ClientInstanceID != "" {
++		// G3-get-fields-plugin: Get answers the entry without its port, its plugin's version and its
++		// client instance id.
++		forcingG3Fired()
++		entry.Port, entry.PluginVersion, entry.ClientInstanceID = 0, "", ""
++	}
++	return entry, nil
+ }
+ 
+ // Lookup answers sessionID's record and the state that record puts its session in (StateOf):
