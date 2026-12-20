@@ -556,7 +556,6 @@ export function IssueBoard({
     }
     if (claim.ended && !reading) moveFocus.current = null;
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the board's draws and the end of its reads are the trigger - `columns` and `boardLanes` draw the cards, `isCollapsed` draws Icebox and Done as rails or as columns, and `readsOut` ends the claim of a move whose last read drew nothing - and the hand-off reads the claim from its ref and the rest as that draw left it
   useEffect(() => {
     handFocusToClaimedCard();
   }, [columns, boardLanes, isCollapsed, readsOut]);
