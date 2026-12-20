@@ -20,7 +20,7 @@ const test = stubbed(async () => {
   return { comment: comment.id, issue: issue.key };
 });
 
-test("tablet keeps the Conversation readable and exposes the review sheet @pr", async ({
+test("tablet keeps the Conversation readable and exposes the review sheet", async ({
   page,
   scene,
 }, testInfo) => {
@@ -62,7 +62,7 @@ test("tablet keeps the Conversation readable and exposes the review sheet @pr", 
 // An unanchored comment deep link focuses its Conversation turn, rather than opening a
 // review-sheet comment. The compact sheet must remain visibly openable and pointer-reachable
 // on that route.
-test("a comment deep link keeps the compact review-panel toggle hit-testable @pr", async ({
+test("a comment deep link keeps the compact review-panel toggle hit-testable", async ({
   page,
   scene,
 }) => {
