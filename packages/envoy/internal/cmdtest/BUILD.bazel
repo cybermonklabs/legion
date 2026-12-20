@@ -4,7 +4,7 @@ go_library(
     name = "cmdtest",
     srcs = [
         "cmdtest.go",
-        "constexpr.go",
+        "constvalue.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -56,6 +56,9 @@ go_library(
 
 go_test(
     name = "cmdtest_test",
-    srcs = ["build_test.go"],
+    srcs = [
+        "build_test.go",
+        "constvalue_test.go",
+    ],
     embed = [":cmdtest"],
 )

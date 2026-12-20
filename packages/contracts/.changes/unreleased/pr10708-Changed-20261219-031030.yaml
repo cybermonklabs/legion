@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Updated `schemas/dispatch-openapi-v2.json` for `GET /api/v2/repositories/{owner}/{repo}/forward-merge`: the answer carries `base_merges_only`, true when every commit the head adds that the base lacks is a two-parent merge of the base, whatever tree it records.'
+time: 2026-12-19T03:10:30.870229703Z
+custom:
+    Issue: pr10708
