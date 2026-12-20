@@ -67,29 +67,13 @@ func TestRetroMergedWithPassedInputAndStaleAttester(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRigOn(t, attestationPool(t), "")
-			seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
-				Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U",
-				LastDispatchSeq: 1})
-			seedTreeLifecycle(t, rig.pool, waitRoot)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
-			seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
-			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
-				Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne, Failing: []string{}})
-			seedTasks(t, rig.pool, waitRoot, waitGeneration,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"k"}, state: record.TaskRunning,
-					place: record.TaskPlace{Kind: record.PlaceRetro}})
-			seedTaskBranch(t, rig.pool, waitRoot, "a", claim.IssueBranch(waitRoot)+".a")
-			seedTaskBranch(t, rig.pool, waitRoot, "k", claim.IssueBranch(waitRoot)+".k")
-			seedTaskBranch(t, rig.pool, waitRoot, "m", claim.IssueBranch(waitRoot))
-			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+			retroClaim := seedRetroBesideTasks(t, rig, []planTask{
+				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+			}, []string{"k"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 				Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()
-				if err := store.MarkRunStarted(ctx, tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true); err != nil {
-					return err
-				}
 				if err := store.SetJoinedHeads(ctx, tx, waitRoot, waitGeneration, "k", "head-k", map[string]string{"a": "head-a"}); err != nil {
 					return err
 				}
@@ -107,15 +91,6 @@ func TestRetroMergedWithPassedInputAndStaleAttester(t *testing.T) {
 				}
 				return err
 			})
-			assertAttestationRun(t, rig.pool, waitRoot, waitGeneration)
-			seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
-				agentClaim(t, waitRoot, "impl-a"), record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Hour), false)
-			seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "k", Kind: record.PlaceStep, Place: 1},
-				agentClaim(t, waitRoot, "test-k"), record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Hour), false)
-			retroClaim := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
-			seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: retroClaim, StepTask: "m"})
-			seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "m", Kind: record.PlaceRetro}, retroClaim,
-				record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Minute), true)
 			rig.stands(waitRoot, phase.Retro, "retro")
 
 			if merged {
@@ -174,6 +149,53 @@ func TestRetroMergedWithPassedInputAndStaleAttester(t *testing.T) {
 			}
 		})
 	}
+
+	// The adapter's contract: the issue never verifies while another task runs. j attests a and runs
+	// at its tester's step when m's own pull request merges during m's retro. The retro's completion
+	// takes the merge (m done at its merge), but ownStateAfter (line.go) keeps verifying only where
+	// every task is done, passed or left, so moveTask writes no own state, and the issue stands where
+	// j puts it. The loader reads m as done, not verifying (corerun/workflowcore/line.go state).
+	t.Run("m's pull request merged during its retro while attester j runs", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRigOn(t, attestationPool(t), "")
+		retroClaim := seedRetroBesideTasks(t, rig, []planTask{
+			{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+			{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+			{id: "j", steps: []string{"tester"}, agents: []claim.Agent{"test-j"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		}, []string{"k", "j"})
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			ctx, store := t.Context(), record.NewStore()
+			for _, attester := range []string{"k", "j"} {
+				if err := store.SetJoinedHeads(ctx, tx, waitRoot, waitGeneration, attester, "head-"+attester, map[string]string{"a": "head-a"}); err != nil {
+					return err
+				}
+			}
+			return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: waitGeneration, Task: "a", Attester: "k",
+				Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-k", Verdict: "pass"})
+		})
+
+		rig.mergeRoot()
+		if m := tasksOf(t, rig.pool, rig.engine, waitRoot)["m"]; m.State != record.TaskRunning || m.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+			t.Fatalf("m after its pull request merged = %s at %+v, want still running at its retro", m.State, m.Place)
+		}
+		mustTake(t, "m's retro completion", rig.fact(intake.HandoffComplete{Issue: waitRoot, Generation: waitGeneration, Task: "m",
+			Role: claim.RoleImplementer, Claim: retroClaim, Summary: "retro done", Commit: headOne}))
+
+		issue, tasks := rig.issue(waitRoot), tasksOf(t, rig.pool, rig.engine, waitRoot)
+		t.Logf("after the retro: issue at %s (own state %q, status %q); m = %s at %+v; j = %s at %+v",
+			issue.Phase, issue.OwnState, issue.Status, tasks["m"].State, tasks["m"].Place, tasks["j"].State, tasks["j"].Place)
+		if issue.Phase == phase.Verifying || issue.OwnState != record.IssueStateNone {
+			t.Fatalf("the issue after the retro stands at %s with own state %q while j runs, want no verifying", issue.Phase, issue.OwnState)
+		}
+		if issue.Phase != phase.Testing || tasks["m"].State != record.TaskDone || tasks["j"].State != record.TaskRunning {
+			t.Fatalf("after the retro the issue stands at %s, m is %s and j %s; want testing, where j runs, with m done at its merge",
+				issue.Phase, tasks["m"].State, tasks["j"].State)
+		}
+		loaded := loadedTasks(t, rig)
+		if loaded["m"].State != coreworkflow.TaskDone || loaded["j"].State != coreworkflow.TaskRunning {
+			t.Fatalf("loaded m = %+v, j = %+v; want m done, not verifying, and j running", loaded["m"], loaded["j"])
+		}
+	})
 }
 
 // loadedTasks is each task of the root as the workflow core's loader reads the committed record.
@@ -184,4 +206,43 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 		tasks[task.ID] = task
 	}
 	return tasks
+}
+
+// seedRetroBesideTasks seeds the root with m, an implementer needing mNeeds, running at its retro
+// beside others, in a run that selects task attestation: #42 is m's own pull request, open, on the
+// issue's branch, each other task has a branch of its own and one run at step 1, open where it
+// runs, and prs are recorded after the branches, before any run starts. It answers the claim of
+// m's retro, whose run is open.
+func seedRetroBesideTasks(t *testing.T, rig *waitRig, others []planTask, mNeeds []string, prs ...record.PullRequest) claim.Token {
+	t.Helper()
+	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+		Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U",
+		LastDispatchSeq: 1})
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+		Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne, Failing: []string{}})
+	seedTasks(t, rig.pool, waitRoot, waitGeneration, append(slices.Clone(others), planTask{id: "m", steps: []string{"implementer"},
+		agents: []claim.Agent{"impl-m"}, needs: mNeeds, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})...)
+	for _, task := range others {
+		seedTaskBranch(t, rig.pool, waitRoot, task.id, claim.IssueBranch(waitRoot)+"."+task.id)
+	}
+	seedTaskBranch(t, rig.pool, waitRoot, "m", claim.IssueBranch(waitRoot))
+	for _, pr := range prs {
+		seedPR(t, rig.pool, pr)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
+	assertAttestationRun(t, rig.pool, waitRoot, waitGeneration)
+	for _, task := range others {
+		seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: 1},
+			agentClaim(t, waitRoot, task.agents[0]), record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Hour), task.state == record.TaskRunning)
+	}
+	retroClaim := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: retroClaim, StepTask: "m"})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "m", Kind: record.PlaceRetro}, retroClaim,
+		record.RunEntry{Entry: 1}, waitMergedAt.Add(-time.Minute), true)
+	return retroClaim
 }
