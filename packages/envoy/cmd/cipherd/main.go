@@ -882,6 +882,9 @@ func main() {
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,
+			// The keys of the GitHub writes agents send through the proxy, in this broker's own
+			// Postgres (github_write_keys), which every pod shares.
+			WriteKeys: st,
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.

@@ -262,11 +262,18 @@ func (s *Server) DropName(name string) {
 // rate-limit headers GitHub answers every API call with, before a conditional response can
 // replace them. The body reader finishes the cache result before serveBound writes the call's
 // line. account is the GitHub chooser's answer for the call (chooseGitHubAccount), zero for a call
-// no chooser ran for, which the call's line names.
+// no chooser ran for, which the call's line names. A keyed GitHub write (github_keyed.go) records
+// its class, its outcome and its attempt for that line, and own, the code of an answer it gave in
+// GitHub's place that is the proxy's own (GITHUB_WRITE_OUTCOME_UNKNOWN,
+// GITHUB_WRITE_KEYS_UNAVAILABLE), "" for every other.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
 	account        githubAccount
+	writeClass     string
+	writeOutcome   string
+	writeAttempt   string
+	own            string
 	// rate is what the service's own answer said of the rate limit the call was counted under:
 	// GitHub's x-ratelimit-resource (core, graphql, search and the rest), x-ratelimit-remaining
 	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
@@ -884,6 +891,20 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			Secret: account.Secret, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
 		}}
 	}
+	// A write to GitHub's API carries a key (github_keyed.go), held in the broker's Postgres: the
+	// enrollment and the session it is sent for, the account the request's slot holds, and whether
+	// the secret that serves it is an App's, which alone marks a write.
+	var keyed *githubKeyedTransport
+	if info.host == s.gitHubAPIHost && r.Method != http.MethodGet && r.Method != http.MethodHead && s.writeKeys != nil {
+		account := ""
+		if owner, ok := strings.CutPrefix(chosen.slot, requests.SlotGitHubPrefix); ok {
+			account = owner
+		}
+		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, result: result, log: s.log, call: githubKeyedCall{
+			enrollment: info.grant.EnrollmentID, session: info.grant.SessionID, account: account, app: secret.GitHubValue != "",
+		}}
+		transport = keyed
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -939,8 +960,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				// service had not answered (ErrorHandler).
 				return context.Cause(carried)
 			}
-			answer.Header.Set(forwardedHeader, "true")
-			answer.Header.Del(codeHeader)
+			if result.own != "" {
+				// An answer the keyed transport gave in GitHub's place that is the proxy's own
+				// (github_keyed.go): nothing of the write left the proxy on this call.
+				answerOf(w).note(result.own)
+				answer.Header.Set(forwardedHeader, "false")
+				answer.Header.Set(codeHeader, result.own)
+			} else {
+				answer.Header.Set(forwardedHeader, "true")
+				answer.Header.Del(codeHeader)
+			}
 			served.whole.Store(answer.ContentLength == 0)
 			return nil
 		},
@@ -996,6 +1025,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if info.host == s.gitHubAPIHost {
 			fields = append(fields, result.rate.fields()...)
 		}
+		if result.writeClass != "" {
+			fields = append(fields, "write_class", result.writeClass)
+		}
+		if result.writeOutcome != "" {
+			fields = append(fields, "write_outcome", result.writeOutcome)
+		}
+		if result.writeAttempt != "" {
+			fields = append(fields, "write_attempt", result.writeAttempt)
+		}
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
@@ -1006,11 +1044,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	returned := false
 	defer func() {
 		if !returned {
+			// The copy of the answer to the command failed: a keyed write's attempt is
+			// undelivered, its answer kept for the write run again.
+			keyed.finish(false)
 			logCarried(true)
 		}
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
+	keyed.finish(!refusedByCut && !served.failed.Load())
 	if refusedByCut {
 		return
 	}
@@ -1792,6 +1834,10 @@ type statusWriter struct {
 	// whole is whether the service's answer has no body (ModifyResponse). It is read by the
 	// flush ReverseProxy's own timer runs, on a goroutine of its own.
 	whole atomic.Bool
+	// failed is whether a write or a flush of the answer to the command failed, so some of its
+	// bytes never reached the command's connection: a keyed write's attempt is then undelivered
+	// (github_keyed.go's finish).
+	failed atomic.Bool
 }
 
 // FlushError flushes what has been written, except for an answer with no body, which net/http
@@ -1806,7 +1852,11 @@ func (w *statusWriter) FlushError() error {
 	if w.whole.Load() {
 		return nil
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil {
+		w.failed.Store(true)
+	}
+	return err
 }
 
 func (w *statusWriter) WriteHeader(status int) {
@@ -1826,7 +1876,11 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
+	if err != nil {
+		w.failed.Store(true)
+	}
+	return n, err
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
