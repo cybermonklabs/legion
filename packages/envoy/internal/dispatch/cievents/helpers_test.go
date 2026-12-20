@@ -174,6 +174,8 @@ type storedRun struct {
 	Status, Conclusion                  string
 	StartedAt, CompletedAt              *time.Time
 	HTMLURL, OutputTitle, OutputSummary string
+	OutputDigest                        *string
+	ExternalID                          string
 	Unresolved                          bool
 	UnresolvedAt                        *time.Time
 	BodyOmitted, Gone                   bool
@@ -194,6 +196,7 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
 		check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
+		output_digest, external_id,
 		unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
 		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
 		stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
@@ -210,7 +213,7 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	var r storedRun
 	if err := rows.Scan(&r.CheckRunID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug,
 		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
-		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
+		&r.OutputSummary, &r.OutputDigest, &r.ExternalID, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
 		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
 		t.Fatal(err)

@@ -35,13 +35,25 @@ type Gap struct {
 }
 
 // Head is the CI record of one head (lower(repo), sha): every run the record holds a state of,
-// ordered by check-run id; Known, whether the record holds any row of the head; Missing, its gaps;
-// and Generation, the stream sequence of the newest stream position among its rows, epoch first.
+// ordered by check-run id; Facts, the record's further facts of each of those runs by check-run id;
+// Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the
+// stream sequence of the newest stream position among its rows, epoch first.
 type Head struct {
 	Runs       []cievidence.CheckRun
+	Facts      map[int64]RunFacts
 	Known      bool
 	Missing    []Gap
 	Generation uint64
+}
+
+// RunFacts are a run's facts the record keeps beside its cievidence state: GitHub's external_id
+// ("" where none was sent), which a writer finds a run it created by when the create's response was
+// lost, and the hex digest of the run's whole output (contracts.CheckRunOutputDigest), "" where the
+// record does not know it, which a writer compares to tell whether a run's output changed without
+// reading GitHub. An empty digest equals no other, an empty one included.
+type RunFacts struct {
+	ExternalID   string
+	OutputDigest string
 }
 
 // Whole reports whether no gap touches any name of the head.
@@ -111,6 +123,10 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		named := r.Status != ""
 		if named {
 			head.Runs = append(head.Runs, r.checkRun())
+			if head.Facts == nil {
+				head.Facts = map[int64]RunFacts{}
+			}
+			head.Facts[r.ID] = RunFacts{ExternalID: r.ExternalID, OutputDigest: r.OutputDigest}
 		}
 		if r.Unresolved {
 			head.Missing = append(head.Missing, Gap{SuiteID: r.CheckSuiteID, Name: r.Name, Reason: GapUnresolved})

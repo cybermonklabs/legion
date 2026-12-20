@@ -22,6 +22,12 @@
 --   output_title, output_summary
 --                        the run's output title and summary, cut together to 2,000 characters
 --                        (cievidence.CutOutput).
+--   output_digest        hex SHA-256 of GitHub's whole output (title, summary, text,
+--                        annotations_count) before the cut, so a repair can tell whether a run's
+--                        output changed without reading GitHub; null where the body was left out (a
+--                        marker) or the row was never told the output, and a null equals nothing.
+--   external_id          GitHub's external_id of the run, '' where none was sent; a writer finds a
+--                        run it created by it when the create's response was lost.
 --   unresolved           two completed states of the run differ and no read answer has settled
 --                        them; unresolved_at is the publish time of the message that unsettled it.
 --   body_omitted         the lane carried a delivery of the run as a marker, its body left out,
@@ -76,6 +82,8 @@ create table ci_check_runs (
     html_url text not null,
     output_title text not null default '',
     output_summary text not null default '',
+    output_digest text,
+    external_id text not null default '',
     unresolved boolean not null default false,
     unresolved_at timestamptz,
     body_omitted boolean not null default false,

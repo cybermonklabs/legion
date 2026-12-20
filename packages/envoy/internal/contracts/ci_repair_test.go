@@ -30,6 +30,38 @@ func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
 	}
 }
 
+// A run's output digest covers its text and annotation count, not only what the record keeps; a
+// null member digests as its empty value; an absent, null or non-object output is unknown (""), and
+// member order does not matter. Mutant: the digest of the title and summary alone (the text change
+// leaves it equal; fails).
+func TestCheckRunOutputDigestCoversTheWholeOutput(t *testing.T) {
+	t.Parallel()
+	base := contracts.CheckRunOutputDigest(json.RawMessage(`{"title":"t","summary":"s","text":"x","annotations_count":2}`))
+	if base == "" || len(base) != 64 {
+		t.Fatalf("digest %q, want 64 hex digits", base)
+	}
+	for name, output := range map[string]string{
+		"another text":             `{"title":"t","summary":"s","text":"y","annotations_count":2}`,
+		"another annotation count": `{"title":"t","summary":"s","text":"x","annotations_count":3}`,
+		"no text":                  `{"title":"t","summary":"s","annotations_count":2}`,
+	} {
+		if got := contracts.CheckRunOutputDigest(json.RawMessage(output)); got == base || got == "" {
+			t.Errorf("%s digests %q, want another known digest", name, got)
+		}
+	}
+	if got := contracts.CheckRunOutputDigest(json.RawMessage(`{"annotations_count":2,"text":"x","summary":"s","title":"t"}`)); got != base {
+		t.Errorf("reordered members digest %q, want %q", got, base)
+	}
+	if a, b := contracts.CheckRunOutputDigest(json.RawMessage(`{"title":null}`)), contracts.CheckRunOutputDigest(json.RawMessage(`{"title":""}`)); a != b || a == "" {
+		t.Errorf("a null title digests %q and an empty one %q, want the same known digest", a, b)
+	}
+	for _, unknown := range []string{``, `null`, `"text"`, `[1]`} {
+		if got := contracts.CheckRunOutputDigest(json.RawMessage(unknown)); got != "" {
+			t.Errorf("output %q digests %q, want unknown", unknown, got)
+		}
+	}
+}
+
 // checkRunAnswer is GitHub's answer to GET /repos/{o}/{r}/check-runs/{id} as the repair publisher
 // hands it on: output.text already removed (lanerepair.Publisher.Read).
 const checkRunAnswer = `{"id":1000001,"name":"merge-window","head_sha":"ec26c3e57ca3a959ca5aad62de7213c562f8c821","status":"completed","conclusion":"success","started_at":"2026-12-19T03:20:00Z","completed_at":"2026-12-19T03:21:00Z","output":{"title":"ok","summary":"all passed"},"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":1000005}}`

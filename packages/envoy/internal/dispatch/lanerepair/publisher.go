@@ -2,6 +2,7 @@ package lanerepair
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,12 +71,19 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 
 // withoutCheckRunText removes output.text from each check run of answers that carries a body
 // (withoutOutputText), in place: no reader of the record keeps it (plan D8), and without it an
-// answer fits the hub's payload. An answer that is no JSON object is an error, which names repo.
+// answer fits the hub's payload. Each such answer's OutputDigest is taken from GitHub's whole output
+// first, so the record stores the digest of the output GitHub gave, never of the cut one. An answer
+// that is no JSON object is an error, which names repo.
 func withoutCheckRunText(answers []Answer, repo string) error {
 	for i := range answers {
 		if answers[i].Kind != contracts.GithubCheckRun || len(answers[i].Body) == 0 {
 			continue
 		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(answers[i].Body, &members); err != nil {
+			return fmt.Errorf("lanerepair: check run %d of %s: %w", answers[i].ID, repo, err)
+		}
+		answers[i].OutputDigest = contracts.CheckRunOutputDigest(members["output"])
 		body, err := withoutOutputText(answers[i].Body)
 		if err != nil {
 			return fmt.Errorf("lanerepair: check run %d of %s: %w", answers[i].ID, repo, err)

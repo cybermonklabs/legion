@@ -345,7 +345,9 @@ func listing(n int) Read {
 
 // Every check run Publish puts on the lane is without its output.text, whoever read it: a read the
 // backfill made itself, handed to Publish as it stands, is stored without the text and with the
-// rest of GitHub's answer, and the read the caller holds is left as it was.
+// rest of GitHub's answer, and the read the caller holds is left as it was. The message carries the
+// digest of GitHub's whole output, text included. Mutant: the digest taken after the cut (it
+// differs from the whole output's; fails).
 func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	read := listing(1)
@@ -368,6 +370,14 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	}
 	if string(read.Answers[0].Body) != checkRunAnswer(1) {
 		t.Fatalf("Publish changed the caller's read to %s", read.Answers[0].Body)
+	}
+	var whole map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(checkRunAnswer(1)), &whole); err != nil {
+		t.Fatal(err)
+	}
+	want, cut := contracts.CheckRunOutputDigest(whole["output"]), contracts.CheckRunOutputDigest(body["output"])
+	if got := member[string](t, held[0], "output_digest"); got != want || got == cut {
+		t.Fatalf("the stored answer carries output_digest %q, want the whole output's %q (the cut output's is %q)", got, want, cut)
 	}
 }
 

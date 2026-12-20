@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -103,7 +104,9 @@ type ReplayOf struct {
 // Delivery and Cut are W1-D's marker repair's (Reason RepairBodyOmitted). ListingResult is set on a
 // listing's last message alone (ListingLast). BackfillStartedAt is the backfill run's start, which
 // names its RepairColdStart answers. A RepairReplay message carries only Kind, Repo, Delivery (the
-// original X-GitHub-Delivery), ReplayOf and Body (the original delivery's body).
+// original X-GitHub-Delivery), ReplayOf and Body (the original delivery's body). OutputDigest is a
+// check run answer's CheckRunOutputDigest of GitHub's whole output, taken before the publisher cut
+// the body (its output.text), "" where unknown.
 type RepairInput struct {
 	Kind              string
 	Repo              string
@@ -126,6 +129,7 @@ type RepairInput struct {
 	ReplayOf          *ReplayOf
 	BackfillStartedAt time.Time
 	Body              json.RawMessage
+	OutputDigest      string
 	EventID           string
 	TraceID           string
 }
@@ -155,6 +159,7 @@ type CIRepair struct {
 	Cut           []Cut           `json:"cut"`
 	ReplayOf      *ReplayOf       `json:"replay_of"`
 	Body          json.RawMessage `json:"body"`
+	OutputDigest  string          `json:"output_digest"`
 }
 
 // IsRead reports whether the message is a read of GitHub, every reason but RepairReplay.
@@ -184,6 +189,7 @@ type repairRead struct {
 	Delivery      string          `json:"delivery,omitempty"`
 	Cut           []Cut           `json:"cut,omitempty"`
 	Body          json.RawMessage `json:"body,omitempty"`
+	OutputDigest  string          `json:"output_digest,omitempty"`
 }
 
 // repairReplay is the payload of a RepairReplay message: exactly these seven members.
@@ -232,7 +238,7 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			read.Delivery, read.Cut = in.Delivery, in.Cut
 		}
 		if in.Reason != RepairReadFailed && !in.TooLarge && in.Phase != RepairPhaseToken {
-			read.Body = rawObject(in.Body)
+			read.Body, read.OutputDigest = rawObject(in.Body), in.OutputDigest
 		}
 		payload, _ = json.Marshal(read)
 		object := in.ObjectName
@@ -297,6 +303,40 @@ const GithubStatusKind = "status"
 func digest16(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// CheckRunOutputDigest is the hex SHA-256 of a check run's whole output, output its output member as
+// GitHub sends it: the JSON array of its title, summary, text and annotations_count, in that order,
+// null members as "" and 0. It is "" where output is absent, null or no object, so an unknown output
+// never equals a known one. A reader compares it to tell whether a run's output changed without
+// reading GitHub; the record keeps only a cut title and summary (cievidence.CutOutput).
+func CheckRunOutputDigest(output json.RawMessage) string {
+	var o struct {
+		Title            *string `json:"title"`
+		Summary          *string `json:"summary"`
+		Text             *string `json:"text"`
+		AnnotationsCount *int64  `json:"annotations_count"`
+	}
+	trimmed := bytes.TrimSpace(output)
+	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &o) != nil {
+		return ""
+	}
+	text := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	var count int64
+	if o.AnnotationsCount != nil {
+		count = *o.AnnotationsCount
+	}
+	canonical, err := json.Marshal([]any{text(o.Title), text(o.Summary), text(o.Text), count})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
 }
 
 // errNotRepair refuses a payload that is no repair message.

@@ -51,14 +51,16 @@ func (o Object) answerKind() string {
 // Answer is one answer of a read: its kind and id, GitHub's HTTP status, the phase it failed in
 // (contracts.RepairPhaseToken where minting the installation's token failed, else
 // contracts.RepairPhaseObject), whether GitHub's body was past what the hub or the client takes
-// (TooLarge), and GitHub's body, nil where GitHub answered none or the read failed.
+// (TooLarge), GitHub's body, nil where GitHub answered none or the read failed, and a check run's
+// OutputDigest of its whole output, taken before Publish cuts its output.text ("" where unknown).
 type Answer struct {
-	Kind     string
-	ID       int64
-	Status   int
-	Phase    string
-	TooLarge bool
-	Body     json.RawMessage
+	Kind         string
+	ID           int64
+	Status       int
+	Phase        string
+	TooLarge     bool
+	Body         json.RawMessage
+	OutputDigest string
 }
 
 // Reader reads o from GitHub once with token, an installation token of o's repository, through
@@ -192,7 +194,7 @@ func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 			Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt,
 			Status: answer.Status, Phase: phase, TooLarge: answer.TooLarge,
 			ListingLast: last, Delivery: f.Delivery, Cut: f.Cut,
-			BackfillStartedAt: r.ReadAt, Body: answer.Body,
+			BackfillStartedAt: r.ReadAt, Body: answer.Body, OutputDigest: answer.OutputDigest,
 			EventID: newID(), TraceID: traceID,
 		}
 		if last {

@@ -109,7 +109,9 @@ func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	return Applied{}, fmt.Errorf("cievents: check run %d was inserted under its apply twice", in.id)
 }
 
-// runState is GitHub's fields of a run, every one of which check_run owns (plan D4).
+// runState is GitHub's fields of a run, every one of which check_run owns (plan D4). OutputDigest
+// is the hex digest of the whole output (contracts.CheckRunOutputDigest), "" where unknown, and
+// ExternalID GitHub's external_id of the run.
 type runState struct {
 	Name          string
 	AppID         int64
@@ -122,6 +124,8 @@ type runState struct {
 	HTMLURL       string
 	OutputTitle   string
 	OutputSummary string
+	OutputDigest  string
+	ExternalID    string
 }
 
 // runRow is a ci_check_runs row.
@@ -146,21 +150,23 @@ type runRow struct {
 
 // runColumns are ci_check_runs's columns in runRow's order (scan, values).
 const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
-	conclusion, started_at, completed_at, html_url, output_title, output_summary, unresolved, unresolved_at,
-	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
-	read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery`
+	conclusion, started_at, completed_at, html_url, output_title, output_summary, output_digest, external_id,
+	unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
+	last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
+	stream_seq, stream_epoch, delivery`
 
 // upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
 // from, for update: only then does a held row take the write, so a row another transaction inserted
 // after the read is never overwritten by a state computed without it.
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
 		started_at = excluded.started_at, completed_at = excluded.completed_at, html_url = excluded.html_url,
 		output_title = excluded.output_title, output_summary = excluded.output_summary,
+		output_digest = excluded.output_digest, external_id = excluded.external_id,
 		unresolved = excluded.unresolved, unresolved_at = excluded.unresolved_at,
 		body_omitted = excluded.body_omitted, gone = excluded.gone, first_stored_at = excluded.first_stored_at,
 		first_delivery_at = excluded.first_delivery_at, last_delivery_at = excluded.last_delivery_at,
@@ -168,11 +174,12 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
 		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $33::boolean`
+	where $35::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
+		nullableText{&r.OutputDigest}, &r.ExternalID,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
 		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
@@ -181,9 +188,25 @@ func (r *runRow) scanTargets() []any {
 func (r *runRow) values() []any {
 	return []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
+		nullText(r.OutputDigest), r.ExternalID,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
 		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
+}
+
+// nullableText scans a nullable text column into a string, "" for null.
+type nullableText struct{ into *string }
+
+func (n nullableText) Scan(src any) error {
+	switch v := src.(type) {
+	case nil:
+		*n.into = ""
+	case string:
+		*n.into = v
+	default:
+		return fmt.Errorf("cievents: scan %T into a nullable text", src)
+	}
+	return nil
 }
 
 // lockRun reads run id's row for update, and whether the record holds one.
@@ -220,17 +243,17 @@ func (r *runRow) checkRun() cievidence.CheckRun {
 // served is what a reader serves of the row, as a value two rows compare by: the run's state, its
 // times as instants, and the record's marks of it.
 type served struct {
-	name, appSlug, status, conclusion, url, title, summary string
-	appID, suiteID                                         int64
-	startedAt, completedAt                                 int64
-	unresolved, bodyOmitted, gone                          bool
+	name, appSlug, status, conclusion, url, title, summary, outputDigest, externalID string
+	appID, suiteID                                                                   int64
+	startedAt, completedAt                                                           int64
+	unresolved, bodyOmitted, gone                                                    bool
 }
 
 func (r *runRow) served() served {
 	return served{
 		name: r.Name, appSlug: r.AppSlug, status: r.Status, conclusion: r.Conclusion, url: r.HTMLURL,
-		title: r.OutputTitle, summary: r.OutputSummary, appID: r.AppID, suiteID: r.CheckSuiteID,
-		startedAt: instant(r.StartedAt), completedAt: instant(r.CompletedAt),
+		title: r.OutputTitle, summary: r.OutputSummary, outputDigest: r.OutputDigest, externalID: r.ExternalID,
+		appID: r.AppID, suiteID: r.CheckSuiteID, startedAt: instant(r.StartedAt), completedAt: instant(r.CompletedAt),
 		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone,
 	}
 }
@@ -245,6 +268,10 @@ type incoming struct {
 	marker   bool   // a marker of a delivery whose body the lane left out
 	delivery bool   // a GitHub delivery (or its marker, or its replay)
 	fields   object // the run's members, nil where the message carries no state of it
+	// outputDigest is the digest of the run's whole output where fields carries an output: computed
+	// from a delivery's payload, carried by a repair answer (whose output.text the publisher cut),
+	// "" where unknown.
+	outputDigest string
 
 	read       *cievidence.ReadPoint // a repair answer's read, nil for a delivery
 	readAt     time.Time
@@ -312,7 +339,10 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 	if err := json.Unmarshal(r.Body, &body); err != nil {
 		return incoming{}, fmt.Errorf("decode GitHub's answer: %w", err)
 	}
-	return in.withRun(body, r.ObjectID)
+	in, err := in.withRun(body, r.ObjectID)
+	// The publisher cut the answer's output.text; the digest it carries is of GitHub's whole output.
+	in.outputDigest = r.OutputDigest
+	return in, err
 }
 
 // ofMarker reads a marker envelope's payload (contracts.GithubCIMarker).
@@ -344,6 +374,7 @@ func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 		return incoming{}, err
 	}
 	in.sha, in.fields = sha, checkRun
+	in.outputDigest = contracts.CheckRunOutputDigest(checkRun["output"])
 	return in, nil
 }
 
@@ -387,10 +418,11 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 
 	switch {
 	case in.marker:
-		next.BodyOmitted = true
+		// The body was left out: the record no longer knows the run's whole output.
+		next.BodyOmitted, next.OutputDigest = true, ""
 		in.observe(&next, !found)
 	case in.fields != nil:
-		state := merge(held.runState, in.fields)
+		state := merge(held.runState, in.fields, in.outputDigest)
 		if !found || held.Status == "" {
 			// A row that knows no state of the run (a marker's) takes the message's whole.
 			in.takeState(&next, state)
@@ -482,10 +514,12 @@ func (in incoming) notePoint(next *runRow) {
 
 // merge is held with the members fields carries: a member's value replaces it, an explicit null
 // clears it, and a member fields does not carry leaves it (plan D4). The output's title and
-// summary are cut together after the merge.
-func merge(held runState, fields object) runState {
+// summary are cut together after the merge; outputDigest, the digest of the whole output the
+// message carries, replaces the held one wherever fields carries an output.
+func merge(held runState, fields object, outputDigest string) runState {
 	s := held
 	_ = fields.text("name", &s.Name)
+	_ = fields.text("external_id", &s.ExternalID)
 	_ = fields.text("status", &s.Status)
 	_ = fields.text("conclusion", &s.Conclusion)
 	_ = fields.time("started_at", &s.StartedAt)
@@ -510,6 +544,7 @@ func merge(held runState, fields object) runState {
 		}
 		_ = output.text("title", &s.OutputTitle)
 		_ = output.text("summary", &s.OutputSummary)
+		s.OutputDigest = outputDigest
 	}
 	cut := cievidence.CutOutput(s.OutputTitle, s.OutputSummary)
 	s.OutputTitle, s.OutputSummary = cut.Title, cut.Summary
