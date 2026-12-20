@@ -750,7 +750,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		checked = ciStreamReading{
 			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
-			now: stream.Now, maxAge: stream.MaxAge, fetchWait: c.tuning.fetchWait, quiet: quiet, oldest: oldest, oldestFound: found,
+			now: stream.Now, maxAge: stream.MaxAge, quiet: quiet, oldest: oldest, oldestFound: found,
 		}
 		return checked, nil
 	}
