@@ -1202,7 +1202,6 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
     const marks: { browser: number; page: number }[] = [];
     const reports: { at: number; target: Element; inView: boolean }[] = [];
     const observed: Element[] = [];
-    Reflect.set(window, "__dwellPaints", { marks, observed, paints, reports });
     // The dwell's observer is the one `useDwell` builds with its 21 shares, and its rule for "in
     // view" is `readable` in `useDwell.ts`, both the same at either build: three-quarters of the
     // element in view, or, for one taller than the box it is read in, three-quarters of that box.
@@ -1216,14 +1215,25 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
       }
       return root;
     };
+    const Native = window.IntersectionObserver;
     const inView = (entry: IntersectionObserverEntry) =>
       entry.isIntersecting &&
       (entry.intersectionRect.height >= 0.75 * entry.boundingClientRect.height ||
         entry.intersectionRect.height >= 0.75 * readableHeight(entry));
+    // The row's own reading of whether `element` is in view, by that rule through an observer of
+    // its own, which no product code builds.
+    const inViewNow = (element: Element) =>
+      new Promise<boolean>((resolve) => {
+        const observer = new Native(([entry]) => {
+          observer.disconnect();
+          resolve(entry !== undefined && inView(entry));
+        });
+        observer.observe(element);
+      });
+    Reflect.set(window, "__dwellPaints", { inViewNow, marks, observed, paints, reports });
     // A class field or private field would be compiled to helpers outside this function, which
     // the page never receives, so the dwell's observers are kept in a set instead.
     const dwellObservers = new WeakSet<IntersectionObserver>();
-    const Native = window.IntersectionObserver;
     class Watched extends Native {
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         const shares = options?.threshold;
@@ -1333,15 +1343,31 @@ function reportedInViewNow(host: Locator, since: number): Promise<boolean> {
   }, since);
 }
 
-/** Waits, a frame at a time, for that report: the dwell's timer starts at it, and the page's clock
- *  runs on its own once installed, so an exposure timed against the dwell is spent from it. */
-async function reportedInView(page: Page, host: Locator, since: number): Promise<void> {
+/** Waits, a frame at a time, for that report, and answers whether it came: the dwell's timer
+ *  starts at it, and the page's clock runs on its own once installed, so an exposure timed against
+ *  the dwell is spent from it. With no report by the deadline, `turn` is brought into view and read
+ *  by the row's own observer: in view, the page watches it for no read mark, which the row's
+ *  read-mark gate then decides; out of view, the row cannot place the reply at all. */
+async function reportedInView(
+  page: Page,
+  host: Locator,
+  turn: Locator,
+  since: number
+): Promise<boolean> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    if (await reportedInViewNow(host, since)) return;
+    if (await reportedInViewNow(host, since)) return true;
     await browserFrames(page);
   }
-  throw new Error("cannot decide: the dwell's observer never reported the thread's reply in view");
+  const inView = await turn.evaluate((element) => {
+    element.scrollIntoView({ block: "nearest" });
+    const { inViewNow } = Reflect.get(window, "__dwellPaints") as {
+      inViewNow: (element: Element) => Promise<boolean>;
+    };
+    return inViewNow(element);
+  });
+  if (inView) return false;
+  throw new Error("cannot decide: the row could not bring the thread's reply into view");
 }
 
 /** How long, on the page's clock, the dwell's observer had held an element it watches inside
@@ -1459,13 +1485,22 @@ for (const kind of [
     await browserFrames(page);
     // Only this thread's own read mark counts: a document in the pane can draw other threads,
     // whose watched replies the same observer reports.
-    if (!marksNothing) {
-      await reportedInView(page, inboxPane(page).locator(parityResultSelector(thread)), before);
+    const unreported =
+      !marksNothing &&
+      !(await reportedInView(
+        page,
+        inboxPane(page).locator(parityResultSelector(thread)),
+        newest,
+        before
+      ));
+    // The short exposure is timed from that report, so with none it is not read.
+    let short: Json[] | null = null;
+    if (!unreported) {
+      // A third of the dwell is too short to mark: a mark sent by its end would be early.
+      await spendDwell(page, Math.floor(DWELL_MS / 3));
+      short = structuredClone(marks);
+      expect(short).toEqual([]);
     }
-    // A third of the dwell is too short to mark: a mark sent by its end would be early.
-    await spendDwell(page, Math.floor(DWELL_MS / 3));
-    const short = structuredClone(marks);
-    expect(short).toEqual([]);
     await expose(false);
     await browserFrames(page);
     // Hidden content must not complete its dwell: one dwell and 150 ms would have marked it.
@@ -1486,6 +1521,11 @@ for (const kind of [
           { timeout: 10_000 }
         )
         .toBeGreaterThan(0);
+      if (unreported) {
+        throw new Error(
+          "cannot decide: a read mark went with no report of the thread's reply in view, so its short exposure was never timed"
+        );
+      }
       const dwell = await newest.evaluate((turn) => {
         const record = Reflect.get(window, "__dwellPaints") as {
           marks: { browser: number; page: number }[];
