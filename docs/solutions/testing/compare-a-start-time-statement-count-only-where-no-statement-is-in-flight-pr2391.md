@@ -16,7 +16,8 @@ related_issues:
 # Compare a start-time statement count only where no statement is in flight
 
 - Before you compare a statement count with another counter, read when the recorder counts.
-  `storetest.StatementRecorder` records in `TraceQueryStart`; its `TraceQueryEnd` does nothing.
+  `pooltest.StatementRecorder` (`storetest/pooltest`) records in `TraceQueryStart`; its
+  `TraceQueryEnd` does nothing.
   So a statement is counted while it is still in its round trip.
 - Compare the two counters at a point where no statement can be in flight. For example, take the
   count inside the pass itself, after the statement returned and while the pass still holds its
