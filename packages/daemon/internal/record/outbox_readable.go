@@ -213,11 +213,18 @@ func zeroLiteral(t reflect.Type) (string, string) {
 }
 
 // payloadTypeOf is the Go type a row of kind decodes into. The probe decodes only the JSON shape,
-// not its semantic validation, and holds each key the shape decode itself requires: a
-// dispatch_message's body and a wait_due's id; every other kind ignores the key it does not
-// declare.
+// not its semantic validation, and holds only the key the shape decode itself requires of kind: a
+// dispatch_message's body and a wait_due's id. A key a kind does not require stays out of its
+// probe, since another kind may declare the same name with another type (core_point's numeric id).
 func payloadTypeOf(kind OutboxKind) reflect.Type {
-	payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":"","id":"probe"}`)})
+	probe := `{}`
+	switch kind {
+	case OutboxKindDispatchMessage:
+		probe = `{"body":""}`
+	case OutboxKindWaitDue:
+		probe = `{"id":"probe"}`
+	}
+	payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(probe)})
 	if unreadable != nil {
 		panic(fmt.Sprintf("cannot derive outbox payload type for %s: %s", kind, unreadable))
 	}

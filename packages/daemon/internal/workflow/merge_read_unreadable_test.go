@@ -126,7 +126,7 @@ func TestAPersonsRequestIsKeptBesideAMergeReadThisBuildCannotRead(t *testing.T) 
 		rigOf := func(t *testing.T) *waitRig {
 			rig := newWaitRig(t, "")
 			if refresh == "a refused refresh" {
-				rig.engine = New(refusedRefresh{record.NewStore()}, rig.engine.cfg, nil)
+				rig.engine = New(refusedRefresh{record.NewStore()}, rig.engine.cfg, nil, testCore)
 				rig.apply = applyFacts(t, rig.pool, rig.engine)
 			}
 			return rig

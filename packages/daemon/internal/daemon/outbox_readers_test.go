@@ -130,7 +130,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
 		now := time.Now()
 		later := now.Add(time.Hour)
-		readable := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, later)
+		readable := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect}, later)
 		unreadable := readable
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(unreadable.Payload, &fields); err != nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -87,7 +88,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
-	}, quietLogger())
+	}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, r.engine, 3, "LEGION", quietLogger())
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), r.engine, admission}
 	r.answers = &workflowRuntime{pool: pool, records: r.records, engine: r.engine, handlers: r.handlers, dispatchProject: "LEGION", log: quietLogger()}
@@ -122,6 +123,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.now,
 	}
 	return r
 }
@@ -165,6 +167,7 @@ func (r *lookEndsRig) drain() {
 // any fact (workflowRuntime.repairOpenChecks).
 func (r *lookEndsRig) boot() {
 	r.t.Helper()
+	r.answers.bootRecord = recordedBoot(r.t, r.pool)
 	if err := r.answers.repairOpenChecks(r.ctx); err != nil {
 		r.t.Fatalf("repair the open checks at the boot: %v", err)
 	}

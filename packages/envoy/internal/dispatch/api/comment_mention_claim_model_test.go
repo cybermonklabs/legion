@@ -422,8 +422,8 @@ type cmSite struct {
 var cmSites sync.Map
 
 // cmCaller is the site of the function skip frames above cmCaller's caller, classed by the list of
-// the sender's lock sites (mentionSenderLockSites), which TestTheLockSiteListNamesTheSendersLocks
-// holds to the sender's source in every run of the package.
+// the sender's lock sites (mentionSenderLockSites), which the code-rule analyzer senderlocks holds
+// to the sender's source in every vet run.
 //
 //go:noinline
 func cmCaller(skip int) cmSite {
