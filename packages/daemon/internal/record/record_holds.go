@@ -1,7 +1,9 @@
 package record
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -52,6 +54,63 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // task stands at (PlacedAt), and the issue stands at its retro on every line (StandsAt), which
 // holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
+
+// HoldPlanSinks is the hold of an issue not at done whose plan of its generation has other than
+// one task that no task needs (SinksHold): no task of such a plan merges (StoredPlan.MergingTask),
+// so its work would end done with no merge, or each such task passed with no merge to wait for.
+// Intake refuses such a plan (plan.Supported); one stored before intake recorded needs, or carried
+// from such a generation (Store.CarryPlan), holds its issue at the daemon's boot, at the load of
+// its state and at the carry, and the workflow core steps none of its work. Its architect is told
+// the plan's version (PlanSinksWords). A later version, which intake holds to one such task, ends
+// the hold: the issue's standing derives from its tasks again.
+const HoldPlanSinks HoldReason = "plan-sinks"
+
+// SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
+// plan's tasks that no task needs (HoldPlanSinks), and answers those tasks: a plan of other than
+// one such task (StoredPlan.Sinks) of an issue that is not at done. A run with no plan rows walks
+// one task, and an issue at done is left as it stands.
+func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
+	if stored == nil || issue.Phase == phase.Done {
+		return nil, false
+	}
+	sinks := stored.Sinks()
+	return sinks, len(sinks) != 1
+}
+
+// PlanSinksWords is what the hold of issue for its plan's tasks that no task needs says
+// (HoldPlanSinks): the version of the plan, sinks, the tasks no task needs, and the version that
+// ends the hold, which its architect registers. The log line of each refusal carries it, the held
+// notice to the architect carries it with what the hold does to the agents' reports
+// (PlanSinksNoticeWords), and the refusal of a completion with what its worker does
+// (PlanSinksHeldInstruction).
+func PlanSinksWords(issue string, version PlanVersion, sinks []string) string {
+	has := "no task that no task needs"
+	if len(sinks) > 0 {
+		has = fmt.Sprintf("%d tasks that no task needs (%s)", len(sinks), strings.Join(sinks, ", "))
+	}
+	return fmt.Sprintf("Version %d of the plan of %s at generation %d has %s, and Legion merges only the one task of a plan that "+
+		"no task needs, so no task of it would merge. Legion holds %s and steps none of its work until its architect registers a "+
+		"new version of the plan (register_plan) in which exactly one task is needed by no task, such as one that adds a task that "+
+		"needs the others; that version ends the hold.", version.Version, issue, version.Generation, has, issue)
+}
+
+// PlanSinksNoticeWords is the held notice's summary for the hold words says (PlanSinksWords): the
+// architect is told that its agents' reports are refused until the version arrives, and that they
+// wait for it.
+func PlanSinksNoticeWords(words string) string {
+	return words + " Until that version is registered, every completion this issue's agents send is refused " + PlanSinksHeldCode +
+		", nothing of it is recorded, and each agent keeps its work and waits for the version."
+}
+
+// PlanSinksHeldCode is the code of the refusal of a completion of an issue held for its plan's
+// tasks that no task needs (HoldPlanSinks): 409, unspent, its words the hold's (PlanSinksWords)
+// and then what its worker does (PlanSinksHeldInstruction).
+const PlanSinksHeldCode = "PLAN_SINKS_HELD"
+
+// PlanSinksHeldInstruction is what a PLAN_SINKS_HELD refusal tells the worker after the hold's
+// words: the one text the plugins' PLAN_SINKS_HELD_INSTRUCTION holds.
+const PlanSinksHeldInstruction = "do not give up and keep your work: end this turn without completing, and send this same " +
+	"completion again once the architect has registered the new version of the plan"
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason

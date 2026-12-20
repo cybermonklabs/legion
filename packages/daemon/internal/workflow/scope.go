@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -1153,7 +1154,21 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
 // no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
 // the next write. The one writer writes what it answers (putStanding).
+//
+// Over every one of those, an issue not at done whose plan has other than one task that no task
+// needs stands held for it (record.HoldPlanSinks, sinksHeld): no task of such a plan merges, and the
+// workflow core steps none of its work. The hold ends with the version that leaves one such task.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	at, hold := tasksStandingOf(issue, tasks)
+	if at == phase.Done || !sinksHeld(tasks) {
+		return at, hold
+	}
+	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
+}
+
+// tasksStandingOf is derivedStanding before the hold of a plan's tasks that no task needs: where
+// issue's tasks and its own states put it.
+func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	if owner := waitingOwner(issue, tasks); owner >= 0 {
 		if at, _, runs := tasksPhaseBesides(tasks, owner); runs {
 			return at, nil
@@ -1170,6 +1185,42 @@ func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 		return phase.Done, nil
 	}
 	return at, hold
+}
+
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of other
+// than one task that no task needs (record.StoredPlan.Sinks): never for a run with no plan rows,
+// whose one walk merges.
+func sinksHeld(tasks []Walk) bool {
+	if len(tasks) == 0 || !tasks[0].Stored {
+		return false
+	}
+	rows := make([]plan.Task, len(tasks))
+	for i, w := range tasks {
+		rows[i] = plan.Task{ID: w.Task, Needs: w.Needs}
+	}
+	return len(plan.Sinks(rows)) != 1
+}
+
+// sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's
+// tasks and own states put it at at with hold (tasksStandingOf): the origin of the hold it stood in,
+// and else a phase a hold is from (issues_held_from_check) for each wait of the issue's own: no act
+// (admitted) for a root that waits on a person before its first step, the start the wait on its
+// open children holds, and the merge for a merged issue whose close waits.
+func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.Phase {
+	switch at {
+	case phase.Held:
+		return hold.From
+	case phase.AwaitingPerson:
+		return phase.Admitted
+	case phase.AwaitingChildren:
+		if issue.ChildrenWait != nil {
+			return issue.ChildrenWait.Start
+		}
+		return phase.Admitted
+	case phase.Verifying:
+		return phase.Merging
+	}
+	return at
 }
 
 // waitingOwner is the index in tasks of the task whose start issue's wait on its open Dispatch

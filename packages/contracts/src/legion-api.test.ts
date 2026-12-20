@@ -564,6 +564,15 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,

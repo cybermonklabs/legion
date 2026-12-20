@@ -2,6 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -151,8 +153,8 @@ func contractStep(position int) record.TaskPlace {
 // so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
 //   - a plan with one merge, on the line of the release before: the merge after the retro;
 //   - a merge beside the retro, on an attesting run;
-//   - two merging tasks: a plan with two tasks no task needs, one at its retro and one at its
-//     merge, whose lines the loader ends with the retro and the merge (linesOf);
+//   - (a plan with two tasks no task needs is refused at the load of an issue not at done, and
+//     loads at done: TestTheLoaderRefusesAPlanOfTwoSinks);
 //   - a task at its merge's gate, written as main's engine writes it: its last step passed while
 //     its input waits for attestation (passed, as main writes a task that does not merge done on an
 //     attesting run), then the gate opened and the task moved into its merge, then its merge taken;
@@ -196,21 +198,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 			}, want: []loadedTask{
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: besideLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
-			}}}},
-		{name: "two merging tasks",
-			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},
-			stages: []stage{{name: "one at its retro and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
-				if err := standTask(ctx, tx, "c", contractStep(2), record.TaskDone); err != nil {
-					return err
-				}
-				if err := standTask(ctx, tx, "a", contractRetro, record.TaskRunning); err != nil {
-					return err
-				}
-				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
-			}, want: []loadedTask{
-				{id: "a", phases: retroLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
-				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
-				{id: "c", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 			}}}},
 		{name: "a task at its merge's gate", attests: true,
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "m", needs: []string{"a"}, roles: pair}},
@@ -266,6 +253,49 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A plan with two tasks that no task needs, a and b, each at its review step, which intake refuses
+// and a plan stored before intake recorded needs gives, is refused at the load of its issue with
+// the hold's words naming its version (corerun.HeldSubject), and what the load wrote stands: the
+// issue held for the plan from reviewing (record.HoldPlanSinks), so the core steps no state of a
+// plan none of whose tasks merges (linesOf). The same plan with every task done loads, as the hold
+// leaves an issue its rows put at done as it stands. It is the Go test that backs the Lean copy's
+// loader contract that a loaded plan of an issue not at done has one sink (Progress.OneSink).
+func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
+	t.Parallel()
+	pair := []string{"implementer", "reviewer"}
+	r := newRig(t, phase.Admitted, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return putContractPlan(ctx, tx, false, contractTask{id: "a", needs: []string{"c"}, roles: pair}, contractTask{id: "b", roles: pair},
+			contractTask{id: "c", roles: pair})
+	})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "c", contractStep(2), record.TaskDone); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskRunning); err != nil {
+			return err
+		}
+		return standTask(ctx, tx, "b", contractStep(2), record.TaskRunning)
+	})
+	issue, refused := r.loadRefused(workflow.Event{})
+	var held *corerun.HeldSubject
+	if !errors.As(refused, &held) || !strings.Contains(held.Words, "Version 1 of the plan of "+issueKey) {
+		t.Fatalf("the load of a plan of two tasks that no task needs = %v, want the hold's words naming version 1", refused)
+	}
+	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks || issue.Hold.From != phase.Reviewing {
+		t.Fatalf("the issue after the refused load stands %s (hold %+v), want held from reviewing for its plan", issue.Phase, issue.Hold)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+			return err
+		}
+		return standTask(ctx, tx, "b", contractStep(2), record.TaskDone)
+	})
+	if issue, refused := r.loadRefused(workflow.Event{}); refused != nil || issue.Phase != phase.Done || issue.Hold != nil {
+		t.Fatalf("the load of the plan with every task done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
 	}
 }
 

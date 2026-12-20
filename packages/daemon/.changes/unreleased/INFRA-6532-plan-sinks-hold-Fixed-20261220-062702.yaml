@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  An issue that is not done, whose plan of its generation has more or fewer than one task that no
+  task needs, is now held instead of run (contract entry 20261220062702, plan-sinks-hold). Intake
+  refuses such a plan, but a plan stored before intake recorded needs gives every task none, and no
+  task of it merges: before this, such an issue ended done with no merge, or, on a plan that
+  attests, each such task stood passed with nothing left to move it. The daemon holds the issue at
+  its boot, when it loads the issue's state and when it carries the plan into a new generation or a
+  first step; the issue stands at `held` with `holdReason: plan-sinks`, the workflow core steps none
+  of its work, a completion of it is refused `409 PLAN_SINKS_HELD` unspent, and its architect is
+  told once which version of the plan holds it and to register a new one. Each refusal logs one line
+  naming the issue and the plan's version, so the first boot counts such issues. The next version
+  the architect registers, which intake holds to one such task, ends the hold. A caller below the
+  entry's contract is served the held issue with no `holdReason`.
+time: 2026-12-20T06:27:02Z
+custom:
+  Issue: INFRA-6532

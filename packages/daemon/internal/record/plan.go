@@ -561,20 +561,29 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
-// the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
-// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
-// Walk.Merges).
-func (p *StoredPlan) MergingTask() (string, bool) {
+// Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
+// or holds no task. A plan the daemon carries out holds exactly one (MergingTask, SinksHold).
+func (p *StoredPlan) Sinks() []string {
+	if p == nil {
+		return nil
+	}
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
 		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
 	}
-	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+	return plan.Sinks(tasks)
+}
+
+// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
+// (Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task, or
+// more than one task no task needs. Intake refuses such a plan (plan.Supported); one stored before
+// intake recorded needs holds its issue (SinksHold). It is the one rule by which the record reads
+// the task that merges: the read of an issue's merge pull request (MergePullRequest), the task that
+// takes the issue's branch before its start (takesIssueBranch), the merge a clear saves
+// (clearedMerge) and the line of each task (Line), whose retro and merge are that task's alone
+// (Running, and the workflow's walk of each task, Walk.Merges).
+func (p *StoredPlan) MergingTask() (string, bool) {
+	if sinks := p.Sinks(); len(sinks) == 1 {
 		return sinks[0], true
 	}
 	return "", false

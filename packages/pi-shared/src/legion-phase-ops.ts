@@ -564,6 +564,17 @@ export const STALE_ENTRY_INSTRUCTION =
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
 
 /**
+ * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
+ * daemon ends that refusal with (`PlanSinksHeldInstruction` in
+ * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
+ * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
+ * holds the description below to that file.
+ */
+export const PLAN_SINKS_HELD_INSTRUCTION =
+  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
+  "architect has registered the new version of the plan";
+
+/**
  * The `legion` tool's description on every host, one template: what the tool is, then `before`,
  * then `handoff_complete`'s contract, then `after`, then where a question for another role goes,
  * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
@@ -636,7 +647,9 @@ export function legionToolDescription(host: {
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
-    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), the implementer's completion of implementing with no open ` +
+    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
+    "PLAN_SINKS_HELD (the issue's plan has other than one task that no task needs, so Legion holds the issue and steps none of " +
+    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +

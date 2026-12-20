@@ -2363,10 +2363,17 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
 	// before the issue is written at its new generation, because that write reads where the issue
 	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
-	// put the carried run at admitted beside the start its open children hold.
+	// put the carried run at admitted beside the start its open children hold. A carried plan with
+	// other than one task that no task needs holds the issue at its new generation, whose hold
+	// begins there, and tells the architect of the tree it is in now (workflow's HoldForSinks).
 	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		carried := stored
+		carried.Phase, carried.Hold = phase.Admitted, nil
+		if _, _, err := a.engine.HoldForSinks(ctx, tx, carried); err != nil {
+			return fmt.Errorf("hold re-admitted orphan %s for its carried plan: %w", stored.Key, err)
 		}
 	}
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {

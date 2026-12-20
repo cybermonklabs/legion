@@ -1320,9 +1320,12 @@ const legionIssue = z.object({
    * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
-   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its plan has
+   * other than one task that no task needs, a plan stored before intake recorded needs, until its
+   * architect registers a version with one such task. A caller whose contract (the one it states,
+   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
+   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
+   * beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
@@ -1333,7 +1336,7 @@ const legionIssue = z.object({
    * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
    * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
    * `withoutRecordFields`), so every reader takes it as optional. */
-  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
+  holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
    * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s

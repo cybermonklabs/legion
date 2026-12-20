@@ -1,0 +1,39 @@
+package api
+
+import "github.com/sjawhar/legion/daemon/internal/record"
+
+// 20261220062702 plan-sinks-hold: an issue not at done whose plan of its generation has other than
+// one task that no task needs is held, and the workflow core steps none of its work. Intake refuses
+// such a plan, but a plan stored before intake recorded needs gives every task of it none, and a
+// carry copies it into the next generation; no task of it merges, so its work would end done with
+// no merge, or each such task passed with no merge to wait for.
+// `GET /legion/v1/state` and the issue's record serve such an issue at `phase: held` with
+// `holdReason: plan-sinks` (record.HoldPlanSinks) and the phase the hold is from in `heldFrom`. A
+// caller below this entry's contract reads `holdReason` with a `z.enum` of the three reasons before
+// it and refuses the whole body for another, so the daemon serves it the issue with no
+// `holdReason`, as a hold of no reason is served: the stand-in every reader of the field admits,
+// since every reader takes the key as optional. It is a value strip that reads the word's arrival
+// from answers.go's EnumeratedFields, to which this entry adds it (`holdReasons`), and follows the
+// contract the caller states, else its pod's lowest: `withoutUnadmittedHoldReason`, 219's frozen
+// row of shaping.go's `valueStrips`, so this entry adds no row of its own. `heldFrom` and every
+// other field of the hold stay.
+// `POST /legion/v1/handoff/complete` answers a completion of such an issue `409 PLAN_SINKS_HELD`,
+// unspent, with words that name the plan's version and ask its architect for a new version; it
+// records nothing. Its shape is the one every refusal has, so a caller below this entry is answered
+// the code as any other refusal code, which no plugin enumerates. The issue's architect is told the
+// same words once, in a `held` notice whose `reason` is `plan-sinks`.
+// `register_plan` takes a later version of the held issue's plan as it takes one of any issue, and
+// intake holds every version to one task that no task needs, so each version it takes ends the
+// hold. No request or answer shape changes.
+const planSinksHoldContract = 20261220062702
+
+func init() {
+	registerEntry(contractEntry{
+		id: planSinksHoldContract, slug: "plan-sinks-hold",
+		enumeratedValues: []enumeratedValues{
+			{answer: AnswerState, keyPath: issueKeyPath + "holdReason", values: []EnumeratedValue{
+				{Value: string(record.HoldPlanSinks), Since: planSinksHoldContract},
+			}},
+		},
+	})
+}

@@ -37,6 +37,12 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
+// An issue not at done whose plan has other than one task that no task needs (record.SinksHold) is
+// held for it, and its load is refused with the hold's words (corerun.HeldSubject), so the core
+// steps no event of it: the loader gives the core only a plan of one such task, or the plan of an
+// issue at done (the copy's Progress.OneSink). The engine writes the hold, tells the architect once
+// and logs each refusal (Engine.HoldForSinks).
+//
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
 // task IDs are unique within a generation, not across generations.
@@ -76,6 +82,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 	if err != nil {
 		return workflow.State{}, err
+	}
+	if _, sinks := record.SinksHold(*issue, stored); sinks {
+		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if held {
+			return workflow.State{}, &corerun.HeldSubject{Words: words}
+		}
+		// Its rows put it at done, where the hold leaves it as it stands.
+		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+			return workflow.State{}, err
+		}
 	}
 	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
 	if err != nil {

@@ -1088,7 +1088,10 @@ controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its t
 failed with no earlier step of the type implementation to take its work back, which stops the
 task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
+and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
+is `plan-sinks` is no failure either: the issue's plan has other than one task that no task needs,
+and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
+below). A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -2429,6 +2432,20 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
+  plan-sinks`.** The issue's plan has more or fewer than one task that no task needs. Intake
+  refuses such a plan, but a plan stored before intake recorded needs gives every task none, and no
+  task of it would merge. While the issue is not at done, the daemon holds it (at its boot,
+  when it loads the issue, and when a first step or a re-admission carries the plan), steps none
+  of its work, and logs `workflow: a plan with other than one task that no task needs holds its
+  issue` once for each refusal, naming the issue and the plan's version. The architect is told once,
+  in a `held` notice that names the version. Each completion the issue's agents send is refused
+  unspent, and the refusal tells the worker, in the words the `legion` tool's description gives for
+  the code (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not
+  to give up: keep the work, end the turn, and send the same completion again once the architect
+  has registered the new version. Register a later version of the plan in which exactly one task
+  is needed by no task, such as one that adds a task that needs the others; that version ends the
+  hold.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.
