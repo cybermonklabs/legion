@@ -18,15 +18,12 @@ This checkout supplies two complete controls:
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
 An absent manifest makes `rig.sh label-tree` fail.
-`scored-job.sh` reports `UNKNOWN` and exits 3 before it profiles or launches an agent.
 An empty manifest, a no-op patch or a partial recipe is not a replacement control.
 
-`ctl-thread` uses the existing commit-based route instead of a committed manifest.
-`scored-job.sh` finds its named subject in the last 400 commits of the label checkout's first-parent history.
-It requires exactly one base-subject match and selects every exact `fixup! <subject>` match.
-It writes those commits newest first as `revert <commit>` lines.
-`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
-A missing or duplicate subject, or a failed revert, refuses the label before a run starts.
+`ctl-thread` has no committed manifest either: the caller that builds its tree writes the manifest, `revert <commit>` lines, newest first, before it runs `rig.sh label-tree`.
+It reads the last 400 commits of the label checkout's first-parent history, requires exactly one commit whose subject is `docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back`, and takes that commit and every exact `fixup! <subject>` commit of it.
+A missing or duplicate subject refuses the label before a run starts.
+`rig.sh label-tree` applies the lines with `git revert --no-commit` in a fresh worktree, and a failed revert refuses the label too.
 A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
 
 ### Retained drop inputs
@@ -103,8 +100,8 @@ At `main` `ad514705991b18e8d0997ff5c80fca92e62a7c39`, both base files have the s
 The forward merge keeps these patch and fixture files unchanged from the port.
 
 The rig holds D's tree against form A's (`head`, the tree of `controls/owner-walk-head.txt`) of the
-same commit when it builds D's (scored-job.sh builds both and runs `rig.sh unpatch-holds ctl-d head`
-on them): D's tree differs from A's in the lines of D's patch alone. Its numstat against A's is the
+same commit when it builds D's (`rig.sh unpatch-holds ctl-d head` checks the two once both are
+built): D's tree differs from A's in the lines of D's patch alone. Its numstat against A's is the
 patch's own reversed, and putting the patch back on D's staged tree in a scratch index gives A's
 tree exactly. Both take out the plans-read lines below, so D's tree differs from its commit in
 those lines too.
@@ -148,8 +145,8 @@ not apply at `main`'s head, since later pull requests changed both files.
   `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
-(scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
-patch's lines alone. A change of either file on `main` after `ce5e30e79893` stops that tree until
+(`rig.sh unpatch-holds` checks it): the tree differs from that commit in the patch's lines alone.
+A change of either file on `main` after `ce5e30e79893` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
 ## The change's head's two files (`controls/pr-4902-head/`)
@@ -218,7 +215,7 @@ what else must change with these lines.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-`scored-job.sh owner-cases` reads each arm's manifest and its texts from the label checkout, and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
+Each arm's tree takes its manifest and its texts from the label checkout (`rig.sh label-tree`'s `<files dir>`) and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
 (D) is (H), the label's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.
