@@ -416,7 +416,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
 	var approvals []Attestation
 	for _, id := range inputs {
-		input, _ := taskOf(st.s.Tasks, id)
+		input, _ := TaskOf(st.s.Tasks, id)
 		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
 		if read && of && a.Verdict == VerdictFail {
@@ -465,7 +465,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if failed := failedInputs(st.s, t, t.At, entry.Entry); len(failed) > 0 && decided {
 		for _, id := range failed {
 			a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-			input, _ := taskOf(st.s.Tasks, id)
+			input, _ := TaskOf(st.s.Tasks, id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
 				return false
 			}
@@ -475,7 +475,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if len(inputs) != 1 || !decided {
 		return false
 	}
-	input, _ := taskOf(st.s.Tasks, inputs[0])
+	input, _ := TaskOf(st.s.Tasks, inputs[0])
 	head := row.Decision.Head
 	if input.PassedHead == "" || !(head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, input.ID) == input.PassedHead) {
 		return false
