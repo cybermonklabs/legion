@@ -14,10 +14,10 @@ Where the failed turn goes on depends on what the failed reply already holds.
 A refusal or an error whose reply holds nothing a replay could repeat, only thinking or text not yet shown, is Oh My Pi's: its router serves the same turn again on the next route that is not cooling, so that turn goes on.
 A reply that already holds shown text, a generated image, a provider's server-side tool call or a tool call of its own cannot be replayed (`#hasReplayUnsafeOutput`, `session/turn-recovery.ts` of the router's build), so Oh My Pi ends the turn there, refused, and cools nothing.
 For a content filter there the plugin records that failure with Oh My Pi (`ctx.models.recordFailure`, of the route that served the turn, with the provider's error text) and does nothing else: Oh My Pi cools that route for the backoff the text reads as, five minutes for a text that names no rate limit, and a longer cooldown the route already has stands.
-OpenAI's `cyber_policy` refusal is the one content filter the plugin records nothing for: it is about the content of the one request OpenAI refused, not about the route, so it cools no route, and the session's next run serves on its own model (`packages/pi-legion/src/model-fallback.ts`, `recordable`).
+OpenAI's `cyber_policy` refusal is the one content filter the plugin records nothing for: it is about the content of the one request OpenAI refused, not about the route, so it adds no cooldown, and the session's next run serves on the route the router chooses, its own model unless that route is already cooling for another failure (`packages/pi-legion/src/model-fallback.ts`, `recordable`).
 The turn that was refused stays refused, and the session's next run, the daemon's task sent again or the next message, serves on the next route of the chain that is not cooling (`extensions/legion-model-fallback-omp.test.ts`, "a refusal after streamed text").
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
-If it is, that model cools again.
+If it is, that model cools again, unless the refusal is OpenAI's `cyber_policy`, which cools nothing.
 
 That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261219-064046`.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.

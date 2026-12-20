@@ -518,6 +518,21 @@ describe("OpenAI's cyber_policy refusal", () => {
     expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: SOL_FILTER_TEXT } }]);
   });
 
+  test("another provider's filter whose text names cyber_policy is still recorded", () => {
+    const NEON = "google/gemini-4-neon";
+    const text = "Request blocked by Google (SAFETY): flagged for possible cybersecurity risk";
+    const pane = fixture(NEON);
+
+    pane.runner.turnSettled(
+      pane.finalized({
+        messages: [{ role: "assistant", ...routeOf(NEON), stopReason: "error", errorMessage: text }],
+      }),
+      pane.ctx
+    );
+
+    expect(pane.recorded).toEqual([{ model: NEON, failure: { reason: text } }]);
+  });
+
   test("a cyber_policy refusal Oh My Pi goes on from is its own; the turn its next route answers records nothing", () => {
     const pane = fixture(SOL);
     pane.runner.runStarted();

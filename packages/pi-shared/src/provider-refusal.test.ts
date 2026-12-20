@@ -74,6 +74,19 @@ describe("a provider's own refusal text", () => {
     ).toEqual({ kind: "content-filter", category: "PROHIBITED" });
   });
 
+  test("Google's blocked text keeps Google's reason even when its detail names cyber_policy", () => {
+    // The Google adapter appends the provider's own detail to its blocked text
+    // (`google-shared.ts:809-815` at the pinned tag), so only the reason Google names classes it.
+    expect(
+      classifyProviderTurn(
+        errorTurn("Request blocked by Google (SAFETY): flagged for possible cybersecurity risk")
+      )
+    ).toEqual({ kind: "content-filter", category: "SAFETY" });
+    expect(
+      classifyProviderTurn(errorTurn("Generation failed with finish reason: SAFETY (cyber_policy)"))
+    ).toEqual({ kind: "content-filter", category: "SAFETY" });
+  });
+
   test("Amazon Bedrock's filters and guardrails are a content filter", () => {
     expect(
       classifyProviderTurn(

@@ -853,10 +853,11 @@ so no later request, the next turn's among them, skips a route for it (`RefusalW
 `packages/ai/src/refusal-walk.ts` of the pinned build).
 pi-legion reads the refusal as a content filter, as it reads every provider's, but records nothing
 for it: a `cyber_policy` refusal is about the content of the one request OpenAI refused, not about
-the route, so pi-legion cools no route for it either, and makes no switch of its own. So a session
-serves on its own model again from the next turn, whether a model of another family took over its
-refused turn or the refused turn ended in place. pi-legion keeps no deadline, and makes no return
-of its own. The
+the route, so pi-legion cools no route for it either, and makes no switch of its own. So the
+refusal adds no cooldown: whether a model of another family took over the refused turn or it ended
+in place, the session's next run serves on the route Oh My Pi's router chooses, which is the
+session's own model unless that route is already cooling for another failure. pi-legion keeps no
+deadline, and makes no return of its own. The
 daemon sends the task again on the ladder above, as for every error that clears, and the re-sent
 prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
