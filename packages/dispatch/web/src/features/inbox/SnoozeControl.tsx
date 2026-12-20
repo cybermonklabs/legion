@@ -100,7 +100,7 @@ export function SnoozePick({
  * snooze early - nothing else does, which is the point: an agent answering a deferred ask leaves
  * it deferred.
  *
- * A snooze moves its row into Later, which starts folded, and an un-snooze moves it out, either
+ * A snooze moves its row into Snoozed, which starts folded, and an un-snooze moves it out, either
  * of which would unmount this control. So the write is not this control's: the Inbox holds it,
  * by ask (`useAskSnoozeWrites`), and keeps the row in the band the reader saw it in while the
  * write is out (`heldRow`). Every control drawn for the ask shows that one write - its

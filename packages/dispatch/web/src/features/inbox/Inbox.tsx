@@ -1190,12 +1190,12 @@ function useInboxReads(): number {
  *  Assign to me or a hand-on can take it out of the reader's list, and a read of the Inbox can
  *  take it out while a question back, a reply or a review is out. Moved to another band: what the
  *  list says about it changed under the reader's hand, their write or their snooze, so the listed
- *  row is kept in the band they saw it in. A move into or out of Later is a snooze, the reader's
+ *  row is kept in the band they saw it in. A move into or out of Snoozed is a snooze, the reader's
  *  own press, and it is made once its write lands: the row is kept in its band while that write
  *  is out, and moves in the commit in which the Inbox lets go of it (`snoozing`). Its control's
  *  hold lasts through that commit (`useHeldThroughAnswer`), so a press on its own control takes
  *  its own row away while the control is held. A refused or stopped write is not out, so the next
- *  read places its row. With no snooze of it out, a move into or out of Later is shown at once,
+ *  read places its row. With no snooze of it out, a move into or out of Snoozed is shown at once,
  *  for a kept row too. */
 function heldRow(
   seen: PlacedRow,
@@ -1695,7 +1695,7 @@ function InboxBody({
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
   // that pressed, which can go while the write is out: the column's head goes when the reader
   // moves the selection. A row whose write is out (`snoozing`) stays in the band the reader saw
-  // it in, though the optimistic moment puts it into Later or out of it, and is drawn even when
+  // it in, though the optimistic moment puts it into Snoozed or out of it, and is drawn even when
   // that band is folded (`heldRow`). Its move is made in the commit this lets go of it, once the
   // write lands (see `SnoozeControl`). A refused or stopped write holds no row, and its reason
   // stays with the ask for every control drawn for it. Under the Blocked on you narrowing
@@ -3386,7 +3386,7 @@ function InboxBody({
         // row `h` was pressed on, else the first row, passing over every row the bar's own
         // Snooze write is over while that write is pending (`bulkSnoozing`, which the bar empties
         // once the write settles, a refusal or a stop included). The list keeps such a row in its
-        // band only until the write lands, and its move into a folded Later then is no press's
+        // band only until the write lands, and its move into a folded Snoozed then is no press's
         // doing (`causedByReader`), so a focus put on it would fall to the body. With no drawn
         // row left that the bar's write is not taking away, the bar itself is the level out: it
         // holds the count and the way to clear it.
@@ -3481,7 +3481,7 @@ function InboxBody({
   // view (`leavingNow`), the landing is owed and made by the commit that takes those rows away: a
   // Dismiss's or a Move to Inbox's rows (`dismissedHere`), and a Snooze's, the bar's and a row's
   // own (`snoozedHere`). The list keeps a snoozed row in its band only until the write lands, and
-  // its move into a folded Later then is no press's doing, so a focus put on it falls to the page's
+  // its move into a folded Snoozed then is no press's doing, so a focus put on it falls to the page's
   // body in WebKit. So the name stands until the read that places the row.
   /** Whether a press of the reader's is taking this row off the view: a Dismiss's or a Move to
    *  Inbox's (`dismissedHere`), and a Snooze's, the bar's or a row's own, from the pick until the
@@ -3556,7 +3556,7 @@ function InboxBody({
   // write cancels the Inbox's reads in flight at the pick and holds back every read asked while it
   // is out until Dispatch has taken it (`useAskSnooze.tsx`: the row's write through `holds` and
   // `cancelQueries` in `onMutate`, the bar's through `holdBackReads` and `cancelQueries` in
-  // `submit`). So a row that read leaves in its band is staying, as a list with no Later band
+  // `submit`). So a row that read leaves in its band is staying, as a list with no Snoozed band
   // leaves it. A change to the Inbox's data that no read made ends no name: another press's
   // optimistic update, or a refused write's rollback, can change the data after the write's
   // answer and before that read, while the row is still listed where the reader saw it, and a
@@ -4169,7 +4169,7 @@ function InboxBody({
   // count and no state while not shown, so its focus hand-off runs even when the bar goes.
   const dismissLabel = done ? "Move to Inbox" : "Dismiss";
   const selectedCount = selectedAsks.length + selectedThreads.length;
-  // In flight the count is the press's. While Later is folded the optimistic moment has taken
+  // In flight the count is the press's. While Snoozed is folded the optimistic moment has taken
   // its rows out of the rows the selection counts as drawn (`drawnIds`), though the list keeps
   // each where the reader saw it until the write lands. Under the Blocked on you narrowing it
   // has taken them out of the list. Settled, the count is what a second press would act on: the
@@ -4192,7 +4192,7 @@ function InboxBody({
   // The bar's Snooze and Dismiss, drawn in the bar's line, or, on a phone over an opened item,
   // in its More selection actions (`draw` then takes the panel's `close`).
   //
-  // The picker stays while its own write is out. While Later is folded, the optimistic moment
+  // The picker stays while its own write is out. While Snoozed is folded, the optimistic moment
   // takes every marked ask out of the asks the selection counts (`selectedAsks`), and under the
   // Blocked on you narrowing out of the list. A picker unmounted under the reader's hand drops
   // their focus. One pick at a time: a second while the first is in the air re-sends every id,
@@ -4406,7 +4406,6 @@ function InboxBody({
         actionName: "Inbox filter",
         children: renderFilterControls,
         count: chips.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
