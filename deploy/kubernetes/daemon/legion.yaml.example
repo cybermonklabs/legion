@@ -85,8 +85,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # its phase's task again; 30 by default, and a value under 6 is
 #                                      # refused, since a healthy worker that has not completed its phase
 #                                      # stays quiet for 5 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report or a turn/send hold on
-#                                      # working-copy adoption before the daemon tells the architect.
+# worker_background_hours: 4           # how long a session may report background work running in
+#                                      # every report since it began, or a turn/send hold on
+#                                      # working-copy adoption may last, before the daemon tells the
+#                                      # architect. A report that nothing runs ends that count.
 #                                      # The notice does not release the hold. Default 4.
 #                                      # The value must exceed worker_silence_minutes.
 
