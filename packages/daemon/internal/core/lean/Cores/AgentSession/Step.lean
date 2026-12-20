@@ -255,9 +255,19 @@ def lower (calls : List Call) : Nat → Int64 → Int64
   | 0, b => b
   | n + 1, b => if lowerPass calls b == b then b else lower calls n (lowerPass calls b)
 
-/-- The newest seq that splits no call, found by moving below each call that splits it. -/
+/-- The oldest input of the model call that is open, `0` where none is: its reply is not in the log
+yet, so a checkpoint that covered the input would leave the next window with an input the reply
+after it answers. -/
+def unanswered (s : State) : Int64 :=
+  if s.calling then
+    (s.started ++ s.joined).foldl (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
+  else 0
+
+/-- The newest seq that splits no call and covers no input the open model call's reply has not
+answered, found by moving below each call that splits it. -/
 def boundary (s : State) : Int64 :=
-  lower s.calls (s.calls.length + 1) s.seq
+  lower s.calls (s.calls.length + 1)
+    (if 0 < unanswered s && unanswered s - 1 < s.seq then unanswered s - 1 else s.seq)
 
 /-- A compaction request: a checkpoint up to the newest boundary, or `compactSkipped` when no
 boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the

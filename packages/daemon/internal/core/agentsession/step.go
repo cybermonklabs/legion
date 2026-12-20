@@ -496,11 +496,30 @@ func validBoundary(calls []Call, b int64) bool {
 	return true
 }
 
-// boundary is the newest seq that splits no call, found by moving below each call that splits it
-// until none does; one pass per call is enough, since each pass that moves leaves one more call
-// above the boundary for good.
+// unanswered is the oldest input of the model call that is open, 0 where none is: its reply is not
+// in the log yet, so a checkpoint that covered the input would leave the next window with an input
+// the reply after it answers.
+func unanswered(s State) int64 {
+	if !s.Calling {
+		return 0
+	}
+	oldest := int64(0)
+	for _, q := range concatInts(s.Started, s.Joined) {
+		if oldest == 0 || q < oldest {
+			oldest = q
+		}
+	}
+	return oldest
+}
+
+// boundary is the newest seq that splits no call and covers no input the open model call's reply
+// has not answered, found by moving below each call that splits it until none does; one pass per
+// call is enough, since each pass that moves leaves one more call above the boundary for good.
 func boundary(s State) int64 {
 	b := s.Seq
+	if q := unanswered(s); q > 0 && q-1 < b {
+		b = q - 1
+	}
 	for range len(s.Calls) + 1 {
 		next := b
 		for _, c := range s.Calls {
@@ -546,7 +565,9 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	if len(calls) == 0 {
 		calls = nil
 	}
-	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq && validBoundary(s.Calls, s.CoversTo)
+	q := unanswered(s)
+	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq &&
+		(q == 0 || s.CoversTo < q) && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect
 	if s.Phase == Starting {
