@@ -423,6 +423,15 @@ test("a row that names no login shows on a live document only once the reader's 
       name: "Saved edits of a document this page could not read",
     });
 
+    // The read succeeds and the parked row applies to the live document, so the panel opens that
+    // document to apply it (`KeptEdits.tsx`'s `useCurrentDocument`). Its admission restores and
+    // sends bob's own rows, as every page of the document does, and once Dispatch stores them they
+    // are saved and the panel rightly shows them no more. This row reads the same rows across four
+    // reads, so its page sends nothing and every row stays stored to be read.
+    await page.addInitScript(() => {
+      Object.assign(window, { __dispatchHoldSocketSends: true });
+    });
+
     // The read succeeds: the document exists and bob may read it, so the row shows.
     await page.goto(`/unsent-edits/${document.id}`);
     await expect(noLonger).toBeVisible();
