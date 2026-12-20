@@ -40,6 +40,20 @@ type keyedTask struct {
 // copy of where those rows put key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
+	seedTasks(t, pool, key, generation, keyedPlanTasks(key, generation, tasks)...)
+}
+
+// seedKeyedRows is seedKeyed's writes of the plan's rows alone (seedTaskRows), with no read of the
+// plan back: the seed of a database a release before left, whose plan_tasks lacks a column this
+// release reads. The issue's copy stays where its seed put it.
+func seedKeyedRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
+	t.Helper()
+	seedTaskRows(t, pool, key, generation, keyedPlanTasks(key, generation, tasks)...)
+}
+
+// keyedPlanTasks is tasks as seedTasks writes them, each step's agent named by record.NameAgents where
+// each key the steps name holds its own word as its name.
+func keyedPlanTasks(key string, generation uint64, tasks []keyedTask) []planTask {
 	var steps []record.PlanStep
 	var held []record.KeyName
 	for _, task := range tasks {
@@ -61,8 +75,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			}
 		}
 	}
-	seedTasks(t, pool, key, generation, seeded...)
-	standAsRows(t, pool, key)
+	return seeded
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
