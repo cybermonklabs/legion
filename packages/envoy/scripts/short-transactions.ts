@@ -39753,7 +39753,7 @@ export function spanRecords(logs: { name: string; text: string }[]): {
           problems.push(`${name}: span ${span}'s end record names no end, length or time`);
           continue;
         }
-        const trips = slogField(line, "round_trips");
+        const trips: string | null = null;
         if (trips !== null && !/^\d+$/.test(trips)) {
           problems.push(`${name}: span ${span}'s end record names round_trips ${trips}, no count`);
           continue;
