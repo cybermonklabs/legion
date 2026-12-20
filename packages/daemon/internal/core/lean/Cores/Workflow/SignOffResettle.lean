@@ -266,28 +266,41 @@ theorem signOffLoop_moved (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
         exact ⟨(moveOn_held_at hheld).trans (C5Reach.passAttested_at r.1 n hlt),
           (moveOn_held_line hheld).trans (C5Reach.passAttested_line r.1 n hlt)⟩
 
-/-- **The re-settle keeps every property a rejoin keeps at an index of the list, and a move keeps of a running task
-waiting for its attestation at a step**, from the stepping `st` whose state the re-settle reads, its tasks' ids
-distinct, over distinct ids. -/
-theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st : Stepping)
-    (hRej : ∀ b ti, K b → ti < b.s.tasks.length → (b.s.tasks.getD ti default).id ∈ moved →
-      K (rejoinAttester b ti))
-    (hMove : ∀ (b : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (t : Task),
-      K b → ti < b.s.tasks.length → (b.s.tasks.map (·.id)).Nodup → b.s.tasks.getD ti default = t →
-      t.id ∈ moved → st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default = t →
+/-- **The re-settle under a reference, keeping every property a rejoin keeps at an index of the list and a move keeps
+of a running task waiting for its attestation at a step**, from the stepping `st` whose state the re-settle reads.
+The reference `r` moves with the walk, and `touched r i` says it no longer holds its first task at index `i`. Each
+case reads that its own index is untouched, which rests on the ids being distinct (`hM`; for the sign-off pass that
+is `signOffMoved_nodup`): the pass re-settles each id once, and a rejoin's `SettleAttest.Rejoined` raises the task's
+`pass` and `joinAttempt`, so a second rejoin of one index would not hold the reference. -/
+theorem resettleMoved_ref {ρ : Type} (K : ρ → Stepping → Prop) {moved : List String} (st : Stepping)
+    (touched : ρ → Nat → Prop)
+    (hRej : ∀ (b : Stepping) (ti : Nat) (r : ρ),
+      K r b → ti < b.s.tasks.length → b.s.tasks.map (·.id) = st.s.tasks.map (·.id) →
+      (b.s.tasks.getD ti default).id ∈ moved → ¬ touched r ti →
+      ∃ r', K r' (rejoinAttester b ti) ∧ ∀ i, touched r' i → touched r i ∨ i = ti)
+    (hMove : ∀ (b : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (t : Task) (r : ρ),
+      K r b → ti < b.s.tasks.length → (b.s.tasks.map (·.id)).Nodup →
+      b.s.tasks.map (·.id) = st.s.tasks.map (·.id) → b.s.tasks.getD ti default = t →
+      t.id ∈ moved → st.s.tasks.getD ti default = t →
       t.state = TaskRunning → t.wait = WaitAttestation → (stepAt t t.«at»).2 = true →
-      K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length (moveOn b ti c n w)))
-    (hN : (st.s.tasks.map (·.id)).Nodup) (hM : moved.Nodup) (h : K st) :
-    K (resettleMoved st.s moved st) := by
+      ¬ touched r ti →
+      ∃ r', K r' (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length (moveOn b ti c n w)) ∧
+        ∀ i, touched r' i → touched r i ∨ i = ti)
+    (hN : (st.s.tasks.map (·.id)).Nodup) (hM : moved.Nodup) (r0 : ρ) (h : K r0 st)
+    (h0 : ∀ i, ¬ touched r0 i) :
+    ∃ r, K r (resettleMoved st.s moved st) := by
   unfold resettleMoved
   dsimp only [Id.run, pure, bind]
   refine forIn_pos_of moved st _
-    (fun n b => K b ∧ b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+    (fun n b => ∃ r, K r b ∧
+      (∀ i, touched r i → ∃ u ∈ moved.take n, (taskIndex st.s.tasks u).2 = true ∧ (taskIndex st.s.tasks u).1 = i) ∧
+      b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
       ∀ i, (st.s.tasks.getD i default).id ∈ moved.drop n →
         DoneOrSame (st.s.tasks.getD i default) (b.s.tasks.getD i default))
-    K ⟨h, rfl, fun _ _ => DoneOrSame.refl _⟩ ?_ (fun _ hb => hb.1)
+    (fun b => ∃ r, K r b) ⟨r0, h, fun i hi => absurd hi (h0 i), rfl, fun _ _ => DoneOrSame.refl _⟩ ?_
+    (fun _ hb => ⟨hb.choose, hb.choose_spec.1⟩)
   · 
-      intro n hn b ⟨hK, hI, hD⟩
+      intro n hn b ⟨r, hK, hT, hI, hD⟩
       have hdrop : moved.drop n = moved.getD n default :: moved.drop (n + 1) := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
         exact List.drop_eq_getElem_cons hn
@@ -297,6 +310,18 @@ theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st :
         exact (List.nodup_cons.mp this).1
       have hsub : ∀ x, x ∈ moved.drop (n + 1) → x ∈ moved.drop n := fun x hx => by
         rw [hdrop]; exact List.mem_cons_of_mem _ hx
+      have htake_succ : moved.take (n + 1) = moved.take n ++ [moved.getD n default] := by
+        rw [List.take_add_one, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
+        simp
+      have hmemn : moved.getD n default ∈ moved := WaitsFrame.getD_mem hn
+      have hkeep_touch : ∀ (r' : ρ),
+          (∀ i, touched r' i → ∃ u ∈ moved.take n, (taskIndex st.s.tasks u).2 = true ∧
+            (taskIndex st.s.tasks u).1 = i) →
+          ∀ i, touched r' i → ∃ u ∈ moved.take (n + 1), (taskIndex st.s.tasks u).2 = true ∧
+            (taskIndex st.s.tasks u).1 = i := by
+        intro r' hr' i hi
+        obtain ⟨u, hu, hui⟩ := hr' i hi
+        exact ⟨u, (List.take_sublist_take_left (Nat.le_succ n)).mem hu, hui⟩
       have hNb : (b.s.tasks.map (·.id)).Nodup := by rw [hI]; exact hN
       -- after a write at `ti` that frames the rest, the invariant holds at `n + 1`
       have frame_next : ∀ (b' : Stepping) (ti : Nat), Frame ti b b' →
@@ -316,7 +341,7 @@ theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st :
       obtain ⟨t, ok⟩ := q
       cases ok
       · simp only [Bool.false_eq_true, ↓reduceIte]
-        exact ⟨_, rfl, hK, hI, fun i hi => hD i (hsub _ hi)⟩
+        exact ⟨_, rfl, r, hK, hkeep_touch r hT, hI, fun i hi => hD i (hsub _ hi)⟩
       · -- the task the re-settle reads: the settled one, found by its id
         have hfound : (taskIndex st.s.tasks (moved.getD n default)).2 = true := by
           unfold taskOf at hto
@@ -338,11 +363,29 @@ theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st :
           rw [hix, length_of_ids hI]; exact hti_st
         have hbid : (b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default).id = moved.getD n default := by
           rw [hix, getD_id hI]; exact SettleFrame.taskIndex_found hfound
+        -- the id this step re-settles comes after the ids before it (`hM`), so its index is untouched
+        have hfresh : ¬ touched r (taskIndex st.s.tasks (moved.getD n default)).1 := by
+          intro hc
+          obtain ⟨u, hu, hu2, hui⟩ := hT _ hc
+          have heq : u = moved.getD n default := by
+            have h1 := SettleFrame.taskIndex_found hu2
+            have h2 := SettleFrame.taskIndex_found hfound
+            rw [hui] at h1
+            exact h1.symm.trans h2
+          rw [heq] at hu
+          have hsplit : moved = moved.take n ++ moved.drop n := (List.take_append_drop n moved).symm
+          rw [hsplit] at hM
+          exact (List.nodup_append.mp hM).2.2 _ hu _ (by rw [hdrop]; exact List.mem_cons_self) rfl
         simp only [↓reduceIte]
         rcases settleAttestationOf_cases st.s t b with he | he | ⟨hr, hw, hok, p, c, e, w, hp, he⟩ <;> rw [he]
-        · exact ⟨_, rfl, hK, hI, fun i hi => hD i (hsub _ hi)⟩
-        · exact ⟨_, rfl, hRej _ _ hK hti (by rw [hbid]; exact WaitsFrame.getD_mem hn),
-            frame_next _ _ (rejoin_frame b _).1 hbid⟩
+        · exact ⟨_, rfl, r, hK, hkeep_touch r hT, hI, fun i hi => hD i (hsub _ hi)⟩
+        · obtain ⟨r', hK', hT'⟩ := hRej b _ r hK hti hI (by rw [hbid]; exact hmemn)
+            (by rw [hix]; exact hfresh)
+          refine ⟨_, rfl, r', hK', fun i hi => ?_, frame_next _ _ (rejoin_frame b _).1 hbid⟩
+          rcases hT' i hi with hc | hc
+          · exact hkeep_touch r hT i hc
+          · exact ⟨moved.getD n default, by rw [htake_succ]; exact List.mem_append_right _ (List.mem_singleton_self _),
+              hfound, by rw [hc, hix]⟩
         · -- the current task at its index is the settled task, which runs
           have hcur : b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default = t := by
             rw [hix]
@@ -351,9 +394,39 @@ theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st :
             rw [← ht] at hd
             exact hd.of_ne (by rw [hr]; exact running_ne_passed)
           subst hp
-          refine ⟨_, rfl, hMove _ _ c e w t hK hti hNb hcur (by rw [htid]; exact WaitsFrame.getD_mem hn)
-            (by rw [htid, ← ht]) hr hw hok, ?_⟩
-          exact frame_next _ _ ((moveOn_frame b _ c e w hti hNb).1.acceptedMove (Nat.le_refl _) _ t) hbid
+          obtain ⟨r', hK', hT'⟩ := hMove b _ c e w t r hK hti hNb hI hcur (by rw [htid]; exact hmemn)
+            (by rw [hix]; exact ht.symm) hr hw hok (by rw [hix]; exact hfresh)
+          refine ⟨_, rfl, r', hK', fun i hi => ?_,
+            frame_next _ _ ((moveOn_frame b _ c e w hti hNb).1.acceptedMove (Nat.le_refl _) _ t) hbid⟩
+          rcases hT' i hi with hc | hc
+          · exact hkeep_touch r hT i hc
+          · exact ⟨moved.getD n default, by rw [htake_succ]; exact List.mem_append_right _ (List.mem_singleton_self _),
+              hfound, by rw [hc, hix]⟩
+
+/-- **The re-settle keeps every property a rejoin keeps at an index of the list, and a move keeps of a running task
+waiting for its attestation at a step**: `resettleMoved_ref` with no reference. -/
+theorem resettleMoved_induct (K : Stepping → Prop) {moved : List String} (st : Stepping)
+    (hRej : ∀ b ti, K b → ti < b.s.tasks.length → (b.s.tasks.getD ti default).id ∈ moved →
+      K (rejoinAttester b ti))
+    (hMove : ∀ (b : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (t : Task),
+      K b → ti < b.s.tasks.length → (b.s.tasks.map (·.id)).Nodup → b.s.tasks.getD ti default = t →
+      t.id ∈ moved → st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default = t →
+      t.state = TaskRunning → t.wait = WaitAttestation → (stepAt t t.«at»).2 = true →
+      K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length (moveOn b ti c n w)))
+    (hN : (st.s.tasks.map (·.id)).Nodup) (hM : moved.Nodup) (h : K st) :
+    K (resettleMoved st.s moved st) :=
+  (resettleMoved_ref (fun (_ : Unit) b => K b) st (fun _ _ => False)
+    (fun b ti _ hK hlt _ hmem _ => ⟨(), hRej b ti hK hlt hmem, fun _ hc => absurd hc (by simp)⟩)
+    (fun b ti c n w t _ hK hlt hNb hI hcur hmem hset hr hw hok _ =>
+      ⟨(), hMove b ti c n w t hK hlt hNb hcur hmem (by
+        have hx : (taskIndex b.s.tasks t.id).1 = ti := by
+          have hq := taskIndex_nodup hNb hlt
+          rw [hcur] at hq
+          rw [hq]
+        rw [← C5Frames.taskIndex_ids hI t.id, hx]
+        exact hset) hr hw hok,
+        fun _ hc => absurd hc (by simp)⟩)
+    hN hM () h (fun _ hc => hc)).choose_spec
 
 /-- The re-settle keeps every property a rejoin and a move keep at any index, from any stepping. -/
 theorem resettleMoved_of (K : Stepping → Prop) (hRej : ∀ st ti, K st → K (rejoinAttester st ti))
@@ -473,18 +546,6 @@ theorem signOffLoop_signed (K : Stepping → Prop)
     rw [acceptedMove_s]
     exact ((moveOn_frame r.1 n _ _ _ hlt hNr).1.1.2.2.1).trans hI
 
-/-- The sign-off pass keeps every property its loop keeps and every re-settle of the loop's output keeps. -/
-theorem settleSignOffs_of (K : Stepping → Prop) (st : Stepping) (hLoop : K (signOffLoop st))
-    (hRes : (signOffLoop st).s.attests = true → ∀ moved, K (resettleMoved (signOffLoop st).s moved (signOffLoop st))) :
-    K (settleSignOffs st) := by
-  unfold settleSignOffs
-  dsimp only
-  split
-  · exact hLoop
-  · rename_i hc
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hc
-    exact hRes (by simpa using hc.1) _
-
 /-- The sign-off pass's loop keeps every task's id, where the ids are distinct. -/
 theorem signOffLoop_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     (signOffLoop st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
@@ -515,32 +576,17 @@ theorem signOffLoop_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     rw [acceptedMove_s]
     exact ((moveOn_frame r.1 n _ _ _ hlt hNr).1.1.2.2.1).trans hI
 
-/-- **The re-settle under a reference that each rejoin may move on** (the form `KeepsMerged.settleAttestations` has;
-Main, 2026-12-20): a property `K r b` of a stepping `b` under a reference `r`, where a rejoin at an index either keeps
-the reference or moves it one step (`R`), and a move keeps it, survives the re-settle of a list of ids; `R` is read as
-a relation a chain of steps composes (`hR0`, `hRt`). The bookkeeping of which tasks the reference holds rejoined is
-the caller's: it reads `K`. -/
-theorem resettleMoved_ref {ρ : Type} {moved : List String} (K : ρ → Stepping → Prop) (R : ρ → ρ → Prop) (st : Stepping)
-    (hR0 : ∀ r, R r r) (hRt : ∀ r1 r2 r3, R r1 r2 → R r2 r3 → R r1 r3)
-    (hRej : ∀ b ti r, K r b → ti < b.s.tasks.length → (b.s.tasks.getD ti default).id ∈ moved →
-      ∃ r', R r r' ∧ K r' (rejoinAttester b ti))
-    (hMove : ∀ (b : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (t : Task) (r : ρ),
-      K r b → ti < b.s.tasks.length → (b.s.tasks.map (·.id)).Nodup → b.s.tasks.getD ti default = t →
-      t.id ∈ moved → st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default = t →
-      t.state = TaskRunning → t.wait = WaitAttestation → (stepAt t t.«at»).2 = true →
-      ∃ r', R r r' ∧ K r' (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length (moveOn b ti c n w)))
-    (hN : (st.s.tasks.map (·.id)).Nodup) (hM : moved.Nodup) (r0 : ρ) (h : K r0 st) :
-    ∃ r, R r0 r ∧ K r (resettleMoved st.s moved st) :=
-  resettleMoved_induct (fun b => ∃ r, R r0 r ∧ K r b) st
-    (fun b ti hb hlt hmem => by
-      obtain ⟨r, hr, hK⟩ := hb
-      obtain ⟨r', hrr, hK'⟩ := hRej b ti r hK hlt hmem
-      exact ⟨r', hRt _ _ _ hr hrr, hK'⟩)
-    (fun b ti c n w t hb hlt hNb hcur hmem hset hr hw hok => by
-      obtain ⟨r, hrr0, hK⟩ := hb
-      obtain ⟨r', hrr, hK'⟩ := hMove b ti c n w t r hK hlt hNb hcur hmem hset hr hw hok
-      exact ⟨r', hRt _ _ _ hrr0 hrr, hK'⟩)
-    hN hM ⟨r0, hR0 r0, h⟩
+/-- The sign-off pass keeps every property its loop keeps and every re-settle of the loop's output keeps. -/
+theorem settleSignOffs_of (K : Stepping → Prop) (st : Stepping) (hLoop : K (signOffLoop st))
+    (hRes : (signOffLoop st).s.attests = true → ∀ moved, K (resettleMoved (signOffLoop st).s moved (signOffLoop st))) :
+    K (settleSignOffs st) := by
+  unfold settleSignOffs
+  dsimp only
+  split
+  · exact hLoop
+  · rename_i hc
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hc
+    exact hRes (by simpa using hc.1) _
 
 /-- **The sign-off pass keeps every property its loop keeps and the re-settle keeps**: the pass is the loop, then, on a
 plan that attests where the loop moved a task, the re-settle of the moved ids, which are distinct, on the state the loop
