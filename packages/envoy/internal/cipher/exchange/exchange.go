@@ -2,12 +2,13 @@
 //
 // The principal is the caller's standing identity, never the instance asking: the listed account
 // for a pod, the listed workflow for a run, the listed Google account for a machine, the person
-// for a sign-in and for a dev box. A session name belongs to one principal, so a pod's
-// replacement and a workflow's next run keep writing under the name their predecessor held, and
-// a caller of any other principal is refused it unless its account is paired with the holder's
-// (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod whose
-// session, holder, account and registrar match a declared handover (BROKER_SESSION_HANDOVERS,
-// oauthstore.Store.BindExchangeSession). Neither exception takes a fixed or reserved name.
+// for a sign-in, for a dev box and for a person's pod. A session name belongs to one principal, so
+// a pod's replacement and a workflow's next run keep writing under the name their predecessor
+// held, and a caller of any other principal is refused it unless its account is paired with the
+// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod
+// whose session, holder, account and registrar match a declared handover
+// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession). Neither exception takes a fixed
+// or reserved name.
 // Instance is the second rule beside it, and the only thing that separates two callers of one
 // principal: the pod uid a registration has to name for a pod of a free-session entry to write
 // under a session name.
@@ -113,8 +114,9 @@ const (
 	// ProjectScopePerson is a token that acts as its person: Claims.Projects holds the projects
 	// its trade asked for, none or more, which the exchange holds to what Dispatch says that
 	// person may see before it mints (internal/cipher/oauth). It is what a person's own
-	// credential gets, a restricted member's machine login apart, and what a machine whose entry
-	// names neither a person nor a job list gets, with no project.
+	// credential gets, a restricted member's machine login apart, what a person's pod gets
+	// (Claims.PersonPod), and what a machine whose entry names neither a person nor a job list
+	// gets, with no project.
 	ProjectScopePerson
 	// ProjectScopeNone is a token that may write no project and names none: it holds the OAuth
 	// scope oauthwire.ScopeRead and nothing else, so it reads only the routes a resource server
@@ -237,8 +239,15 @@ type Claims struct {
 	// (oauthstore.Store.PodSessionRegistered), and is empty for every caller no registration
 	// separates from the others of its principal — a pod whose entry fixes the session, which
 	// every read entry does, a workflow run, and a dev box session, each of which carries a name
-	// its configuration or its person already decides.
+	// its configuration or its person already decides, and a person's pod, whose names are its
+	// person's.
 	Instance string
+	// PersonPod marks the claims of a person's pod (podperson.Persons.PersonOfPod: the kubernetes
+	// provider's personPod), which act as Person under ProjectScopePerson. The exchange asks
+	// Dispatch that person's member kind for them, as it asks for a person's machine login, and
+	// refuses a restricted member's (internal/cipher/oauth). Like Instance it is no claim of the
+	// minted token.
+	PersonPod bool
 	// Fleet is the service a machine's Google account is listed for (GoogleEntry.Service),
 	// whether or not the token names it, and is empty for every other decision. Like Principal
 	// and Instance it is no claim of the minted token: it is what the launcher credential the
@@ -640,9 +649,11 @@ func PersonPrincipal(person string) string { return "person:" + person }
 // several daemons can run as one account (every public Legion project's pods run as
 // legion-worker), so a session name's grant must follow the daemon that enrolled it too: a pod of
 // another daemon, enrolled under the same name, takes nothing (plan E's t-e-54). It is never a
-// name's holder: a pod's session name is held under its account alone, the principal its own
-// token exchange claims the name under, so the pod's enrollment and its trade never refuse each
-// other. No account or principal kind holds a space, so no two pairs spell one string. The
+// name's holder: a name is held under the principal the token exchange claims it under, which is
+// the pod's account for a listed pod and its person for a person's pod (PersonPrincipal). A
+// person's pod's enrollment and its trade never refuse each other for its name, because its
+// enrollment's name is a pod/ name and ResolveSession refuses a trade that names one.
+// No account or principal kind holds a space, so no two pairs spell one string. The
 // broker's migration 0037_pod_carry_launcher writes the same spelling in SQL. enroll's adopt
 // spells a paired account's pair with it too, which the broker holds as a principal
 // (enroll.SessionBinder.PairedWith), so the pair is spelled in one place.

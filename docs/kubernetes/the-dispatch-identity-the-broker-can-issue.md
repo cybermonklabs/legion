@@ -45,6 +45,10 @@ An issued token carries these claims and no others:
 - `introspectors` — the listed callers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`: introspection answers the token live to them alone, and answers this claim to nobody.
   The token of an entry that setting binds to no account carries none, and neither does a workflow run's token, a person's sign-in or a machine login's token.
 
+- `person_pod` — `true` on the token of a person's pod, which no exchange entry lists and which acts as the person its cluster says it acts for (the kubernetes provider's `personPod`), and introspection answers it as the member `person_pod`.
+  Dispatch carries it on the credential it builds, and refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`.
+  Every other token carries none.
+
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
   A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`google.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
@@ -61,6 +65,11 @@ That token reads every read of Dispatch's read class that needs no OAuth scope, 
 each issue, closed and iceboxed ones included, with its documents, comments and asks.
 No setting holds a read entry to some projects.
 The broker refuses to start on an account that both settings list, because one account mints one kind of token.
+A pod no entry lists gets a person's token where the broker's decision of whom a person's pod acts for (`podperson.Persons`, `BROKER_PERSON_ROSTER_GROUPS`) calls its account a person's pod's and answers the person its cluster says the pod acts for (the kubernetes provider's `personPod`).
+That token acts as the person, as a token of the person's own machine login does: the `person` scope and the projects its trade names, each one Dispatch says the person sees, under the session its trade names; the broker refuses the trade of a person Dispatch calls a restricted member (`personPodKind`).
+The broker holds that session name for the person (`exchange.PersonPrincipal`), as it holds the names of the person's machine logins, so the pod needs no registration.
+Envoy reads the token as the person's own (`person:<email>`, `ciphertoken.Caller.Principal`), as it reads the person's dev box token, so a session that moves between the person's pods, or from the person's dev box into a pod, keeps its Dispatch name and its Envoy principal: the listener hands its messages over and Dispatch routes its replies, both of which compare that principal.
+The introspection of such a token marks it as a person's pod's (`person_pod`), which Dispatch carries on the credential it builds and reads on the routes that make a person's decision on an ask: it refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`, since each is the person's own decision, and takes its every other write.
 A `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>` mints a token that holds the scope `legion-status` as well (`isLegionDaemon`, `oauthwire.LegionDaemonSessionPrefix`), and no read entry does, whatever session it fixes.
 The broker reads the session the entry fixes, case included, and never a session the request names, so a pod of an entry that fixes no session gets no `legion-status` whatever session it names.
 The entry decides the scope of a trade that asks for none, and a request that names `legion-status` is refused `invalid_scope`, under every entry.
