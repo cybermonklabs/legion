@@ -170,8 +170,10 @@
 #             test steps' environment alone, and no --test_env name may be set twice. Then it makes
 #             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
-#             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
-#             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
+#             the part, its BEP in leg/ordinary/bep.json and its compact execution log beside it,
+#             execution-log.binpb.zst, the native pair tools/bazelci/bep's ReadInvocation reads, with
+#             file:// paths for leg-evidence.sh and unzipped test outputs, and --nocache_test_results
+#             where CI_LEG_FRESH is true (a fresh
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
@@ -203,7 +205,8 @@
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
-#             from nothing, then `bazel-cache daily` over the two BEPs.
+#             from nothing, its BEP and compact execution log in leg/fresh/, then `bazel-cache daily`
+#             over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
@@ -929,6 +932,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1012,6 +1016,7 @@ cmd_daily() {
   local status=0
   bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/fresh/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
   # Its server holds memory the steps after it need.
