@@ -139,7 +139,11 @@ var progressModProgressClose = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Close.progressing_of_settled",
 	"Workflow.Progress.Close.held_next",
 	"Workflow.Progress.Close.byRank_next",
-	"Workflow.Progress.Close.attest_next")
+	"Workflow.Progress.Close.attest_next",
+	"Workflow.Progress.Close.occupant_not_rerunHeld",
+	"Workflow.Progress.Close.CrossedRerunCx.cx_crossed",
+	"Workflow.Progress.Close.CrossedRerunCx.old_refuted",
+	"Workflow.Progress.Close.CrossedRerunCx.control_released")
 
 func TestLean_Progress_Close_progressing_of_settled(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.progressing_of_settled")
@@ -155,6 +159,22 @@ func TestLean_Progress_Close_byRank_next(t *testing.T) {
 
 func TestLean_Progress_Close_attest_next(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.attest_next")
+}
+
+func TestLean_Progress_Close_occupant_not_rerunHeld(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.occupant_not_rerunHeld")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_cx_crossed(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.cx_crossed")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_old_refuted(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.old_refuted")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_control_released(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.control_released")
 }
 
 var progressModProgressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseActs",

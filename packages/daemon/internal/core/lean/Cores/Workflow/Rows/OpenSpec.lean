@@ -332,7 +332,7 @@ theorem opensIn_oweRerun {issue owner : String} (st : Stepping) (ti : Nat) (why 
   split
   · exact h
   · split
-    · exact opensIn_rerunStart _ _ _ _ _ h
+    · exact opensIn_rerunStart _ _ _ _ _ (opensIn_forget _ _ h)
     · exact h
 
 /-- S3: what follows an entry keeps `OpensIn`. -/

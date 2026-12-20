@@ -2732,7 +2732,7 @@ theorem oweRerun_at (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti 
   split
   · rfl
   · split
-    · exact rerunStart_at _ _ _ _ _
+    · exact (rerunStart_at _ _ _ _ _).trans (forgetRunningAgent_at _ _)
     · rfl
 
 theorem afterEntry_at (st : Stepping) (t : Task) (step : LineStep) : (afterEntry st t step).«at» = st.«at» := by
@@ -7606,7 +7606,7 @@ theorem Al.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   simp only [Id.run_pure, Id.run_bind]
   split
   · exact h
-  · exact Al.tellMerger (Al.oweRerun (al_emit h))
+  · exact Al.tellMerger (Al.oweRerun (al_emit (Al.forgetRunningAgent (by exact h))))
 
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
@@ -10394,13 +10394,13 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
       rw [hh]; exact bne_self_eq_false _
     unfold rerunPassed at ht he
     simp only [Id.run_pure, Id.run_bind, hc, Bool.false_eq_true, ↓reduceIte] at ht he
-    refine ⟨by rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks]; rfl, ?_⟩
+    refine ⟨by rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks]; exact Rows.forgetRunningAgent_tasks _ _, ?_⟩
     obtain ⟨l, hl⟩ := List.IsPrefix.trans
       (Rows.ext_tellMerger _ i (Rows.ext_oweRerun _ i _ (List.prefix_refl _))) he
     refine ⟨l, ?_⟩
     unfold Same
     rw [← hl]
-    simp [emit_eq, unId, endStepOf, List.map_append]
+    simp [emit_eq, unId, endStepOf, List.map_append, Rows.forgetRunningAgent_effects]
   · have hc : ((B.s.tasks.getD i default).reruns.head? != some p) = true := by simpa using hh
     unfold rerunPassed at ht he
     simp only [Id.run_pure, Id.run_bind, hc, ↓reduceIte] at ht he
@@ -10445,6 +10445,8 @@ theorem rerunPassed_round {B : Stepping} {i : Nat} {p : Int64} {w : StepRecord} 
   · simp only [Id.run_pure, Id.run_bind, hc, ↓reduceIte]
   · simp only [Id.run_pure, Id.run_bind, hc, Bool.false_eq_true, ↓reduceIte]
     rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
+    show ((forgetRunningAgent _ _).s.tasks.getD i default).round = _
+    rw [Rows.forgetRunningAgent_tasks]
     show ((putTask B.s.tasks i _).getD i default).round = _
     rw [getD_putTask_self hi]
 

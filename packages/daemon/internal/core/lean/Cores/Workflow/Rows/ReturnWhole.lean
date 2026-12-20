@@ -336,7 +336,7 @@ theorem opensSince_oweRerun {issue owner : String} {pre : List Effect} (st : Ste
   split
   · exact h
   · split
-    · exact opensSince_rerunStart _ _ _ _ _ h
+    · exact opensSince_rerunStart _ _ _ _ _ (opensSince_forget _ _ h)
     · exact h
 
 /-- S3: what follows an entry keeps `OpensSince`. -/

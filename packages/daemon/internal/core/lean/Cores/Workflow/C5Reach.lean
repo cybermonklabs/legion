@@ -57,10 +57,12 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. Since S3 (LEGION, 2026-12-17
-23:31Z, point 2) a report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's
-reruns and returns it (`rerunReturn`), and a reviewer's report is followed by the round's read of GitHub's merge state
-(`waitOnGitHub`). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's completion clears its task's round
-before the round settles (`clearRound`). -/
+23:31Z, point 2) a report of a stale step that runs again at the merge passes it (`rerunPassed`, where the report is a
+rerun's, `Case.rerun`) or clears the task's reruns and returns it (`rerunReturn`), and a reviewer's report is followed by
+the round's read of GitHub's merge state (`waitOnGitHub`). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's
+completion clears its task's round before the round settles (`clearRound`). A choice keeps its condition in each branch
+(`ite`), so the pass of a rerun reads that the report is a rerun's (S3OnMain 2026-12-20: Go's `rerunPassed` forgets the
+task's running agent, fa84a527, which keeps the loader's contract only where the task stands at its merge). -/
 inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : Pre s t r st → ReachAt s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Pre s t r st →
@@ -70,13 +72,13 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st →
       ReachAt s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
-  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Pre s t r st →
+  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : Pre s t r st → Case.rerun s r = true →
       ReachAt s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Pre s t r st →
       ReachAt s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
   | waitOnGitHub {st : Stepping} : ReachAt s t r st → ReachAt s t r (waitOnGitHub st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
-  | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
+  | ite {a b : Stepping} {p : Prop} [Decidable p] : (p → ReachAt s t r a) → (¬ p → ReachAt s t r b) →
       ReachAt s t r (if p then a else b)
 
 /-- A return from a stepping a condition chooses, as the condition's choice of two returns (S3: the fail of a step
@@ -92,11 +94,17 @@ def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Eff
   ∃ st, ReachAt s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
 
 theorem finishesAt_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
-    {a b : Id (State × List Effect)} (ha : FinishesAt s t r a.run) (hb : FinishesAt s t r b.run) :
+    {a b : Id (State × List Effect)} (ha : p → FinishesAt s t r a.run) (hb : ¬ p → FinishesAt s t r b.run) :
     FinishesAt s t r (if p then a else b).run := by
   split
-  · exact ha
-  · exact hb
+  · exact ha ‹_›
+  · exact hb ‹_›
+
+/-- The condition of the fail of a rerun on work on main (`rerun && onMain`) holds the rerun's. -/
+theorem rerun_of_and {s : State} {r : Report} {b : Bool} (h : (Case.rerun s r && b) = true) :
+    Case.rerun s r = true := by
+  rw [Bool.and_eq_true] at h
+  exact h.1
 
 theorem finishesAt_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
     FinishesAt s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
@@ -131,7 +139,7 @@ elab "reach_at_step" : tactic => do
     else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
   let ctor ← (match n, pre with
     | some ``ite, true => `(tactic| apply Pre.ite)
-    | some ``ite, false => `(tactic| apply ReachAt.ite)
+    | some ``ite, false => `(tactic| refine ReachAt.ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
     | some ``Workflow.returnWork, false =>
@@ -198,10 +206,10 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
     returnWork_ite]
-  repeat' (with_reducible apply finishesAt_ite)
+  repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
 
 set_option maxHeartbeats 4000000 in
 /-- `report_takenAt` where the report is not of the task's current run. -/
@@ -223,10 +231,10 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, l8, fwk, hlf]
-  repeat' (with_reducible apply finishesAt_ite)
+  repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
 
 /-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
 settled. Its two cases are separate lemmas, so they elaborate in parallel. -/
@@ -805,7 +813,7 @@ theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRe
   · exact Or.inl rfl
   · right
     rw [Rows.tellMerger_tasks, Rows.oweRerun_tasks]
-    rfl
+    exact Rows.forgetRunningAgent_tasks _ _
 
 theorem waits_rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Waits s r st.s.tasks) :
     Waits s r (rerunPassed st ti place w).s.tasks := by
@@ -1072,7 +1080,10 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     exact ⟨waits_roundSet ih.1 (waitOnGitHub_tasks _ _),
       fun hd => (ids_roundSet (waitOnGitHub_tasks _ _)).trans (ih.2 hd)⟩
   | plain f _ _ ih => exact ih
-  | ite _ _ iha ihb => split <;> assumption
+  | ite _ _ iha ihb =>
+    split
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 /-! ## The axioms check, at the end: `#print axioms` waits for the proof it reads, and so would every command
 after it. -/

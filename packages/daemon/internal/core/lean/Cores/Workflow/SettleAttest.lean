@@ -641,11 +641,14 @@ theorem rowsOf_oweRerun {id : String} (st : Stepping) (ti : Nat) (why : String)
   split
   · exact RowsOf.refl _ _
   · split
-    · show RowsOf id st (rerunStart _ _ _ _ _)
+    · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
+      rw [hr]
+      intro p r
+      dsimp only
       unfold rerunStart
       split
-      · exact rowsOf_holdRerun _ _ _ _ _ hid
-      · exact rowsOf_enterReady _ _ _ _ _ hid
+      · exact rowsOf_holdRerun _ _ _ _ _ hid p r
+      · exact rowsOf_enterReady _ _ _ _ _ hid p r
     · exact RowsOf.refl _ _
 
 /-- S3 (R1): what follows an entry of `t` writes the rows of the task `t`'s id finds only. -/

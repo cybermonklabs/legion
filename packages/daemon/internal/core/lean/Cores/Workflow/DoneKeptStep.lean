@@ -194,8 +194,8 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
-    · exact iha
-    · exact ihb
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 /-- A stepping that keeps the input's plan and shapes (`KeepsDone`) and holds each task done only where a task of the
 input of its id is done (`AllDoneIn`) holds it done only where the input holds it done. -/

@@ -2453,6 +2453,11 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.Cases.merged_other_head_refused",
 	"Workflow.HeldCompletion.hold_ends_rule",
 	"Workflow.HeldCompletion.passed_holds",
+	"Workflow.HeldCompletion.tellMerger_told",
+	"Workflow.HeldCompletion.passed_off_implementing",
+	"Workflow.HeldCompletion.change_off_implementing",
+	"Workflow.HeldCompletion.passed_review_on_main",
+	"Workflow.HeldCompletion.passed_review_off_main",
 	"Workflow.HeldCompletion.enter_nextMove",
 	"Workflow.HeldCompletion.refused_entry",
 	"Workflow.HeldCompletion.refused_next_move",
@@ -2514,6 +2519,26 @@ func TestLean_HeldCompletion_hold_ends_rule(t *testing.T) {
 
 func TestLean_HeldCompletion_passed_holds(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.passed_holds")
+}
+
+func TestLean_HeldCompletion_tellMerger_told(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.tellMerger_told")
+}
+
+func TestLean_HeldCompletion_passed_off_implementing(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.passed_off_implementing")
+}
+
+func TestLean_HeldCompletion_change_off_implementing(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.change_off_implementing")
+}
+
+func TestLean_HeldCompletion_passed_review_on_main(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.passed_review_on_main")
+}
+
+func TestLean_HeldCompletion_passed_review_off_main(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.passed_review_off_main")
 }
 
 func TestLean_HeldCompletion_enter_nextMove(t *testing.T) {

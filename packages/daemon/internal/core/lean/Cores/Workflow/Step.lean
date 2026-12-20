@@ -365,9 +365,8 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
   | none => st
   | some place =>
     if (stepAt t place).2 && standing t == Merging then
-      let st := forgetRunningAgent st t.id
-      { rerunStart st { t with «at» := place } (stepAt t place).1 (claimOf st.s t place) (rerunWords t why) with
-        s.tasks := st.s.tasks }
+      { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
+          (rerunWords t why) with s.tasks := st.s.tasks }
     else st
 
 /-- Why the merger holds, A8. Where the approval reads no, the words name why it last reset in brackets, and drop the

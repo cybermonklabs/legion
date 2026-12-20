@@ -305,6 +305,14 @@ theorem starts_emit_ge (id : String) (st : Stepping) (f : Effect) : starts id st
   simp only [starts, count_emit]
   exact Nat.le_add_right _ _
 
+theorem starts_forgetRunningAgent (id : String) (st : Stepping) (task : String) :
+    starts id (forgetRunningAgent st task) = starts id st := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
 /-- S3: telling the merger removes no start. -/
 theorem starts_tellMerger_ge (id : String) (st : Stepping) (ti : Nat) :
     starts id st ≤ starts id (tellMerger st ti) := by
@@ -335,7 +343,7 @@ theorem starts_oweRerun_ge (id : String) (st : Stepping) (ti : Nat) (why : Strin
   split
   · exact Nat.le_refl _
   · split
-    · exact starts_rerunStart_ge id _ _ _ _ _
+    · exact Nat.le_trans (Nat.le_of_eq (starts_forgetRunningAgent id _ _).symm) (starts_rerunStart_ge id _ _ _ _ _)
     · exact Nat.le_refl _
 
 /-- S3: what follows an entry removes no start. -/

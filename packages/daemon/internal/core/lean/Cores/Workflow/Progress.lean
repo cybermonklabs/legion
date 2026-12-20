@@ -171,6 +171,22 @@ def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
 instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
   unfold MergeRerunHeld; infer_instance
 
+/-- A held start of the stale step of `t` at `p`, as a member of the waits (`MergeRerunHeld` reads it by its index). -/
+def RerunW (s : State) (t : Task) (p : Int64) (w : AgentWaiter) : Prop :=
+  w.task = t.id ∧ w.place = p ∧ w.generation = s.generation ∧ w.episode ≠ 0 ∧ invalidAgentWait s w = "" ∧
+    w.childrenHeld = false
+
+instance (s : State) (t : Task) (p : Int64) (w : AgentWaiter) : Decidable (RerunW s t p w) := by
+  unfold RerunW; infer_instance
+
+/-- The held start `MergeRerunHeld` reads by its index is a member of the waits. -/
+theorem rerunW_of_held {s : State} {t : Task} {p : Int64} {i : Nat} (h : MergeRerunHeld s t p i) :
+    s.agentWaiters.getD i default ∈ s.agentWaiters ∧ RerunW s t p (s.agentWaiters.getD i default) := by
+  obtain ⟨hi, h1, h2, h3, h4, h5, h6⟩ := h
+  refine ⟨?_, h1, h2, h3, h4, h5, h6⟩
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+  exact List.getElem_mem hi
+
 /-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
 open, or its held start. -/
 def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
@@ -512,12 +528,18 @@ only in such a list). Every occupant, one held for its children too (LEGION 2026
 loader drops every running step of the task the children wait holds before it marks a step held for children
 (`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
 `corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
-children. -/
+children. Since S3 no occupant is of a task at its merge whose first stale step's start is held for its agent: the
+record holds that wait as the task's own (`step_wait = 'agent'`, `rerunWait`,
+`corerun/workflowcore/settle_inputs.go:115-117`), the running column lists no task that waits
+(`pods/pods.go:389-391`), and the loader skips the running step of such a task (`corerun/workflowcore/load.go:116-118`,
+all at CoreDeletions-2's fa84a527); in the core the rerun's start forgets the task's running agent before it holds
+(`oweRerun`) and a passed rerun forgets it (`rerunPassed`). -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+      (Idle t ∧ (stepAt t t.«at»).2 = true ∧ (∀ w ∈ s.agentWaiters, ¬ (MergeRerunAt t w.place ∧ RerunW s t w.place w)) ∨
+        t.state = TaskRunning ∧ t.wait = WaitJoin)
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/

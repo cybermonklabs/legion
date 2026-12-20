@@ -2807,7 +2807,7 @@ theorem Ok.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ok s e A st) 
         exact hc.1
       have hview : C5Frames.Linked s { st.s.tasks.getD ti default with «at» := place } :=
         C5Frames.linked_of_fields hlink rfl rfl
-      refine ok_write (Ok.rerunStart h hview rfl ?_) h.lines id
+      refine ok_write (Ok.rerunStart (Ok.forgetRunningAgent h) hview rfl ?_) h.lines id
       intro _
       exact hev.entered (C5Frames.rerunEntry_of_linked hlink hs (Or.inl (mem_of_head hhead)))
     · exact h
@@ -2837,7 +2837,7 @@ theorem Ok.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   dsimp only [Id.run, pure, bind]
   split
   · exact h
-  · exact Ok.tellMerger (Ok.oweRerun (ok_emit' h1 rfl) hev)
+  · exact Ok.tellMerger (Ok.oweRerun (ok_emit' (Ok.forgetRunningAgent h1) rfl) hev)
 
 /-- The task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem Ok.clearRound {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (clearRound st ti) := by
@@ -3576,7 +3576,10 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     exact Ok.returnWork (Ok.clearReruns (Pre.ok hT he hp)) (pre_returnsTo hT he hp).clearReruns (Or.inl ⟨he, hT⟩)
   | waitOnGitHub _ ih => exact Ok.waitOnGitHub ih (Or.inl he)
   | plain f hq _ ih => exact ok_emit ih hq
-  | ite _ _ iha ihb => exact ok_ite iha ihb
+  | ite _ _ iha ihb =>
+    split
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 theorem good_servesNoRun {t : Core.Time} {T : Task} {r : Report} (he : e.kind = EventReport) :
     Good s e (servesNoRun { s, effects := [], «at» := t } T r).2 := by

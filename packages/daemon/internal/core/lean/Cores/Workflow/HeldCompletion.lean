@@ -276,8 +276,12 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
 and D1, 2026-12-20): where an own pull request event, no review, names `T` whose steps passed (`stepsPassed`: passed,
 verifying or done, whatever role its last step has) and which stands at implementing, nothing changes but the pull
 request recorded: no move, no end of a hold and no notice. Restated for S3 (old form: any own event, wherever `T`
-stands): a review event goes to the round (`reviewOn`), and off implementing the merger is told what the pull request
-now reads before the passed task is read (A8; Go `core/workflow/held.go:43-52` at CoreDeletions-2's 4b275a19). -/
+stands), as CoreDeletions-2 confirmed at 2026-12-20 12:00Z: a review event goes to the round (`reviewOn`), where a
+step whose pass went stale while the task waits at its merge runs again there and the merger merges once it passes
+again (INFRA-3570 spec R13; `passed_review_on_main`, `passed_review_off_main`); off implementing the merger is told
+what the pull request now reads before the passed task is read (A8; Go `core/workflow/held.go:43-52` at
+CoreDeletions-2's fa84a527; `off_implementing_told`, `change_off_implementing`), and only a task at its merge with a
+merger is told (`tellMerger_told`). -/
 def PassedHolds (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
     PullRequestRules.namedTask s p = some ti → standing (s.tasks.getD ti default) = Implementing →
@@ -299,6 +303,128 @@ theorem passed_holds : PassedHolds step := by
   rw [RoundRules.ite_f hown]
   simp only [hn]
   rw [RoundRules.ite_f (fun h => h hI'), RoundRules.ite_f hJ]
+
+/-! ## What an own event does where `PassedHolds` does not read it (S3)
+
+INFRA-3570 spec R13 and A8 (Go `core/workflow/held.go:43-52` at CoreDeletions-2's fa84a527; the S3 plan line of
+`reports/core-deletions.md:22`, the round rule and the approval lifecycle): a task off implementing has its merger
+told what the pull request now reads, and a review event goes to the round. -/
+
+/-- **The merger is told only at its merge, with a merger** (A8, R13; Go `core/workflow/approval.go:174-199` at
+CoreDeletions-2's fa84a527). `tellMerger` adds an effect only where the task at `ti` stands at its merge, the pull
+request is open and the task's step there has a claim (`claimOf`, its merger); it adds one role message, to that merger,
+as the merger. -/
+theorem tellMerger_told (st : Stepping) (ti : Nat) :
+    (tellMerger st ti).effects = st.effects ∨
+      (standing (st.s.tasks.getD ti default) = Merging ∧ st.s.pullRequest.state = PullRequestOpen ∧
+        claimOf st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ "" ∧
+        ∃ f, (tellMerger st ti).effects = st.effects ++ [f] ∧ f.kind = EffectRoleMessage ∧ f.message.role = Merger ∧
+          f.message.«to» = claimOf st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at») := by
+  unfold tellMerger
+  simp only [Id.run]
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | (refine Or.inr ⟨?_, ?_, ?_, _, rfl, rfl, rfl, rfl⟩ <;> simp_all [claimOf])
+
+/-- The implementing gate's own event (no cause) is the copy's `pullRequestEvent`. -/
+theorem step_gate (s : State) (t : Core.Time) (p : PullRequestEvent) (he : p.cause = "") :
+    step s (NewPullRequest t p) = pullRequestEvent s t p :=
+  (pull_request_event_rule s (NewPullRequest t p) rfl he).trans (PullRequestRules.pullRequestEvent_eq s t p).symm
+
+theorem taskIndex_named {s : State} {p : PullRequestEvent} {ti : Nat}
+    (hn : PullRequestRules.namedTask s p = some ti) : taskIndex s.tasks p.task = (ti, true) := by
+  rw [PullRequestRules.taskIndex_eq]
+  unfold PullRequestRules.namedTask at hn
+  rw [hn]
+
+/-- **Off implementing, the gate's own event tells the merger** (A8; Go `core/workflow/held.go:43-46` at
+CoreDeletions-2's fa84a527, before the passed guard of lines 50-52): the pull request is recorded (`gatePull`) and
+`tellMerger` runs on it, so a passed task off implementing gets a message only at its merge, from its merger
+(`tellMerger_told`), and keeps its tasks. -/
+theorem off_implementing_told (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (ho : PullRequestRules.Own s p) (he : p.cause = "") (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) :
+    step s (NewPullRequest t p) =
+      ((tellMerger { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti).s,
+        (tellMerger { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti).effects) := by
+  rw [step_gate s t p he]
+  have hown : s.ownsPullRequest p.pullRequest = true := (PullRequestRules.own_iff s p).1 ho
+  have hb : (standing (s.tasks.getD ti default) != Implementing) = true := by simpa using hI
+  unfold pullRequestEvent
+  simp only [Id.run, hown, taskIndex_named hn, hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+/-- What `off_implementing_told` gives a passed task off implementing (the question of CoreDeletions-2, 2026-12-20
+12:00Z): its tasks stand as they stood, and it gets no effect, or one role message from its merger where it stands at
+its merge, the recorded pull request is open and its merge step has a claim. -/
+theorem passed_off_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (ho : PullRequestRules.Own s p) (he : p.cause = "") (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) (_hp : stepsPassed (s.tasks.getD ti default) = true) :
+    (step s (NewPullRequest t p)).1.tasks = s.tasks ∧
+      ((step s (NewPullRequest t p)).2 = [] ∨
+        standing (s.tasks.getD ti default) = Merging ∧ (gatePull s.pullRequest p).state = PullRequestOpen ∧
+          claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» ≠ "" ∧
+          ∃ f, (step s (NewPullRequest t p)).2 = [f] ∧ f.kind = EffectRoleMessage ∧ f.message.role = Merger ∧
+            f.message.«to» = claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at») := by
+  rw [off_implementing_told s t p ti ho he hn hI]
+  refine ⟨Rows.tellMerger_tasks _ ti, ?_⟩
+  exact tellMerger_told { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti
+
+/-- **Off implementing, S3's widened event applies the change and settles the round** (R13; `roundEvent`,
+`Step.lean`): a change of the pull request (`changeOn`, which tells the merger as `tellMerger` does), then the round
+(`roundAfter`), except for a passed task on main, whose pass is kept (LEGION 2026-12-17 22:52Z). -/
+theorem change_off_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (he : p.cause ≠ "") (hc : p.cause ≠ CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) :
+    step s (NewPullRequest t p) =
+      let st := changeOn { s, effects := [], «at» := t } ti p
+      let st := if onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default) then st
+        else roundAfter st ti p.cause
+      (st.s, st.effects) := by
+  rw [pull_request_round_event s (NewPullRequest t p) rfl he]
+  show roundEvent s t p = _
+  have hb : (standing (s.tasks.getD ti default) == Implementing) = false := by simpa using hI
+  have hr : (p.cause == CauseReview) = false := by simpa using hc
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hb, hr, Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- **A review event of a passed task on main is its review alone** (R13; `roundEvent`): the review applies
+(`reviewOn`), and the round does not settle, so the pass is kept (LEGION 2026-12-17 22:52Z). -/
+theorem passed_review_on_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hm : onMain (s.tasks.getD ti default) = true) (hp : stepsPassed (s.tasks.getD ti default) = true) :
+    step s (NewPullRequest t p) =
+      ((reviewOn { s, effects := [], «at» := t } ti p.review).s,
+        (reviewOn { s, effects := [], «at» := t } ti p.review).effects) := by
+  have hs : step s (NewPullRequest t p) = roundEvent s t p :=
+    pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
+  rw [hs]
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hc, hm, hp, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
+    Bool.and_self, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- **A review event of a passed task not on main goes to the round** (R13: a step whose pass went stale while the task
+waits at its merge runs again there; `roundEvent`): the review applies (`reviewOn`, which sets or resets the approval
+and runs the stale steps again), then the round settles (`roundAfter`) by the reviewer's answer or another review. -/
+theorem passed_review_off_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hm : onMain (s.tasks.getD ti default) = false) (_hp : stepsPassed (s.tasks.getD ti default) = true) :
+    ∃ by_, (by_ = byAnswer ∨ by_ = byOtherReview) ∧
+      step s (NewPullRequest t p) =
+        ((roundAfter (reviewOn { s, effects := [], «at» := t } ti p.review) ti by_).s,
+          (roundAfter (reviewOn { s, effects := [], «at» := t } ti p.review) ti by_).effects) := by
+  have hs : step s (NewPullRequest t p) = roundEvent s t p :=
+    pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
+  rw [hs]
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hc, hm, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
+    Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact ⟨_, Or.inl rfl, rfl⟩
+  · exact ⟨_, Or.inr rfl, rfl⟩
 
 /-! ## A pull request that can change no more ends every hold -/
 
@@ -1200,6 +1326,20 @@ end Cases
 #guard_msgs in #print axioms hold_ends_rule
 /-- info: 'Workflow.HeldCompletion.passed_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passed_holds
+/-- info: 'Workflow.HeldCompletion.tellMerger_told' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms tellMerger_told
+/--
+info: 'Workflow.HeldCompletion.passed_off_implementing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms passed_off_implementing
+/--
+info: 'Workflow.HeldCompletion.change_off_implementing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms change_off_implementing
+/-- info: 'Workflow.HeldCompletion.passed_review_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_review_on_main
+/-- info: 'Workflow.HeldCompletion.passed_review_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_review_off_main
 /-- info: 'Workflow.HeldCompletion.enter_nextMove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enter_nextMove
 /-- info: 'Workflow.HeldCompletion.refused_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/

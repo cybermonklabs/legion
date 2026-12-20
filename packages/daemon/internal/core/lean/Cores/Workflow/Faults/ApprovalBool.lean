@@ -50,14 +50,14 @@ def pullRequestEventWith (gate : State → PullRequestEvent → PullRequest) (te
     st := tell st ti
     return (st.s, st.effects)
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
+  if stepsPassed t then
     return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1

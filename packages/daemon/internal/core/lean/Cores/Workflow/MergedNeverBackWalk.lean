@@ -926,7 +926,7 @@ theorem KeepsMerged.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w :
         { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
           reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
       KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
-    exact KeepsMerged.tellMerger (KeepsMerged.oweRerun (KeepsMerged.emit hp))
+    exact KeepsMerged.tellMerger (KeepsMerged.oweRerun (KeepsMerged.emit (KeepsMerged.forgetRunningAgent hp)))
 
 /-! ### A start: its holds and its merge write the started task's state, which `Low` allows -/
 

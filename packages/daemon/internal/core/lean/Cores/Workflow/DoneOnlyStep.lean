@@ -255,8 +255,8 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     exact ⟨a, ha, KeepsDone.emit hk⟩
   | ite _ _ iha ihb =>
     split
-    · exact iha
-    · exact ihb
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 /-! ## The events -/
 

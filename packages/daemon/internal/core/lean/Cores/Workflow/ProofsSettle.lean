@@ -804,8 +804,11 @@ theorem same_oweRerun (st : Stepping) (j : Nat) (why : String)
   · exact Same.refl _
   · rename_i place _
     split
-    · have h := frame_rerunStart st { st.s.tasks.getD j default with «at» := place }
-        (stepAt (st.s.tasks.getD j default) place).1 (claimOf st.s (st.s.tasks.getD j default) place)
+    · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD j default).id
+      rw [hr]
+      have h := frame_rerunStart { st with s.runningAgents := ra } { st.s.tasks.getD j default with «at» := place }
+        (stepAt (st.s.tasks.getD j default) place).1
+        (claimOf st.s (st.s.tasks.getD j default) place)
         (rerunWords (st.s.tasks.getD j default) why) j hj
       exact ⟨rfl, h.1.1, h.1.2.1, h.1.2.2.2⟩
     · exact Same.refl _

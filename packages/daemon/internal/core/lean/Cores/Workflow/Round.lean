@@ -293,7 +293,7 @@ theorem oweRerun_pr (st : Stepping) (ti : Nat) (why : String) :
   split
   · rfl
   · split
-    · exact rerunStart_pr _ _ _ _ _
+    · exact (rerunStart_pr _ _ _ _ _).trans (Rows.forgetRunningAgent_pullRequest _ _)
     · rfl
 
 theorem tellMerger_approval (st : Stepping) (ti : Nat) :
@@ -1395,7 +1395,7 @@ theorem rerunPassed_pass (st : Stepping) (ti : Nat) (place : Int64) (w : StepRec
   simp only [Id.run_pure, Id.run_bind]
   split
   · rfl
-  · simp [Rows.tellMerger_tasks, Rows.oweRerun_tasks, Workflow.emit, putTask, hti]
+  · simp [Rows.tellMerger_tasks, Rows.oweRerun_tasks, Workflow.emit, putTask, hti, Rows.forgetRunningAgent_tasks]
 
 /-! ### `Keys`: the functions of the merge's gate and of the reviewer's tell -/
 

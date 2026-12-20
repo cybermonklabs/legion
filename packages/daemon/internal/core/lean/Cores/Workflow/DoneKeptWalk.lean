@@ -679,7 +679,7 @@ theorem KeepsPast.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
         { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
           reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
       KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
-    exact KeepsPast.tellMerger (KeepsPast.oweRerun (KeepsPast.emit hp))
+    exact KeepsPast.tellMerger (KeepsPast.oweRerun (KeepsPast.emit (KeepsPast.forgetRunningAgent hp)))
 
 theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsPast a x) :
     KeepsPast a (roundOpens x ti by_ w) := by

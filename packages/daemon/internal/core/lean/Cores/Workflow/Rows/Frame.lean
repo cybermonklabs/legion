@@ -254,6 +254,22 @@ theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
   · dsimp only
     split <;> rfl
 
+theorem forgetRunningAgent_effects (st : Stepping) (task : String) :
+    (forgetRunningAgent st task).effects = st.effects := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
+theorem forgetRunningAgent_pullRequest (st : Stepping) (task : String) :
+    (forgetRunningAgent st task).s.pullRequest = st.s.pullRequest := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
 theorem rememberRunningAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks := by
   unfold rememberRunningAgent

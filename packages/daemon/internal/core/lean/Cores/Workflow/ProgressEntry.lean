@@ -295,11 +295,6 @@ theorem heldStart_iff {s : State} {t : Task} : (∃ i, HeldStart s t i) ↔ ∃ 
     rw [← getD_of_lt hi] at h
     exact ⟨i, hi, h⟩
 
-/-- A held start of the stale step of `t` at `p`, as a member of the waits (`MergeRerunHeld` reads it by its index). -/
-def RerunW (s : State) (t : Task) (p : Int64) (w : AgentWaiter) : Prop :=
-  w.task = t.id ∧ w.place = p ∧ w.generation = s.generation ∧ w.episode ≠ 0 ∧ invalidAgentWait s w = "" ∧
-    w.childrenHeld = false
-
 theorem rerunHeld_iff {s : State} {t : Task} {p : Int64} :
     (∃ i, MergeRerunHeld s t p i) ↔ ∃ w ∈ s.agentWaiters, RerunW s t p w := by
   constructor
@@ -576,17 +571,45 @@ theorem noHolds_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view) (
   rw [← hst, ← hh]
   exact h5 t htm
 
-theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
-    (hr : b.runningAgents = a.runningAgents) (h : Occupants a) : Occupants b := by
+/-- A task of `t`'s view stands at its merge with a stale step to run again at `p` where `t` does. -/
+theorem rerunAt_view {t u : Task} {p : Int64} (hv : view u = view t) (h : MergeRerunAt u p) : MergeRerunAt t p := by
+  obtain ⟨-, hl, -, hpl, hst, hw, -, -, -, -, hrr⟩ := view_eq hv
+  have hph : phaseAt u = phaseAt t := by unfold phaseAt; rw [Rows.stepAt_congr hl, hpl]
+  obtain ⟨h1, h2, h3⟩ := h
+  exact ⟨by unfold Idle at h1 ⊢; rw [← hst, ← hw]; exact h1, hph ▸ h2, hrr ▸ h3⟩
+
+/-- `Occupants` in `b` from `a`, where the tasks agree on their views, the running steps stay, the state agrees on what
+a held start's validity reads (the generation and the architect), and each held start of `b` is one of `a`'s or names
+a task no occupant names (the start of a stale step forgets its task's running agent before it holds, `oweRerun`;
+the loader's rule, `Occupants`). -/
+theorem occupants_of {a b : State} (ht : b.tasks.map view = a.tasks.map view)
+    (hr : b.runningAgents = a.runningAgents) (hg : b.generation = a.generation) (ho : b.ownArchitect = a.ownArchitect)
+    (hwa : ∀ w ∈ b.agentWaiters, w ∈ a.agentWaiters ∨ ∀ o ∈ a.runningAgents, o.task ≠ w.task)
+    (h : Occupants a) : Occupants b := by
   obtain ⟨h1, h2⟩ := h
-  refine ⟨hr ▸ h1, fun o ho => ?_⟩
-  obtain ⟨t, htm, hid, hidle⟩ := h2 o (hr ▸ ho)
+  refine ⟨hr ▸ h1, fun o hm => ?_⟩
+  have hm' : o ∈ a.runningAgents := hr ▸ hm
+  obtain ⟨t, htm, hid, hidle⟩ := h2 o hm'
   obtain ⟨u, hu, hv⟩ := mem_of_view ht.symm htm
   obtain ⟨hid', hl, -, hat, hst, hw, -⟩ := view_eq hv
   refine ⟨u, hu, hid' ▸ hid, ?_⟩
-  unfold Idle at hidle ⊢
-  rw [hst, hw, Rows.stepAt_congr hl, hat]
-  exact hidle
+  rcases hidle with ⟨hi, hs, hn⟩ | ⟨hs', hw'⟩
+  · refine Or.inl ⟨?_, ?_, fun w hwm ⟨hra, hW⟩ => ?_⟩
+    · unfold Idle at hi ⊢; rw [hst, hw]; exact hi
+    · rw [Rows.stepAt_congr hl, hat]; exact hs
+    · obtain ⟨e1, e2, e3, e4, e5, e6⟩ := hW
+      rcases hwa w hwm with hwm' | hno
+      · exact hn w hwm' ⟨rerunAt_view hv hra,
+          e1.trans hid', e2, e3.trans hg, e4, (invalidAgentWait_view hg ho ht w).symm.trans e5, e6⟩
+      · exact hno o hm' (hid.symm.trans (hid'.symm.trans e1.symm))
+  · exact Or.inr ⟨by rw [hst]; exact hs', by rw [hw]; exact hw'⟩
+
+/-- `Occupants` in `b` from `a`, where the tasks agree on their views, the running steps and the waits stay, and the
+state agrees on what a held start's validity reads. -/
+theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
+    (hr : b.runningAgents = a.runningAgents) (hwa : b.agentWaiters = a.agentWaiters)
+    (hg : b.generation = a.generation) (ho : b.ownArchitect = a.ownArchitect) (h : Occupants a) : Occupants b :=
+  occupants_of ht hr hg ho (fun w hm => Or.inl (hwa ▸ hm)) h
 
 /-- The parts of `Contract0`. -/
 theorem Contract0.parts {s : State} (h : Contract0 s) :

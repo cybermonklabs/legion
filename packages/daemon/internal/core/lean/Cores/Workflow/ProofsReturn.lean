@@ -477,6 +477,14 @@ theorem WriteShape.keepTasks {st q X : Stepping} {k j : Nat} {t u : Task} (h : W
   obtain ⟨h1, h2, h3, n, h4⟩ := h
   exact ⟨a.trans h1, b.trans h2, h3, n ++ m, by rw [e, h4, List.append_assoc]⟩
 
+/-- A state written from `q` with its running agents changed, whose tasks are put back to `q`'s, keeps what `q` kept. -/
+theorem WriteShape.keepTasksRa {st q X : Stepping} {k j : Nat} {t u : Task} {ra : List AgentOccupant}
+    (h : WriteShape st q k t) (hx : WriteShape { q with s.runningAgents := ra } X j u) :
+    WriteShape st { X with s.tasks := q.s.tasks } k t := by
+  obtain ⟨a, b, -, m, e⟩ := hx
+  obtain ⟨h1, h2, h3, n, h4⟩ := h
+  exact ⟨a.trans h1, b.trans h2, h3, n ++ m, by rw [e]; dsimp only; rw [h4, List.append_assoc]⟩
+
 /-- S3: the rerun of a stale step keeps every task as it stood. -/
 theorem WriteShape.oweRerun {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t) (ti : Nat)
     (why : String) : WriteShape st (Workflow.oweRerun q ti why) k t := by
@@ -485,7 +493,9 @@ theorem WriteShape.oweRerun {st q : Stepping} {k : Nat} {t : Task} (h : WriteSha
   split
   · exact h
   · split
-    · exact WriteShape.keepTasks h (rerunStart_shape _ _ _ _ _)
+    · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq q (q.s.tasks.getD ti default).id
+      rw [hr]
+      exact WriteShape.keepTasksRa h (rerunStart_shape _ _ _ _ _)
     · exact h
 
 /-- S3: telling the merger writes no task. -/
@@ -658,7 +668,7 @@ theorem oweRerun_attests (q : Stepping) (ti : Nat) (why : String) : (oweRerun q 
   split
   · rfl
   · split
-    · exact rerunStart_attests _ _ _ _ _
+    · exact (rerunStart_attests _ _ _ _ _).trans (forgetRunningAgent_attests _ _)
     · rfl
 
 theorem afterEntry_attests (q : Stepping) (u : Task) (step : LineStep) :

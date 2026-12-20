@@ -245,7 +245,9 @@ theorem afterEntry_owedBut (X : Stepping) (t : Task) (step : LineStep) {x : Stri
     split
     · exact StartAgentStep.OwedBut.refl _ _
     · split
-      · exact (StartAgentStep.rerunStart_puts _ _ _ _ _).2.2.2
+      · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq X (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default).id
+        rw [hr]
+        exact (StartAgentStep.rerunStart_puts _ _ _ _ _).2.2.2
       · exact StartAgentStep.OwedBut.refl _ _
   · exact StartAgentStep.OwedBut.refl _ _
 

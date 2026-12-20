@@ -2254,6 +2254,7 @@ theorem KK.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int
     (h : KK A x) : KK A (rerunAgain x ti why stale newCommit) := by
   ro_unfold [Workflow.rerunAgain]
   repeat' ro_step
+  all_goals exact (h.2 ti).trans ((KK.supersedeReruns (t := x.s.tasks.getD ti default) h).2 ti).symm
 
 theorem KK.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : KK A x) : KK A (resetApproval x ti why stale newCommit) := by
@@ -2544,8 +2545,9 @@ theorem UW.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : UW A j T x)
   · exact h
   · rename_i place _
     split
-    · have h' : UW A j T (Workflow.rerunStart x { t with «at» := place } (stepAt t place).1 (claimOf x.s t place)
-          (rerunWords t why)) := UW.rerunStart h (VA.congr hv rfl rfl) hb hAj
+    · have h' : UW A j T (Workflow.rerunStart (Workflow.forgetRunningAgent x t.id) { t with «at» := place }
+          (stepAt t place).1 (claimOf x.s t place) (rerunWords t why)) :=
+        UW.rerunStart (UW.forgetRunningAgent h) (VA.congr hv rfl rfl) hb hAj
       exact ⟨h.1, h.2.1, h'.2.2.1, h'.2.2.2⟩
     · exact h
 

@@ -1151,7 +1151,10 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | rerunReturn c reason n w hp => exact KeepsStarts.returnWork (KeepsStarts.clearReruns (pre_keepsStarts hp))
   | waitOnGitHub _ ih => exact KeepsStarts.waitOnGitHub ih
   | plain f _ _ ih => exact KeepsStarts.emit ih
-  | ite _ _ iha ihb => exact keeps_ite iha ihb
+  | ite _ _ iha ihb =>
+    split
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h

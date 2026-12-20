@@ -87,7 +87,7 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     simp only [clearRound, putTask, List.length_set]
     rw [SettleFrame.length_of_ids hp.kept.ids]
     exact hlt
-  | rerunPassed place w hp => exact rerunPassed_keeps _ _ place w (pre_keeps hp h)
+  | rerunPassed place w hp hr => exact rerunPassed_keeps _ _ place w (pre_keeps hp h) (rerun_unreserved hT hp hr)
   | rerunReturn c reason n w hp =>
     refine returnWork_keeps _ _ _ c reason n w ?_ (clearReruns_keeps _ _ (pre_keeps hp h))
     simp only [clearReruns, putTask, List.length_set]
@@ -95,7 +95,10 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     exact hlt
   | waitOnGitHub _ ih => exact waitOnGitHub_keeps _ _ ih
   | plain f _ _ ih => exact keeps_emit f ih
-  | ite _ _ iha ihb => split <;> assumption
+  | ite _ _ iha ihb =>
+    split
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 end StartAgentReport
 

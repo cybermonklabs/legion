@@ -89,6 +89,7 @@
       "Cores.Workflow.ResetRerun",
       "Cores.Workflow.Faults.ResetReruns",
       "Cores.Workflow.Faults.ResetWithdrawsHeld",
+      "Cores.Workflow.Faults.RerunRunEnds",
       "Cores.Workflow.Faults.RoundMergedReturns",
       "Cores.Workflow.StepKeepsMerge",
       "Cores.Workflow.Faults.StepLeavesMerge",
@@ -476,6 +477,11 @@
       "name": "Workflow.SettleRules.runOver_iff",
       "module": "Cores.Workflow.SettleRules",
       "test": "TestLean_SettleRules_runOver_iff"
+    },
+    {
+      "name": "Workflow.SettleRules.rerun_run_kept",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_rerun_run_kept"
     },
     {
       "name": "Workflow.settle_passes",
@@ -6913,6 +6919,36 @@
       "test": "TestLean_Faults_ResetWithdrawsHeld_control_offRerun_here"
     },
     {
+      "name": "Workflow.Faults.RerunRunEnds.fires",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_fires"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunEnds.refutes",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunEnds.control",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_control"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunEnds.control_here",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunEnds.control_settle",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_control_settle"
+    },
+    {
+      "name": "Workflow.Faults.RerunRunEnds.control_left",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "test": "TestLean_Faults_RerunRunEnds_control_left"
+    },
+    {
       "name": "Workflow.Faults.RoundMergedReturns.fires",
       "module": "Cores.Workflow.Faults.RoundMergedReturns",
       "test": "TestLean_Faults_RoundMergedReturns_fires"
@@ -8103,6 +8139,31 @@
       "test": "TestLean_HeldCompletion_passed_holds"
     },
     {
+      "name": "Workflow.HeldCompletion.tellMerger_told",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_tellMerger_told"
+    },
+    {
+      "name": "Workflow.HeldCompletion.passed_off_implementing",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_passed_off_implementing"
+    },
+    {
+      "name": "Workflow.HeldCompletion.change_off_implementing",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_change_off_implementing"
+    },
+    {
+      "name": "Workflow.HeldCompletion.passed_review_on_main",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_passed_review_on_main"
+    },
+    {
+      "name": "Workflow.HeldCompletion.passed_review_off_main",
+      "module": "Cores.Workflow.HeldCompletion",
+      "test": "TestLean_HeldCompletion_passed_review_off_main"
+    },
+    {
       "name": "Workflow.HeldCompletion.enter_nextMove",
       "module": "Cores.Workflow.HeldCompletion",
       "test": "TestLean_HeldCompletion_enter_nextMove"
@@ -8866,6 +8927,26 @@
       "name": "Workflow.Progress.Close.held_next",
       "module": "Cores.Workflow.ProgressClose",
       "test": "TestLean_Progress_Close_held_next"
+    },
+    {
+      "name": "Workflow.Progress.Close.occupant_not_rerunHeld",
+      "module": "Cores.Workflow.ProgressClose",
+      "test": "TestLean_Progress_Close_occupant_not_rerunHeld"
+    },
+    {
+      "name": "Workflow.Progress.Close.CrossedRerunCx.cx_crossed",
+      "module": "Cores.Workflow.ProgressClose",
+      "test": "TestLean_Progress_Close_CrossedRerunCx_cx_crossed"
+    },
+    {
+      "name": "Workflow.Progress.Close.CrossedRerunCx.old_refuted",
+      "module": "Cores.Workflow.ProgressClose",
+      "test": "TestLean_Progress_Close_CrossedRerunCx_old_refuted"
+    },
+    {
+      "name": "Workflow.Progress.Close.CrossedRerunCx.control_released",
+      "module": "Cores.Workflow.ProgressClose",
+      "test": "TestLean_Progress_Close_CrossedRerunCx_control_released"
     },
     {
       "name": "Workflow.Progress.Close.byRank_next",
@@ -13204,6 +13285,26 @@
       "test": "TestLean_Faults_WaitsOutsideRound_refutes",
       "valid": "Workflow.Faults.WaitsOutsideRound.control",
       "valid_test": "TestLean_Faults_WaitsOutsideRound_control"
+    },
+    {
+      "id": "rerun-run-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RerunRunEnds",
+      "refutes": "Workflow.SettleRules.rerun_run_kept",
+      "witness": "Workflow.Faults.RerunRunEnds.refutes",
+      "test": "TestLean_Faults_RerunRunEnds_refutes",
+      "valid": "Workflow.Faults.RerunRunEnds.control",
+      "valid_test": "TestLean_Faults_RerunRunEnds_control"
+    },
+    {
+      "id": "crossed-reruns-old-occupants",
+      "kind": "lean",
+      "module": "Cores.Workflow.ProgressClose",
+      "refutes": "Workflow.Progress.Close.occupant_not_rerunHeld",
+      "witness": "Workflow.Progress.Close.CrossedRerunCx.old_refuted",
+      "test": "TestLean_Progress_Close_CrossedRerunCx_old_refuted",
+      "valid": "Workflow.Progress.Close.CrossedRerunCx.control_released",
+      "valid_test": "TestLean_Progress_Close_CrossedRerunCx_control_released"
     }
   ]
 }

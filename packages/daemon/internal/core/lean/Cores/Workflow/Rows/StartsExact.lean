@@ -687,7 +687,7 @@ theorem opensAfter_oweRerun (st : Stepping) (ti : Nat) (why : String) (h : Opens
   split
   · exact h
   · split
-    · exact opensAfter_rerunStart _ _ _ _ _ h
+    · exact opensAfter_rerunStart _ _ _ _ _ (by rw [forgetRunningAgent_effects]; exact h)
     · exact h
 
 /-- S3: what follows an entry keeps `OpensAfter`. -/
@@ -852,7 +852,7 @@ theorem ext_oweRerun {pre : List Effect} (st : Stepping) (ti : Nat) (why : Strin
   split
   · exact h
   · split
-    · exact ext_rerunStart _ _ _ _ _ h
+    · exact ext_rerunStart _ _ _ _ _ (by rw [forgetRunningAgent_effects]; exact h)
     · exact h
 
 /-- S3: what follows an entry only appends effects. -/

@@ -701,7 +701,7 @@ theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Keeps
     · have hr := KeepsDone.rerunStart (view := { x.s.tasks.getD ti default with «at» := place })
         (step := (stepAt (x.s.tasks.getD ti default) place).1)
         (claim := claimOf x.s (x.s.tasks.getD ti default) place)
-        (reason := rerunWords (x.s.tasks.getD ti default) why) h
+        (reason := rerunWords (x.s.tasks.getD ti default) why) (KeepsDone.forgetRunningAgent h)
         (EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl)
       exact KeepsDone.mk h rfl (hr.2.2.1.trans h.2.2.1.symm) (hr.2.1.trans h.2.1.symm)
     · exact h
@@ -729,7 +729,7 @@ theorem KeepsDone.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
         { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
           reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
       KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
-    exact KeepsDone.tellMerger (KeepsDone.oweRerun (KeepsDone.emit hp))
+    exact KeepsDone.tellMerger (KeepsDone.oweRerun (KeepsDone.emit (KeepsDone.forgetRunningAgent hp)))
 
 theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsDone a x) :
     KeepsDone a (roundOpens x ti by_ w) := by

@@ -93,17 +93,6 @@ def ReviewRoundOpen (s : State) (t : Task) : Prop :=
 /-- The exclusion of `ReviewRoundOpen`. -/
 def NoReviewRoundOpen (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ReviewRoundOpen s t
 
-/-- **SHARED stall (S3, raised 2026-12-20, pending LEGION's ruling).** A task idle at its merge with stale steps holds
-an occupant of the running steps while the start of its first stale step is held (`MergeRerunHeld`). The occupant is of
-a run that ended: `rerunPassed` keeps the task's occupant after the rerun passed (`Step.lean`'s `rerunPassed`; Go
-`core/workflow/approval.go:220-234` at CoreDeletions-2's 84c51654 calls no `forgetRunningAgent`, as `moveOn` does), and
-a load lists the pod of a run whose report was taken while the pod has not exited, the task's `step_wait` being empty
-(`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`). Two such tasks
-can each block the other's held start (`Faults/StaleRerunOccupant.lean`), and then neither has a next move. Pending
-LEGION's ruling on the core's forget of the occupant and on a pod's exit as an event Go acts on. -/
-def StaleRerunOccupant (s : State) : Prop :=
-  ∃ t ∈ s.tasks, (∃ a ∈ s.runningAgents, a.task = t.id) ∧ ∃ p i, MergeRerunAt t p ∧ MergeRerunHeld s t p i
-
 /-- An open task that passed or waits for its attestation. -/
 def OpenAttesting (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t = false ∧ Attesting t
 
@@ -295,7 +284,6 @@ structure Excluded (s : State) : Prop where
   mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s
   failedAtHead : ¬ FailedAtHead s
-  staleRerunOccupant : ¬ StaleRerunOccupant s
 
 /-! ## What the close leaves of the attesting tasks -/
 
@@ -440,8 +428,8 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 
 /-- M2 and M10's held case, by induction on the index of the held start in the queue: its agent is held
 (`HeldBlocked`, which the close's last `AgentAvailable` leaves); an occupant that holds the agent names a task that
-waits for nothing at a step or for a join (`Occupants`), whose start of a stale step is not held (the stall
-`StaleRerunOccupant`); and an earlier held start of the agent, at a lower index, is its own task's held start or the
+waits for nothing at a step, its start of a stale step not held (`Occupants`, the loader's rule), or for a join; and
+an earlier held start of the agent, at a lower index, is its own task's held start or the
 held start of its task's first stale step (`invalidAgentWait_keeps`). Restated for S3 over `ReadHeld` (old form: a
 task's own held start alone). -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
@@ -460,9 +448,10 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
-      rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
-      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep) fun p j hra hrh =>
-          absurd ⟨u, hu, ⟨a, ha.1, hua.symm⟩, p, j, hra, hrh⟩ hC.staleRerunOccupant
+      rcases hvs with ⟨hidle, hstep, hnh⟩ | ⟨hs', hw'⟩
+      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep) fun p j hra hrh => by
+          obtain ⟨hm, hW⟩ := rerunW_of_held hrh
+          exact absurd ⟨by rw [hW.2.1]; exact hra, by rw [hW.2.1]; exact hW⟩ (hnh _ hm)
       · exact NextMove.join hs' hw'
     have hear : ∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task →
         NextMove reaches s u := by
@@ -792,6 +781,104 @@ theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv
     · exact byRank_next hI hC hA hR hB t ht hF (Or.inl hu)
     · exact free_next hI hC hR hB ht hF ha hu
 
+/-! ## Crossed reruns: no occupant names a task whose stale step's start is held
+
+The loader lists no running step of a task at its merge whose stale step waits for its agent (`Occupants`, the loader's
+rule; `corerun/workflowcore/load.go:116-118` at CoreDeletions-2's fa84a527), and the core forgets a task's running agent
+before its stale step starts again or after one passed (`oweRerun`, `rerunPassed`). So no occupant names a task whose
+rerun is held (`occupant_not_rerunHeld`), and M10's held case finds a next move at the occupant (`held_next`).
+
+Under the rule before (`OccupantsOld`: an occupant names any task idle at a step), two tasks cross (`CrossedRerunCx.cx`,
+S3OnMain's finding of 2026-12-20 10:58Z): `u` and `v` stand at their merges; `u` still holds agent `A` from its rerun at
+2, which passed, and its rerun at 3 waits for agent `B`; `v` holds `B` the same way and its rerun at 3 waits for `A`. The
+state meets the old rule, and an `AgentAvailable` starts neither (`cx_crossed`). The control, `cx` with the occupants the
+forgets drop (`control`), meets `Occupants`, and the same `AgentAvailable` starts both (`control_released`). -/
+
+/-- **No occupant names a task whose stale step's start is held** (`Occupants`, the loader's rule). -/
+theorem occupant_not_rerunHeld {s : State} (hO : Occupants s) (hN : (s.tasks.map (·.id)).Nodup) :
+    ∀ a ∈ s.runningAgents, ∀ u ∈ s.tasks, u.id = a.task → ∀ p i, MergeRerunAt u p → ¬ MergeRerunHeld s u p i := by
+  intro a ha u hu hua p i hra hrh
+  obtain ⟨v, hv, hid, hvs⟩ := hO.2 a ha
+  have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
+  subst this
+  rcases hvs with ⟨-, -, hnh⟩ | ⟨-, hw'⟩
+  · obtain ⟨hm, hW⟩ := rerunW_of_held hrh
+    exact hnh _ hm ⟨by rw [hW.2.1]; exact hra, by rw [hW.2.1]; exact hW⟩
+  · exact absurd (hra.1.2.symm.trans hw') (by decide)
+
+namespace CrossedRerunCx
+
+/-- The occupants' rule before the loader's: an occupant names a task idle at a step, or waiting for a join. -/
+def OccupantsOld (s : State) : Prop :=
+  s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  ∀ a ∈ s.runningAgents, ∃ t ∈ s.tasks, t.id = a.task ∧
+    (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+
+instance (s : State) : Decidable (OccupantsOld s) := by unfold OccupantsOld; infer_instance
+instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
+
+def implement : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "ci", implements := true }
+def testA : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "ca", agent := "A" }
+def reviewB : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "cb", agent := "B" }
+def merge : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "cm" }
+
+/-- `u` tests under `A` (2) and is reviewed under `B` (3); `v` the other way round. Each stands at its merge (4) with
+its stale step at 3 to run again. -/
+def u : Task :=
+  { (default : Task) with id := "u", line := [implement, testA, reviewB, merge], «at» := 4, state := TaskRunning,
+    reruns := [3] }
+def v : Task :=
+  { (default : Task) with id := "v", line := [implement, reviewB, testA, merge], «at» := 4, state := TaskRunning,
+    reruns := [3] }
+
+/-- The held start of `x`'s stale step at 3 on `step`, episode `ep`. -/
+def waitOf (x : Task) (step : LineStep) (ep : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := x.id, place := 3, role := step.role, claim := step.claim, agent := step.agent,
+    claimAgent := step.claim, episode := ep, childrenHeld := false,
+    start := { (default : Owe) with task := x.id, place := 3, role := step.role, claim := step.claim,
+                                    phase := step.phase } }
+
+/-- `u`'s occupant of `A` and `v`'s of `B`, kept from their reruns at 2 after those passed (the rule before the
+forgets). -/
+def occU : AgentOccupant := { task := "u", place := 2, agent := "A", claimAgent := "ca", childrenHeld := false }
+def occV : AgentOccupant := { task := "v", place := 2, agent := "B", claimAgent := "cb", childrenHeld := false }
+
+def cx : State :=
+  { (default : State) with
+    issue := "LEG-1", generation := 3, tasks := [u, v], runningAgentsKnown := true,
+    agentWaiters := [waitOf u reviewB 1, waitOf v testA 2], runningAgents := [occU, occV] }
+
+/-- `cx` with the occupants the forgets drop. -/
+def control : State := { cx with runningAgents := [] }
+
+/-- **The old rule admits the crossed reruns**: `cx` meets `OccupantsOld` but not `Occupants`; `u`'s and `v`'s stale
+steps' starts are held, each blocked by the other's occupant; an `AgentAvailable` starts neither (both held starts
+stay, no effect), and `u`'s occupant names a task whose rerun is held, which `occupant_not_rerunHeld` refuses. -/
+theorem cx_crossed :
+    OccupantsOld cx ∧ ¬ Occupants cx ∧ MergeRerunAt u 3 ∧ MergeRerunHeld cx u 3 0 ∧ MergeRerunAt v 3 ∧
+      MergeRerunHeld cx v 3 1 ∧ (step cx (NewAgentAvailable 300 3)).1.agentWaiters.length = 2 ∧
+      (step cx (NewAgentAvailable 300 3)).2.isEmpty = true := by
+  decide +kernel
+
+/-- The old rule does not give what `held_next` reads: an occupant of a task whose rerun is held. -/
+theorem old_refuted :
+    ¬ ∀ s, OccupantsOld s → (s.tasks.map (·.id)).Nodup →
+      ∀ a ∈ s.runningAgents, ∀ t ∈ s.tasks, t.id = a.task → ∀ p i, MergeRerunAt t p → ¬ MergeRerunHeld s t p i :=
+  fun h => by
+    obtain ⟨h1, -, h3, h4, -⟩ := cx_crossed
+    exact h cx h1 (by decide) occU (by decide) u (by decide) rfl 3 0 h3 h4
+
+/-- **The control**: with the occupants the forgets drop, the state meets `Occupants`, and the same `AgentAvailable`
+starts both stale steps (no held start stays, an occupant of each task). -/
+theorem control_released :
+    Occupants control ∧ (step control (NewAgentAvailable 300 3)).1.agentWaiters.isEmpty = true ∧
+      ((step control (NewAgentAvailable 300 3)).1.runningAgents.map (·.task)) = ["u", "v"] := by
+  decide +kernel
+
+end CrossedRerunCx
+
 /-- info: 'Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms progressing_of_settled
 /-- info: 'Workflow.Progress.Close.held_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -800,6 +887,14 @@ theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv
 #guard_msgs in #print axioms byRank_next
 /-- info: 'Workflow.Progress.Close.attest_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attest_next
+/-- info: 'Workflow.Progress.Close.occupant_not_rerunHeld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms occupant_not_rerunHeld
+/-- info: 'Workflow.Progress.Close.CrossedRerunCx.cx_crossed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms CrossedRerunCx.cx_crossed
+/-- info: 'Workflow.Progress.Close.CrossedRerunCx.old_refuted' depends on axioms: [propext] -/
+#guard_msgs in #print axioms CrossedRerunCx.old_refuted
+/-- info: 'Workflow.Progress.Close.CrossedRerunCx.control_released' depends on axioms: [propext] -/
+#guard_msgs in #print axioms CrossedRerunCx.control_released
 
 end Close
 end Progress
