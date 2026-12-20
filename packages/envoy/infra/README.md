@@ -6775,7 +6775,7 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`ossv-find-consumers`, `topology`, `consumer-age`, `cipher` and `proof-frontier` entries of
 `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
 user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
@@ -6787,7 +6787,13 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List
+`cipher/-/*=<account>` for each broker identity whose own NATS client reads GitHub's CI events
+(`natsgrant.Cipher`: subscribe `notifications.ci.*.*.workflow_run`,
+`notifications.ci.*.*.workflow_job`, `notifications.github.*.*.ci.workflow_run.>`,
+`notifications.github.*.*.ci.workflow_job.completed` and `notifications.github.*.*.ci.status.>`;
+publish only `_INBOX_envoy._cipher.>`, which no client subscribes; no JetStream call; the three
+lanes denied). The broker starts that client with `BROKER_CIPHER_NATS_TOKEN_FILE`. List at
 most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is

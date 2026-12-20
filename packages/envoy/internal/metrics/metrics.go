@@ -34,12 +34,13 @@ var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
 
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
-	mu         sync.RWMutex
-	counters   []*Counter
-	histograms []*Histogram
-	gauges     []*Gauge
-	gaugeFuncs []*GaugeFunc
-	gaugeSets  []*gaugeSet
+	mu           sync.RWMutex
+	counters     []*Counter
+	counterFuncs []*counterFunc
+	histograms   []*Histogram
+	gauges       []*Gauge
+	gaugeFuncs   []*GaugeFunc
+	gaugeSets    []*gaugeSet
 }
 
 // New creates an empty metrics registry.
@@ -117,6 +118,23 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 		c.series[key] = e
 	}
 	return e
+}
+
+// counterFunc is a counter with no labels whose value fn reads at each scrape.
+type counterFunc struct {
+	name string
+	help string
+	fn   func() int64
+}
+
+// NewCounterFunc registers a counter with no labels whose value fn reads at each scrape: a count
+// that another package keeps and that only rises while the process runs, such as the messages
+// nats.go dropped for a subscription (nats.Subscription.Dropped), which this registry cannot raise
+// itself.
+func (r *Registry) NewCounterFunc(name, help string, fn func() int64) {
+	r.mu.Lock()
+	r.counterFuncs = append(r.counterFuncs, &counterFunc{name: name, help: help, fn: fn})
+	r.mu.Unlock()
 }
 
 // ---------------------------------------------------------------------------
@@ -326,8 +344,8 @@ func (r *Registry) Text(names ...string) []byte {
 // metric's series into the text, and writes to no client.
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
-	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets)
+	counters, counterFuncs, histograms := slices.Clone(r.counters), slices.Clone(r.counterFuncs), slices.Clone(r.histograms)
+	gauges, gaugeFuncs, gaugeSets := slices.Clone(r.gauges), slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -342,6 +360,14 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 			fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
 		}
 		c.mu.Unlock()
+	}
+
+	for _, c := range counterFuncs {
+		if !keep(c.name) {
+			continue
+		}
+		writeType(&w, c.name, c.help, "counter")
+		fmt.Fprintf(&w, "%s %d\n", c.name, c.fn())
 	}
 
 	for _, h := range histograms {

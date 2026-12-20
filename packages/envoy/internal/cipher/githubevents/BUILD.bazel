@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubevents",
+    srcs = [
+        "decode.go",
+        "metrics.go",
+        "objects.go",
+        "reader.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/githubevents",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "githubevents_test",
+    srcs = [
+        "reader_test.go",
+        "rig_test.go",
+    ],
+    deadline = 1800,  # keep
+    embed = [":githubevents"],
+    race = "on",  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

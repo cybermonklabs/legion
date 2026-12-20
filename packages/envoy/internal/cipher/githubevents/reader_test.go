@@ -1,5 +1,3 @@
-//go:build unix
-
 package githubevents
 
 import (
@@ -129,7 +127,7 @@ func TestNonCanonicalIDsMoveNothing(t *testing.T) {
 	for name, bad := range map[string]event{
 		"a run id with a leading zero": laneMarkerOf(t, contracts.GithubCIMarker{BodyOmitted: "past the hub's max payload", Event: contracts.GithubWorkflowRun,
 			Action: "requested", Delivery: nextDelivery(), Repository: "acme/a", ObjectID: "007", RunAttempt: "1"}),
-		"a run id of 0":         lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 0, 1, "requested", base)),
+		"a run id of 0": lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 0, 1, "requested", base)),
 		"a body with no repository": {subject: contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun),
 			item: lane(t, contracts.GithubWorkflowRun, noRepository).item},
 		"an envelope that is no JSON": {subject: contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun)},
@@ -243,7 +241,7 @@ func TestEpochMovesOnDisconnectReconnectAndSlowConsumer(t *testing.T) {
 	})
 	require.False(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "disconnected")
 	r.server.Start(t)
-	r.awaitConnected(t)
+	r.restarted(t)
 	testwait.Until(t, "the reconnect's epoch step", func() (uint64, bool) {
 		epoch := r.reader.Begin(run7).Epoch
 		return epoch, epoch == before.Epoch+2
@@ -253,7 +251,7 @@ func TestEpochMovesOnDisconnectReconnectAndSlowConsumer(t *testing.T) {
 	require.Equal(t, float64(before.Epoch+2), r.samples(t, "broker_github_reader_epoch")[""])
 
 	r.stall(t)
-	r.flood(t, pendingMessages+1)
+	r.flood(t, pendingMessages)
 	testwait.Until(t, "the slow consumer's epoch step", func() (uint64, bool) {
 		epoch := r.reader.Begin(run7).Epoch
 		return epoch, epoch == before.Epoch+3
@@ -270,10 +268,10 @@ func TestDropAfterTheSlowConsumerCallbackIsNotFresh(t *testing.T) {
 	r.cover(t)
 	r.stall(t)
 	before := r.reader.Begin(run7)
-	r.flood(t, pendingMessages+1)
-	s := testwait.Until(t, "the first drop and the slow consumer's epoch step", func() (Stamp, bool) {
+	r.flood(t, pendingMessages)
+	s := testwait.Until(t, "the one drop and the slow consumer's epoch step", func() (Stamp, bool) {
 		s := r.reader.Begin(run7)
-		return s, s.Dropped > before.Dropped && s.Epoch == before.Epoch+1
+		return s, s.Dropped == before.Dropped+1 && s.Epoch == before.Epoch+1
 	})
 	require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: no drop since the stamp")
 
@@ -342,7 +340,7 @@ func TestCompletionMarks(t *testing.T) {
 
 	r.server.Stop(t)
 	r.server.Start(t)
-	r.awaitConnected(t)
+	r.restarted(t)
 	require.True(t, r.reader.RunAttemptCompleted("acme/a", 7, 2), "after a restart")
 	require.True(t, r.reader.JobCompleted("acme/a", 99), "after a restart")
 

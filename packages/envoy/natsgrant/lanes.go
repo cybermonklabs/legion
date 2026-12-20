@@ -22,7 +22,9 @@ import (
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again
-// rather than publish it itself. So the deny refuses a direct publish on each lane by a session on
+// rather than publish it itself. The broker's own NATS client (Cipher) reads GitHub's CI events on
+// both of those lanes and publishes on none of the three. So the deny refuses a direct publish on
+// each lane by a session on
 // a host. A caller of a listener's /v1/messages/publish publishes with the listener's user, so the
 // deny covers that caller too, except on the listener whose user publishes that lane: the one
 // beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. No grant can

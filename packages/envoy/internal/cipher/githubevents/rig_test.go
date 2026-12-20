@@ -1,5 +1,3 @@
-//go:build unix
-
 package githubevents
 
 import (
@@ -48,13 +46,16 @@ var base = time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
 // natsgrant.Cipher(), a static admin user that publishes GitHub's CI events as the webhook
 // listener does, and a reader started on a fake clock.
 type rig struct {
-	server   *testnats.Server
-	url      string
-	admin    *nats.Conn
-	clock    *clocktest.Fake
-	registry *metrics.Registry
-	log      *logtest.Buffer
-	reader   *Reader
+	server *testnats.Server
+	url    string
+	// admin is the static admin user's connection, and adminSeed its seed, which restart dials
+	// again with: the fixture's connection does not outlive a server restart.
+	admin     *nats.Conn
+	adminSeed string
+	clock     *clocktest.Fake
+	registry  *metrics.Registry
+	log       *logtest.Buffer
+	reader    *Reader
 	// changes receives each object the reader's change hook names, in order. Its room is past
 	// every event a test publishes, a flood's included (flood), so the hook never waits on it.
 	changes chan Object
@@ -75,7 +76,7 @@ func startRig(t *testing.T, limit time.Duration) *rig {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(platformToken(cipherAccount, time.Now().Add(time.Hour))+"\n"), 0o600))
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, "BROKER_CIPHER_NATS_TOKEN_FILE"))
-	r := &rig{server: server, url: url, admin: admin, clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
+	r := &rig{server: server, url: url, admin: admin, adminSeed: adminSeed, clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
 		changes: make(chan Object, 1<<15)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -87,6 +88,17 @@ func startRig(t *testing.T, limit time.Duration) *rig {
 	r.reader.OnChange(func(o Object) { r.changes <- o })
 	r.awaitConnected(t)
 	return r
+}
+
+// restarted waits for the reader to connect again after the test started the server again, and
+// dials the admin user anew.
+func (r *rig) restarted(t *testing.T) {
+	t.Helper()
+	r.awaitConnected(t)
+	admin, err := testnats.ConnectSeed(t, r.url, r.adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	r.admin = admin
 }
 
 // awaitConnected waits until the reader is connected and the hub has taken every subscription it
@@ -318,7 +330,9 @@ func (r *rig) next(t *testing.T) Object {
 
 // stall blocks the delivery of the CI lane's workflow_run subscription in a change hook, on run 1
 // of acme/stall, and returns once it is blocked, with the release, which may run more than once.
-// While it holds, every workflow_run the CI lane carries waits in nats.go's pending list.
+// While it holds, every workflow_run the CI lane carries waits in nats.go's pending list, which
+// counts the stalled delivery until its callback returns (nats.go's waitForMsgs), so the
+// pendingMessages-th message published after the stall is the first nats.go drops.
 func (r *rig) stall(t *testing.T) (release func()) {
 	t.Helper()
 	held, blocked := make(chan struct{}), make(chan struct{})

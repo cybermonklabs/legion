@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "config.go",
         "edge.go",
+        "github_events.go",
         "nats.go",
         "nats_services.go",
     ],

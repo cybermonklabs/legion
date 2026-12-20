@@ -1109,6 +1109,10 @@ type Config struct {
 	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
 	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
 	// takes no machine id and refuses -;
+	// cipher, the broker's own NATS client, whose event reader reads GitHub's CI events and whose
+	// grant subscribes those alone and publishes nothing a client reads (natsgrant.Cipher): its
+	// entry takes no machine id and refuses -, and a deployment lists one for each broker identity
+	// (BROKER_CIPHER_NATS_TOKEN_FILE);
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1186,6 +1190,18 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
 	NATS NATSCallout
+	// BROKER_CIPHER_NATS_TOKEN_FILE, BROKER_GITHUB_FRESH_LIMIT: the broker's GitHub event reader
+	// (internal/cipher/githubevents), its own NATS client, which a BROKER_NATS_SERVICES entry of
+	// kind cipher admits, and which reads GitHub's CI events on the hub BROKER_NATS_URLS names.
+	// BROKER_CIPHER_NATS_TOKEN_FILE is the broker's own projected ServiceAccount token, carrying
+	// BROKER_NATS_K8S_AUDIENCE, which the client presents to the hub and reads afresh at each
+	// connect: unset, the broker runs no reader and answers nothing fresh; set without
+	// BROKER_NATS_URLS, the start is refused. BROKER_GITHUB_FRESH_LIMIT is how long after its fill
+	// an answer the events keep fresh may be served with no call to GitHub, a Go duration from 0 to
+	// 10 minutes: unset or 0, the reader only observes, measuring the events' lag
+	// (broker_github_event_lag_seconds), and nothing is fresh. Both are read at load
+	// (loadGitHubEvents).
+	GitHubEvents GitHubEvents
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -3484,6 +3500,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if cfg.GitHubEvents, err = loadGitHubEvents(getenv, cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not

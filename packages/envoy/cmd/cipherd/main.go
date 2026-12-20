@@ -991,6 +991,10 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	// The GitHub event reader, the broker's own NATS client of kind cipher, starts beside the auth
+	// service, on its hub, once the broker serves: the auth service that admits it may be this
+	// replica's.
+	fatal(startGitHubEventReader(ctx, cfg, registry))
 
 	<-ctx.Done()
 	// The auth service leaves the queue group first, so the hub sends the next authorization to
