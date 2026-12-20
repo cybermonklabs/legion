@@ -269,8 +269,8 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 
 // The same delivery sent at once by many gateways is one entry, and every sender gets its seq;
 // concurrent appends take gapless seqs; each commit that adds an event notifies {session, seq},
-// and a repeat commits no notification. A repeated executor result and a repeated chunk append
-// nothing, and a driver's second result for a call is refused.
+// and a repeat commits no notification. A repeated chunk appends nothing, and a second result for
+// a call, the executor's or the driver's, appends nothing and answers the first result's seq.
 func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
@@ -383,8 +383,8 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 		t.Fatalf("chunks after a repeat: %q, %v", out, err)
 	}
 	mayHaveRun := mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: "call-1", Status: event.StatusMayHaveRun})
-	if _, err := l.Write(ctx, sid, epoch, mayHaveRun); !errors.Is(err, ErrResultExists) {
-		t.Fatalf("a driver's second result: %v, want ErrResultExists", err)
+	if got, err := l.Write(ctx, sid, epoch, mayHaveRun); err != nil || !slices.Equal(got, []int64{83}) {
+		t.Fatalf("a driver's second result: %v, %v; want [83]", got, err)
 	}
 	snap, err := l.Load(ctx, sid)
 	if err != nil {
@@ -393,6 +393,10 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	if snap.Head.HeadSeq != 83 || len(snap.Head.PendingInputs) != 81 || len(snap.Head.OpenCalls) != 0 {
 		t.Fatalf("head at seq %d with %d pending inputs and open calls %v; want 83, 81, none",
 			snap.Head.HeadSeq, len(snap.Head.PendingInputs), snap.Head.OpenCalls)
+	}
+	kept, err := event.Decode[event.ToolResult](snap.Tail[len(snap.Tail)-1].Body)
+	if err != nil || kept.Status != event.StatusOK {
+		t.Fatalf("the call's one result is %+v, %v; want the executor's ok", kept, err)
 	}
 }
 

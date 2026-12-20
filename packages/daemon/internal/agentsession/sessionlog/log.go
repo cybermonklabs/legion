@@ -19,8 +19,8 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, and returns its id.
 	Create(ctx context.Context, s SessionSpec) (uuid.UUID, error)
-	// AppendInput appends an input or a cancel request, unfenced. An input whose delivery id the
-	// session already holds appends nothing: it answers dup and the first input's seq.
+	// AppendInput appends an input, a cancel request or a compaction request, unfenced. One whose
+	// delivery id the session already holds appends nothing: it answers dup and the first one's seq.
 	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
@@ -28,7 +28,8 @@ type Log interface {
 	// result's seq.
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
-	// by the database's clock, else it appends nothing and answers ErrFenced.
+	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
+	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
@@ -124,7 +125,7 @@ var (
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
-	// ErrResultExists is a driver's Write of a second result for a call.
+	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
 	// ErrNotPlanned is a start or a result for a call the session never planned.
 	ErrNotPlanned = errors.New("sessionlog: the call was never planned")

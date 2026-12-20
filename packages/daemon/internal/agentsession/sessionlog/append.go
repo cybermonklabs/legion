@@ -215,7 +215,7 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 }
 
 // apply checks ev against what the log holds, inserts it under the next seq and updates the
-// summary. A repeated delivery, and a repeated executor result, insert nothing and answer the
+// summary. A repeated delivery, and a second result for a call, insert nothing and answer the
 // first entry's seq. A chunk is stored by (call, n) and answers seq 0.
 func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
 	switch ev.Kind {
@@ -306,8 +306,8 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, ev event
 
 // applyCall takes a call's plan, start or result. A call is planned once in a turn and started
 // once, starts only once planned, before its result and while its turn has no cancel applied, and
-// has one result. A repeated result from the executor (an executor that restarted between its
-// append and its record) is the first one.
+// has one result: a later result, the executor's or the driver's, commits nothing and answers the
+// first one's seq, as a repeated delivery does.
 func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
 	var b struct {
 		Turn   int                `json:"turn"`
@@ -366,10 +366,7 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)
 		}
 		if result > 0 {
-			if through == executorDoor {
-				return result, true, nil
-			}
-			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrResultExists)
+			return result, true, nil
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
