@@ -6,6 +6,7 @@ package pmdoc
 import (
 	"os"
 	"strconv"
+	"sync/atomic"
 )
 
 // ZZHoldRefusals is the planted refusals of ZZ_HOLD, -1 where the variable is unset: the write
@@ -19,19 +20,25 @@ func ZZHoldRefusals() int {
 }
 
 // ZZHoldSpelling is what a write stores at H: tree's first choice, each empty code block's form
-// decided once on that rendering (writeDocument), read once (ParseRendering), with no reading of
-// any block and no fallback (each near-bound document's first choice fits). refused plants that
-// many refusals of the reading: each takes every candidate of the document to its last rung,
-// writes the whole document again and reads it again, which bounds from above a pass that takes
-// only the refused blocks' candidates there. Its tree is the parse of the stored bytes.
+// decided once on that rendering (writeDocument), then one whole reading in both parses
+// (zzHoldReading), with no reading of any block alone. Where that reading is refused, a pass takes
+// candidates to their last rung, writes the whole document again and reads it again; where that is
+// still refused, a second pass takes every candidate node there and reads it once more. So the
+// worst case is two passes and three whole readings. Each pass here takes every candidate of the
+// document to its last rung, which bounds from above the first pass, which takes only the refused
+// top-level blocks' candidates there. refused plants that many passes (at most two) whatever the
+// readings give. Its tree is the write's parse of the stored bytes, which an upload's answer and
+// the history it seeds hold; a settlement keeps the written tree in the room in its place.
 func ZZHoldSpelling(tree *Node, refused int) (DocumentSpelling, error) {
 	r, err := writeDocument(tree, maxSpanCells, false, renderSpelled, &spellRungs{})
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
 	markdown, offsets := r.b.String(), r.blockOffsets
-	read, err := ParseRendering(markdown)
-	for range refused {
+	read, err := zzHoldReading(markdown)
+	passes := 0
+	for passes < 2 && (err != nil || passes < refused) {
+		passes++
 		s := newDocumentSpeller(tree, maxSpanCells, false)
 		for _, b := range s.blocks {
 			if b == nil {
@@ -41,19 +48,40 @@ func ZZHoldSpelling(tree *Node, refused int) (DocumentSpelling, error) {
 				n.at = len(n.ladder) - 1
 			}
 			b.build()
+			// Read nothing: spellAt writes the block at these rungs and returns (one render).
+			b.reading.done = true
 		}
 		again, _, werr := s.write()
 		if werr != nil {
 			return DocumentSpelling{}, werr
 		}
-		read, err = ParseRendering(again.b.String())
+		markdown, offsets = again.b.String(), again.blockOffsets
+		read, err = zzHoldReading(markdown)
 	}
+	zzHoldPasses.Add(uint64(passes))
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
 	return DocumentSpelling{Tree: read, Rendered: true, Markdown: markdown, Offsets: offsets, Fits: len(markdown) <= MaxDocumentBytes,
-		UnboundBytes: len(markdown), ReadBack: WrittenReadBack{Markdown: markdown, Tree: read}}, nil
+		ReadBack: WrittenReadBack{Markdown: markdown, Tree: read}}, nil
 }
+
+// zzHoldReading is one whole reading of markdown in both parses, the browser editor's and the
+// write's, refused where either refuses; its tree is the write's. The write's parse is taken
+// without ParseForWrite's read-back (withWrittenReadBack), which renders the parsed tree with the
+// whole search again.
+func zzHoldReading(markdown string) (*Node, error) {
+	if _, err := ParseRendering(markdown); err != nil {
+		return nil, err
+	}
+	return parseForWrite(markdown, nil, NewWriteBudget())
+}
+
+// zzHoldPasses counts the fallback passes ZZHoldSpelling made, planted and needed.
+var zzHoldPasses atomic.Uint64
+
+// ZZHoldPasses returns zzHoldPasses and sets it to 0.
+func ZZHoldPasses() uint64 { return zzHoldPasses.Swap(0) }
 
 // zzBlankEmptyCode is a blank empty code block: an empty code block in a typed block in a spread
 // list item, which the renderer writes with a line between its fences and whose form a document

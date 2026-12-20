@@ -75,9 +75,9 @@ func zzRoomRow(t *testing.T, row pmdoc.ZZBoundRow, mult int) {
 		took := time.Since(started)
 		report := pmdoc.ZZBoundEnd()
 		stored := latestVersionMarkdown(t, service, artifactID)
-		fmt.Printf("ZZROOM %s, %s, %dx hold=%q: crafted=%d plain=%d first=%d stored=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
+		fmt.Printf("ZZROOM %s, %s, %dx hold=%q: crafted=%d plain=%d first=%d stored=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d holdPasses=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
 			row.Name, what, mult, os.Getenv("ZZ_HOLD"), row.Crafted, row.Plain, len(first), len(stored), took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped, report.UnitAtStop,
-			report.StoppedBlocks, report.StoppedRestores, report.Readings, report.FirstReadings, os.Getenv("GOMAXPROCS"), debug.SetMemoryLimit(-1))
+			report.StoppedBlocks, report.StoppedRestores, report.Readings, report.FirstReadings, pmdoc.ZZHoldPasses(), os.Getenv("GOMAXPROCS"), debug.SetMemoryLimit(-1))
 	}
 	settle("the document written into the room", row.Tree)
 
