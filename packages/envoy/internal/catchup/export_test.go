@@ -53,6 +53,10 @@ type Hooks struct {
 	// LandingReading is called in a landing wait before each read of the head subject's newest
 	// record, with the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
+	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
+	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
+	// longer waits for it.
+	PassTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
@@ -82,6 +86,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
+		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		unansweredGrace:     h.UnansweredGrace,

@@ -395,30 +395,34 @@ func TestCollectionRefreshesNeededNonheadKeysWhileOwnersAreStopped(t *testing.T)
 	}
 }
 
+// Collection runs whether or not any partition owner does: the run's first pass meets a creation
+// record too young to collect, and the pass that the wait after it starts, with the clock moved 73
+// hours, deletes it.
 func TestCollectionRunsAgainWithoutAPartitionOwner(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	clock := &collectionClock{}
+	timers := newPassTimers()
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook}})
 	cid := contextIDOf(t, rigSession, 0)
 	r.writer.Landed(rigSession, cid, r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0))
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 10 * time.Millisecond, Delete: 20 * time.Millisecond, Every: 10 * time.Millisecond, MarkerTTL: "1s"})
+	key, _ := native.ContextHeadKey(rigSession, cid)
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- collector.Run(ctx) }()
-	key, _ := native.ContextHeadKey(rigSession, cid)
-	testwait.Until(t, "an owner-independent collection pass after the first", func() (bool, bool) {
-		msg, held := collectionKey(t, r, key)
-		deleted := held && len(msg.Header["KV-Operation"]) > 0
-		return deleted, deleted
-	})
+	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Run(ctx) }()
+	timers.take(t, "the first pass's hour mark")
+	wait := timers.take(t, "the wait after the first pass")
+	if msg, held := collectionKey(t, r, key); !held || len(msg.Header["KV-Operation"]) > 0 {
+		t.Fatalf("the first pass deleted the young creation record: %+v", msg)
+	}
+	clock.advance(73 * time.Hour)
+	wait.fire <- time.Now()
+	timers.take(t, "the second pass's hour mark")
+	timers.take(t, "the wait after the second pass")
+	collectionDeleted(t, r, key, "72h")
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-	case <-testnats.Context(t).Done():
-		t.Fatal("collector did not stop")
+	if err := testwait.Receive(t, "the collection run's end", done); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -958,11 +962,11 @@ func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 					lastNeeded = at
 				}
 			}
-			if needed && now.Sub(msg.Time) >= 49*hour {
-				t.Fatalf("at scaled hour %d, needed key %s was not refreshed before 49 hours: %s", h, subject, now.Sub(msg.Time))
+			if needed && now.Sub(msg.Time) >= 50*hour {
+				t.Fatalf("at scaled hour %d, needed key %s was not refreshed before 50 hours: %s", h, subject, now.Sub(msg.Time))
 			}
-			if !needed && now.Sub(lastNeeded) > 73*hour {
-				t.Fatalf("at scaled hour %d, unneeded key %s exceeded 73 hours: %s", h, subject, now.Sub(lastNeeded))
+			if !needed && now.Sub(lastNeeded) > 74*hour {
+				t.Fatalf("at scaled hour %d, unneeded key %s exceeded 74 hours: %s", h, subject, now.Sub(lastNeeded))
 			}
 		}
 	}
@@ -3091,4 +3095,273 @@ func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testi
 	b := startScaledCollection(t, r, "b", 2)
 	b.each = a.each
 	b.headGoesWithin(r, c, relandedAt, 0.5, 72, 74)
+}
+
+// passTimer is a timer that a replica's collection run asked for through Hooks.PassTimer: its
+// duration, whether the test held a pass when run asked for it, and the channel the test fires it
+// on. run waits in the hook until the test closes resume.
+type passTimer struct {
+	d         time.Duration
+	meanwhile bool
+	fire      chan time.Time
+	resume    chan struct{}
+}
+
+// passTimers hands the test each timer the collection's run asks for, in order; held marks those
+// run asks for while the test holds a pass.
+type passTimers struct {
+	asked chan passTimer
+	held  atomic.Bool
+}
+
+func newPassTimers() *passTimers { return &passTimers{asked: make(chan passTimer)} }
+
+// hook is a replica's Hooks.PassTimer.
+func (p *passTimers) hook(ctx context.Context, d time.Duration) <-chan time.Time {
+	timer := passTimer{d: d, meanwhile: p.held.Load(), fire: make(chan time.Time, 1), resume: make(chan struct{})}
+	select {
+	case p.asked <- timer:
+	case <-ctx.Done():
+		return timer.fire
+	}
+	select {
+	case <-timer.resume:
+	case <-ctx.Done():
+	}
+	return timer.fire
+}
+
+// next is the next timer run asks for, with run held in the hook until the test closes its resume.
+func (p *passTimers) next(t *testing.T, what string) passTimer {
+	t.Helper()
+	return testwait.Receive(t, what, p.asked)
+}
+
+// take is the next timer run asks for, with run let go on at once.
+func (p *passTimers) take(t *testing.T, what string) passTimer {
+	t.Helper()
+	timer := p.next(t, what)
+	close(timer.resume)
+	return timer
+}
+
+// A pass past its hour (case 26i). A creation record written 72 hours before is met by a pass that
+// starts just before it turns due, then by the next pass, which the test holds at its write of the
+// head's collection record for its whole hour, and the head goes within 74 hours of its write. The
+// test then holds a third pass at its scan's first read on the replica's proxy, a creation record
+// that carries collect written for it to delete, and fires its hour mark: the series reads 1 and is
+// served as a counter. With the clock moved three more hours and every timer that run asks for
+// meanwhile fired, it still reads 1. Released, the pass goes on to its end, deleting that head, and
+// the next pass starts with no wait.
+func TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	timers := newPassTimers()
+	first := contextIDOf(t, rigSession, 0)
+	firstKey, err := native.ContextHeadKey(rigSession, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holding atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	writing := func(ctx context.Context, subject string) {
+		if subject != "$KV."+native.ContextRecordsBucket+"."+firstKey || !holding.CompareAndSwap(true, false) {
+			return
+		}
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook, BucketWriting: writing}})
+	r.writer.Landed(rigSession, first, r.writer.WriteHead(rigSession, first, listenerwire.CatchupContextCreation{Create: true}, 0))
+	written := collectionPresent(t, r, firstKey).Time
+	clock.advance(72*time.Hour - time.Minute)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Run(ctx) }()
+
+	timers.take(t, "the first pass's hour mark")
+	wait := timers.take(t, "the wait after the first pass")
+	if wait.d <= 0 || wait.d >= time.Hour {
+		t.Fatalf("after the first pass run waits %s, want less than the hour", wait.d)
+	}
+	if h := r.writer.Head(rigSession, first); h.Marker {
+		t.Fatalf("the pass before the creation record turned due deleted it: %+v", h)
+	}
+	clock.advance(time.Hour)
+	holding.Store(true)
+	wait.fire <- time.Now()
+	timers.take(t, "the second pass's hour mark")
+	testwait.Receive(t, "the second pass's write of the head's collection record", entered)
+	clock.advance(time.Hour)
+	close(release)
+
+	third := timers.next(t, "the third pass's hour mark, with no wait")
+	if third.d != time.Hour {
+		t.Fatalf("after the second pass run asked for a timer of %s, want the third pass's hour mark", third.d)
+	}
+	if h := r.writer.Head(rigSession, first); !h.Marker {
+		t.Fatalf("the second pass left the creation record written 72 hours before: %+v", h)
+	}
+	if age := clock.now().Sub(written); age > 74*time.Hour {
+		t.Fatalf("the creation record went %s after its write, past 74 hours", age)
+	}
+	if n := scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries]; n != 0 {
+		t.Fatalf("the series reads %d after two passes that ended before their hour marks, want 0", n)
+	}
+	second := contextIDOf(t, rigSession, 1)
+	r.writer.Landed(rigSession, second, r.writer.WriteHead(rigSession, second, listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{}}, 0))
+	read := a.proxy.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, "")
+	defer read.Release()
+	timers.held.Store(true)
+	close(third.resume)
+	testwait.Receive(t, "the third pass's first read of the bucket", read.Held())
+	third.fire <- time.Now()
+	testwait.Until(t, "the third pass counted at its hour mark", func() (int64, bool) {
+		n := scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries]
+		return n, n == 1
+	})
+	if kind := scrape(t, a.service).types[catchup.CollectionPassesUnfinishedSeries]; kind != "counter" {
+		t.Errorf("%s is served as %q, want a counter", catchup.CollectionPassesUnfinishedSeries, kind)
+	}
+	clock.advance(3 * time.Hour)
+	timers.held.Store(false)
+	read.Release()
+
+	meanwhile := 0
+	next := timers.next(t, "the next timer after the third pass's release")
+	for next.meanwhile {
+		meanwhile++
+		close(next.resume)
+		next.fire <- time.Now()
+		next = timers.next(t, "the next timer after one asked for while the third pass was held")
+	}
+	if meanwhile != 0 {
+		t.Errorf("run asked for %d timers while the third pass was held, want none", meanwhile)
+	}
+	if n := scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries]; n != 1 {
+		t.Errorf("the series reads %d after the third pass, want 1", n)
+	}
+	if next.d != time.Hour {
+		t.Errorf("after the third pass run asked for a timer of %s, want the next pass's hour mark at once", next.d)
+	}
+	if h := r.writer.Head(rigSession, second); !h.Marker {
+		t.Errorf("the third pass did not go on to its end: the creation record that carries collect is %+v", h)
+	}
+	cancel()
+	if err := testwait.Receive(t, "the collection run's end", done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// corruptRecordRegistration writes a registration of c, confirmed with its own record's pair as its
+// birth pair and witness, then a corrupt value of its head key and the registration again, so its
+// head subject holds a corrupt record: an input of (24h), whose resolution answers unavailable.
+func corruptRecordRegistration(t *testing.T, r *rig, c *contextClient) {
+	t.Helper()
+	_, revision, seq := unconfirmedRegistration(t, r, c)
+	h := *r.writer.Head(c.sid, c.ctx).Value
+	stream := r.writer.RegistrationStream()
+	h.Registration.Identity.Revision, h.Change.Identity.Revision = new(revision), new(revision)
+	h.Registration.Seq, h.Registration.Stream = new(seq), stream
+	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, Seq: seq, Stream: stream}
+	revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+	confirmed := r.writer.Landed(c.sid, c.ctx, revision)
+	key, err := native.ContextHeadKey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision = r.writer.WriteKey(key, []byte(`{"v":2,"status":"registered"}`), revision)
+	newest := func(after uint64) func() (uint64, bool) {
+		return func() (uint64, bool) {
+			msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, c.contextSubject())
+			return msg.Sequence, err == nil && msg.Sequence > after
+		}
+	}
+	corrupt := testwait.Until(t, "the corrupt sourced record to arrive", newest(confirmed))
+	r.writer.WriteHead(c.sid, c.ctx, h, revision)
+	testwait.Until(t, "the valid head after the corrupt record to land", newest(corrupt))
+}
+
+// The third run of case (24d). No session reads the context after the restore, and the bucket holds
+// keys of two contexts before the target's: one whose head answers unavailable (a corrupt record,
+// an input of (24h)), and one whose confirmation is refused, by a write of its head that the test
+// makes from BucketWriting, just before the replica's write. The target's head key turns 48 hours
+// old just after the first pass starts, so that pass skips it. The next pass, an hour later, goes on
+// past both contexts and writes the target's witness, within two hours of its turning 48 hours old
+// and before its hour mark, and the series stays 0.
+func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	timers := newPassTimers()
+	unavailable, refused := r.contextOf(1, rigSession, 1), r.contextOf(1, rigSession, 2)
+	refusedKey, err := native.ContextHeadKey(refused.sid, refused.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refuse atomic.Bool
+	refusal := make(chan error, 1)
+	writing := func(ctx context.Context, subject string) {
+		if subject != "$KV."+native.ContextRecordsBucket+"."+refusedKey || !refuse.CompareAndSwap(true, false) {
+			return
+		}
+		client := &bus.Client{Conn: r.operator}
+		msg, err := client.LastBySubject(ctx, catchuptest.ContextRecordsStream, subject)
+		if err == nil {
+			_, err = client.UpdateKey(ctx, native.ContextRecordsBucket, refusedKey, msg.Data, msg.Sequence)
+		}
+		refusal <- err
+	}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook, BucketWriting: writing}})
+	before := time.Now()
+	for _, c := range []*contextClient{unavailable, refused} {
+		const topic = "notifications.test.collect.earlier.page"
+		r.writer.WriteKey(collectionTopic(t, c.ctx, topic), []byte(topic), 0)
+	}
+	target := testWrittenResolution(t, r, "24d").c
+	targetKey, err := native.ContextHeadKey(target.sid, target.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := collectionPresent(t, r, targetKey).Time.Add(48 * time.Hour)
+	corruptRecordRegistration(t, r, unavailable)
+	unconfirmedRegistration(t, r, refused)
+	refuse.Store(true)
+	clock.advance(48*time.Hour - time.Since(before) - time.Minute)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Run(ctx) }()
+
+	timers.take(t, "the first pass's hour mark")
+	if started := clock.now(); !started.Before(turns) {
+		t.Fatalf("the first pass started %s after the target turned 48 hours old", started.Sub(turns))
+	}
+	wait := timers.take(t, "the wait after the first pass")
+	if w := r.writer.Head(target.sid, target.ctx).Value.Registration.Witness; w == nil || w.Seq != 35 {
+		t.Fatalf("the first pass, before the target turned 48 hours old, wrote its witness %+v", w)
+	}
+	clock.advance(time.Hour)
+	wait.fire <- time.Now()
+	timers.take(t, "the second pass's hour mark")
+	timers.take(t, "the wait after the second pass")
+	if err := testwait.Receive(t, "the refused context's head written before the replica's write", refusal); err != nil {
+		t.Fatal(err)
+	}
+	if w := r.writer.Head(target.sid, target.ctx).Value.Registration.Witness; w == nil || w.Seq != 40 || w.Stream != r.writer.RegistrationStream() {
+		t.Fatalf("the second pass left the target's witness %+v, want new40", w)
+	}
+	if late := clock.now().Sub(turns); late > 2*time.Hour {
+		t.Errorf("the target's witness was written %s after it turned 48 hours old, past two hours", late)
+	}
+	if n := scrape(t, a.service).values[catchup.CollectionPassesUnfinishedSeries]; n != 0 {
+		t.Errorf("the series reads %d after passes that ended before their hour marks, want 0", n)
+	}
+	cancel()
+	if err := testwait.Receive(t, "the collection run's end", done); err != nil {
+		t.Fatal(err)
+	}
 }

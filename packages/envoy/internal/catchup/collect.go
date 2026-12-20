@@ -48,6 +48,10 @@ const (
 	messageTTLHeader = "Nats-TTL"
 )
 
+// CollectionPassesUnfinishedSeries counts the collection passes still running at their hour mark,
+// each once, however many hours it then runs.
+const CollectionPassesUnfinishedSeries = "envoy_catchup_collection_passes_unfinished_total"
+
 // errGenerationChanged is a step on one context that read a bucket identity other than the one its
 // pass's scan read: a restore came between, and the pass leaves the context to the next pass.
 var errGenerationChanged = errors.New("the bucket's identity differs from the one the pass's scan read")
@@ -66,8 +70,8 @@ func (s *Service) collector() collector {
 	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
 }
 
-// runCollection runs a collection pass at once and then once every hour until ctx ends, when it
-// returns nil. A pass that fails is logged; the next starts again from the bucket's first key.
+// runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
+// is logged; the next starts again from the bucket's first key.
 func (s *Service) runCollection(ctx context.Context) error {
 	return s.collector().run(ctx)
 }
@@ -84,18 +88,45 @@ func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head) 
 	return p.steps(ctx)
 }
 
+// run starts a pass at once, and each next one every after the start of the pass before, by the
+// service's clock, or at once when that pass ran past its hour mark (markedPass).
 func (c collector) run(ctx context.Context) error {
-	ticker := time.NewTicker(c.every)
-	defer ticker.Stop()
 	for {
-		if err := c.pass(ctx); err != nil && ctx.Err() == nil {
+		start := c.s.now()
+		late, err := c.markedPass(ctx)
+		if err != nil && ctx.Err() == nil {
 			c.s.logger.Warn("catch-up's collection pass ended early; the next pass starts again from the bucket's first key", "error", err)
 		}
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return nil
-		case <-ticker.C:
 		}
+		if wait := c.every - c.s.now().Sub(start); !late && wait > 0 {
+			next, stop := c.s.hooks.timer(ctx, wait)
+			select {
+			case <-ctx.Done():
+				stop()
+				return nil
+			case <-next:
+			}
+			stop()
+		}
+	}
+}
+
+// markedPass runs one pass with its hour mark, a timer of every, and reports whether the mark fired
+// while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries and
+// goes on to its end. A pass that ends first stops the mark.
+func (c collector) markedPass(ctx context.Context) (bool, error) {
+	mark, stop := c.s.hooks.timer(ctx, c.every)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- c.pass(ctx) }()
+	select {
+	case err := <-done:
+		return false, err
+	case <-mark:
+		c.s.unfinishedPasses.Inc()
+		return true, <-done
 	}
 }
 
