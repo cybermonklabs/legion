@@ -896,12 +896,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// ("" for a call no chooser ran for), the call's one GraphQL parse, and whether the secret
 	// that serves it is an App - its slot one installation's token (requests.GitHubSlot) - which
 	// alone marks a write. A github block whose value is a token is no App: it serves an account
-	// outside the App's installations, and a write there carries no marker. The session is the
-	// grant's until the proxy user names the call's own.
+	// outside the App's installations, and a write there carries no marker. The session is the one
+	// the proxy user names (proxyCaller), since every session of a box spends its enrollment's
+	// grant, and the grant's where the user names none, as the call's line names it.
 	var keyed *githubKeyedTransport
 	if info.host == s.gitHubAPIHost && r.Method != http.MethodGet && r.Method != http.MethodHead && s.writeKeys != nil {
+		session := info.caller.session
+		if session == "" {
+			session = info.grant.SessionID
+		}
 		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, result: result, log: s.log, graphql: graphql, call: githubKeyedCall{
-			enrollment: info.grant.EnrollmentID, session: info.grant.SessionID, account: account.Account,
+			enrollment: info.grant.EnrollmentID, session: session, account: account.Account,
 			app: strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix),
 		}}
 		transport = keyed
