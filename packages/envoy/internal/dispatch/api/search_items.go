@@ -31,8 +31,8 @@ const searchItemsWorkerInterval = time.Second
 // writer that takes that lock without the key: a fill batch, a search's own drain where no worker
 // runs, and a previous build's worker during a roll.
 //
-// A batch that fails is logged and its queue rows stay for the next tick, since they go only with
-// the batch's commit; ctx ending is how the loop stops and is no failure.
+// A failed batch is logged at ERROR; its rows are deleted only on commit, so they wait for the
+// next tick. Cancellation is not a failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	tick := time.NewTicker(searchItemsWorkerInterval)
 	defer tick.Stop()
@@ -103,6 +103,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // ending is no failure. The one failure it stops on for good is the fill's record not being there
 // to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
 // table back.
+//
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

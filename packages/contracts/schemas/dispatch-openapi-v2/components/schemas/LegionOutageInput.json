@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "action": {
+      "type": "string"
+    },
+    "effect": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "episode": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "item": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "last_error": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action",
+    "item",
+    "effect"
+  ],
+  "type": "object"
+}
