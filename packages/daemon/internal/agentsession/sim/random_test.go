@@ -36,6 +36,9 @@ const (
 	simRenew = 200 * time.Millisecond
 	simStop  = 800 * time.Millisecond
 	simTick  = 25 * time.Millisecond
+	// settleBound bounds a schedule's run; one that has not settled by then fails, and its trace is
+	// still checked.
+	settleBound = 90 * time.Second
 )
 
 // plan is one fault schedule: what a client sends and when the parts of the harness fail. A count
@@ -586,11 +589,13 @@ func runPlan(t *testing.T, db *database, p plan) []*stepRun {
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
 	faulted := map[string]bool{}
-	deadline := time.Now().Add(90 * time.Second)
+	deadline := time.Now().Add(settleBound)
 	for {
 		if time.Now().After(deadline) {
-			evs, _ := db.events(w.ctx, w.sid)
-			t.Fatalf("the schedule did not settle in 90 s; log kinds %v", kindsOf(evs))
+			// The trace so far is still held to the properties below: a harness that wedges
+			// after it broke one shows which.
+			t.Errorf("the schedule did not settle in %s", settleBound)
+			break
 		}
 		tokens, err := w.tools.starts()
 		if err != nil {
