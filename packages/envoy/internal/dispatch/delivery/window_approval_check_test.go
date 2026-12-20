@@ -896,3 +896,38 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			windowVerdictsBy(t, ctx, r.pool, windowAttributor()))
 	})
 }
+
+// The trusted App's run of the approval check held Unresolved reads unread, never the pass a read
+// stored: after a complete pass stored run 801's success at #8's head, the App's delivery of 801 as
+// a failure leaves the record two completed states of the run that differ (cievidence.CompareRun),
+// so the window reads the approval check as unread and does not admit #8; once a read of the run
+// settles it as a success, the stored success counts again. #8's only approval is the check, so
+// no read of the window comes between. Mutant: the run's last stored conclusion read as the
+// approval, the unread rule of windowApprovalCheck removed (#8 admitted on the success; fails).
+func TestAnUnresolvedApprovalCheckRunReadsUnread(t *testing.T) {
+	t.Parallel()
+	check := windowTestApprovalCheck
+	r, fake := newApprovalCheckReconcile(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
+	deliverApprovalRun(t, r, 8, "head-8", 801, check.AppID, "success")
+	pull := windowTestPull(8, "main")
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, "success")))
+	fake.mu.Lock()
+	fake.pulls, fake.direct[8] = nil, pull
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	stored := &mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
+	ready := mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-8", Since: windowTestApprovalCompleted}
+	requireApprovalCheck(t, "after the read of run 801's success", r, 8, stored, ready)
+
+	deliverApprovalRun(t, r, 8, "head-8", 801, check.AppID, "failure")
+	requireApprovalCheck(t, "after run 801's failure, unresolved", r, 8, nil, mergewindow.Readiness{Unread: "the approval check of #8 at head-8"})
+
+	settleApprovalRun(t, r, "head-8", 801, check.AppID, "success")
+	requireApprovalCheck(t, "after a read settled run 801 as a success", r, 8, stored, ready)
+}

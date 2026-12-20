@@ -949,8 +949,8 @@ func createdWindow(t *testing.T, created string) window {
 	return window{since: start, until: end}
 }
 
-// runRead is the path of the read of run id, as the reader asks GitHub for it.
-func runRead(id int64) string {
+// workflowRunRead is the path of the read of workflow run id, as the reader asks GitHub for it.
+func workflowRunRead(id int64) string {
 	return fmt.Sprintf("/repos/%s/actions/runs/%d", rowRepository, id)
 }
 
