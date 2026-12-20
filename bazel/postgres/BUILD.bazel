@@ -147,7 +147,7 @@ postgres_server(
 
 # The server of the load tool's Postgres tests (bazel/go/services.bzl's postgres_commit_ts): the
 # postgres service's settings with track_commit_timestamp on, which the editors' durable probe reads
-# each marker's store commit through (packages/envoy/loadtest/editors.go). The setting takes a
+# each marker's store commit through (packages/envoy/loadtest/durable_probe.go). The setting takes a
 # server start, so it is a server of its own; every other target keeps the server without it.
 postgres_server(
     name = "server_commit_ts",
