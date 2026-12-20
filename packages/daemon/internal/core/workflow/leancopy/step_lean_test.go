@@ -352,9 +352,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the merged gate's and rule 2's at a merge, each
+// on a stream of its own, and the tasks of each of the first six starts given their own pull requests
+// and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -363,13 +363,50 @@ func seedRuns(seed uint64) []seedRun {
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	mergePullStart, mergePullEvents := generateMergePull(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"merge pull", mergePullStart, mergePullEvents})
+}
+
+// generateMergePull draws, on a stream of its own, rule 2 (held.go atMergePull) on mergePullAt: task m
+// stands at its merge, the only step of its line, and its merger's run is open in this generation, open
+// in an earlier one, or not open at all; m waits at its merge's gate by chance. The events are m's own
+// pull requests, or by chance another's: #45 or #60 opening, merged into another issue's branch, merged
+// onto main, or closed.
+func generateMergePull(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6546))
+	s := mergePullAt()
+	switch r.IntN(4) {
+	case 0:
+		s.OpenRuns, s.Owed = nil, nil
+	case 1:
+		s.OpenRuns[0].Generation = 2
+	}
+	if r.IntN(4) == 0 {
+		s.Tasks[0].Wait = workflow.WaitAttestation
+	}
+	at := core.Time(300)
+	var events []workflow.Event
+	for range 1 + r.IntN(2) {
+		n := []int64{45, 60}[r.IntN(2)]
+		pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: fmt.Sprintf("h%d", n), Repo: "r", Number: n}
+		switch r.IntN(4) {
+		case 1:
+			pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, true
+		case 2:
+			pr.State = workflow.PullRequestMerged
+		case 3:
+			pr.State = workflow.PullRequestClosed
+		}
+		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "m", PullRequest: pr, Own: r.IntN(5) != 0}))
+		at += core.Time(1 + r.IntN(50))
+	}
+	return s, events
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -1832,26 +1869,12 @@ func (g *stepGen) workPoint() workflow.Event {
 }
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
-// whose implementer completed and is held at implementing, at the commit that completion reported,
-// and else, a third of the time, of a task that stands at its merge (held.go's atMergePull), so the
-// tell of its merger's open run, that run's end and the merger's start are drawn too.
+// whose implementer completed and is held at implementing, at the commit that completion reported.
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
 	commit := ""
-	atMerge := false
-	if r.IntN(3) == 0 {
-		for _, u := range s.Tasks {
-			if u.At >= 1 && u.At <= int64(len(u.Line)) && u.Line[u.At-1].Phase == workflow.Merging {
-				t, atMerge = u, true
-				break
-			}
-		}
-	}
 	for _, u := range s.Tasks {
-		if atMerge {
-			break
-		}
 		place := slices.IndexFunc(u.Line, func(l workflow.LineStep) bool { return l.Role == workflow.Implementer }) + 1
 		if place == 0 {
 			continue
