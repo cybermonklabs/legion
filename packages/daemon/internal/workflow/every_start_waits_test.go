@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,7 +15,7 @@ import (
 )
 
 // Every place a step starts waits when another task's running step holds its agent (Engine.start,
-// waitForAgent): in each row two tasks share agent k, x's step runs for k and the row's place
+// which hands the start to the workflow core, and the core's wait): in each row two tasks share agent k, x's step runs for k and the row's place
 // starts y's step of k, leaving one start of the row's role, the role of k's steps (x's), and y
 // waiting for k (plan_tasks.step_wait = 'agent' with its moment, no start counted and no step
 // record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
@@ -28,7 +27,9 @@ import (
 //     move back ("move back"), and a retry of a held review whose round settles ("retry");
 //   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
 //     ("restart");
-//   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
+//   - Engine.StartWaitedStep (core_doors.go): the start the workflow core makes once a freed agent
+//     takes a waiting step ("settle's hand-on"), whose x and y each wait on the core's one wait
+//     their start opened while s held k (coreWait);
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
 //     ("return from children"): y, held for its open child at its reviewer's step, comes back to
 //     its tester's step of agent k while x's tester's step runs k, and that start waits;
@@ -48,9 +49,9 @@ import (
 // no record the daemon writes stands such a parent held for its children with x running on k,
 // and StartHeldRetro, which starts only a parent that stands so, has no row.
 //
-// The fault it catches is any start of a step that bypasses waitForAgent (its controls:
-// Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without waitForAgent,
-// failing its own row).
+// The fault it catches is any start of a step that the workflow core does not decide (its
+// controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes
+// the start where the engine stands rather than handing it to the core, failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
 	// These rows seed y already running or stopped, so the issue is past admitted. Start the
@@ -196,16 +197,11 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"s", "x", "y"}, state: record.TaskWaiting})
-				t1, t2 := stepClock.Add(-2*time.Hour), stepClock.Add(-time.Hour)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					if err := record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "x", record.StepWaitAgent, &t1); err != nil {
-						return err
-					}
-					return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &t2)
-				})
+				coreWait(t, pool, engine, root.Key, "x", stepPlace(1), claim.RoleImplementer)
+				coreWait(t, pool, engine, root.Key, "y", stepPlace(1), claim.RoleImplementer)
 				seedTaskPRs(t, pool, root.Key, "s")
 				taskMoves(t, pool, engine, root.Key, "s", TriggerImplementationReady, "")
 				return root

@@ -17,10 +17,11 @@
 -- sort of 28,608 entries, expected well under a minute and well inside Dispatch's 30-minute
 -- startup probe (infra/gcp/dispatch_kube.go).
 --
--- Built concurrently outside the runner's transaction because events is past
--- pgmigrate.CensusTableLimit: the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
+-- Built concurrently outside the runner's transaction.
+-- The build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
 -- read or write of events. A failed build leaves an INVALID index of this name, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+-- replaces: 20261204124953_events_issue_ask_turns.up.sql sha256:47d6f5a9080ab4979daf2752d8758d157b2306eb53e70319874f9b704d9b1e80
 create index concurrently if not exists events_issue_ask_turns
     on events (issue_key, created_at, id)
     where type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved');

@@ -171,8 +171,8 @@ func init() {
 		}
 	}
 	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
-	// whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists alone, and every credential of both
-	// pairs acts for P, so each is refused before the handler reads anything.
+	// whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names alone, and every
+	// credential of both pairs acts for P, so each is refused before the handler reads anything.
 	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",

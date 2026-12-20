@@ -26,6 +26,14 @@ That document says to judge the required set by check name. Name alone is not Gi
   every workflow run, a re-run attempt excepted, has a check suite of its own.
 - Keep only the run with the highest id for each check name + workflow name + event. Key a check
   run that no workflow run made (an external App's) by name + App id.
+- When the workflow-run listing lacks a suite (it lags or is cut short), key a run of GitHub
+  Actions (App id 15368), or of no App, in that suite by name + suite id. Every Actions run carries
+  the same App id, so name + App id would make two workflows' checks of one name a single check,
+  and a newer success of one would hide a failure of the other. This is a fallback, not GitHub's
+  key: while the listing lacks them, an older run that a newer run of its own workflow replaced
+  still counts, and so does a run of an event GitHub does not evaluate (an older failed
+  `pull_request_review_comment` run beside a newer passing `pull_request` run of one check), so it
+  can show a failure or a wait that GitHub does not count.
 - Drop a workflow run's check whose event is not `push`, `pull_request`, `pull_request_review`,
   `pull_request_target`, `deployment` or `deployment_status`: GitHub leaves it out of the pull
   request's checks ("Checks from some workflow jobs are not evaluated"), so it neither blocks nor
