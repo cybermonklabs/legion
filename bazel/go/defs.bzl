@@ -434,6 +434,13 @@ def anchored(names):
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
 
+# The args of a go_test_part that runs every benchmark of its package once and no test, so a
+# benchmark that fails or does not finish fails CI: BenchmarkKeystrokeOnTheFixtureBesideReads
+# waited out its binary's deadline for five days before INFRA-7430 found it, since CI ran no
+# benchmark. `$$` is `$`, as in anchored. Which packages have such a part:
+# docs/testing/running-tests-with-bazel.md#benchmarks-a-gate-reads.
+BENCH_ONCE = ["-test.run", "^$$", "-test.bench", ".", "-test.benchtime", "1x"]
+
 # Parts inherit user env and build attributes from the inner, and run attributes from the public
 # test. The public test's env also holds generated tool variables: inheriting those would give a
 # part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
