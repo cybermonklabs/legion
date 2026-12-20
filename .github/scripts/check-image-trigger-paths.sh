@@ -184,13 +184,14 @@
 # //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree. The caller's PYTHONPATH stays after them: a Bazel target's declared
 # PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts:$scripts/../../bazel${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import ast
 import functools
 import json
@@ -201,10 +202,12 @@ import sys
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import bazel_patterns
 import yaml
 from bazel_patterns import path_of
+from ci_log_command import emit
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
@@ -227,6 +230,12 @@ WORKFLOWS = Path(".github/workflows")
 # context.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
+
+
+class Problem(NamedTuple):
+    message: str
+    file: str | None = None
+    line: int | None = None
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -275,19 +284,19 @@ def image_build(args: list[str]) -> tuple[str, str] | str:
             posixpath.normpath(posixpath.join(directory, context)))
 
 
-def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
+def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[Problem]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
     Bazel pins, the step's runner and the data of each other image target among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
-        return [], [f"::error::`bazel query` of the image targets fails: {error}"]
+        return [], [Problem(f"`bazel query` of the image targets fails: {error}")]
     rules = []
     for line in lines:
         try:
             record = json.loads(line)
         except ValueError:
-            return [], [f"::error::`bazel query` of the image targets printed a line that is no JSON: {line[:200]}"]
+            return [], [Problem(f"`bazel query` of the image targets printed a line that is no JSON: {line[:200]}")]
         if not isinstance(record, dict) or record.get("type") != "RULE":
             continue
         rule = record.get("rule") or {}
@@ -299,7 +308,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     for label, args in sorted(rules):
         build = image_build(args)
         if isinstance(build, str):
-            refusals.append(f"::error::{label} names --file in its args, and {build}, so this check cannot say what it builds")
+            refusals.append(Problem(f"{label} names --file in its args, and {build}, so this check cannot say what it builds"))
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
@@ -307,7 +316,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER})))'
         )
         if sources is None:
-            refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
+            refusals.append(Problem(f"`bazel query` of the data of {label} fails: {error}"))
             continue
         found.append((label, build[0], build[1], source_paths(sources)))
     return found, refusals
@@ -528,7 +537,7 @@ def required_results(condition: str) -> set[str]:
     return required
 
 
-problems: list[str] = []
+problems: list[Problem] = []
 
 
 FILES = walk()
@@ -1018,8 +1027,11 @@ def load(path: Path):
     try:
         return yaml.load(path.read_text(), Loader=UniqueKeyLoader)
     except yaml.YAMLError as error:
-        problems.append(f"::error file={path}::{path} is not valid YAML: {' '.join(str(error).split())}; fix the "
-        f"syntax so this check can read the workflow")
+        problems.append(Problem(
+            f"{path} is not valid YAML: {' '.join(str(error).split())}; fix the "
+            f"syntax so this check can read the workflow",
+            file=str(path),
+        ))
         return None
 
 
@@ -1038,11 +1050,12 @@ def event_filters(workflow: Path, document: dict) -> list[tuple[str, str, Filter
         # braces rather than guess (workflow_paths.unread_patterns).
         unread = unread_patterns(spec[key])
         if unread:
-            problems.append(
-                f"::error file={workflow}::{workflow} on.{name}.{key} has {', '.join(unread)}: "
+            problems.append(Problem(
+                f"{workflow} on.{name}.{key} has {', '.join(unread)}: "
                 f"this check does not read GitHub's ?, + or \\ or braces in a path filter; write "
-                f"the filter with `*`, `**` and literal characters"
-            )
+                f"the filter with `*`, `**` and literal characters",
+                file=str(workflow),
+            ))
             continue
         found.append((name, f"on.{name}.{key}", Filter(spec[key], ignore=key == "paths-ignore")))
     return found
@@ -1194,21 +1207,22 @@ def gate_events(
     try:
         admitted, skips_draft, taken = gate_terms(condition, modes or {}, excused_gate_terms(workflow, job_name))
     except Unreadable as error:
-        problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
+        problems.append(Problem(f"{describe} builds or calls an image, and its if: {error}"))
         return set(PATH_EVENTS)
     for entry in taken:
         gate_matches.setdefault(entry, set()).add(describe)
         gate_excusals.append(f"{workflow}: {describe} if: `{entry[2]}`")
     if skips_draft:
         for trigger, event in unready_triggers(workflow):
-            problems.append(
-                f"::error file={trigger}::{workflow}: {describe} builds or calls an image and "
+            problems.append(Problem(
+                f"{workflow}: {describe} builds or calls an image and "
                 f"its if: skips a draft with `!github.event.pull_request.draft`, but {trigger} "
                 f"on.{event}, which runs it, does not list ready_for_review in its types (no "
                 f"types means GitHub's default: {', '.join(DEFAULT_PULL_REQUEST_TYPES)}), so a "
                 f"draft marked ready with no new push builds no image at its head; add "
-                f"ready_for_review to the {event} types of {trigger}, or drop the draft term"
-            )
+                f"ready_for_review to the {event} types of {trigger}, or drop the draft term",
+                file=str(trigger),
+            ))
     return admitted
 
 
@@ -1419,27 +1433,29 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         options = step.get("with") or {}
         unknown = sorted(set(map(str, options)) - BUILD_ACTION_INPUTS)
         if unknown:
-            problems.append(
-                f"::error file={workflow}::{place} passes {unknown[0]} to "
+            problems.append(Problem(
+                f"{place} passes {unknown[0]} to "
                 f"docker/build-push-action, an input this check has not read; it may name "
                 f"another tree the build reads (build-contexts, secret-files), so the trigger "
                 f"would owe those files too. Add it to BUILD_ACTION_INPUTS in this script once "
-                f"you have checked what it reads"
-            )
+                f"you have checked what it reads",
+                file=str(workflow),
+            ))
             return
         cache = str(options.get("cache-from", ""))
         if re.search(r"type=local\b", cache):
-            problems.append(
-                f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
+            problems.append(Problem(
+                f"{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "
-                f"this check can read what the build receives"
-            )
+                f"this check can read what the build receives",
+                file=str(workflow),
+            ))
             return
         try:
             for context, dockerfile, selected_call in build_actions_paths(workflow, depth, options):
                 builds.append((workflow, job_name, gate_step, context, dockerfile, selected_call))
         except Unreadable as error:
-            problems.append(f"::error file={workflow}::{place} {error}")
+            problems.append(Problem(f"{place} {error}", file=str(workflow)))
         return
     if uses:
         if action in NON_BUILDING_ACTIONS:
@@ -1447,11 +1463,12 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         if action.startswith("./"):
             scan_local_action(workflow, job_name, action, gate_step, place, depth, checkouts, step_id)
             return
-        problems.append(
-            f"::error file={workflow}::{place} uses {uses}, which this check cannot tell apart "
+        problems.append(Problem(
+            f"{place} uses {uses}, which this check cannot tell apart "
             f"from an image builder; build images with docker/build-push-action, and add this "
-            f"action to NON_BUILDING_ACTIONS in this script if it builds none"
-        )
+            f"action to NON_BUILDING_ACTIONS in this script if it builds none",
+            file=str(workflow),
+        ))
         return
     hits = classify_run_step(step)
     if not hits:
@@ -1499,27 +1516,30 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         else:
             remedy = "build it with docker/build-push-action so this check can read it"
         if entry is not None:
-            problems.append(
-                f"::error file={workflow}::{place} is listed in NOT_A_BUILD_STEPS, but it "
+            problems.append(Problem(
+                f"{place} is listed in NOT_A_BUILD_STEPS, but it "
                 f"cannot be: {shown} is certainly a build, or a compose verb that builds from "
-                f"a file this step only names. Remove the entry; {remedy}"
-            )
+                f"a file this step only names. Remove the entry; {remedy}",
+                file=str(workflow),
+            ))
             return
-        problems.append(
-            f"::error file={workflow}::{place} builds an image in a run step ({shown}); "
-            f"{remedy}. This shape cannot be listed in NOT_A_BUILD_STEPS"
-        )
+        problems.append(Problem(
+            f"{place} builds an image in a run step ({shown}); "
+            f"{remedy}. This shape cannot be listed in NOT_A_BUILD_STEPS",
+            file=str(workflow),
+        ))
         return
     if entry is not None:
         if tuple(entry[3]) == texts:
             excused.append(f"{workflow}: job {job_name}: step {step_id}: {shown} - {entry[4]}")
             return
         was = ", ".join(repr(text) for text in entry[3])
-        problems.append(
-            f"::error file={workflow}::{place} is listed in NOT_A_BUILD_STEPS, but the entry no "
+        problems.append(Problem(
+            f"{place} is listed in NOT_A_BUILD_STEPS, but the entry no "
             f"longer describes it: it was reviewed as running {was or 'nothing'} and now runs "
-            f"{shown}. Re-review the step and update its entry"
-        )
+            f"{shown}. Re-review the step and update its entry",
+            file=str(workflow),
+        ))
         return
     if prefix is not None and not prefix:
         naming = (
@@ -1528,13 +1548,14 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         )
     else:
         naming = "give the step an `id:`"
-    problems.append(
-        f"::error file={workflow}::{place} builds an image in a run step ({shown}); build it "
+    problems.append(Problem(
+        f"{place} builds an image in a run step ({shown}); build it "
         f"with docker/build-push-action so this check can read it, reword the command so it "
         f"does not read as a build (`--flag=value`), or {naming} and add "
         f"({str(workflow)!r}, {job_name!r}, its id, its commands, why it builds nothing) to "
-        f"NOT_A_BUILD_STEPS in this script in a reviewed PR"
-    )
+        f"NOT_A_BUILD_STEPS in this script in a reviewed PR",
+        file=str(workflow),
+    ))
 
 def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: str, depth: int, checkouts: set[str], prefix: str) -> None:
     """A `./` action is read, not trusted: a composite's steps get the same rules recursively.
@@ -1549,8 +1570,11 @@ def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: s
     the one this tree keeps at `<rest>`. A `./` path under no checkout of the job, and a
     `<rest>` naming no action of this tree, are refused the same way a typo always was."""
     if depth > 5:
-        problems.append(f"::error file={workflow}::{place} nests local actions too deeply to read; flatten the "
-        f"chain to five levels or fewer")
+        problems.append(Problem(
+            f"{place} nests local actions too deeply to read; flatten the "
+            f"chain to five levels or fewer",
+            file=str(workflow),
+        ))
         return
     # The path as written, then the same path with a checkout directory of this job taken off
     # its front: `./base/.github/actions/x` under a checkout at `base` is this tree's
@@ -1569,10 +1593,11 @@ def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: s
         None,
     )
     if definition is None:
-        problems.append(
-            f"::error file={workflow}::{place} uses {action}, which has no action.yml this "
-            f"check can read; give the action an action.yml, or correct the path"
-        )
+        problems.append(Problem(
+            f"{place} uses {action}, which has no action.yml this "
+            f"check can read; give the action an action.yml, or correct the path",
+            file=str(workflow),
+        ))
         return
     document = load(definition) or {}
     runs = document.get("runs") if isinstance(document, dict) else None
@@ -1582,12 +1607,13 @@ def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: s
             if isinstance(inner, dict):
                 scan_step(workflow, job_name, inner, gate_step, str(definition), depth + 1, checkouts, prefix)
         return
-    problems.append(
-        f"::error file={workflow}::{place} uses {action}, a local `using: {using or 'unset'}` "
+    problems.append(Problem(
+        f"{place} uses {action}, a local `using: {using or 'unset'}` "
         f"action whose program this check cannot read; build images with "
         f"docker/build-push-action, and add this action to NON_BUILDING_ACTIONS in this script "
-        f"if it builds none"
-    )
+        f"if it builds none",
+        file=str(workflow),
+    ))
 
 
 for workflow, document in documents.items():
@@ -1596,11 +1622,12 @@ for workflow, document in documents.items():
             continue
         called = str(job.get("uses", ""))
         if called and not called.startswith("./.github/workflows/"):
-            problems.append(
-                f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "
+            problems.append(Problem(
+                f"{workflow}: jobs.{job_name} calls {called}, a "
                 f"workflow outside this repository, whose builds this check cannot read; call "
-                f"a ./.github/workflows/ workflow instead"
-            )
+                f"a ./.github/workflows/ workflow instead",
+                file=str(workflow),
+            ))
             continue
         checkouts = checkout_paths(job)
         for step in job.get("steps") or []:
@@ -1608,11 +1635,11 @@ for workflow, document in documents.items():
                 scan_step(workflow, job_name, step, step, str(workflow), 0, checkouts)
 
 if not builds:
-    problems.append(
-        "::error::no workflow builds an image with docker/build-push-action: this check "
+    problems.append(Problem(
+        "no workflow builds an image with docker/build-push-action: this check "
         "covered 0 image builds, so it proves nothing; build the image with that action, or "
         "delete this check"
-    )
+    ))
 
 
 def docker_inputs(dockerfile: str, context: str) -> tuple[list[tuple[str, list[str]]], set[str]]:
@@ -1646,7 +1673,7 @@ def docker_inputs(dockerfile: str, context: str) -> tuple[list[tuple[str, list[s
                 if Path(joined).is_dir():
                     copy_dirs.add(joined)
         except (Unreadable, DockerfileUnreadable) as error:
-            problems.append(f"::error file={dockerfile},line={line}::{dockerfile}:{line}: {error}")
+            problems.append(Problem(f"{dockerfile}:{line}: {error}", file=dockerfile, line=line))
     return inputs, copy_dirs
 
 
@@ -1656,8 +1683,11 @@ PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 started: dict[str, tuple[list, Path, set[str]]] = {}
 for workflow, job_name, step, context, dockerfile, selected_call in builds:
     if not Path(dockerfile).is_file():
-        problems.append(f"::error file={workflow}::{workflow} builds {dockerfile}, which is missing; add the "
-        f"Dockerfile, or correct the step's file:")
+        problems.append(Problem(
+            f"{workflow} builds {dockerfile}, which is missing; add the "
+            f"Dockerfile, or correct the step's file:",
+            file=str(workflow),
+        ))
         continue
     inputs, _ = docker_inputs(dockerfile, context)
     inputs.insert(1, (str(workflow), [str(workflow)]))
@@ -1689,11 +1719,12 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
             if not uncovered:
                 continue
             more = f" and {len(uncovered) - 1} more are" if len(uncovered) > 1 else " is"
-            problems.append(
-                f"::error file={label.split()[0]}::{label} does not cover {name}: "
+            problems.append(Problem(
+                f"{label} does not cover {name}: "
                 f"{uncovered[0]}{more} built into the image, so a commit touching only "
-                f"that builds no image; add a path covering it to that trigger"
-            )
+                f"that builds no image; add a path covering it to that trigger",
+                file=label.split()[0],
+            ))
         print(
             f"{dockerfile}: checked {len(inputs)} inputs "
             f"({sum(len(files) for _, files in inputs)} files) against {label}"
@@ -1892,27 +1923,30 @@ for label, (filters, origin, read) in started.items():
         print(f"{label}: matches only files its image builds read")
         continue
     more = f" and {len(extra) - 1} more" if len(extra) > 1 else ""
-    problems.append(
-        f"::error file={origin}::{label} matches {extra[0]}{more}, which no image build reads, "
+    problems.append(Problem(
+        f"{label} matches {extra[0]}{more}, which no image build reads, "
         f"so a pull request touching only that builds an image for nothing; "
         f"narrow the filter so it matches only files the build reads (a `!` pattern after the "
-        f"pattern that matches it excludes)"
-    )
+        f"pattern that matches it excludes)",
+        file=str(origin),
+    ))
 
 # Each image target holds in its data every file its build reads, and nothing more (the IMAGE
 # TARGET paragraph of the header).
 images, image_refusals = image_targets()
 problems += image_refusals
 if not images and not image_refusals:
-    problems.append(
-        "::error::no test target's args name a Dockerfile after --file: this check read 0 image "
+    problems.append(Problem(
+        "no test target's args name a Dockerfile after --file: this check read 0 image "
         "targets, so it proves nothing of them; give each image build a step_test of `docker "
         "buildx build --file <Dockerfile> ...` (bazel/sh/defs.bzl)"
-    )
+    ))
 for label, dockerfile, context, declared in images:
     if not Path(dockerfile).is_file():
-        problems.append(f"::error::{label} builds {dockerfile}, which is missing; add the Dockerfile, or "
-                        f"correct the target's --file")
+        problems.append(Problem(
+            f"{label} builds {dockerfile}, which is missing; add the Dockerfile, or "
+            f"correct the target's --file"
+        ))
         continue
     inputs, copy_dirs = docker_inputs(dockerfile, context)
     read = {path for _, files in inputs for path in files}
@@ -1922,11 +1956,11 @@ for label, dockerfile, context, declared in images:
         if missing:
             missed = True
             more = f" and {len(missing) - 1} more are" if len(missing) > 1 else " is"
-            problems.append(
-                f"::error::{label} builds {dockerfile}, which reads {name}: {missing[0]}{more} no "
+            problems.append(Problem(
+                f"{label} builds {dockerfile}, which reads {name}: {missing[0]}{more} no "
                 f"source file of the target's data, so a change to it starts no build of the "
                 f"image; {data_remedy(missing[0])}"
-            )
+            ))
     extra = sorted(
         path for path in declared
         if path not in read
@@ -1935,11 +1969,11 @@ for label, dockerfile, context, declared in images:
     )
     if extra:
         more = f" and {len(extra) - 1} more" if len(extra) > 1 else ""
-        problems.append(
-            f"::error::{label} holds {extra[0]}{more} in its data, which its build of {dockerfile} "
+        problems.append(Problem(
+            f"{label} holds {extra[0]}{more} in its data, which its build of {dockerfile} "
             f"does not read and no directory a COPY reads holds, so a change touching only that "
             f"builds the image for nothing; take it out of the target's data"
-        )
+        ))
     if missed or extra:
         continue
     print(f"{label}: its data hold the {len(read)} files its build of {dockerfile} reads, and nothing more")
@@ -1955,11 +1989,12 @@ for entry in NOT_A_BUILD_STEPS:
     found = matches.get(entry, [])
     if len(found) == 1:
         continue
-    problems.append(
-        f"::error file={entry[0]}::NOT_A_BUILD_STEPS names {entry[0]} job {entry[1]} step id "
+    problems.append(Problem(
+        f"NOT_A_BUILD_STEPS names {entry[0]} job {entry[1]} step id "
         f"{entry[2]!r}, which matches {len(found)} steps that build; an entry must name exactly "
-        f"one, so remove it or correct the id"
-    )
+        f"one, so remove it or correct the id",
+        file=entry[0],
+    ))
 
 # The same discipline for BUILD_PLUMBING_STEPS: an entry names exactly one step of that job,
 # and that step runs exactly the commands it pins. Zero means the step was deleted, renamed or
@@ -1978,20 +2013,22 @@ for workflow_path, job_name, step_id, pinned, reason in BUILD_PLUMBING_STEPS:
         if isinstance(step, dict) and str(step.get("id", "")) == step_id and "run" in step
     ]
     if len(found) != 1:
-        problems.append(
-            f"::error file={workflow_path}::BUILD_PLUMBING_STEPS names {workflow_path} job "
+        problems.append(Problem(
+            f"BUILD_PLUMBING_STEPS names {workflow_path} job "
             f"{job_name} step id {step_id!r}, which matches {len(found)} run steps; an entry "
-            f"must name exactly one, so remove it or correct the id"
-        )
+            f"must name exactly one, so remove it or correct the id",
+            file=workflow_path,
+        ))
         continue
     ran = run_lines(str(found[0]["run"]))
     if ran != tuple(pinned):
-        problems.append(
-            f"::error file={workflow_path}::BUILD_PLUMBING_STEPS pins {workflow_path} job "
+        problems.append(Problem(
+            f"BUILD_PLUMBING_STEPS pins {workflow_path} job "
             f"{job_name} step id {step_id!r} to {list(pinned)}, and it runs {list(ran)}: the "
             f"entry says the step is the image build's own plumbing ({reason}), so update the "
-            f"entry's commands and its reason, or drop the entry and let the job read as doing more"
-        )
+            f"entry's commands and its reason, or drop the entry and let the job read as doing more",
+            file=workflow_path,
+        ))
 
 # Every gate this run excused is printed with the `if:` it was read in, and an entry that
 # excused none fails: a gate that was reworded, moved to another job or taken out again leaves
@@ -2005,12 +2042,13 @@ for excusal in dict.fromkeys(gate_excusals):
 for entry in PINNED_IMAGE_GATES:
     if gate_matches.get(entry) or Path(entry[0]) not in documents:
         continue
-    problems.append(
-        f"::error file={entry[0]}::PINNED_IMAGE_GATES names {entry[0]} job {entry[1]} term "
+    problems.append(Problem(
+        f"PINNED_IMAGE_GATES names {entry[0]} job {entry[1]} term "
         f"{entry[2]!r}, which gates no image build there: no `if:` of that job, and none of a "
         f"step of it, has that term as a whole &&-joined conjunct. Correct the term, or remove "
-        f"the entry"
-    )
+        f"the entry",
+        file=entry[0],
+    ))
 
 # Every file this run read into a build because a reviewer wrote it down is printed with the
 # argument for it, so the list is audited against what it admitted; and an entry that reached
@@ -2024,25 +2062,30 @@ for entry in COMPUTED_BUILD_INPUTS:
             f"{entry[3]}"
         )
         if not Path(entry[2]).is_file():
-            problems.append(
-                f"::error file={entry[0]}::COMPUTED_BUILD_INPUTS names {entry[2]}, which this "
+            problems.append(Problem(
+                f"COMPUTED_BUILD_INPUTS names {entry[2]}, which this "
                 f"tree has not got, as an input {entry[0]} jobs.{entry[1]} computes; correct "
-                f"the path, or remove the entry"
-            )
+                f"the path, or remove the entry",
+                file=entry[0],
+            ))
         continue
     if Path(entry[0]) not in documents:
         continue
-    problems.append(
-        f"::error file={entry[0]}::COMPUTED_BUILD_INPUTS names {entry[0]} job {entry[1]}, "
+    problems.append(Problem(
+        f"COMPUTED_BUILD_INPUTS names {entry[0]} job {entry[1]}, "
         f"which builds no image there, as the reader of {entry[2]}; name the job that builds, "
-        f"or remove the entry"
-    )
+        f"or remove the entry",
+        file=entry[0],
+    ))
 
 problems = list(dict.fromkeys(problems))
 for problem in problems:
-    print(problem, file=sys.stderr)
+    properties = {"file": problem.file} if problem.file is not None else {}
+    if problem.line is not None:
+        properties["line"] = problem.line
+    emit("error", problem.message, **properties)
 if problems:
-    print(f"::error::{len(problems)} image trigger problem(s)", file=sys.stderr)
+    emit("error", f"{len(problems)} image trigger problem(s)")
     raise SystemExit(1)
 print(
     f"every image trigger covers every input its build reads ({len(builds)} image build(s)), and "

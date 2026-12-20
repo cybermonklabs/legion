@@ -293,7 +293,7 @@ start() {
   # or not setsid had to fork. Every descriptor goes to a file: a background process holding the
   # step's output open would keep the step from ending. The recorder's own output, its errors,
   # goes to the entry's recorder log, which the wait prints when it holds anything.
-  setsid --wait "${BASH_SOURCE[0]}" run "$base" "$minutes" "$@" > "$base.recorder.log" 2>&1 < /dev/null {lock}>&- &
+  env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER setsid --wait "${BASH_SOURCE[0]}" run "$base" "$minutes" "$@" > "$base.recorder.log" 2>&1 < /dev/null {lock}>&- &
   # The pid and its start time before the name: an entry is counted from its name, and read for
   # its pid. A recorder already gone has no start time, and its entry is judged by its status.
   proc_start "$!" || pstart=gone

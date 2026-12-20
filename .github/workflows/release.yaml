@@ -169,8 +169,7 @@ jobs:
     # says; a workflow_dispatch on main runs it as a push does.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
+    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -263,7 +262,6 @@ jobs:
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/daemon legion-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -301,8 +299,7 @@ jobs:
     # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
+    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -336,7 +333,6 @@ jobs:
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/pi-envoy pi-envoy-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -376,7 +372,6 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -411,13 +406,11 @@ jobs:
           artifact: pi-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
     # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
+    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -451,7 +444,6 @@ jobs:
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/pi-legion pi-legion-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -491,7 +483,6 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -531,8 +522,7 @@ jobs:
     # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
+    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -566,7 +556,6 @@ jobs:
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/claude-envoy claude-envoy-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -617,7 +606,6 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -806,8 +794,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Pi Envoy v$VERSION" "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz"
 
-      # The entries pi_envoy_build rendered from this release's fragments, under the runner's
-      # temporary directory as the tarball is, outside the checkout.
       - name: "pi-envoy: Download the changelog entries"
         id: pi_envoy_notes
         if: ${{ !cancelled() && steps.pi_envoy_release.outcome == 'success' && needs.pi_envoy_build.outputs.notes == 'true' }}
@@ -826,7 +812,6 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/pi-envoy-notes/release-notes.md"
 
-      # pi-legion: what pi_legion_build packed, published as pi-envoy's above is.
       - name: "pi-legion: Download the tarball"
         id: pi_legion_download
         if: ${{ !cancelled() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true' && needs.pi_legion_names.result == 'success' }}
@@ -898,7 +883,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Pi Legion v$VERSION" "$RUNNER_TEMP/pi-legion-tarball/$STEM.tgz"
 
-      # pi-legion's entries, written into its release body as pi-envoy's are above.
       - name: "pi-legion: Download the changelog entries"
         id: pi_legion_notes
         if: ${{ !cancelled() && steps.pi_legion_release.outcome == 'success' && needs.pi_legion_build.outputs.notes == 'true' }}
@@ -989,7 +973,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Claude Envoy v$VERSION" "$RUNNER_TEMP/claude-envoy-tarball/$STEM.tgz"
 
-      # claude-envoy's entries, written into its release body as pi-envoy's are above.
       - name: "claude-envoy: Download the changelog entries"
         id: claude_envoy_notes
         if: ${{ !cancelled() && steps.claude_envoy_release.outcome == 'success' && needs.claude_envoy_build.outputs.notes == 'true' }}
@@ -1144,7 +1127,6 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "legion v$VERSION" "${assets[@]}"
           { echo "version=$VERSION"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
 
-      # legion's entries, written into its release body as the plugins' are above.
       - name: "legion: Download the changelog entries"
         id: legion_notes
         if: ${{ !cancelled() && steps.legion_release.outcome == 'success' && needs.legion_build.outputs.notes == 'true' }}

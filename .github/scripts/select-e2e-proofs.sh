@@ -44,13 +44,16 @@
 # a test leg of ci.yaml.
 set -euo pipefail
 
+scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import collections
 import json
 import os
 import pathlib
+
+from ci_log_command import emit
 
 LIST_FILE = ".github/e2e-scripts.json"
 PROOF_DIR = "scripts/e2e"
@@ -118,9 +121,9 @@ def kind_of(value):
 
 def refuse(*problems, about=LIST_FILE):
     """Print one error line per problem, and fail. `about` is the file a reader must open."""
-    prefix = f"::error file={about}::" if about else "::error::"
+    properties = {"file": about} if about else {}
     for problem in problems:
-        print(f"{prefix}{problem}")
+        emit("error", problem, **properties)
     raise SystemExit(1)
 
 

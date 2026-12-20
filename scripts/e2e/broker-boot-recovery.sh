@@ -206,7 +206,7 @@ if sys.argv[4] == "1":
     print("K9_SOURCE unpaced broker-client-manifest", hashlib.sha256((evidence / "candidate-client-sources.json").read_bytes()).hexdigest())
 overlay.write_text(json.dumps({"Replace": replacements}) + "\n")
 PY
-  ci_log_guard go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
+  ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
   printf 'K9_SOURCE driver %s\n' "$(sha256sum "$out")"
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }
@@ -320,7 +320,7 @@ pacing_preflight() {
   local name=$1 binary=$2 mode=$3 statuses=()
   set +e
   LEGION_TEST_PG_DSN='' BROKER_BOOT_RECOVERY_PACING="$mode" TMPDIR="$work/tmp" \
-    "$binary" -test.run '^TestBrokerBootRecoveryPacingPreflight$' -test.v -test.count=1 -test.timeout 2m \
+    env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER "$binary" -test.run '^TestBrokerBootRecoveryPacingPreflight$' -test.v -test.count=1 -test.timeout 2m \
     2>&1 | tee "$evidence/$name-preflight.log"
   statuses=("${PIPESTATUS[@]}")
   set -e
@@ -344,7 +344,7 @@ run_case() {
       BROKER_BOOT_RECOVERY_NGINX_IMAGE="$nginx_image" BROKER_BOOT_RECOVERY_CIPHERD_BIN="$work/bin/cipherd" \
       BROKER_BOOT_RECOVERY_DISPATCH_BIN="$work/bin/dispatch" BROKER_BOOT_RECOVERY_ISSUER_BIN="$work/bin/dev-oidc-issuer" \
       LEGION_E2E_REPO_ROOT="$root" TMPDIR="$work/tmp/$name" \
-      "$binary" -test.run '^TestBrokerBootRecoveryLive$' -test.v -test.count=1 -test.timeout "$timeout" 2>&1 |
+      env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER "$binary" -test.run '^TestBrokerBootRecoveryLive$' -test.v -test.count=1 -test.timeout "$timeout" 2>&1 |
       tee "$evidence/$name/go-test.log"
   )
   case_status=$?

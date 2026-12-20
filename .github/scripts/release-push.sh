@@ -9,8 +9,8 @@
 # `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
-# A command that reaches a server, and a server's saved answer it prints, write to the log inside a
-# stop-commands block of ci-log-guard.sh, beside this file, which each such command sources.
+# Server output relies on the step shell's workflow-command block; this script sources no
+# command writer because credentialed jobs admit only its existing repository dependencies.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -194,7 +194,7 @@
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
 #            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
-#            and getconf, reads /proc, and sources ci-log-guard.sh. A `release` create
+#            and getconf, and reads /proc. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -454,8 +454,34 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 KNOWN_HOSTS
 }
 
+release_log_command() {
+  local name=$1 message=$2 property separator=' '
+  shift 2
+  if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+    case ${CI_LOG_STEP_WRITER:-} in
+      /*) ;;
+      *) printf '%s\n' 'release-push.sh: CI_LOG_STEP_WRITER must name an absolute executable' >&2; return 1 ;;
+    esac
+    if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+      printf 'release-push.sh: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+      return 1
+    fi
+    local -a statuses
+    printf '%s' "$message" | "$CI_LOG_STEP_WRITER" "$name" "$@" &&
+      statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
+    return "${statuses[1]}"
+  fi
+  printf '::%s' "$name" >&2 || return "$?"
+  for property in "$@"; do
+    printf '%s%s' "$separator" "$property" >&2 || return "$?"
+    separator=,
+  done
+  printf '::%s\n' "$message" >&2
+}
+
 fail_error() {
-  echo "::error::release-push.sh $command: $1" >&2
+  release_log_command error "release-push.sh $command: $1"
   exit 1
 }
 
@@ -542,10 +568,8 @@ leak_guard() {
           fail_error "$setup the job's scanner archive could not be read"
         reused=true
       else
-        # shellcheck source=.github/scripts/ci-log-guard.sh
-        source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-        ci_log_guard curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-          --output "$archive" "$leak_engine_url" ||
+        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+          --output "$archive" "$leak_engine_url" >&2 ||
           fail_error "$setup $leak_engine_url could not be fetched"
       fi
       printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
@@ -717,7 +741,7 @@ pushed_tag() {
     if [ "$commit" = "$head" ]; then
       if ! is_plain_version "${candidate#"$prefix"}"; then
         printf -v shown '%q' "$candidate"
-        echo "::error::release-push.sh $command: $shown, the release tag for this checkout, is not ${prefix}X.Y.Z; refusing it" >&2
+        release_log_command error "release-push.sh $command: $shown, the release tag for this checkout, is not ${prefix}X.Y.Z; refusing it"
         return 1
       fi
       echo "$candidate"
@@ -855,17 +879,17 @@ legion_targets() {
   # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
   # one line, and is refused below.
   if ! listed=$(jq -r '.legion | if type == "array" then .[] | tojson else error("its legion key is no list") end' "$file" 2>&1); then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: could not read the legion targets of $file: $listed" >&2
+    release_log_command error "release-push.sh legion-targets: could not read the legion targets of $file: $listed" file=.github/go-release-targets.json
     exit 1
   fi
   if [ -z "$listed" ]; then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list" >&2
+    release_log_command error "release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list" file=.github/go-release-targets.json
     exit 1
   fi
   mapfile -t entries <<<"$listed"
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^\"([a-z0-9]+/[a-z0-9]+)\"$ ]]; then
-      echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" >&2
+      release_log_command error "release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" file=.github/go-release-targets.json
       exit 1
     fi
     targets+=("${BASH_REMATCH[1]}")
@@ -909,17 +933,15 @@ check_hand_over() {
   fi
 
   if [ ${#missing[@]} -gt 0 ]; then
-    echo "::error::release-push.sh $command: $(quote_all "$dir") lacks $(quote_all "${missing[@]}")" >&2
+    release_log_command error "release-push.sh $command: $(quote_all "$dir") lacks $(quote_all "${missing[@]}")"
     refused=true
   fi
   for file in "${irregular[@]}"; do
-    echo "::error::release-push.sh $command: $(quote_all "$file") in $(quote_all "$dir") is not a regular file" >&2
+    release_log_command error "release-push.sh $command: $(quote_all "$file") in $(quote_all "$dir") is not a regular file"
     refused=true
   done
   if [ ${#unlisted[@]} -gt 0 ]; then
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-    echo "::error::release-push.sh $command: $(quote_all "$dir") holds what $what: $(quote_all "${unlisted[@]}" | ci_log_first_line)" >&2
+    release_log_command error "release-push.sh $command: $(quote_all "$dir") holds what $what: $(quote_all "${unlisted[@]}")"
     refused=true
   fi
   if "$refused"; then
@@ -932,9 +954,7 @@ check_hand_over() {
 # and the publish job names files and a tag after it.
 handed_version() {
   if ! is_plain_version "$1"; then
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-    fail_error "version $(quote_all "$1" | ci_log_first_line) is not X.Y.Z, each field a number without leading zeros; refusing it"
+    fail_error "version $(quote_all "$1") is not X.Y.Z, each field a number without leading zeros; refusing it"
   fi
 }
 
@@ -980,10 +1000,9 @@ checkout_run_commit() {
 # where a followed rename leads, so the first add is outside too. legion_build
 # clones without old file versions (`filter: blob:none`), and diff-tree -M
 # fetches the deleted files of each commit it reads, one round trip per commit,
-# so each fragment an earlier release shipped would cost one; that fetch's
-# words are the server's, so diff-tree's standard error goes inside a block. No
-# commit at all (a file that only a merge added) goes on to diff-tree, which
-# refuses it. The caller sources ci-log-guard.sh.
+# so each fragment an earlier release shipped would cost one round trip.
+# No commit at all (a file that only a merge added) goes on to diff-tree,
+# which refuses it.
 added_in_group() {
   local path=$1 rev=HEAD commit status from to renamed
   while :; do
@@ -994,7 +1013,7 @@ added_in_group() {
     fi
     renamed=''
     # pipefail gives git's status: a commit git could not read names no rename.
-    if ! ci_log_guard_stderr git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
+    if ! git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
       while IFS= read -r -d '' status; do
         if [[ $status == R* ]]; then
           IFS= read -r -d '' from && IFS= read -r -d '' to
@@ -1182,13 +1201,13 @@ render_notes() {
 version_args() {
   local usage="usage: release-push.sh $command <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>..."
   if [ $# -lt 1 ] || [[ $1 == -* ]]; then
-    echo "::error::release-push.sh $command: a tag prefix is needed; $usage" >&2
+    release_log_command error "release-push.sh $command: a tag prefix is needed; $usage"
     exit 2
   fi
   prefix=$1
   shift
   if ! [[ $prefix =~ $tag_prefix_re ]]; then
-    echo "::error::release-push.sh $command: tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it" >&2
+    release_log_command error "release-push.sh $command: tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it"
     exit 2
   fi
   first_npm='' expect=''
@@ -1197,14 +1216,14 @@ version_args() {
     case $1 in
       --first-npm | --expect | --patch-path)
         if [ $# -lt 2 ]; then
-          echo "::error::release-push.sh $command: $1 needs a value; $usage" >&2
+          release_log_command error "release-push.sh $command: $1 needs a value; $usage"
           exit 2
         fi
         case $1 in
           --first-npm) first_npm=$2 ;;
           --expect)
             if ! is_plain_version "$2"; then
-              echo "::error::release-push.sh $command: --expect $(quote_all "$2") is not X.Y.Z, each field a number without leading zeros; refusing it" >&2
+              release_log_command error "release-push.sh $command: --expect $(quote_all "$2") is not X.Y.Z, each field a number without leading zeros; refusing it"
               exit 2
             fi
             expect=$2
@@ -1214,7 +1233,7 @@ version_args() {
         shift 2
         ;;
       --) shift; break ;;
-      *) echo "::error::release-push.sh $command: unknown option $(quote_all "$1"); $usage" >&2; exit 2 ;;
+      *) release_log_command error "release-push.sh $command: unknown option $(quote_all "$1"); $usage"; exit 2 ;;
     esac
   done
   paths=("$@")
@@ -1235,9 +1254,7 @@ case "$command" in
     # alone, which is what `--tags` adds, without the remote's branches beside
     # them: a checkout that fetched only its own history would otherwise fetch
     # every branch here.
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-    ci_log_guard git fetch origin 'refs/tags/*:refs/tags/*'
+    git fetch origin 'refs/tags/*:refs/tags/*' >&2
     if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
       tagged_commit=$(git rev-parse "$tag^{commit}")
       if [ "$tagged_commit" != "$sha" ]; then
@@ -1263,11 +1280,11 @@ case "$command" in
     pi_legion=$(pair_member "${PI_LEGION_RESULT:-}" "${PI_LEGION_SKIP:-}" "${PI_LEGION_RELEASED:-}" "${PI_LEGION_VERSION:-}" pi-legion-v)
     ok=true
     if [ -z "$pi_envoy" ]; then
-      echo "::warning::@sjawhar/pi-envoy had a release in this run that did not publish, so legion is not released and the worker image is not attested" >&2
+      release_log_command warning "@sjawhar/pi-envoy had a release in this run that did not publish, so legion is not released and the worker image is not attested"
       ok=false
     fi
     if [ -z "$pi_legion" ]; then
-      echo "::warning::@sjawhar/pi-legion had a release in this run that did not publish, so legion is not released and the worker image is not attested" >&2
+      release_log_command warning "@sjawhar/pi-legion had a release in this run that did not publish, so legion is not released and the worker image is not attested"
       ok=false
     fi
     printf 'ok=%s\npi_envoy_version=%s\npi_legion_version=%s\n' "$ok" "$pi_envoy" "$pi_legion"
@@ -1275,7 +1292,7 @@ case "$command" in
   version)
     shift
     version_args "$@"
-    summary_line='' on_head=false
+    summary_line='' log_title='' on_head=false
     tag=$(pushed_tag "$prefix")
     if [ -n "$tag" ]; then
       version=${tag#"$prefix"}
@@ -1301,12 +1318,10 @@ case "$command" in
         on_exit_remove "$npm_out"
         npm_err=$(mktemp)
         on_exit_remove "$npm_err"
-        # shellcheck source=.github/scripts/ci-log-guard.sh
-        source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
         if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
           prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
-            echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
-            ci_log_guard cat "$npm_out"
+            release_log_command error "release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows"
+            cat "$npm_out" >&2
             exit 1
           }
         else
@@ -1314,14 +1329,14 @@ case "$command" in
           if [ "$npm_code" = E404 ]; then
             prev_version=0.0.0
           else
-            echo "::error::release-push.sh version: npm view $first_npm failed with $(ci_log_first_line <<<"${npm_code:-no error code in its JSON answer}"), not E404, so the version npm carries is unknown; npm's own output follows" >&2
-            ci_log_guard cat "$npm_out" "$npm_err"
+            release_log_command error "release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows"
+            cat "$npm_out" "$npm_err" >&2
             exit 1
           fi
         fi
         range=HEAD
       else
-        echo "::error::release-push.sh version: no $prefix* tag; a release line starts from a tag (push ${prefix}0.0.0 on the first release's parent commit)" >&2
+        release_log_command error "release-push.sh version: no $prefix* tag; a release line starts from a tag (push ${prefix}0.0.0 on the first release's parent commit)"
         exit 1
       fi
       # release-bump.sh refuses a previous version that is not X.Y.Z (the
@@ -1341,7 +1356,8 @@ case "$command" in
           ;;
         none)
           version='' tag='' skip=true
-          log="::notice title=No release published::No version-bumping commits since $since"
+          log="No version-bumping commits since $since"
+          log_title="No release published"
           summary_line="**No release published** — No version-bumping commits since $since"
           ;;
         *)
@@ -1357,23 +1373,25 @@ case "$command" in
         # tag first. The caller acts on which of the two statuses this is.
         lead="release-push.sh version: the build job handed v$expect"
         if $skip; then
-          echo "::notice title=Nothing left to release::$lead; the tags now give nothing to release: another run took the tag first, and nothing of this checkout is left to release" >&2
+          release_log_command notice "$lead; the tags now give nothing to release: another run took the tag first, and nothing of this checkout is left to release" "title=Nothing left to release"
           exit 3
         elif $on_head; then
-          echo "::notice title=Released by another run::$lead; another run took the tag first and released this checkout as $tag" >&2
+          release_log_command notice "$lead; another run took the tag first and released this checkout as $tag" "title=Released by another run"
           exit 3
         fi
-        echo "::notice title=Version taken by another run::$lead; the tags now give $version: another run took the tag first, and this checkout holds commits no release holds yet, so a new run must compute the version again and build them" >&2
+        release_log_command notice "$lead; the tags now give $version: another run took the tag first, and this checkout holds commits no release holds yet, so a new run must compute the version again and build them" "title=Version taken by another run"
         exit 4
       fi
     fi
     if [ -n "$version" ] && ! is_plain_version "$version"; then
-      # shellcheck source=.github/scripts/ci-log-guard.sh
-      source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-      echo "::error::release-push.sh version: the version $(quote_all "$version" | ci_log_first_line) is not X.Y.Z; refusing it" >&2
+      release_log_command error "release-push.sh version: the version $(quote_all "$version") is not X.Y.Z; refusing it"
       exit 1
     fi
-    echo "$log" >&2
+    if [ -n "$log_title" ]; then
+      release_log_command notice "$log" "title=$log_title"
+    else
+      echo "$log" >&2
+    fi
     if [ -n "$summary_line" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       printf '%s\n' "$summary_line" >> "$GITHUB_STEP_SUMMARY"
     fi
@@ -1391,20 +1409,20 @@ case "$command" in
   restart)
     usage='usage: release-push.sh restart <workflow-file> <lost-races>'
     if [ $# -ne 3 ]; then
-      echo "::error::release-push.sh restart: $usage" >&2
+      release_log_command error "release-push.sh restart: $usage"
       exit 2
     fi
     workflow=$2 lost=$3
     if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_REF_NAME:-}" ] ||
       ! [[ ${GITHUB_RUN_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
-      echo "::error::release-push.sh restart: needs \$GITHUB_REPOSITORY, \$GITHUB_REF_NAME and \$GITHUB_RUN_NUMBER as GitHub Actions sets them" >&2
+      release_log_command error "release-push.sh restart: needs \$GITHUB_REPOSITORY, \$GITHUB_REF_NAME and \$GITHUB_RUN_NUMBER as GitHub Actions sets them"
       exit 2
     fi
     branch=$GITHUB_REF_NAME
     by_hand="gh workflow run $workflow --repo $GITHUB_REPOSITORY --ref $branch"
     # The count goes into arithmetic below, where bash would run a[$(…)].
     if ! [[ $lost =~ ^(0|[1-9][0-9]?)$ ]]; then
-      echo "::error title=No release run started::release-push.sh restart: lost_races $(quote_all "$lost") is not a count from 0 to 99; start a run by hand: $by_hand" >&2
+      release_log_command error "release-push.sh restart: lost_races $(quote_all "$lost") is not a count from 0 to 99; start a run by hand: $by_hand" "title=No release run started"
       exit 2
     fi
     head=$(git rev-parse HEAD)
@@ -1417,16 +1435,16 @@ case "$command" in
       '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
     # The branch is fetched after the list, so every run the list names has its commit here; a
     # commit still missing counts as not holding HEAD, and a run is started.
-    ci_log_guard git fetch -q origin "refs/heads/$branch"
+    git fetch -q origin "refs/heads/$branch" >&2
     while read -r id sha; do
       { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
       if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
-        echo "::notice title=No release run started::another run took this run's version first; run ${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$id, started later and not finished, is on $branch at $sha, which holds this commit: it releases this commit, or fails where a person sees it" >&2
+        release_log_command notice "another run took this run's version first; run ${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$id, started later and not finished, is on $branch at $sha, which holds this commit: it releases this commit, or fails where a person sees it" "title=No release run started"
         exit 0
       fi
     done <<< "$later"
     if [ "$lost" -ge 3 ]; then
-      echo "::error title=No release run started::release-push.sh restart: this run and the $lost before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand" >&2
+      release_log_command error "release-push.sh restart: this run and the $lost before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand" "title=No release run started"
       exit 1
     fi
     next=$((lost + 1))
@@ -1436,7 +1454,7 @@ case "$command" in
     # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
     started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
       -f "lost_races=$next")
-    echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, $(ci_log_first_line <<<"${started:-the newest run of $workflow}"), releases this commit (lost_races $next)" >&2
+    release_log_command notice "another run took this run's version first, so a new run on $branch, ${started:-the newest run of $workflow}, releases this commit (lost_races $next)" "title=Release run started"
     ;;
   release)
     shift
@@ -1447,19 +1465,19 @@ case "$command" in
       case $1 in
         --notes)
           if [ $# -lt 2 ]; then
-            echo "::error::release-push.sh release: --notes needs a text; $usage" >&2
+            release_log_command error "release-push.sh release: --notes needs a text; $usage"
             exit 2
           fi
           notes=(--notes "$2")
           shift 2
           ;;
         --upload-to-published) upload_to_published=true; shift ;;
-        -*) echo "::error::release-push.sh release: unknown option $1; $usage" >&2; exit 2 ;;
+        -*) release_log_command error "release-push.sh release: unknown option $1; $usage"; exit 2 ;;
         *) break ;;
       esac
     done
     if [ $# -lt 3 ]; then
-      echo "::error::release-push.sh release: a tag, a title and at least one asset are needed; $usage" >&2
+      release_log_command error "release-push.sh release: a tag, a title and at least one asset are needed; $usage"
       exit 2
     fi
     tag=$1 title=$2
@@ -1501,19 +1519,19 @@ case "$command" in
       true)
         leak_guard 'the asset upload to the draft release' "$@" --
         gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
-          echo "::error::Uploading this run's assets to the draft release $tag failed; the draft is left unpublished." >&2
+          release_log_command error "Uploading this run's assets to the draft release $tag failed; the draft is left unpublished."
           exit 1
         }
         # The draft as GitHub holds it now, which publishing it makes public: an
         # earlier attempt wrote that title and body, and this run has not read
         # them before.
         draft=$(gh_wait_reset gh release view "$tag" --repo "$repo" --json name,body -q '.name, .body') || {
-          echo "::error::Reading the draft release $tag back before publishing it failed; it is left unpublished." >&2
+          release_log_command error "Reading the draft release $tag back before publishing it failed; it is left unpublished."
           exit 1
         }
         leak_guard 'the draft release publish' -- "$draft"
         gh_wait_reset gh release edit "$tag" --repo "$repo" --draft=false >&2 || {
-          echo "::error::Publishing the draft release $tag failed; it holds this run's assets and is still a draft." >&2
+          release_log_command error "Publishing the draft release $tag failed; it holds this run's assets and is still a draft."
           exit 1
         }
         echo "Published the draft release $tag with this run's assets"
@@ -1522,7 +1540,7 @@ case "$command" in
         if [ "$upload_to_published" = true ]; then
           leak_guard 'the asset upload to the published release' "$@" --
           gh_wait_reset gh release upload "$tag" "$@" --repo "$repo" --clobber >&2 || {
-            echo "::error::Uploading this run's assets to the published release $tag failed." >&2
+            release_log_command error "Uploading this run's assets to the published release $tag failed."
             exit 1
           }
           echo "Release $tag already exists; uploaded this run's assets over its own"
@@ -1532,7 +1550,7 @@ case "$command" in
         ;;
       *)
         printf -v shown '%q' "$is_draft"
-        echo "::error::GitHub's release lookup for $tag answered $(ci_log_first_line <<<"$shown") for isDraft, not true or false" >&2
+        release_log_command error "GitHub's release lookup for $tag answered $shown for isDraft, not true or false"
         exit 1
         ;;
     esac
@@ -1540,7 +1558,7 @@ case "$command" in
   add-asset)
     usage='usage: release-push.sh add-asset <tag> <asset>'
     if [ $# -ne 3 ]; then
-      echo "::error::release-push.sh add-asset: a tag and one asset are needed; $usage" >&2
+      release_log_command error "release-push.sh add-asset: a tag and one asset are needed; $usage"
       exit 2
     fi
     tag=$2 asset=$3 name=${3##*/}
@@ -1557,11 +1575,11 @@ case "$command" in
       if grep -qF '(HTTP 404)' "$answers/read"; then
         fail_error "$tag is no published release, so nothing was put on it"
       fi
-      ci_log_guard cat "$answers/read"
+      cat "$answers/read" >&2
       fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
     fi
     [ "$draft" = false ] ||
-      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft" | ci_log_first_line) for draft, not false, so nothing was put on it"
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
     leak_guard 'the new asset upload to the published release' "$asset" --
     # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
     # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
@@ -1587,7 +1605,7 @@ case "$command" in
     shift
     usage='usage: release-push.sh release-section <tag> <heading> <content-file>'
     if [ $# -ne 3 ]; then
-      echo "::error::release-push.sh release-section: a tag, a heading and a content file are needed; $usage" >&2
+      release_log_command error "release-push.sh release-section: a tag, a heading and a content file are needed; $usage"
       exit 2
     fi
     tag=$1 heading=$2 content=$3
@@ -1596,7 +1614,7 @@ case "$command" in
     # refused unless it is a level-two heading line: under any other heading the
     # awk below would find nothing and a re-run would add a second copy.
     if [[ $heading != '## '[^[:space:]]* ]] || [[ $heading == *[[:space:]] ]]; then
-      echo "::error::release-push.sh release-section: the heading $(quote_all "$heading") is not a level-two heading line ('## ' and a title); refusing it" >&2
+      release_log_command error "release-push.sh release-section: the heading $(quote_all "$heading") is not a level-two heading line ('## ' and a title); refusing it"
       exit 2
     fi
     section_dir=$(mktemp -d)
@@ -1648,9 +1666,7 @@ case "$command" in
     # the tag name is the whole of what this write puts on GitHub.
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-    ci_log_guard git push "$remote" "refs/tags/$tag"
+    git push "$remote" "refs/tags/$tag" >&2
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
@@ -1662,7 +1678,7 @@ case "$command" in
     ;;
   handed)
     if [ $# -lt 5 ]; then
-      echo "::error::release-push.sh handed: usage: release-push.sh handed <tag-prefix> <version> <dir> <file>..." >&2
+      release_log_command error "release-push.sh handed: usage: release-push.sh handed <tag-prefix> <version> <dir> <file>..."
       exit 1
     fi
     handed_version "$3"
@@ -1686,7 +1702,7 @@ case "$command" in
     ;;
   legion-targets)
     if [ $# -ne 1 ]; then
-      echo "::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets" >&2
+      release_log_command error "release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets"
       exit 1
     fi
     legion_targets
@@ -1742,10 +1758,8 @@ case "$command" in
     # without them and 18 s with them). They are an index alone, so a failed
     # write leaves the walks as they were and the answer the same.
     git rev-parse HEAD | git commit-graph write --stdin-commits --changed-paths >&2 ||
-      echo "::warning::release-push.sh fold-notes: writing the commit graph of HEAD's history failed, so each fragment's walk reads every tree" >&2
+      release_log_command warning "release-push.sh fold-notes: writing the commit graph of HEAD's history failed, so each fragment's walk reads every tree"
     group_commits "$prefix" "$version"
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
     # The release's own entries: the fragments the commits of this release
     # first added, which is what its tag will hold and no tag before it does.
     group=()
@@ -1826,11 +1840,11 @@ case "$command" in
       fi
     done
     if [ ${#unconfigured[@]} -gt 0 ]; then
-      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread; name each package's directory, as .github/changelog-packages does" >&2
+      release_log_command error "release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread; name each package's directory, as .github/changelog-packages does"
     fi
     if [ ${#refused[@]} -gt 0 ]; then
       joined=$(printf '%s; ' "${refused[@]}")
-      echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
+      release_log_command error "release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }"
     fi
     [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
     ;;
@@ -1845,12 +1859,12 @@ case "$command" in
     case $rc in
       0)
         printf '  %s\n' "${matches//$'\n'/$'\n  '}"
-        echo "::error::git holds credential or SSH configuration" >&2
+        release_log_command error "git holds credential or SSH configuration"
         status=1
         ;;
       1) echo "  none" ;;
       *)
-        echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read" >&2
+        release_log_command error "git config --get-regexp exited $rc, so the git configuration could not be read"
         status=1
         ;;
     esac
@@ -1865,15 +1879,15 @@ case "$command" in
       rc=0
       extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
       if [ "$rc" != 0 ]; then
-        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read" >&2
+        release_log_command error "find exited $rc listing ~/.ssh, so what it holds could not be read"
         status=1
       elif [ -n "$extra" ]; then
-        echo "::error::~/.ssh holds entries other than known_hosts" >&2
+        release_log_command error "~/.ssh holds entries other than known_hosts"
         status=1
       fi
     elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
       ls -la ~/.ssh
-      echo "::error::~/.ssh is not a directory" >&2
+      release_log_command error "~/.ssh is not a directory"
       status=1
     else
       echo "  absent"
@@ -1881,7 +1895,7 @@ case "$command" in
     for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
       if [ -n "${!var+x}" ]; then
         echo "$var: set"
-        echo "::error::$var is set" >&2
+        release_log_command error "$var is set"
         status=1
       else
         echo "$var: unset"
@@ -1891,7 +1905,7 @@ case "$command" in
     exit "$status"
     ;;
   *)
-    echo "::error::unknown release-push command: $command" >&2
+    release_log_command error "unknown release-push command: $command"
     exit 1
     ;;
 esac

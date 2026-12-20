@@ -333,14 +333,155 @@ func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	}
 }
 
-// TestResultGrantMasksThePlaceholderInAGitHubJob: in a GitHub job the placeholder is the proxy's
-// password, which a proxy's error can quote, so the first thing printed masks it in the job's log.
 func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
-	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
-	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
-		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	for _, tokenSetting := range [][]string{nil, {"CI_LOG_STEP_TOKEN_FILE="}} {
+		for _, githubActions := range []string{"true", "false"} {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+			extra := append(slices.Clone(tokenSetting), "GITHUB_ACTIONS="+githubActions,
+				"CI_LOG_STEP_WRITER=/missing/ci-log-command", "CI_LOG_STEP_SINK=/missing/sink")
+			stdout, stderr, exit := runResultGrantCommand(t, broker, []string{"sh", "-c", "printf 'command ran\\n'"}, extra...)
+			want := "command ran\n"
+			if githubActions == "true" {
+				want = "::add-mask::" + resultPlaceholder + "\n" + want
+			}
+			if exit != 0 || stdout != want || stderr != "" {
+				t.Fatalf("unguarded result-grant with GITHUB_ACTIONS=%s and %v = exit %d, stdout %q, stderr %q; want stdout %q",
+					githubActions, tokenSetting, exit, stdout, stderr, want)
+			}
+		}
+	}
+}
+
+func resultMaskGuard(t *testing.T) (tokenFile, sink, writer string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "mask writer")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile, sink, writer = filepath.Join(dir, "token"), filepath.Join(dir, "sink"), filepath.Join(dir, "ci-log-command")
+	for path, content := range map[string]string{
+		tokenFile: "0123456789abcdef0123456789abcdef",
+		sink:      "",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "scripts", "ci-log-command"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(writer, source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return tokenFile, sink, writer
+}
+
+func TestResultGrantMasksThePlaceholderThroughTheGuardedSink(t *testing.T) {
+	t.Parallel()
+	for _, githubActions := range []string{"true", "false"} {
+		t.Run(githubActions, func(t *testing.T) {
+			tokenFile, sink, writer := resultMaskGuard(t)
+			pathDir := t.TempDir()
+			if err := testexec.WriteFile(filepath.Join(pathDir, "ci-log-command"), []byte("#!/bin/sh\nexit 97\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			want := "\n::0123456789abcdef0123456789abcdef::\n::add-mask::" + resultPlaceholder +
+				"\n::stop-commands::0123456789abcdef0123456789abcdef\n"
+			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+			stdout, stderr, exit := runResultGrantCommand(t, broker,
+				[]string{"sh", "-c", "printf '%s' \"$MASK_EXPECTED\" | cmp -s - \"$CI_LOG_STEP_SINK\" && printf 'command ran\\n'"},
+				"GITHUB_ACTIONS="+githubActions, "CI_LOG_STEP_TOKEN_FILE="+tokenFile,
+				"CI_LOG_STEP_SINK="+sink, "CI_LOG_STEP_WRITER="+writer, "MASK_EXPECTED="+want,
+				"PATH="+pathDir+":/usr/bin:/bin")
+			if exit != 0 || stdout != "command ran\n" || stderr != "" {
+				t.Fatalf("guarded result-grant = exit %d, stdout %q, stderr %q; want only the protected command's output after its mask", exit, stdout, stderr)
+			}
+			mask, err := os.ReadFile(sink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(mask) != want {
+				t.Fatalf("the guarded sink holds %q; want the complete mask frame %q", mask, want)
+			}
+		})
+	}
+}
+
+func TestResultGrantRefusesAnUnavailableMaskWriter(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unset", "relative", "missing", "not executable", "directory", "cannot start", "nonzero", "bad token", "bad sink"} {
+		t.Run(name, func(t *testing.T) {
+			tokenFile, sink, writer := resultMaskGuard(t)
+			dir := filepath.Dir(writer)
+			wantExit := 1
+			switch name {
+			case "unset":
+				writer = ""
+			case "relative":
+				cwd, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				writer, err = filepath.Rel(cwd, writer)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "missing":
+				writer = filepath.Join(dir, resultPlaceholder)
+			case "not executable":
+				if err := os.Chmod(writer, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				writer = dir
+			case "cannot start":
+				wantExit = 0
+				if err := testexec.WriteFile(writer, []byte("#!/missing/interpreter\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "nonzero":
+				if err := testexec.WriteFile(writer, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$MASK_WRITER_ARGS\"\ntee /dev/stderr\nexit 23\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				wantExit = 23
+			case "bad token":
+				if err := os.WriteFile(tokenFile, []byte("not a step token"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "bad sink":
+				sink = dir
+			}
+			marker := filepath.Join(dir, "protected-command-started")
+			argsFile := filepath.Join(dir, "writer-arguments")
+			runtimeDir := t.TempDir()
+			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+			stdout, stderr, exit := runResultGrantCommand(t, broker,
+				[]string{"sh", "-c", "printf started > \"$PROTECTED_COMMAND_MARKER\""},
+				"GITHUB_ACTIONS=true", "CI_LOG_STEP_TOKEN_FILE="+tokenFile,
+				"CI_LOG_STEP_SINK="+sink, "CI_LOG_STEP_WRITER="+writer,
+				"PROTECTED_COMMAND_MARKER="+marker, "MASK_WRITER_ARGS="+argsFile,
+				"XDG_RUNTIME_DIR="+runtimeDir)
+			if exit == 0 || (wantExit != 0 && exit != wantExit) || stdout != "" || !strings.Contains(stderr, "CI_LOG_STEP_WRITER") || strings.Contains(stderr, resultPlaceholder) {
+				t.Errorf("result-grant with %s writer = exit %d, stdout %q, stderr %q; want failure (status %d when specified) without the placeholder", name, exit, stdout, stderr, wantExit)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the protected command started, or its marker could not be checked: %v", err)
+			}
+			if entries, err := os.ReadDir(runtimeDir); err != nil || len(entries) != 0 {
+				t.Errorf("the airlock was prepared before the mask succeeded: entries %v, error %v", entries, err)
+			}
+			if name == "nonzero" {
+				args, err := os.ReadFile(argsFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(args) != "add-mask\x00" {
+					t.Errorf("the writer's arguments = %q; want only add-mask, with the placeholder on stdin", args)
+				}
+			}
+		})
 	}
 }
 

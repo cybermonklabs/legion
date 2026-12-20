@@ -82,6 +82,8 @@ make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
+  mkdir -p "$tree/.github/scripts"
+  cp "$repo_root/.github/scripts"/{ci_log_command.py,ci-log-command,ci-log-command.sh} "$tree/.github/scripts/"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `agent-secrets result-grant` in a step whose shell template opened a stop-commands block (the
+  step sets `CI_LOG_STEP_TOKEN_FILE`) writes the `::add-mask::` of its placeholder through the
+  step's writer, the absolute executable `CI_LOG_STEP_WRITER` names, with the placeholder on the
+  writer's standard input and never in an argument. When that writer is missing, is not an
+  absolute executable or fails, it prints a refusal that names `CI_LOG_STEP_WRITER` and holds no
+  placeholder, and runs nothing. Outside such a step it prints the mask on standard output under
+  `GITHUB_ACTIONS=true`, as before.
+time: 2026-12-20T01:15:00Z
+custom:
+    Issue: INFRA-8091-step-writer-mask

@@ -71,7 +71,11 @@ def planted(old, new, *more):
         assert text.count(before) == 1, before
         text = text.replace(before, after)
     directory = Path(tempfile.mkdtemp(prefix="gate-planted-"))
-    copy = directory / "gate.py"
+    scripts = directory / ".github/scripts"
+    (scripts / "ci-targets").mkdir(parents=True)
+    for name in ("ci_log_command.py", "ci-log-command"):
+        shutil.copy(HERE.parent / name, scripts / name)
+    copy = scripts / "ci-targets/gate.py"
     copy.write_text(text)
     return copy
 

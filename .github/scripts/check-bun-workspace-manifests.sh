@@ -9,21 +9,23 @@
 # //.github/scripts:check_bun_workspace_manifests_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import json
 import re
 import shlex
-import sys
 from pathlib import Path
+
+from ci_log_command import emit
 
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 FROZEN_INSTALL = re.compile(r"\bbun\s+install\s+--frozen-lockfile\b")
 
 
 def fatal(message: str) -> None:
-    print(f"::error file=package.json::{message}", file=sys.stderr)
+    emit("error", message, file="package.json")
     raise SystemExit(1)
 
 
@@ -31,7 +33,7 @@ def read_text(path: Path) -> str:
     try:
         return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as error:
-        print(f"::error file={path}::{path} is not readable as text: {error}", file=sys.stderr)
+        emit("error", f"{path} is not readable as text: {error}", file=str(path))
         raise SystemExit(1)
 
 
@@ -113,7 +115,7 @@ manifests = [f"{workspace.removesuffix('/')}/package.json" for workspace in work
 missing_manifests = [manifest for manifest in manifests if not Path(manifest).is_file()]
 if missing_manifests:
     for manifest in missing_manifests:
-        print(f"::error file=package.json::workspace manifest {manifest} is missing", file=sys.stderr)
+        emit("error", f"workspace manifest {manifest} is missing", file="package.json")
     raise SystemExit(1)
 
 problems: list[tuple[str, str]] = []
@@ -162,12 +164,9 @@ if not covered_installs:
     )
 
 for path, problem in problems:
-    print(f"::error file={path}::{problem}", file=sys.stderr)
+    emit("error", problem, file=path)
 if problems:
-    print(
-        f"::error::{len(problems)} problem(s) across {len(checked)} Dockerfile(s)",
-        file=sys.stderr,
-    )
+    emit("error", f"{len(problems)} problem(s) across {len(checked)} Dockerfile(s)")
     raise SystemExit(1)
 print(
     f"every frozen Bun install copies {len(manifests)} root workspace manifests "

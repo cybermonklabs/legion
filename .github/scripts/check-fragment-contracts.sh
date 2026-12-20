@@ -39,9 +39,10 @@
 # <ref> defaults to refs/remotes/origin/main. Its tests: check-fragment-contracts.test.sh.
 set -euo pipefail
 
+scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 cd "$(dirname "$0")/../.."
 
-python3 - "$@" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - "$@" <<'PY'
 import json
 import os
 import re
@@ -49,6 +50,8 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+
+from ci_log_command import emit
 
 SCRIPT = ".github/scripts/check-fragment-contracts.sh"
 VERSION_GO = "packages/daemon/internal/api/version.go"
@@ -78,7 +81,7 @@ def one_line(value: object) -> str:
 
 
 def fatal(path: str, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=path)
     raise SystemExit(1)
 
 
@@ -254,7 +257,7 @@ for path, found in sorted(named.items()):
 for line in listed:
     print(line)
 for path, message in refusals:
-    print(f"::error file={path}::{one_line(message)}", file=sys.stderr)
+    emit("error", message, file=path)
 print(
     f"{len(paths)} fragments read, L = {last}: {held} declarations of a fragment's own number are "
     f"each one its commit gave its entries, {len(refusals)} refused; {len(listed)} other contract "

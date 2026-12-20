@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
+import { isolateCiLogStep, writeCiLogCommand } from "../scripts/ci-log-command";
 import { titleSeparator } from "./configurations";
 import { rowId } from "./leg-rows";
 import {
@@ -215,6 +216,8 @@ export function placementUnits(
  *  no leg ran, or that two ran, fails it by name. The second list is read from Playwright and not
  *  from this hook's own choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
+  private readonly logStep = isolateCiLogStep();
+
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */
   private lists?: { readonly dir: string; readonly leg: string; readonly setups: Set<string> };
@@ -280,7 +283,15 @@ export default class ShardReporter implements Reporter {
         "e2e/shard-weights.json has no entry for, placed by their project's median row\n"
     );
     for (const warning of tableWarnings(weights.source.read, new Date(), rows, estimated)) {
-      process.stderr.write(`::warning title=shard ${shard.current} row-time table::${warning}\n`);
+      writeCiLogCommand(
+        {
+          name: "warning",
+          properties: { title: `shard ${shard.current} row-time table` },
+          message: warning,
+        },
+        "stderr",
+        this.logStep
+      );
     }
   }
 

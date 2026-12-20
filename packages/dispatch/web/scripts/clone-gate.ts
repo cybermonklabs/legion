@@ -14,8 +14,8 @@
  *
  * `bun run check:clones [--base <rev>] [--update-baseline]`, from packages/dispatch; the script
  * runs jscpd and git in packages/dispatch whatever the caller's directory. Each run does the three
- * parts below and prints every fault it finds, each (but the `UNKNOWN` line) as a GitHub
- * annotation that reads as plain text off CI too:
+ * parts below and prints every fault it finds. Each fault but an `UNKNOWN` diagnostic is a
+ * GitHub annotation, sent to the step's command sink when guarded and to stderr otherwise:
  *
  * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
  *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
@@ -81,6 +81,8 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-command";
+
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
@@ -142,7 +144,7 @@ interface Baseline {
   readonly fingerprints: ReadonlyMap<string, number>;
 }
 
-type Fault = (line: string) => void;
+type Fault = (fault: CiLogCommand | string) => void;
 
 interface ScanFile {
   path: string;
@@ -201,16 +203,15 @@ function parseJson(text: string): { value: unknown } | { why: string } {
   }
 }
 
-/** A GitHub error annotation, `::error file=<path>,line=<n>::<message>`, escaped as the runner
- *  reads one. */
-function annotation(message: string, file?: string, line?: number): string {
-  const escaped = (text: string): string =>
-    text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-  const where =
-    file === undefined
-      ? ""
-      : ` file=${escaped(file).replaceAll(":", "%3A").replaceAll(",", "%2C")}${line === undefined ? "" : `,line=${line}`}`;
-  return `::error${where}::${escaped(message)}`;
+function annotation(message: string, file?: string, line?: number): CiLogCommand {
+  return {
+    name: "error",
+    properties: {
+      ...(file === undefined ? {} : { file }),
+      ...(line === undefined ? {} : { line: String(line) }),
+    },
+    message,
+  };
 }
 
 /** `command` run in `cwd` (PACKAGE_DIR unless given) with its output kept, and `env` over this
@@ -809,9 +810,10 @@ function ratchet(given: string | undefined, path: string, top: string, fault: Fa
 
 function main(given: string | undefined, update: boolean): number {
   let faults = 0;
-  const fault: Fault = (line) => {
+  const fault: Fault = (value) => {
     faults += 1;
-    console.error(line);
+    if (typeof value === "string") console.error(value);
+    else writeCiLogCommand(value);
   };
   const topRun = git(["rev-parse", "--show-toplevel"]);
   if (topRun.code !== 0) {

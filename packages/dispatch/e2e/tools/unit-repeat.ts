@@ -19,11 +19,11 @@
  *
  *  `<out>` then holds `junit.xml`, `bun.log`, `report.json` and `report.md`. Where
  *  `GITHUB_STEP_SUMMARY` is set, `report.md` is also appended to the file it names. Under GitHub
- *  Actions the tool prints one `::error` per failure that belongs to no row, then one per file
- *  whose runs are projected past the deadline, then one per file running at the stop, then one
- *  per file a worker died in, then one per failing row, and one `::notice` with the totals.
- *  GitHub keeps at most 10 errors a step, so when there are more, the tenth error says how many
- *  more failures report.md lists.
+ *  Actions the tool sends one error annotation per failure that belongs to no row, then one per
+ *  file whose runs are projected past the deadline, then one per file running at the stop, then
+ *  one per file a worker died in, then one per failing row, and one notice with the totals.
+ *  Guarded steps use their command sink; an unguarded Actions run prints them on stdout.
+ *  GitHub keeps at most 10 errors a step, so the tenth names failures report.md lists beyond it.
  *
  *  While Bun runs, the tool reads MemTotal and MemAvailable from /proc/meminfo, once at the start
  *  and then every 5 s. The report gives MemTotal, the lowest MemAvailable, and the difference,
@@ -116,6 +116,8 @@ import {
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-command";
 
 export type Lane = "web" | "web-cold" | "harness";
 
@@ -1675,25 +1677,12 @@ export function markdown(report: Report): string {
   return lines.join("\n");
 }
 
-/** GitHub's escaping of a workflow command's message. */
-function escapeData(text: string): string {
-  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-}
-
-/** GitHub's escaping of a workflow command's property. */
-function escapeProperty(text: string): string {
-  return escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
-}
-
 function workflowCommand(
-  command: "error" | "notice",
+  name: "error" | "notice",
   properties: Readonly<Record<string, string>>,
   message: string
-): string {
-  const list = Object.entries(properties)
-    .map(([name, value]) => `${name}=${escapeProperty(value)}`)
-    .join(",");
-  return `::${command} ${list}::${escapeData(message)}`;
+): CiLogCommand {
+  return { name, properties, message };
 }
 
 /** The GitHub Actions annotations of the report: one `::error` per failure that belongs to no
@@ -1702,7 +1691,7 @@ function workflowCommand(
  *  per failing row, and one `::notice` with the totals. GitHub keeps
  *  ERROR_LIMIT errors a step. So where there are more, the last of the ERROR_LIMIT errors takes
  *  the place of the rest and says how many more failures report.md lists. */
-export function annotations(report: Report): string[] {
+export function annotations(report: Report): CiLogCommand[] {
   const rowless = report.rowlessFailures.map((failure) =>
     workflowCommand(
       "error",
@@ -1874,7 +1863,12 @@ async function rowNamesOf(
     // Under GitHub Actions Bun would print each of this run's failures as an annotation too, and
     // they are none of the lane's.
     Object.entries(process.env).filter(
-      ([name]) => name !== "DISPATCH_UNIT_REPEAT_PROGRESS" && name !== "GITHUB_ACTIONS"
+      ([name]) =>
+        name !== "DISPATCH_UNIT_REPEAT_PROGRESS" &&
+        name !== "GITHUB_ACTIONS" &&
+        name !== "CI_LOG_STEP_TOKEN_FILE" &&
+        name !== "CI_LOG_STEP_SINK" &&
+        name !== "CI_LOG_STEP_WRITER"
     )
   );
   const started = performance.now();
@@ -2067,6 +2061,10 @@ export async function runLane(
   const started = performance.now();
   // Bun's start on the clock the progress file writes, which a file's projected runs count from.
   const startedAt = Date.now();
+  const environment = { ...process.env };
+  delete environment.CI_LOG_STEP_TOKEN_FILE;
+  delete environment.CI_LOG_STEP_SINK;
+  delete environment.CI_LOG_STEP_WRITER;
   // `detached` makes Bun's `bun run` the leader of a process group of its own, which Bun's test
   // process and its workers stay in, so that the tool can kill all of them at once, at the
   // grace's end after a stop and once Bun has ended, and none of them outlives the report.
@@ -2086,7 +2084,7 @@ export async function runLane(
     {
       cwd: packageDirectory,
       detached: true,
-      env: { ...process.env, DISPATCH_UNIT_REPEAT_PROGRESS: progressPath },
+      env: { ...environment, DISPATCH_UNIT_REPEAT_PROGRESS: progressPath },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -2297,7 +2295,7 @@ export async function runLane(
     const stepSummary = process.env.GITHUB_STEP_SUMMARY;
     if (stepSummary !== undefined && stepSummary !== "") appendFileSync(stepSummary, text);
     if (process.env.GITHUB_ACTIONS === "true") {
-      for (const line of annotations(report)) console.log(line);
+      for (const command of annotations(report)) writeCiLogCommand(command, "stdout");
     }
     console.log(
       `${failuresText(report)} Wall time ${report.wallSeconds.toFixed(1)} s. ` +

@@ -34,6 +34,9 @@ import secrets
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci_log_command import emit  # noqa: E402
+
 # The label the merge window writes while it holds a pull request (dispatch://INFRA-7964/spec#b-r-ci-gate),
 # the actions of a push run, and the review decision GitHub gives a pull request whose required
 # review stands.
@@ -372,7 +375,7 @@ def main(argv):
     try:
         args.run(args)
     except Refusal as refusal:
-        print(f"::error::{refusal}", file=sys.stderr)
+        emit("error", str(refusal))
         return 1
     return 0
 

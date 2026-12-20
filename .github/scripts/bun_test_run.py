@@ -68,6 +68,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bun_test_record import (  # noqa: E402
     EXIT, MARKER, NAME, PATTERN, REPORTS_DIR, beside, literal_fault, read_run, report_of, write_exit)
+from ci_log_command import emit  # noqa: E402
 
 PATTERN_FLAGS = ("-t", "--test-name-pattern")
 ONE_BUN_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
@@ -86,7 +87,7 @@ DRAIN_SECONDS = 5
 
 
 def refuse(message: str) -> int:
-    print(f"::error::bun_test_run.py: {message}", file=sys.stderr)
+    emit("error", f"bun_test_run.py: {message}")
     return 2
 
 
@@ -177,11 +178,14 @@ def main(argv: list) -> int:
     if patterns:
         selection.write_text(patterns[0])
 
+    child_env = {key: value for key, value in os.environ.items()
+                 if key not in ("CI_LOG_STEP_TOKEN_FILE", "CI_LOG_STEP_SINK", "CI_LOG_STEP_WRITER")}
     try:
-        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
+        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"],
+                               stderr=subprocess.PIPE, env=child_env)
     except OSError as error:
         write_exit(ended, 127, None, start=str(error))
-        print(f"::error::bun_test_run.py: bun could not start: {error}", file=sys.stderr)
+        emit("error", f"bun_test_run.py: bun could not start: {error}")
         return 127
     last_errors = None
 
@@ -222,7 +226,7 @@ def main(argv: list) -> int:
     if status == 0:
         _, reasons = read_run(report, report.name)
         for reason in reasons:
-            print(f"::error::bun exited 0 and its run {report} breaks {reason}", file=sys.stderr)
+            emit("error", f"bun exited 0 and its run {report} breaks {reason}")
         if reasons:
             return 1
     return status

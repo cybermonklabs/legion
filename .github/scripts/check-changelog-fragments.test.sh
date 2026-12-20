@@ -35,7 +35,7 @@ base_only="$fragments/$project-98-Fixed-20260102-030405.yaml"
 fragment "$base_only" "$project-98" 'Only on main.'
 fragment "$shared" "$project-100" 'Added independently on both branches.'
 mkdir -p .github/scripts
-cp "$script_dir"/{check-changelog-fragments.py,edited-migrations-base.sh} .github/scripts/
+cp "$script_dir"/{check-changelog-fragments.py,ci_log_command.py,ci-log-command,edited-migrations-base.sh} .github/scripts/
 git add .
 git commit -qm 'Advance main'
 git switch -q feature

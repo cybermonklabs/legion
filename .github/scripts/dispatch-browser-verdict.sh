@@ -2,7 +2,6 @@
 # The merge job's verdict, which its four readings do not give: they report, and this one fails
 # the job on an upstream job whose result is neither success nor skipped, on a merged report that
 # holds a failed row, and on one whose count of failed rows is no whole number of at most 18 digits.
-# Tests: .github/scripts/dispatch-browser-verdict.test.sh.
 #
 # Who runs it, and what it takes:
 #
@@ -32,11 +31,12 @@
 #   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success skipped success
 # CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 usage() {
-  echo "::error::dispatch-browser-verdict.sh takes the results of the six jobs it reports on:" \
-    ".github/scripts/dispatch-browser-verdict.sh <shard> <alone>" \
-    "<multiprocess> <visual> <verified-github> <layout>. It was given: $*" >&2
+  printf '%s' "dispatch-browser-verdict.sh takes the results of the six jobs it reports on: .github/scripts/dispatch-browser-verdict.sh <shard> <alone> <multiprocess> <visual> <verified-github> <layout>. It was given: $*" |
+    ci_log_command error || exit "$?"
   exit 1
 }
 
@@ -46,7 +46,8 @@ for pair in "shard:$1" "alone:$2" "multiprocess:$3" "visual:$4" "verified-github
   case "${pair#*:}" in
     success | skipped) ;;
     *)
-      echo "::error::the ${pair%%:*} job's result is ${pair#*:}, which is neither success nor skipped" >&2
+      printf "the %s job's result is %s, which is neither success nor skipped" "${pair%%:*}" "${pair#*:}" |
+        ci_log_command error || exit "$?"
       failed=1
       ;;
   esac
@@ -59,12 +60,12 @@ if [ -f "$report" ]; then
   # them, which bash's 64-bit integers always hold: past them `[ -gt ]` errors, and an `elif` that
   # errors takes no branch, so the job would pass.
   if [[ ! $unexpected =~ ^[0-9]{1,18}$ ]]; then
-    echo "::error::the merged report's stats.unexpected is no whole number of at most 18 digits," \
-      "so its failed rows cannot be counted" >&2
+    printf '%s' "the merged report's stats.unexpected is no whole number of at most 18 digits, so its failed rows cannot be counted" |
+      ci_log_command error || exit "$?"
     failed=1
   elif [ "$unexpected" -gt 0 ]; then
-    echo "::error::the merged report holds $unexpected failed rows;" \
-      "reading three above says which legs they came from" >&2
+    printf 'the merged report holds %s failed rows; reading three above says which legs they came from' "$unexpected" |
+      ci_log_command error || exit "$?"
     failed=1
   fi
 fi

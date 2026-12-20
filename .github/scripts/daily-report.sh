@@ -6,15 +6,17 @@
 #
 # Both inputs are downloads (ci-job-daily-report.yaml: the ci-targets artifact and each leg's
 # bazel-bep artifact), so jq's own errors over them, which quote their text, run inside a
-# stop-commands block (ci-log-guard.sh), and each value an ::error:: line quotes is put on one line.
+# stop-commands block (ci-log-guard.sh).
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 usage="usage: daily-report.sh <selection.json> <directory of the legs' bazel-bep-<job>-<leg> artifacts> <out directory>"
 if [ "$#" -ne 3 ]; then
-  echo "::error::$usage" >&2
+  printf '%s' "$usage" | ci_log_command error || exit "$?"
   exit 2
 fi
 selection=$1 legs=$2 out=$3
@@ -198,18 +200,15 @@ ci_log_guard_stderr jq -r '
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
-# Each ::error:: line goes to standard error as jq makes it, outside any block, where the runner
-# acts on it, so a jq that fails part way keeps the lines it made. jq's own words, which can quote
-# the report's text, are held and printed after it inside a block. Each value an ::error:: line
-# quotes has its `\r` and `\n` written as spaces.
-annotating=0
-{ jq_words=$(jq --unbuffered -r '
-  def one: tostring | gsub("[\r\n]"; " ");
-  (.differ[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) differs: \(.problems | join("; ") | one)"),
-  (.failed[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) failed on both sides: \(.statuses | one)"),
-  (.unknown[] | "::error::daily comparison: UNKNOWN \(if .target then "\(.target | one) (\(.leg | one))" else .leg | one end): \(.reason | one)")
-' "$out/report.json" 2>&1 1>&3 3>&-) || annotating=$?; } 3>&2
-[ -z "$jq_words" ] || ci_log_guard printf '%s\n' "$jq_words"
-[ "$annotating" -eq 0 ] || exit "$annotating"
+# Stream completed records so a later jq failure cannot discard earlier annotations.
+ci_log_guard_stderr jq --unbuffered -j '
+  ((.differ[] | "daily comparison: \(.target) (\(.leg)) differs: \(.problems | join("; "))"),
+   (.failed[] | "daily comparison: \(.target) (\(.leg)) failed on both sides: \(.statuses)"),
+   (.unknown[] | "daily comparison: UNKNOWN \(if .target then "\(.target) (\(.leg))" else .leg end): \(.reason)"))
+  | ., "\u0000"
+' "$out/report.json" |
+  while IFS= read -r -d '' message; do
+    printf '%s' "$message" | ci_log_command error || exit "$?"
+  done || exit "$?"
 jq -r '"daily-report: \(.verdict): \(.counts.selected) selected, \(.counts.compared) compared (\(.counts.same_cached) the same with the cache serving, \(.counts.same_executed) the same with both sides executed, \(.counts.failed) failed on both sides, \(.counts.differ) differ), \(.counts.not_compared) not compared, \(.counts.unknown) UNKNOWN entries, \(.counts.external) tagged external, \(.counts.withheld) withheld"' "$out/report.json"
 [ "$(jq -r .verdict "$out/report.json")" = PASS ]

@@ -67,11 +67,10 @@
 #
 # The jobs that run this script with that secret run no dependency code and no code a pull request
 # can change: each checks out the repository, or downloads what another job built, and runs this
-# script, the ci-log-guard.sh beside it that it sources, and system tools alone, and each reads the
-# list from a GitHub Environment that admits runs from main only (`release` for the release
-# workflows, `private-names` for docs-pages.yaml's site scan and for
-# .github/workflows/private-names.yaml, which checks a pull request with the base branch's copy of
-# this script). A job that runs a pull request's own workflow files holds no
+# script and system tools alone, and each reads the list from a GitHub Environment that admits
+# runs from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's
+# site scan and for .github/workflows/private-names.yaml, which checks a pull request with the
+# base branch's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
 # handed a list anyway. Without it, with the variable unset or empty (no
@@ -150,8 +149,27 @@ set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+
+private_names_command() {
+  local name=$1 message=$2
+  shift 2
+  if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+    case ${CI_LOG_STEP_WRITER:-} in
+      /*) ;;
+      *) printf '%s\n' 'check-private-names: CI_LOG_STEP_WRITER must name an absolute executable' >&2; return 1 ;;
+    esac
+    if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+      printf 'check-private-names: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+      return 1
+    fi
+    local -a statuses
+    printf '%s' "$message" | "$CI_LOG_STEP_WRITER" "$name" "$@" &&
+      statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
+    return "${statuses[1]}"
+  fi
+  printf '::%s::%s\n' "$name" "$message" >&2
+}
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
 # directory's path from the repository root (or its absolute path, outside the repository) before
@@ -321,10 +339,7 @@ done <<< "${PRIVATE_NAME_TERMS:-}"
 # A public-only run's job runs a pull request's own workflow files, which could print a list it
 # held, so a list there is a mapping to remove, and the run stops before it prints a count.
 if [ "$public_only" = yes ] && [ ${#terms[@]} -gt 0 ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds" \
-    "the deployment's list: a public-only run's job runs a pull request's own workflow files, so" \
-    "it maps no secret. Drop the mapping, or run the check where a pull request cannot change the" \
-    "code, from a GitHub Environment that admits main only" >&2
+  private_names_command error "check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds the deployment's list: a public-only run's job runs a pull request's own workflow files, so it maps no secret. Drop the mapping, or run the check where a pull request cannot change the code, from a GitHub Environment that admits main only"
   exit 2
 fi
 for i in "${!term_patterns[@]}"; do printf '%s\n' "${term_patterns[i]}" > "$pattern_dir/term.$i"; done
@@ -413,9 +428,7 @@ for target in "${targets[@]}"; do
 done
 
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
-  echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
-    "the rules this script spells; the deployment's own list is checked where a pull request" \
-    "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
+  private_names_command notice "check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells; the deployment's own list is checked where a pull request cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)"
 elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
@@ -425,15 +438,10 @@ elif [ ${#terms[@]} -eq 0 ]; then
         local_list=". Where a secrets broker holds the list under that name, run the check under it:"
         local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
       fi
-      echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
-        "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
+      private_names_command warning "check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the rules this script spells ran, and no term of the deployment's own list was checked$local_list"
       ;;
     *)
-      echo "::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a" \
-        "$GITHUB_EVENT_NAME run, which must check the deployment's own list: map" \
-        "'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, in a job" \
-        "whose GitHub Environment (release or private-names) holds that secret; a job that runs a" \
-        "pull request's own workflow files sets PRIVATE_NAME_PUBLIC_ONLY=yes instead" >&2
+      private_names_command error "check-private-names: PRIVATE_NAME_TERMS is unset or empty on a $GITHUB_EVENT_NAME run, which must check the deployment's own list: map 'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, in a job whose GitHub Environment (release or private-names) holds that secret; a job that runs a pull request's own workflow files sets PRIVATE_NAME_PUBLIC_ONLY=yes instead"
       exit 2
       ;;
   esac
@@ -445,13 +453,11 @@ masked_errors() {
   while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$errors"
 }
 
-# sanitized <command...>: runs the command with its error output masked line by line, since a
-# command's message can carry a path that names something private, and printed in a block, since
-# a path of a downloaded tree can also spell a workflow command; returns the command's exit.
+# A command's message can carry a path that names something private.
 sanitized() {
   local status=0
   "$@" 2> "$errors" || status=$?
-  [ ! -s "$errors" ] || ci_log_guard masked_errors
+  [ ! -s "$errors" ] || masked_errors
   return "$status"
 }
 
@@ -570,7 +576,6 @@ escape_property() {
   text=${text//:/%3A}
   printf '%s' "${text//,/%2C}"
 }
-
 # The records name each file by its own path, so they are made unique by file and line before any
 # path is masked: two files that print alike once masked count as two findings.
 if [ -s "$hits" ]; then
@@ -582,7 +587,13 @@ if [ -s "$hits" ]; then
     rest=${hit#*$'\t'}
     label=${rest%%$'\t'*}
     path=$(mask "${rest#*$'\t'}")
-    if [ "$line" = 0 ]; then
+    if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+      if [ "$line" = 0 ]; then
+        private_names_command error "$path: $label"
+      else
+        private_names_command error "$path:$line: $label" "file=$path" "line=$line"
+      fi
+    elif [ "$line" = 0 ]; then
       printf '::error::%s\n' "$(escape_data "$path: $label")" >&2
     else
       printf '::error file=%s,line=%s::%s\n' "$(escape_property "$path")" "$line" \

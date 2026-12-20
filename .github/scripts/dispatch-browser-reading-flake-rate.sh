@@ -16,10 +16,12 @@
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 report="$RUNNER_TEMP/report.json"
 if [ ! -f "$report" ]; then
-  echo "::warning::no merged report, so no flake rate; the step above says why" >&2
+  printf '%s' 'no merged report, so no flake rate; the step above says why' | ci_log_command warning || exit "$?"
   exit 0
 fi
 total=$(ci_log_guard_stderr jq '.stats.expected + .stats.unexpected + .stats.flaky + .stats.skipped' "$report")
@@ -39,9 +41,10 @@ rows=$(ci_log_guard_stderr jq -r '[.. | objects | select(has("specs")) | .specs[
     echo "No row passed on a retry."
   fi
 } >> "$GITHUB_STEP_SUMMARY"
-echo "::notice title=dispatch-browser flake rate::$(ci_log_first_line <<<"$flaky") flaky rows of $(ci_log_first_line <<<"$total"), $rate per cent" >&2
+printf '%s flaky rows of %s, %s per cent' "$flaky" "$total" "$rate" |
+  ci_log_command notice 'title=dispatch-browser flake rate' || exit "$?"
 # One line per flaky row, so a log reader gets what the summary got. A row's trace is in
 # its leg's dispatch-browser-test-results artifact, which is uploaded on a green run too.
 [ -z "$rows" ] || echo "$rows" | while IFS= read -r row; do
-  echo "::notice title=dispatch-browser flaky row::$(ci_log_first_line <<<"$row")" >&2
+  printf '%s' "$row" | ci_log_command notice 'title=dispatch-browser flaky row' || exit "$?"
 done

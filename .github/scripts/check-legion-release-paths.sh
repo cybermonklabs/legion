@@ -66,6 +66,7 @@
 # release credential.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # Every listing goes to python in a file, not in a variable of its environment: the legion binary
@@ -112,11 +113,13 @@ for target in "${targets[@]}"; do
   fi
 done
 
-if ! arguments=$(python3 - "$release" <<'PY'
+if ! arguments=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 - "$release" <<'PY'
 import sys
 from pathlib import Path
 
 import yaml
+
+from ci_log_command import emit
 
 RELEASE = Path(sys.argv[1])
 COMMAND = ".github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS"
@@ -129,7 +132,7 @@ STARTUP = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
 
 
 def fatal(message: str) -> None:
-    print(f"::error file={RELEASE}::{message}", file=sys.stderr)
+    emit("error", message, file=str(RELEASE))
     raise SystemExit(1)
 
 
@@ -223,9 +226,11 @@ if ! git ls-files -z -- "${paths[@]}" >"$work/covered" 2>"$work/errors" ||
   exit 1
 fi
 
-python3 - "$work/listed" "$work/gowork" "$work/tracked" "$work/covered" "$work/modules" "${#targets[@]}" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 - "$work/listed" "$work/gowork" "$work/tracked" "$work/covered" "$work/modules" "${#targets[@]}" <<'PY'
 import sys
 from pathlib import Path, PurePosixPath
+
+from ci_log_command import emit
 
 LISTED, GOWORK, TRACKED, COVERED, MODULES = (Path(arg) for arg in sys.argv[1:6])
 TARGETS = int(sys.argv[6])
@@ -234,7 +239,7 @@ ROOT = Path.cwd().resolve()
 
 
 def fatal(message: str) -> None:
-    print(f"::error file={RELEASE}::{message}", file=sys.stderr)
+    emit("error", message, file=RELEASE)
     raise SystemExit(1)
 
 

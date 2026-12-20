@@ -74,6 +74,7 @@
 # shares among its checks: the answer of the one query where an earlier check wrote it, else where
 # this check writes its own (bazel_patterns.RuleGraph.load). Without it the check asks Bazel.
 set -euo pipefail
+inventory_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 rules=""
 case "$#:${1:-}" in
@@ -217,8 +218,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "bazel")
-from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from bazel_patterns import QueryFailed, RuleGraph, path_of
+from ci_log_command import emit
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -230,8 +231,8 @@ F1 = Path("bazel/testdata/f1")
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
 except QueryFailed as error:
-    print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
+    emit("error", f"bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
+         "how the wrappers hold their inner tests or what the Bun tests read:")
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
 tests = graph.tests()
@@ -345,7 +346,7 @@ for name in ("go-sum.txt", "module-bazel-lock.txt"):
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$inventory_dir/../.github/scripts:$inventory_dir${PYTHONPATH:+:$PYTHONPATH}" python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

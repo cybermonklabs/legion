@@ -27,6 +27,8 @@
 #
 # Run in the checkout: BASE=<commit> .github/scripts/shellcheck-changed.sh
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 cd "$(dirname "$0")/../.."
 
@@ -34,29 +36,49 @@ self=.github/scripts/shellcheck-changed.sh
 pin=tools/quality/internal/tools/shellcheck.go
 
 if [ -z "${BASE:-}" ]; then
-  echo "::error file=$self::ShellCheck has no base: run it through .github/scripts/with-legion-base.sh, which sets BASE from LEGION_BASE_SHA" >&2
+  printf '%s' 'ShellCheck has no base: run it through .github/scripts/with-legion-base.sh, which sets BASE from LEGION_BASE_SHA' |
+    ci_log_command error "file=$self" || exit "$?"
   exit 2
 fi
-[ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 2; }
+[ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { printf '%s' 'UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing' | ci_log_command error file=.gitattributes || exit "$?"; exit 2; }
 image=$(sed -n 's/^const ShellCheckImage = "\([^"]*\)"$/\1/p' "$pin")
 # Either spelling of the package's host names it (ci_images.canonical_reference).
 named=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' .github/scripts "$image")
-[[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
+[[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { printf 'this check reads the ShellCheck image from the line const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:<digest>" of this file, and found %s' "'$image'" | ci_log_command error "file=$pin" || exit "$?"; exit 2; }
 
-# The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
-# stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
-# flow (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
+# Extended analysis stays on: SC2218 needs its control flow (checkUseBeforeDefinition in
+# ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
 # shellcheck disable=SC2016 # the container's sh expands these
 check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
   s=$?
-  f=${1//%/%25}
-  f=${f//:/%3A}
-  [ "$s" = 1 ] || echo "::error file=${f//,/%2C}::ShellCheck exited $s on this file"
+  if [ "$s" != 1 ]; then
+    printf "%s\0" "$1" "$s" > "/ci-shellcheck-results/$$" || exit "$?"
+    printf "%s\0" "$$" > /ci-shellcheck-ready || exit "$?"
+  fi
   exit 1
 }'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+mkdir "$work/results"
+mkfifo "$work/ready"
+# Keep both ends open while Docker starts and until its last result has been read.
+exec 8<>"$work/ready"
+report_exits() {
+  local result file check_status status=0
+  while IFS= read -r -d '' result; do
+    [ -n "$result" ] || break
+    if ! { IFS= read -r -d '' file && IFS= read -r -d '' check_status; } < "$work/results/$result"; then
+      status=1
+      continue
+    fi
+    if [ "$status" -eq 0 ]; then
+      printf 'ShellCheck exited %s on this file' "$check_status" |
+        ci_log_command error "file=$file" || status=$?
+    fi
+  done < "$work/ready"
+  return "$status"
+}
 
 scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD)
 [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes "$self" "$pin")" ] || scope=(ls-files -z)
@@ -67,4 +89,16 @@ du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by
 [ -s "$work/by-size" ] || exit 0
 # shellcheck disable=SC2016 # the container's sh expands these
 run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" sh -c "$2" sh'
-docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size"
+report_exits &
+reporter=$!
+status=0
+docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" \
+  --mount "type=bind,src=$work/results,dst=/ci-shellcheck-results" \
+  --mount "type=bind,src=$work/ready,dst=/ci-shellcheck-ready" \
+  -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size" || status=$?
+printf '\0' >&8
+report_status=0
+wait "$reporter" || report_status=$?
+exec 8>&-
+[ "$report_status" -eq 0 ] || exit "$report_status"
+exit "$status"

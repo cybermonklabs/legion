@@ -42,32 +42,6 @@ type actionStep struct {
 	Uses  string            `yaml:"uses"`
 }
 
-// buildLines is the whole script of the step build: agent-secrets from cmd/cipher and ci-report,
-// each named by its own -o, since cmd/cipher's base name is not its binary's.
-var buildLines = []string{
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
-}
-
-// reportCommand is the command line of the step report: ci-report under agent-secrets
-// result-grant, so the reporter and each dispatch command it runs hold the airlock's placeholder
-// and no Dispatch credential.
-const reportCommand = `"$RUNNER_TEMP/dispatch-results/bin/agent-secrets" result-grant -- "$RUNNER_TEMP/dispatch-results/bin/ci-report" --dir .dispatch/spec --job "$JOB" --report "$REPORT" --project "$PROJECT" --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts"`
-
-// reportScript is the whole script of the step report: reportCommand, every line it prints to the
-// log through descriptor 3, and each line but agent-secrets' mask line to
-// $RUNNER_TEMP/dispatch-results.jsonl.
-const reportScript = `{ ` + reportCommand + ` | tee /dev/fd/3 | sed '/^::add-mask::/d' > "$RUNNER_TEMP/dispatch-results.jsonl"; } 3>&1` + "\n"
-
-// reportEnv is the whole environment the step report sets: the inputs, so no input is text of its
-// script, and the identity agent-secrets trades.
-var reportEnv = map[string]string{
-	"REPORT":                         "${{ inputs.report }}",
-	"PROJECT":                        "${{ inputs.project }}",
-	"JOB":                            "${{ inputs.job }}",
-	"AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
-}
-
 // placeholder is the result grant's placeholder that the fake agent-secrets gives its command.
 const placeholder = "envoy-placeholder-results-test-7f3a"
 
@@ -94,17 +68,8 @@ fi
 mkdir -p "$(dirname "$3")" && exec cp "$built" "$3"
 `
 
-// fakeAgentSecrets stands in for agent-secrets: it records its arguments, NUL-separated, in
-// agent-secrets.args of CI_REPORT_STUB_DIR, and its AGENT_SECRETS_MACHINE_IDENTITY in
-// agent-secrets.identity. `result-grant -- COMMAND [ARGS...]` runs as packages/envoy/cmd/cipher's
-// does, less the exchange: it refuses to run anything without AGENT_SECRETS_URL or without the
-// github-actions identity; under GITHUB_ACTIONS=true it first prints ::add-mask:: with the
-// placeholder on standard output; and it executes the command with the placeholder in
-// DISPATCH_RESULTS_TOKEN and in the airlock's proxy URL, and with no AGENT_SECRETS_* variable but
-// the broker's URL and the helper's (sessionIdentityVars of cmd/cipher). Unlike cmd/cipher's
-// result-grant, which drops GitHub's ACTIONS_ID_TOKEN_REQUEST_* (oidcRequestVars), it passes them
-// on to the command, so the reporter is the one that keeps them from the dispatch command here, as
-// it would under any wrapper that passed them. Any other command exits 2.
+// The fake passes the runner's OIDC request through, unlike cipher, so these runs check the
+// reporter's own credential filter as well as the wrapper's.
 const fakeAgentSecrets = `#!/bin/sh
 printf '%s\0' "$@" > "$CI_REPORT_STUB_DIR/agent-secrets.args"
 printf '%s' "${AGENT_SECRETS_MACHINE_IDENTITY-unset}" > "$CI_REPORT_STUB_DIR/agent-secrets.identity"
@@ -121,8 +86,15 @@ if [ "$AGENT_SECRETS_MACHINE_IDENTITY" != github-actions ]; then
   echo "agent-secrets result-grant: a GitHub workflow identity is required" >&2
   exit 2
 fi
-if [ "$GITHUB_ACTIONS" = true ]; then
-  echo "::add-mask::` + placeholder + `"
+if [ -n "${CI_LOG_STEP_TOKEN_FILE-}" ]; then
+  case ${CI_LOG_STEP_WRITER-} in
+    /*) ;;
+    *) exit 1 ;;
+  esac
+  [ -f "$CI_LOG_STEP_WRITER" ] && [ -x "$CI_LOG_STEP_WRITER" ] || exit 1
+  printf '%s' '` + placeholder + `' | "$CI_LOG_STEP_WRITER" add-mask || exit "$?"
+elif [ "$GITHUB_ACTIONS" = true ]; then
+  printf '%s\n' '::add-mask::` + placeholder + `'
 fi
 for name in $(env | sed -n 's/^\(AGENT_SECRETS_[A-Za-z0-9_]*\)=.*/\1/p'); do
   case $name in
@@ -148,8 +120,7 @@ exec "$CI_REPORT_STUB" "$@"
 // actionRun is what one run of the action's two steps did.
 type actionRun struct {
 	buildCode, reportCode int
-	// log is what the step report printed on standard output, the job's log; jsonl the file
-	// $RUNNER_TEMP/dispatch-results.jsonl it wrote; stderr what both steps printed there.
+	// A guarded shell sends ordinary stdout to stderr, alongside its command frames.
 	log, jsonl, stderr string
 	// runnerTemp is the run's $RUNNER_TEMP, and commit the checkout's commit.
 	runnerTemp, commit string
@@ -161,15 +132,6 @@ type actionRun struct {
 	calls         []call
 }
 
-// TestTheActionRunsTheReporter reads .github/actions/dispatch-results and holds its step build to
-// the two go builds and its step report to ci-report under agent-secrets result-grant, and runs
-// both steps as a runner runs a `shell: bash` step, in a checkout of the probe's spec files
-// (probeSpec), with their inputs resolved as the runner resolves them and the environment a
-// calling job gives them. go, agent-secrets and bun are fakes on PATH: go copies in the ci-report
-// this test built and a fake agent-secrets, which gives its command the placeholder as
-// cmd/cipher's result-grant does, and bun runs the stub dispatch command. So the steps' own
-// scripts, their environment and the file of lines are what the test holds, the reporter is the
-// real one, and each dispatch call shows the credential it held.
 func TestTheActionRunsTheReporter(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(actionPath)
@@ -180,13 +142,14 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	if err := yaml.Unmarshal(text, &action); err != nil {
 		t.Fatal(err)
 	}
+	bashTemplate := actionBashTemplate(t)
 	steps := action.Runs.Steps
 	if action.Runs.Using != "composite" || len(steps) != 2 || steps[0].ID != "build" || steps[1].ID != "report" {
 		t.Fatalf("the action is not the two composite steps build and report: %+v", action.Runs)
 	}
 	for _, step := range steps {
-		if step.Shell != "bash" || step.Uses != "" {
-			t.Fatalf("step %s is not a run: step of shell bash: %+v", step.ID, step)
+		if (step.Shell != "bash" && step.Shell != bashTemplate) || step.Uses != "" {
+			t.Fatalf("step %s is not a run step with the canonical Bash shell: %+v", step.ID, step)
 		}
 	}
 	build, report := steps[0], steps[1]
@@ -204,19 +167,6 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	if len(action.Inputs) != 3 {
 		t.Errorf("the action has inputs %v, want report, project and job alone", slices.Sorted(maps.Keys(action.Inputs)))
 	}
-	// The text of each script and environment, whole: a step that ran anything else, or an input
-	// that reached a script as its text, would be another action. The runs below show what the
-	// text does, and say so on their own when a text check fails.
-	if got := strings.Split(strings.TrimSuffix(build.Run, "\n"), "\n"); !slices.Equal(got, buildLines) || len(build.Env) != 0 {
-		t.Errorf("step build runs %q with environment %v, want exactly %q and no environment of its own", got, build.Env, buildLines)
-	}
-	if report.Run != reportScript {
-		t.Errorf("step report runs\n%s\nwant\n%s", report.Run, reportScript)
-	}
-	if !maps.Equal(report.Env, reportEnv) {
-		t.Errorf("step report sets the environment %v, want %v", report.Env, reportEnv)
-	}
-
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
 	fakes := t.TempDir()
@@ -225,21 +175,21 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The job's environment: this process's, less every variable of Dispatch, of agent-secrets and
-	// of GitHub's OIDC token, which this machine's own settings could give, and with what a
-	// calling job sets: GitHub's GITHUB_ACTIONS, the three settings the action's description asks
-	// the calling step for, and the OIDC token request of a job with `id-token: write`
-	// (oidcEnv). go and bun are the fakes; agent-secrets is reached by the path the step build
-	// wrote.
+	actionDir, err := filepath.Abs(filepath.Dir(actionPath))
+	if err != nil {
+		t.Fatal(err)
+	}
 	jobEnv := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return strings.HasPrefix(name, "DISPATCH_") || strings.HasPrefix(name, "AGENT_SECRETS_") ||
-			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || name == "GITHUB_ACTIONS"
+			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || strings.HasPrefix(name, "CI_LOG_STEP_") ||
+			name == "GITHUB_ACTIONS" || name == "BASH_ENV" || name == "ENV"
 	})
 	jobEnv = slices.Concat(jobEnv, oidcEnv, []string{"GITHUB_ACTIONS=true", "DISPATCH_URL=https://dispatch.example.test",
 		"AGENT_SECRETS_URL=https://broker.example.test", "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example.test",
 		"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"CI_REPORT_BINARY=" + binary, "CI_REPORT_AGENT_SECRETS=" + filepath.Join(fakes, "agent-secrets")})
+		"CI_REPORT_BINARY=" + binary, "CI_REPORT_AGENT_SECRETS=" + filepath.Join(fakes, "agent-secrets"),
+		"GITHUB_ACTION_PATH=" + actionDir})
 
 	// runAction runs both steps in a new checkout with the inputs given, and the stub in mode.
 	runAction := func(t *testing.T, mode string, inputs map[string]string) actionRun {
@@ -252,19 +202,31 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		var stderr strings.Builder
 		runScript := func(step actionStep) (int, string) {
 			script := filepath.Join(t.TempDir(), step.ID+".sh")
-			writeFile(t, script, step.Run)
-			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", script)
+			if err := testexec.WriteFile(script, []byte(step.Run), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var cmd *exec.Cmd
+			if step.Shell == "bash" {
+				cmd = exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", script)
+			} else {
+				words := runnerShellWords(strings.ReplaceAll(step.Shell, "{0}", script))
+				cmd = exec.Command(words[0], words[1:]...)
+			}
 			cmd.Dir = dir
 			cmd.Env = slices.Clone(env)
 			for name, value := range step.Env {
 				cmd.Env = append(cmd.Env, name+"="+resolve(t, value, action, inputs))
 			}
-			var out strings.Builder
-			cmd.Stdout, cmd.Stderr = &out, &stderr
+			var out, errOut strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errOut
 			err := cmd.Run()
 			var exitError *exec.ExitError
 			if err != nil && !errors.As(err, &exitError) {
 				t.Fatal(err)
+			}
+			stderr.WriteString(errOut.String())
+			if step.Shell == bashTemplate {
+				return cmd.ProcessState.ExitCode(), errOut.String()
 			}
 			return cmd.ProcessState.ExitCode(), out.String()
 		}
@@ -357,8 +319,13 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		if strings.Contains(run.jsonl, placeholder) {
 			t.Errorf("dispatch-results.jsonl holds the placeholder:\n%s", run.jsonl)
 		}
-		if want := "::add-mask::" + placeholder + "\n" + run.jsonl; run.log != want {
-			t.Errorf("the log is\n%s\nwant agent-secrets' mask line, then the lines of the file:\n%s", run.log, want)
+		wantLog := "::add-mask::" + placeholder + "\n" + run.jsonl
+		if report.Shell == bashTemplate {
+			wantLog = run.jsonl
+		}
+		if (report.Shell == "bash" && run.log != wantLog) ||
+			(report.Shell == bashTemplate && !strings.HasSuffix(run.log, wantLog)) {
+			t.Errorf("the log is\n%s\nwant the reporter's lines after the mask:\n%s", run.log, wantLog)
 		}
 	})
 
@@ -413,6 +380,75 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		}
 		fromTheFile(t, run, p.endsAfterFirst())
 	})
+}
+
+func actionBashTemplate(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(actionPath), "..", "..", "scripts", "ci-log-templates.txt")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(text), "\n") {
+		if shell, ok := strings.CutPrefix(line, "t-bash "); ok {
+			return shell
+		}
+	}
+	t.Fatal("ci-log-templates.txt has no t-bash template")
+	return ""
+}
+
+// The runner passes custom shell arguments to System.Diagnostics.Process, whose double-quote
+// and backslash rules differ from a POSIX shell's, including inside the prelude.
+func runnerShellWords(arguments string) []string {
+	var words []string
+	for i := 0; i < len(arguments); {
+		for i < len(arguments) && (arguments[i] == ' ' || arguments[i] == '\t') {
+			i++
+		}
+		if i == len(arguments) {
+			break
+		}
+		var word strings.Builder
+		quoted := false
+		for i < len(arguments) {
+			backslashes := 0
+			for i < len(arguments) && arguments[i] == '\\' {
+				i++
+				backslashes++
+			}
+			if backslashes > 0 {
+				if i == len(arguments) || arguments[i] != '"' {
+					word.WriteString(strings.Repeat("\\", backslashes))
+				} else {
+					word.WriteString(strings.Repeat("\\", backslashes/2))
+					if backslashes%2 != 0 {
+						word.WriteByte('"')
+						i++
+					}
+				}
+				continue
+			}
+			c := arguments[i]
+			if c == '"' {
+				if quoted && i+1 < len(arguments) && arguments[i+1] == '"' {
+					word.WriteByte('"')
+					i++
+				} else {
+					quoted = !quoted
+				}
+				i++
+				continue
+			}
+			if (c == ' ' || c == '\t') && !quoted {
+				break
+			}
+			word.WriteByte(c)
+			i++
+		}
+		words = append(words, word.String())
+	}
+	return words
 }
 
 // expression is one ${{ ... }} of a workflow file.

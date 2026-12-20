@@ -140,6 +140,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci_log_command import emit  # noqa: E402
+
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
 # selection needs, never more than this: 12, 15 and 7, the fixed counts every run took before the
@@ -543,8 +546,8 @@ def estimates(labels, table, job):
     exists each test is estimated at 60 seconds. A row whose test is gone is never selected."""
     if table is None:
         if labels:
-            print(f"::notice::{job}: no table at {TIMES}; the default estimate is 60 s for each selected test: "
-                  f"{', '.join(sorted(labels))}", file=sys.stderr)
+            emit("notice", f"{job}: no table at {TIMES}; the default estimate is 60 s for each selected test: "
+                 f"{', '.join(sorted(labels))}")
         return {label: 60 for label in labels}
     rows = table["targets"]
 
@@ -568,9 +571,9 @@ def estimates(labels, table, job):
             source = "the default estimate (no measured rows)"
         for label in missing:
             times[label] = estimate
-        print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
-              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
-              f"{source}: {', '.join(missing)}", file=sys.stderr)
+        emit("notice", f"{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
+             f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
+             f"{source}: {', '.join(missing)}")
     return times
 
 
@@ -799,8 +802,8 @@ def select(args):
                           + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
                              for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
-                print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
-                      f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+                emit("warning", f"{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
+                     f"runner gives a job; it gets {MAX_MINUTES}")
                 minutes = MAX_MINUTES
             step = minutes - setup - LEG_TAIL_MINUTES
             # ci-leg.sh's own deadline falls 60 s before the step's limit (its
@@ -817,8 +820,8 @@ def select(args):
             if pair:
                 daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
                 if minutes + daily > MAX_MINUTES:
-                    print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
-                          f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+                    emit("warning", f"{job} leg {number} would need {minutes + daily} minutes with its daily step, "
+                         f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}")
                     daily = MAX_MINUTES - minutes
                 if daily < 2:
                     raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
@@ -895,10 +898,7 @@ def main(argv):
     try:
         args.run(args)
     except Refusal as refusal:
-        # A refusal can quote Bazel's lines, and a line break in it would start a log line the runner
-        # reads on its own, so each carriage return and line feed is written as a space and every
-        # line stays in the one ::error:: line. ci_log_first_line keeps the first line alone.
-        print("::error::" + re.sub(r"[\r\n]", " ", str(refusal)), file=sys.stderr)
+        emit("error", str(refusal))
         return 1
     return 0
 

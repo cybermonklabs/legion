@@ -39,6 +39,7 @@ jobs:
 YAML
   cp "$script_dir/cache-fill.sh" "$root/bazel/cache-fill.sh"
   cp "$repo_root/.github/scripts/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
+  cp "$repo_root/.github/scripts"/{ci_log_command.py,ci-log-command,ci-log-command.sh} "$root/.github/scripts/"
   chmod +x "$root/bazel/cache-fill.sh"
   cat > "$root/stub-bazel" <<SH
 #!/usr/bin/env bash

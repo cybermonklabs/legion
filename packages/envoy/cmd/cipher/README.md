@@ -400,9 +400,14 @@ proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, and
 nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
-child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
-(`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
-for the proxy's password. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
+child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone.
+With a nonempty `CI_LOG_STEP_TOKEN_FILE`, it first sends the raw placeholder on stdin to the
+absolute executable `CI_LOG_STEP_WRITER` as `add-mask`. The writer sends the mask directly to
+the guarded log sink, outside stdout pipes such as the results action's `tee`.
+A missing, invalid or failing writer prevents the command from running.
+Without the token file, a GitHub job (`GITHUB_ACTIONS=true`) still prints
+`::add-mask::<placeholder>` on stdout, so the job's log shows `***` for the proxy's password.
+The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
 proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
 proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
 approval is used. A refused, expired or lost grant never changes to a session's identity.

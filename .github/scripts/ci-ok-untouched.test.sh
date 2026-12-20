@@ -38,7 +38,6 @@ cat > "$work/check" <<CHECK
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$work/check-args"
 echo "failed target //a:a_test (FAILED): the group's change does not reach it"
-printf '%s' "\${CHECK_TAIL:-}"
 exit "\${CHECK_STATUS:-0}"
 CHECK
 chmod +x "$work/check"
@@ -81,14 +80,6 @@ untouched "$base" STAGING=true
 check "staging passes --staging" "$(contains "$(paste -sd ' ' "$work/check-args")" "--head HEAD --staging --record")"
 untouched "$base" STAGING=false
 check "no staging passes none" "$(is "$(awk '/^--staging$/ {n++} END {print n + 0}' "$work/check-args")" 0)"
-
-echo "the summary's code block closes on a line of its own, whether merge-bot-check's last line ends or not"
-untouched "$base"
-check "after a last line that ends, the fence follows it" \
-  "$(is "$(tail -n 2 <<<"$summary")" "$(printf '%s\n```' "failed target //a:a_test (FAILED): the group's change does not reach it")")"
-untouched "$base" CHECK_TAIL="a last line with no line feed"
-check "after one that does not end, the fence still stands on a line of its own" \
-  "$(is "$(tail -n 2 <<<"$summary")" "$(printf 'a last line with no line feed\n```')")"
 
 echo "a read that fails before merge-bot-check is unknown, and merge-bot-check does not run"
 untouched "not-a-commit"

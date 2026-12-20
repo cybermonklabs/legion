@@ -214,9 +214,10 @@
 # .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import os
 import re
 import subprocess
@@ -226,6 +227,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import yaml
+
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -556,7 +559,7 @@ def one_line(value: object) -> str:
 
 def fatal(message: str) -> None:
     """Nothing downstream can be judged without the rows, so stop here."""
-    print(f"::error file={CI_TOOLS}::{message}", file=sys.stderr)
+    emit("error", message, file=str(CI_TOOLS))
     raise SystemExit(1)
 
 
@@ -580,10 +583,7 @@ def verdict(summary: str) -> None:
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
-        print(
-            f"::error::{len(problems)} problem(s) between {CI_TOOLS} and the tools CI installs",
-            file=sys.stderr,
-        )
+        emit("error", f"{len(problems)} problem(s) between {CI_TOOLS} and the tools CI installs")
         raise SystemExit(1)
     print(summary)
     raise SystemExit(0)

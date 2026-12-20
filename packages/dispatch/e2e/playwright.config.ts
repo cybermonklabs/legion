@@ -2,6 +2,7 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
+import { isolateCiLogStep } from "../scripts/ci-log-command";
 import { baseUrl } from "./api";
 import {
   askCardPicturesProject,
@@ -27,6 +28,10 @@ import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
+
+// Playwright loads this config before reporters and forks workers from the runner's environment.
+// The config still loads when --reporter replaces the shard reporter.
+isolateCiLogStep();
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").

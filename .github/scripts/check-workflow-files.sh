@@ -162,7 +162,7 @@ set -euo pipefail
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
 # PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
 # (bazel/tools/defs.bzl).
-scripts=$(dirname "$(readlink -f "$0")")
+scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 
 cd "$(dirname "$0")/../.."
 
@@ -176,6 +176,7 @@ from pathlib import Path
 import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
+from ci_log_command import emit
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
                             key_mark, mapping_get, one_line, repeated_keys, scalar)
@@ -201,31 +202,16 @@ targets = (
     else []
 )
 
-problems: list[str] = []
+problems: list[tuple[str, str, dict[str, str | int]]] = []
 nodes: dict[Path, tuple[object, object]] = {}
 documents: dict[Path, object] = {}
 
 
-def escape_message(value: str) -> str:
-    """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
-    the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
-    `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 14 and 18's refusals are printed through
-    it too."""
-    return (
-        value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
-    )
-
-
-def escape_property(value: str) -> str:
-    """A property's value, escaped: the message escape above, then `:` and `,`, since the runner
-    ends the properties at `::` and splits them on `,`."""
-    return escape_message(value).replace(":", "%3A").replace(",", "%2C")
-
-
 def problem(path: Path, message: str, line: int | None = None) -> None:
-    where = escape_property(str(path)) + ("" if line is None else f",line={line}")
-    problems.append(f"::error file={where}::{escape_message(message)}")
+    properties: dict[str, str | int] = {"file": str(path)}
+    if line is not None:
+        properties["line"] = line
+    problems.append(("error", message, properties))
 
 
 def limits(path: Path) -> str:
@@ -906,14 +892,13 @@ rule_problems, rule_report = ci_workflow_rules.check(
     refused_workflows=refused_workflows,
 )
 for annotation in rule_problems:
-    location = f" file={escape_property(annotation.file)}" if annotation.file else ""
-    problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
+    properties = {"file": annotation.file} if annotation.file else {}
+    problems.append((annotation.severity, annotation.message, properties))
 
 if problems:
-    for annotation in problems:
-        print(annotation)
-    # Keep the stderr summary out of buffered stdout annotation lines.
     sys.stdout.flush()
+    for severity, message, properties in problems:
+        emit(severity, message, **properties)
     print(
         f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}"
         + (f" and the {len(actions)} action file(s) under {ACTIONS}" if actions else ""),

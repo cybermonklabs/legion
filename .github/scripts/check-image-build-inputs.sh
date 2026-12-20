@@ -45,12 +45,13 @@
 # //.github/scripts:check_image_build_inputs_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The table and the path model this check reads, beside this script in the repository it checks.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
 # PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import json
 import os
 import posixpath
@@ -63,9 +64,10 @@ from pathlib import Path
 from image_build_entries import STAGES
 from workflow_paths import (DockerfileUnreadable, bind_mounts, copy_operands, dockerfile_instructions,
                             dockerignore_filter, glob_regex, read_docker_file, walk)
+from ci_log_command import emit
 
 REPO = os.path.realpath(".")
-problems: list[str] = []
+problems: list[tuple[str, str]] = []
 
 # A RUN instruction that runs a Bun build (rule 4): a bundler, a package script, a pack (its
 # prepack builds), Vite, or Bun on a script of the context by a relative path. An absolute path is
@@ -79,7 +81,7 @@ WILDCARD = re.compile(r"[*?\[]")
 
 
 def error(path: str, message: str) -> None:
-    problems.append(f"::error file={path}::{message}")
+    problems.append((path, message))
 
 
 def dockerfiles(files: list[str]) -> list[str]:
@@ -320,10 +322,10 @@ for dockerfile in dockerfiles(files):
                               f"that no row of image_build_entries.py's STAGES names, so what it reads is never "
                               f"held to the stage's COPY lines; add a row for it")
 
-for problem in problems:
-    print(problem, file=sys.stderr)
+for path, message in problems:
+    emit("error", message, file=path)
 if problems:
-    print(f"::error::{len(problems)} problem(s) across {steps} image build step(s)", file=sys.stderr)
+    emit("error", f"{len(problems)} problem(s) across {steps} image build step(s)")
     raise SystemExit(1)
 print(f"every image build step copies every file its builds read: {steps} steps, {builds_read} builds, "
       f"{files_read} files read")

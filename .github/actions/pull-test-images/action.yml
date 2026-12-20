@@ -28,17 +28,19 @@ runs:
         CONSTS: ${{ inputs.consts }}
         IMAGES: ${{ inputs.images }}
       run: |
+        # shellcheck source=.github/scripts/ci-log-command.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh"
         images=()
         while read -r file name; do
           [ -n "$file" ] || continue
           image=$(sed -n "s/^const $name = \"\(.*\)\"\$/\1/p" "$file")
-          [ -n "$image" ] || { echo "::error::no const $name in $file" >&2; exit 1; }
+          [ -n "$image" ] || { printf 'no const %s in %s' "$name" "$file" | ci_log_command error || exit "$?"; exit 1; }
           images+=("$image")
         done <<<"$CONSTS"
         while read -r image; do
           [ -z "$image" ] || images+=("$image")
         done <<<"$IMAGES"
-        [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull" >&2; exit 1; }
+        [ "${#images[@]}" -gt 0 ] || { printf '%s' 'no image to pull' | ci_log_command error || exit "$?"; exit 1; }
         . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         pull_stdout=$(mktemp)
         pull_stderr=$(mktemp)
@@ -63,10 +65,10 @@ runs:
               break
             fi
             if (( attempt == 1 )) && ! grep -Eiq "$permanent_error" "$pull_stderr"; then
-              printf '%s\n' '::warning::Docker pull failed. Retrying the same image once.' >&2
+              printf '%s' 'Docker pull failed. Retrying the same image once.' | ci_log_command warning || exit "$?"
               continue
             fi
-            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status" >&2
+            printf 'Docker pull failed on attempt %d (exit code %d).' "$attempt" "$status" | ci_log_command error || exit "$?"
             exit "$status"
           done
         done
