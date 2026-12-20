@@ -225,7 +225,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 			}
 		}
 		if running {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.BackgroundSince}, nil
 		}
 		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
 			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}

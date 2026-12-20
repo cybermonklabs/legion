@@ -1468,11 +1468,12 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // the tick notice carries it: its process is up and between turns, it holds no task, and either
 // its agent's last recorded step is older than the bound this deployment gives a phase worker
 // (UseWorkerSilence, config.Config.WorkerSilence; workflow.SilentPhaseWorker) or its own
-// session's report of background work has stood past the longer bound
-// (config.Config.WorkerBackground; workflow.BackgroundStalledWorker). The daemon prompts the
-// second kind never, and the list marks it with the moment of that report
-// (record.SilentIssue.BackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of both
-// only the store can answer.
+// session has reported background work running for longer than the longer bound, in a stretch of
+// reports that have each said it runs (config.Config.WorkerBackground;
+// workflow.BackgroundStalledWorker). The daemon prompts the second kind never, and the list marks
+// it with the moment that stretch began (record.SilentIssue.BackgroundSince,
+// record.RoleClaim.ActivityBackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of
+// both only the store can answer.
 //
 // The silence handlers read the same rules over the same record, so the list names the workers
 // the `worker-silent` and `worker-background-stalled` notices to the architects name, with two
@@ -1558,7 +1559,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep,
 			Silent: now.Sub(lastStep).Round(time.Minute).String()}
 		if background {
-			entry.BackgroundSince = run.Claim.ActivityAt
+			entry.BackgroundSince = run.Claim.ActivityBackgroundSince
 		}
 		silent = append(silent, entry)
 	}
