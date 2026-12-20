@@ -93,15 +93,14 @@ oci.pull(
     ],
 )
 
-# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# The nats-hub row: testnats.HubImage, the NATS server the event store's container tests start.
 oci.pull(
-    name = "ci_nats_2_15_4_alpine",
-    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    name = "ci_nats_hub",
+    digest = "sha256:ff00899b106d12ea901ecf0c19d3839136e3c845cd023adf393d1ab917179b24",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
-        "linux/arm64/v8",
+        "linux/arm64",
     ],
 )
 
@@ -121,7 +120,7 @@ use_repo(
     "ci_busybox",
     "ci_clickhouse_server",
     "ci_nats_2_10",
-    "ci_nats_2_15_4_alpine",
+    "ci_nats_hub",
     "ci_pgvector_textsearch",
     "ci_redpanda_connect",
 )

@@ -512,6 +512,16 @@ filegroup(
     ],
 )
 
+# The nats-hub image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_nats_hub",
+    srcs = glob([".github/nats-hub/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # The tar-build image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
@@ -523,9 +533,10 @@ filegroup(
 )
 
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile,
+# .github/nats-hub/nats-hub.Dockerfile and .github/tar-build/tar-build.Dockerfile).
+# .github/workflows/ci-image-build.yaml, which .github/workflows/image-publish.yaml calls, builds
+# each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
 # a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
 # change lands with the row of an image built from it; each job pins a digest of the package, the

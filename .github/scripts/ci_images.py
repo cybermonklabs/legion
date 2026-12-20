@@ -139,6 +139,10 @@ BUILT_IMAGES = {
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),
+    # The clustered hub's NATS server and testnats.HubImage, on runners of both architectures.
+    ".github/nats-hub/nats-hub.Dockerfile": BuiltImage(
+        "legion.nats-hub-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256", ("linux/amd64",)
     ),

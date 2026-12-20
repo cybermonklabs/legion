@@ -139,12 +139,15 @@ images:
     tag: nats-2.15.4-a1289766
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
-  # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the NATS server of the event store's container tests
+  # The NATS the clustered hub is to run, an index for linux/amd64 and linux/arm64: nats-server
+  # 2.15.4 with the interest-retention fixes of the fork's release release/v2.15/2026-12-20, laid
+  # out as nats:2.15.4-alpine. image-publish.yaml's nats-hub-image job calls
+  # .github/workflows/ci-image-build.yaml to build and push it; nothing copies it. testnats.HubImage,
+  # which the natslive tests run Envoy on, and the NATS server of the event store's container tests
   # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
-  - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
-    tag: nats-2.15.4-alpine-fa092d22
-    digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+  - built: .github/nats-hub/nats-hub.Dockerfile
+    tag: nats-hub-ff00899b
+    digest: sha256:ff00899b106d12ea901ecf0c19d3839136e3c845cd023adf393d1ab917179b24
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),
@@ -205,8 +208,9 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
-  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
+  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image, the
+  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile) and the nats-hub
+  # image, which builds with the Go its source's go.mod names on its toolchain line.
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
@@ -214,9 +218,11 @@ images:
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The base of the tar-build image (.github/tar-build/tar-build.Dockerfile), in which the worker
-  # image's tar stage builds static GNU tar on musl. Rule 7 of check-ci-images.sh ties the golang
-  # row to ARG GO_VERSION, so sharing it would move tar's toolchain and change the binary's bytes
-  # with every Go bump. This row pins the multi-platform index digest. The build uses linux/amd64.
+  # image's tar stage builds static GNU tar on musl, and the runtime stage of the nats-hub image.
+  # Rule 7 of check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it would move
+  # tar's toolchain and change the binary's bytes with every Go bump. This row pins the
+  # multi-platform index digest. The tar-build image uses linux/amd64; the nats-hub image uses
+  # linux/amd64 and linux/arm64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf

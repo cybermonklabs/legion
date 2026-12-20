@@ -11,9 +11,8 @@
 // that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
 // than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
 // there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.4-alpine, which the hub half below reconciles
-// the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
-// check names it.
+// image the clustered hub runs, testnats.HubImage, which the hub half below reconciles the stream
+// on: only a real image is the image the hub runs, and the issue's c-hub-reconcile check names it.
 //
 // A real image needs a container runtime, which Envoy's agents do not have, so the file sits
 // behind the natslive tag, and the Bazel target bus_natslive_test (BUILD.bazel) runs the tests

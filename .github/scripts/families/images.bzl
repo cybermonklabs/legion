@@ -12,10 +12,10 @@ _PYYAML = ["pyyaml"]
 
 # The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
 # images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
-# mode reads each for the digests of the package its references pin (rule 9), so a change to any
-# pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
-# a file REACH gains and this list lacks fails that mode by name.
+# //:github_pgvector_textsearch, //:github_nats_hub and //:github_tar_build hold: its REACH, file
+# for file. The package mode reads each for the digests of the package its references pin (rule
+# 9), so a change to any pin reaches the targets below that run that mode, and it refuses a REACH
+# file it cannot read, so a file REACH gains and this list lacks fails that mode by name.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
@@ -55,6 +55,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.github/ci-images.yaml",
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
+    "//:github_nats_hub",
     "//:github_pgvector_textsearch",
     "//:github_tar_build",
     "//:github_workflows",

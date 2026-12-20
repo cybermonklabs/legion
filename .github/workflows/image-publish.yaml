@@ -13,9 +13,11 @@ name: Image Publish
 #                              .github/ci-tools.yaml that the package does not hold yet
 #                              (.github/scripts/mirror-ci-images.sh, .github/scripts/mirror-ci-tools.sh).
 #   browser-image,             build and push the browser image (linux/amd64), the
-#   pgvector-textsearch-image, pgvector-textsearch image (an index of linux/amd64 and linux/arm64)
-#   tar-build-image            and the tar-build image (linux/amd64), in which the worker image's
-#                              tar stage builds GNU tar,
+#   pgvector-textsearch-image, pgvector-textsearch image (an index of linux/amd64 and linux/arm64),
+#   nats-hub-image,            the nats-hub image (an index of linux/amd64 and linux/arm64), the
+#   tar-build-image            clustered hub's NATS server built from a release of the nats-server
+#                              fork, and the tar-build image (linux/amd64), in which the worker
+#                              image's tar stage builds GNU tar,
 #                              through .github/workflows/ci-image-build.yaml, which pushes only
 #                              where the image the row pins was built from another recipe than
 #                              this tree's: its prepare job compares the published image's recipe
@@ -108,6 +110,13 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
+
+  nats-hub-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/nats-hub/nats-hub.Dockerfile
+      context: .github/nats-hub
 
   tar-build-image:
     uses: ./.github/workflows/ci-image-build.yaml
