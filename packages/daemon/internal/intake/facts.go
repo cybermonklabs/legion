@@ -1709,14 +1709,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
