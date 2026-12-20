@@ -767,15 +767,15 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 }
 
 // setSmallSendBuffer asks for a send buffer of smallBuffer bytes on the socket under conn
-// (setSmallBuffer). It reads nats.go's connection (the Conn's conn field, nats.go v1.55.0
-// nats.go:667) under lock, conn's connection lock, and the socket under it through the wrappers a
-// dialer put around it (socketOf).
+// (setSmallBuffer). It reads nats.go's connection (the Conn's conn field, nats.go
+// v1.56.1-0.20261214110948-3817e088bf1f nats.go:675) under lock, conn's connection lock, and the
+// socket under it through the wrappers a dialer put around it (socketOf).
 func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	lock.RLock()
 	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
 	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
 		lock.RUnlock()
-		return errors.New("nats.go's Conn holds no conn net.Conn, the connection its dialer made (nats.go v1.55.0 nats.go:667)")
+		return errors.New("nats.go's Conn holds no conn net.Conn, the connection its dialer made (nats.go v1.56.1-0.20261214110948-3817e088bf1f nats.go:675)")
 	}
 	held, _ := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(net.Conn)
 	lock.RUnlock()
