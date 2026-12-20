@@ -798,6 +798,9 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	board.order(y, x)
 	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main", nil)
 	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main", nil)
+	// The hook lets its pass go after three minutes whether or not the proof released it, and the
+	// branch's first build can take longer, so the build comes before the hold.
+	branchBinary := p.branchStamped()
 	win.on("DELIVERY_RANK_WINDOW_HOLD=" + hold)
 	var prepared []rankPrepared
 	testwait.WithinPolling(p.t, 90*time.Second, 50*time.Millisecond, "the earlier process's window pass to reach the proof's hold", func() bool {
@@ -811,11 +814,15 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	if verdict[prX.Head].Conclusion != "success" || verdict[prY.Head].Title != "Held by #1" {
 		p.t.Fatalf("the held pass prepared %+v, want X's head a success and Y's held by #1, where R1 holds X for Y", prepared)
 	}
+	armed := win.github.count()
 	board.note("the earlier process's pass holds before it posts, having prepared %+v", prepared)
-	branch := board.beside(p.branchStamped())
+	branch := board.beside(branchBinary)
 	board.lapse(p.builds.earlierCommit(p.t))
 	board.cutover(a)
 	mark, before := win.github.count(), strings.Count(board.server.output.String(), rankStandDown)
+	if mark != armed {
+		p.t.Fatalf("the held pass posted %d runs before the proof let it go: %+v", mark-armed, win.github.since(armed))
+	}
 	if err := os.WriteFile(filepath.Join(hold, "release"), nil, 0o600); err != nil {
 		p.t.Fatal(err)
 	}
