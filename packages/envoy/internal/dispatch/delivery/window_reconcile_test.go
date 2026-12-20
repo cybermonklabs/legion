@@ -146,6 +146,7 @@ type windowTestGitHub struct {
 	queue          []any  // the merge queue's entries; none when nil
 	directReads    int
 	queueReads     int  // reads of the merge queue
+	listReads      int  // reads of a page of the open pull request list: the full read's
 	queueRefused   bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
@@ -362,6 +363,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			state.listReads++
 			if !strings.Contains(body.Query, "stack{") {
 				t.Error("the list does not ask for the pull request's stack")
 			}

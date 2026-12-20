@@ -1,0 +1,134 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// publishWindowBody publishes, on acme/widgets' subject kind, an envelope that carries body whole
+// as event's body and no payload, waits for the stream to store it and answers its sequence.
+func publishWindowBody(t *testing.T, natsClient *bus.Client, kind, event string, body map[string]any) uint64 {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := testID(t)
+	stored, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+		EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubTopicPrefix + "acme.widgets." + kind,
+		GithubEvent: event, GithubBody: string(raw), TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("publish %s: %v", kind, err)
+	}
+	return stored.Sequence
+}
+
+// windowPositionOf is the stream sequence the window's state of repo is applied through, as the
+// write of its last event recorded it, 0 where none is recorded.
+func windowPositionOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string) uint64 {
+	t.Helper()
+	var seq int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(stream_seq), 0) from merge_window_event_positions where repo = $1`, repo).Scan(&seq); err != nil {
+		t.Fatalf("read the window's position of %s: %v", repo, err)
+	}
+	return uint64(seq)
+}
+
+// windowGapsRecorded is how many gaps of the window's stream are recorded.
+func windowGapsRecorded(t *testing.T, ctx context.Context, pool *store.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps`).Scan(&n); err != nil {
+		t.Fatalf("read the window's gaps: %v", err)
+	}
+	return n
+}
+
+// A boot catches the window up from where its stored state stands, with no read of GitHub: the
+// intake applies #7's opened, its write recording the stream position with the facts, and stops;
+// a synchronize and an approval are published while no intake runs; a new intake takes the durable
+// over and applies both, so the facts hold head-7b, the opinion is recorded, and the position is the
+// approval's sequence. Every acknowledgement follows its write's commit, so the durable resumes at
+// the first event the stored state does not hold.
+//
+// A durable lost while no intake runs is created again at the stream's next message, past the
+// events published meanwhile, which no write then holds: the take-over records a gap of the
+// window's stream, which owes each repository its cold start, rather than taking the stored state
+// for whole.
+//
+// Fails at the base: the intake drops each envelope that carries no payload, and no table holds a
+// position or a gap.
+func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		lose     bool
+		facts    string
+		position func(opened, approved uint64) uint64
+		gaps     int
+	}{
+		{"the durable kept", false, "head=head-7b files=2 +9 -1", func(_, approved uint64) uint64 { return approved }, 0},
+		{"the durable lost while no intake runs", true, "head=head-7 files=1 +3 -0", func(opened, _ uint64) uint64 { return opened }, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			var requested atomic.Int64
+			github := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP, Record: func(*http.Request) { requested.Add(1) }},
+				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+			start := func() func() {
+				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+				in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+				return runIntake(t, in)
+			}
+			observer := intakeTestClient(t)
+			stop := start()
+			awaitBoundDurable(t, observer)
+			opened := publishWindowBody(t, observer, "pr.7", "pull_request", windowPullRequestBody("opened", 7, "head-7", "2026-09-03T12:00:00Z", 1, 3, 0))
+			awaitAcknowledged(t, observer)
+			if got := windowPositionOf(t, ctx, pool, "acme/widgets"); got != opened {
+				t.Fatalf("control: the window's position after #7's opened is %d, want its sequence %d", got, opened)
+			}
+			stop()
+
+			if row.lose {
+				if err := observer.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+					t.Fatalf("delete the durable while no intake runs: %v", err)
+				}
+			}
+			publishWindowBody(t, observer, "pr.7", "pull_request", windowPullRequestBody("synchronize", 7, "head-7b", "2026-09-03T12:02:00Z", 2, 9, 1))
+			approved := publishWindowBody(t, observer, "pr.7.review", "pull_request_review", windowReviewBody(7, 702, "bob", "approved", "head-7b", "head-7b", "2026-09-03T12:03:00Z"))
+			requests := requested.Load()
+
+			start()
+			awaitBoundDurable(t, observer)
+			awaitAcknowledged(t, observer)
+			if got := windowFactsCounts(t, ctx, pool, 7); got != row.facts {
+				t.Errorf("#7's facts after the boot = %s, want %s", got, row.facts)
+			}
+			if got, want := windowPositionOf(t, ctx, pool, "acme/widgets"), row.position(opened, approved); got != want {
+				t.Errorf("the window's position after the boot = %d, want %d", got, want)
+			}
+			if got := windowGapsRecorded(t, ctx, pool); got != row.gaps {
+				t.Errorf("%d gaps recorded after the boot, want %d", got, row.gaps)
+			}
+			if got := requested.Load(); got != requests {
+				t.Errorf("the boot made %d requests to GitHub, want none", got-requests)
+			}
+		})
+	}
+}
