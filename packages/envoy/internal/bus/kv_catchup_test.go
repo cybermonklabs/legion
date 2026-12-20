@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,16 +38,38 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 }
 
 // answeredEnsureKeyValue is EnsureKeyValue on conn, a connection no client owns, for a row that
-// needs the start answered: its hang guard is the time left to the test's give-up (untilGiveUp) in
-// place of the bus's own, startHangGuard's 36 s, which a start on a cluster a loaded runner makes
-// slow can pass with nothing wrong. A start whose server never answers then ends at the give-up,
-// where the row's own wait fails too, and a ctx the row ends itself still ends the start first.
-// Its lines and its clock are EnsureKeyValue's (clientOwning, withWaitClock): for a connection no
-// client owns, slog.Default() and the real clock.
+// needs the start answered: its hang guard ends at the test's give-up in place of the bus's own,
+// startHangGuard's 36 s, which a start on a cluster a loaded runner makes slow can pass with nothing
+// wrong, and under -timeout 0, whose waits have no end, it has no end either (guardAtGiveUp). A
+// start whose server never answers then ends at the give-up, where the row's own wait fails too,
+// and a ctx the row ends itself still ends the start first. Its lines and its other waits are
+// EnsureKeyValue's (clientOwning, withWaitClock): for a connection no client owns, slog.Default()
+// and the real clock.
 func answeredEnsureKeyValue(t *testing.T, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	t.Helper()
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), untilGiveUp(t), conn, js, config)
+	return ensureKeyValue(withWaitClock(ctx, guardAtGiveUp(t, owner.ownClock())), owner.log(), untilGiveUp(t), conn, js, config)
+}
+
+// guardAtGiveUp is c, except that it arms a start's hang guard, the one wait a start arms with
+// WithTimeoutCause (hangGuard), at the test's give-up with the guard's cause, and with no deadline
+// under -timeout 0. Every other wait the start arms on c, its reads' limits among them
+// (limitedRead's WithTimeout), is c's own.
+func guardAtGiveUp(t testing.TB, c clock.Clock) clock.Clock {
+	return giveUpGuard{Clock: c, t: t}
+}
+
+type giveUpGuard struct {
+	clock.Clock
+	t testing.TB
+}
+
+func (c giveUpGuard) WithTimeoutCause(ctx context.Context, _ time.Duration, cause error) (context.Context, context.CancelFunc) {
+	end, bounded := testwait.GiveUpAt(c.t)
+	if !bounded {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadlineCause(ctx, end, cause)
 }
 
 // behindMember is a JetStream context on a real cluster that answers as a member which has not

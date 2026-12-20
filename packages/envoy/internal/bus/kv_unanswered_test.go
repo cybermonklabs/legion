@@ -179,8 +179,15 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 // once, when it is called. A request sent soon after that waited it out would end only once no wait
 // of the row is left to see it end, and a request the row sees end ends on something else, an
 // answer or a refusal; one sent later can run past that moment by as long, where the test binary's
-// -timeout still ends it. Under -timeout 0, whose waits have no end, it is a day in place of none,
-// as heldKeeperStepGuard's is.
+// -timeout still ends it. Under -timeout 0, whose waits have no end, it is a day, as
+// heldKeeperStepGuard's is, because each NATS wait it is given to takes a duration and has no
+// unbounded form. nats.MaxWait sets the JetStream context's wait outright (nats.go's js.go), so
+// MaxWait(0) replaces its 5 s default with zero, under which getJSContextOpts arms no context and
+// AccountInfo sends a nil one, which requestWithContext refuses with ErrInvalidContext (jsm.go,
+// context.go); WithRequestWait(0) keeps the bus's own wait (requestWait's cmp.Or). A run with a
+// deadline gets the time left to the give-up. A wait a row arms on a clock it passes ends at the
+// give-up instead, and has no end under -timeout 0: answeredEnsureKeyValue's hang guard
+// (guardAtGiveUp) and TestASpentFlushWindowKeepsItsText's pin (clocktest.TimeoutsAtGiveUp).
 func untilGiveUp(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)

@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -74,7 +76,12 @@ func answerOf(t *testing.T, outcome <-chan error) error {
 // Request nobody answered can still wait for its flush's answer before it returns (timedOut), which
 // is the connection's wait and not this one. A span of the row's own, or the bus's five seconds
 // that a zero Timeout takes (publishAcknowledgementTimeout), is a margin a loaded runner can pass.
-// Under -timeout 0, whose waits have no end, it is a day in place of none.
+// Under -timeout 0, whose waits have no end, it is a day, because a Request's acknowledgement wait
+// has no unbounded form: window.request sets its deadline as time.Now().Add(timeout), and a zero
+// Timeout takes publishAcknowledgementTimeout's 5 s (async.go), so no window clock and no Timeout
+// removes it, and the Requests that take this span keep that day. A run with a deadline gets the
+// time left to the give-up. The Probes the probe row needs answered take it on a window clock that
+// arms their waits at the give-up, which arms no day (probeClock).
 func answeredTimeout(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)
@@ -392,15 +399,25 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 
 // Probe answers whether the window's connection still answers: nil while its server answers a
 // flush, ErrUnavailable when the flush runs out of time on a connection that stays connected (a
-// silent server), and ErrUnavailable once the connection is lost.
+// silent server), and ErrUnavailable once the connection is lost. The client's window clock
+// (probeClock) is the real clock, so the 200 ms Probes run out of their 200 ms; the two Probes the
+// row needs answered arm their waits, the pin's wait for a connection and the flush, at the
+// test's give-up, and with no deadline under -timeout 0.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	t.Parallel()
-	server, _, client := requestClient(t)
+	windows := newProbeClock(t)
+	server, _, client := requestClient(t, bus.WithWindowClock(windows))
 	window := client.WindowUntil(nil)
-
-	if err := window.Probe(answeredTimeout(t)); err != nil {
-		t.Fatalf("a Probe of a live connection returned %v, want nil", err)
+	answeredProbe := func(what string) {
+		t.Helper()
+		windows.atGiveUp.Store(true)
+		defer windows.atGiveUp.Store(false)
+		if err := window.Probe(answeredTimeout(t)); err != nil {
+			t.Fatalf("%s returned %v, want nil", what, err)
+		}
 	}
+
+	answeredProbe("a Probe of a live connection")
 
 	thaw := server.Freeze(t)
 	// No shared wait: the row proves the flush runs out of this 200 ms on a silent server.
@@ -412,9 +429,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	if !client.Connected() {
 		t.Fatal("the client lost its connection while frozen; the Probe proves nothing about a silent server")
 	}
-	if err := window.Probe(answeredTimeout(t)); err != nil {
-		t.Fatalf("a Probe once the server answers again returned %v, want nil", err)
-	}
+	answeredProbe("a Probe once the server answers again")
 
 	server.Stop(t)
 	testwait.Until(t, "the client to see the stopped server's connection lost", func() (bool, bool) {
@@ -425,6 +440,25 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	if err := window.Probe(200 * time.Millisecond); !errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a Probe of a lost connection returned %v, want ErrUnavailable", err)
 	}
+}
+
+// probeClock is a window clock: the real clock, except that while atGiveUp is set it arms each of
+// its timeouts at the test's give-up, and none under -timeout 0 (clocktest.TimeoutsAtGiveUp).
+type probeClock struct {
+	clock.Clock
+	giveUp   clock.Clock
+	atGiveUp atomic.Bool
+}
+
+func newProbeClock(t *testing.T) *probeClock {
+	return &probeClock{Clock: clock.Real(), giveUp: clocktest.TimeoutsAtGiveUp(t, clock.Real())}
+}
+
+func (c *probeClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if c.atGiveUp.Load() {
+		return c.giveUp.WithTimeout(ctx, d)
+	}
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 // A window with a deadline (WindowUntil) writes nothing at or past it. Its first send, made while
