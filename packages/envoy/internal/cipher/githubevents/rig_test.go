@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,6 +59,9 @@ type rig struct {
 	registry  *metrics.Registry
 	log       *logtest.Buffer
 	reader    *Reader
+	// gate is the relay the reader dials the hub through, which the test can shut, or nil where
+	// the reader dials the hub itself (startRigOn).
+	gate *gate
 	// changes receives each object the reader's change hook names, in order. Its room is past
 	// every event a test publishes, a flood's included (flood), so the hook never waits on it.
 	changes chan Object
@@ -64,6 +70,13 @@ type rig struct {
 // startRig starts a rig whose reader keeps answers fresh for limit, and returns once the reader
 // is connected and the hub holds its subscriptions.
 func startRig(t *testing.T, limit time.Duration) *rig {
+	t.Helper()
+	return startRigOn(t, limit, false)
+}
+
+// startRigOn is startRig, whose reader dials the hub through a gate of the rig's own where gated
+// (startGate), and the hub itself otherwise.
+func startRigOn(t *testing.T, limit time.Duration, gated bool) *rig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -78,10 +91,15 @@ func startRig(t *testing.T, limit time.Duration) *rig {
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, "BROKER_CIPHER_NATS_TOKEN_FILE"))
 	r := &rig{server: server, url: url, admin: admin, adminSeed: adminSeed, clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
 		changes: make(chan Object, 1<<15)}
+	dial := url
+	if gated {
+		r.gate = startGate(t, url)
+		dial = r.gate.url
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	r.reader, err = Start(ctx, Settings{
-		URLs: []string{url}, Credential: credential, Keeper: keeper, Name: "cipher/test",
+		URLs: []string{dial}, Credential: credential, Keeper: keeper, Name: "cipher/test",
 		Limit: limit, Clock: r.clock, Metrics: r.registry, Log: slog.New(slog.NewTextHandler(r.log, nil)),
 	})
 	require.NoError(t, err)
@@ -114,6 +132,101 @@ func (r *rig) awaitConnected(t *testing.T) {
 		}
 		return "", true
 	})
+}
+
+// gate is a TCP relay of the test's own between the reader and the hub. Open, it joins each
+// connection it accepts to the hub. Shut (shutNow), it cuts every connection it joined, and holds
+// each one it accepts from then on open, sending nothing, as a hub that took the connection and
+// never sends its INFO; it names each such connection on held. A nats.go client that dials it then
+// waits for that INFO under its connection's lock until its connect timeout, 2 s (nats.go's
+// doReconnect holds the lock through createConn and processConnectInit).
+type gate struct {
+	url      string
+	hub      string
+	listener net.Listener
+	held     chan struct{}
+
+	mu    sync.Mutex
+	shut  bool
+	conns []net.Conn
+}
+
+// startGate starts a gate in front of the hub at hubURL, open, until the test ends.
+func startGate(t *testing.T, hubURL string) *gate {
+	t.Helper()
+	hub, err := url.Parse(hubURL)
+	require.NoError(t, err)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	g := &gate{url: "nats://" + listener.Addr().String(), hub: hub.Host, listener: listener, held: make(chan struct{}, 64)}
+	t.Cleanup(g.close)
+	go g.serve()
+	return g
+}
+
+func (g *gate) serve() {
+	for {
+		client, err := g.listener.Accept()
+		if err != nil {
+			return
+		}
+		go g.join(client)
+	}
+}
+
+// join holds client open, sending nothing, where the gate is shut, and joins it to the hub
+// otherwise, until either side ends.
+func (g *gate) join(client net.Conn) {
+	g.mu.Lock()
+	shut := g.shut
+	g.conns = append(g.conns, client)
+	g.mu.Unlock()
+	if shut {
+		select {
+		case g.held <- struct{}{}:
+		default:
+		}
+		return
+	}
+	upstream, err := net.Dial("tcp", g.hub)
+	if err != nil {
+		_ = client.Close()
+		return
+	}
+	g.mu.Lock()
+	g.conns = append(g.conns, upstream)
+	g.mu.Unlock()
+	ended := sync.OnceFunc(func() {
+		_ = upstream.Close()
+		_ = client.Close()
+	})
+	go func() {
+		defer ended()
+		_, _ = io.Copy(upstream, client)
+	}()
+	defer ended()
+	_, _ = io.Copy(client, upstream)
+}
+
+// shutNow shuts the gate: it cuts every connection it joined, and holds each it accepts from now.
+func (g *gate) shutNow() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shut = true
+	for _, conn := range g.conns {
+		_ = conn.Close()
+	}
+	g.conns = nil
+}
+
+func (g *gate) close() {
+	_ = g.listener.Close()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, conn := range g.conns {
+		_ = conn.Close()
+	}
+	g.conns = nil
 }
 
 // startAuthService starts the real auth service in front of the hub at url, on keys, listing the

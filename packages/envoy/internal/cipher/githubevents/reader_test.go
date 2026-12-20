@@ -259,6 +259,33 @@ func TestEpochMovesOnDisconnectReconnectAndSlowConsumer(t *testing.T) {
 	require.Positive(t, r.samples(t, "broker_github_reader_dropped_total")[""])
 }
 
+// Fresh never waits on nats.go's connection lock, which a reconnect holds through its dial and its
+// wait for the server's INFO, up to the 2 s connect timeout, so a request on the store's path never
+// waits on a reconnect. With the gate between the reader and the hub shut, the reader's reconnect
+// is held inside that wait, and Fresh answers within 50 ms that the answer stamped before the cut
+// is not fresh. Two controls: the same stamp is fresh through the open gate, and IsConnected,
+// called at the moment Fresh answered, waits on the lock past 500 ms, so the lock was held.
+func TestFreshAnswersWithoutWaitingOnAHeldReconnect(t *testing.T) {
+	t.Parallel()
+	r := startRigOn(t, 5*time.Minute, true)
+	r.cover(t)
+	s := r.reader.Begin(run7)
+	require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: connected through the open gate")
+
+	r.gate.shutNow()
+	testwait.Receive(t, "the reader's reconnect, held by the shut gate", r.gate.held)
+	began := time.Now()
+	fresh := r.reader.Fresh(run7, s, s.At.Add(time.Minute))
+	took := time.Since(began)
+	began = time.Now()
+	connected := r.reader.Conn().IsConnected()
+	waited := time.Since(began)
+	require.False(t, fresh, "an answer stamped before the cut, while the reader reconnects")
+	require.Less(t, took, 50*time.Millisecond, "Fresh waited on the held reconnect")
+	require.False(t, connected)
+	require.Greater(t, waited, 500*time.Millisecond, "control: IsConnected at the same moment did not wait on the reconnect's lock, so the test held nothing")
+}
+
 // A message dropped after nats.go's one slow-consumer callback moves no epoch, and it still leaves
 // no answer stamped before it fresh: the drop count moved. The control is the same stamp checked
 // after the first drop and before the second, which is fresh.
