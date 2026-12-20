@@ -112,7 +112,7 @@ func mergerSequences() []sequence {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = s.PullRequest.State, s.PullRequest.Head
 		s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = s.PullRequest.Repo, s.PullRequest.Number
 	})
-	const noPullWords = "the record holds no pull request of task a of LEG-7, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
+	const noPullWords = "the record holds no pull request of task a of LEG-7, so this completion of its merge has no merge to report: open the pull request of that work from its task's branch and complete the merge again, or, where that branch holds nothing main lacks, tell the architect; nothing was recorded"
 
 	return []sequence{
 		{

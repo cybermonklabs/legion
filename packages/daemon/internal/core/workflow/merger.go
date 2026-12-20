@@ -80,7 +80,7 @@ func mergeNoPullRequestWords(issue, task string) string {
 	if task != "" {
 		work = fmt.Sprintf("task %s of %s", task, issue)
 	}
-	return fmt.Sprintf("the record holds no pull request of %s, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded", work)
+	return fmt.Sprintf("the record holds no pull request of %s, so this completion of its merge has no merge to report: open the pull request of that work from its task's branch and complete the merge again, or, where that branch holds nothing main lacks, tell the architect; nothing was recorded", work)
 }
 
 func mergerNewPullWords(issue, task string, pr PullRequest) string {

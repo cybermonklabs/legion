@@ -6,8 +6,8 @@ import Cores.Workflow.Proofs
 LEGION's ruling of 2026-12-18 23:26Z (INFRA-6532), on ProgressProof's `cx_mergeAtClosedPull` (`infra-6532/progress`
 b66fed97, `ProgressCloseCx.lean:276`), a stall SHARED by #10082 0d2156a2 and main 6ad3bb3e: a merger's report while the
 record holds no pull request for the merging task is refused, MERGE_NO_PULL_REQUEST, its key unspent, and the task stays
-owed to its merger, who can open or name the pull request and report again. It is no return to the implementer, which
-would redo finished work.
+owed to its merger, who can open the pull request from the task's branch and report again. It is no return to the
+implementer, which would redo finished work.
 
 "The record holds no pull request for the merging task" is the task's own pull request with no state: the core's
 loader fills a task's `pullState` from the pull request row of that task (`corerun/workflowcore/load.go`, `task`, the

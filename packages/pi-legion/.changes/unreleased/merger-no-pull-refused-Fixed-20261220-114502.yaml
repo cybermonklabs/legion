@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The `legion` tool's description names the daemon's `MERGE_NO_PULL_REQUEST` refusal of a merger's completion while the daemon records no pull request of the task's own, with its remedy: open the pull request of that work from the task's branch and complete the merge again, or, where that branch holds nothing main lacks, tell the architect.
+time: 2026-12-20T11:45:02Z
+custom:
+    Issue: merger-no-pull-refused

@@ -646,6 +646,9 @@ export function legionToolDescription(host: {
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
     "decide). " +
+    "The merger's completion of its task's merge while the daemon records no pull request of that task's own is refused " +
+    "(MERGE_NO_PULL_REQUEST: nothing was recorded; open the pull request of that work from the task's branch and complete the " +
+    "merge again, or, where that branch holds nothing main lacks, tell the architect). " +
     "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +

@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A merger's completion of its task's merge, while the daemon records no pull request of that task's
+  own, is refused `409 MERGE_NO_PULL_REQUEST` and records nothing, so the merge stays owed to its
+  merger, which can open the pull request from the task's branch and complete again, or tell the
+  architect where that branch holds nothing main lacks. Before, the completion was taken and the task
+  stood at its merge with nothing left that could move it. The rule reads the task's own pull
+  request, not the issue's, which under several merges in one issue can be another task's; a run
+  with no plan rows reads its merge pull request as its task's own. A task's own pull request at its
+  merge now reaches its merger: a new one tells the running merger and becomes the work of its run,
+  a merge of it into another issue's branch ends the merger's run, and a new one with no merger
+  running starts the merger on it. After such a run ends, the readers of a merge (the merge sweep at
+  boot, the close of an issue that waits on its merge, what is left to land, a phase's end, the idle
+  claims) read the merging task's own pull request, not the ended run's.
+time: 2026-12-20T11:45:02Z
+custom:
+    Issue: merger-no-pull-refused

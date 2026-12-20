@@ -39,10 +39,11 @@ def alreadyRecordedWords (issue : String) (generation : Int64) : String :=
   s!"this completion of {issue} was already received: the daemon recorded it as the merger's completion of generation {generation}; this call changed nothing"
 
 /-- The words of MERGE_NO_PULL_REQUEST: a merger's completion of a merge while the record holds no pull request of the
-task (LEGION 2026-12-18 23:26Z, INFRA-6532). The merger can open or name the pull request and complete again. -/
+task's own (LEGION 2026-12-18 23:26Z, INFRA-6532). The completion names no pull request, so the merger opens one from
+the task's branch, or tells the architect where that branch holds nothing to merge. -/
 def mergeNoPullRequestWords (issue task : String) : String :=
   let work := if task == "" then issue else s!"task {task} of {issue}"
-  s!"the record holds no pull request of {work}, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
+  s!"the record holds no pull request of {work}, so this completion of its merge has no merge to report: open the pull request of that work from its task's branch and complete the merge again, or, where that branch holds nothing main lacks, tell the architect; nothing was recorded"
 
 /-- The tell of a merger still working a merge whose task's own pull request is now `pr`, newly opened (LEGION
 2026-12-19 00:08:46Z, INFRA-6532 rule 2). -/

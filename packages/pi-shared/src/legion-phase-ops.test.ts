@@ -1279,6 +1279,20 @@ test("the description names return_to and the daemon's three refusals of it", ()
   expect(missing).toEqual([]);
 });
 
+// The merger's completion names no pull request, so the remedy of MERGE_NO_PULL_REQUEST is to open
+// one from the task's branch, or, where that branch holds nothing to merge, to tell the architect,
+// as the daemon's refusal says (mergeNoPullRequestWords in
+// packages/daemon/internal/core/workflow/merger.go). The clause is read from the code to its
+// close, so a remedy named elsewhere in the description cannot pass it.
+test("the description's MERGE_NO_PULL_REQUEST remedy opens the pull request from the task's branch or tells the architect", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf("MERGE_NO_PULL_REQUEST: ");
+  expect(opens, "the description names no MERGE_NO_PULL_REQUEST remedy").toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("). ", opens));
+  const remedy = ["open the pull request of that work from the task's branch", "tell the architect"];
+  expect(namesMissing(clause, remedy)).toEqual([]);
+});
+
 // A host that carries request_backward_move or read_build states it in its own text with the
 // sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
 // backticked, and accepting, the phase an architect moves its issue back from; the build's names

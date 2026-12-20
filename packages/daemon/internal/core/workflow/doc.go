@@ -564,7 +564,7 @@
 //     Then (16a) r is current, T stands at its merge, r.Role is the merger and T's PullState is empty
 //     (the record holds no pull request of T's own, whatever PullRequest, which can be another
 //     task's): refuse 409 MERGE_NO_PULL_REQUEST. Unspent: no merged event can move T, so T stays owed
-//     to its merger, who can open or name the pull request and complete again.
+//     to its merger, who can open the pull request from T's branch and complete again.
 //  17. Taken: before row is written, found is the review round of T as r found it, and row's
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
