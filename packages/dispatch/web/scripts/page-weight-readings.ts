@@ -573,16 +573,18 @@ function unreadable(reading: PageWeightReading | undefined, run: "base" | "head"
   return null;
 }
 
-/** A read the head run was refused (not 2xx) whose path the base run read with a 2xx answer: the
- *  head's page lost data the base's had, so its smaller JSON says nothing of the change. */
+/** A read the head run was refused (not 2xx) on a route the base run read with a 2xx answer, by
+ *  path with its query dropped, since a change may add a query to a read: the head's page lost
+ *  data the base's had, so its smaller JSON says nothing of the change. */
 function refusedInHead(base: PageWeightReading, head: PageWeightReading): string | null {
+  const route = (path: string) => path.split("?")[0];
   const answered = new Set(
     base.json.reads
       .filter((read) => read.status >= 200 && read.status < 300)
-      .map((read) => read.path)
+      .map((read) => route(read.path))
   );
   const refused = head.json.reads.find(
-    (read) => (read.status < 200 || read.status >= 300) && answered.has(read.path)
+    (read) => (read.status < 200 || read.status >= 300) && answered.has(route(read.path))
   );
   return refused === undefined
     ? null

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { copyFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -7,13 +10,14 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // it reads in place of `pup rum aggregate` under FIXTURE. Each case is one view group, /settings:
 // `gone` has 30 views whose JavaScript holds no Margin file; `fetched` has 30 views that fetched
 // `Margin-AbCdEfGh.js` 5 times (259,420 bytes, p90 51,884); `thin` has 4 views and no Margin file;
-// `no-views` has no view at all.
+// `no-views` has no view at all; `warned` answers its resources with a warning.
 
 const script = fileURLToPath(new URL("../acceptance/page-weight-rum.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/page-weight-rum.fixture", import.meta.url));
+const scratch = temporaryDirectories("page-weight-rum");
 
-/** The script over the fixture `name`, asking for no Margin file under `--expect-none`: its exit
- *  status and the lines it printed. */
+/** The script over the fixture `name` (or the directory `name` names), asking for no Margin file
+ *  under `--expect-none`: its exit status and the lines it printed. */
 async function rum(name: string): Promise<{ code: number; lines: string[] }> {
   const { code, stdout } = await runBounded({
     argv: ["bash", script, "--expect-none"],
@@ -21,7 +25,7 @@ async function rum(name: string): Promise<{ code: number; lines: string[] }> {
     env: {
       DISPATCH_RUM_APPLICATION_ID: "example-app",
       FILES: "^Margin-",
-      FIXTURE: `${fixtures}/${name}`,
+      FIXTURE: name.startsWith("/") ? name : `${fixtures}/${name}`,
       PATH: process.env.PATH,
       VIEWS: "/settings",
     },
@@ -29,6 +33,29 @@ async function rum(name: string): Promise<{ code: number; lines: string[] }> {
   });
   return { code, lines: stdout.trimEnd().split("\n") };
 }
+
+// RUM returns at most the read's limit of groups and drops the rarest first, so an answer that
+// holds the whole limit may have dropped a stale file; the test writes it rather than commit
+// 10,000 lines.
+test(
+  "an answer holding as many groups as the read's limit exits 2",
+  async () => {
+    const dir = scratch();
+    copyFileSync(join(fixtures, "gone", "views.json"), join(dir, "views.json"));
+    const buckets = Array.from({ length: 10_000 }, (_, i) => ({
+      by: { "@resource.url_path": `/assets/chunk-${i}.js` },
+      computes: { c0: 1 },
+    }));
+    writeFileSync(
+      join(dir, "resources-1.json"),
+      JSON.stringify({ data: { buckets }, meta: { status: "done" } })
+    );
+    const { code, lines } = await rum(dir);
+    expect(code).toBe(2);
+    expect(lines.at(-1)).toBe("UNKNOWN: the read resources-1 came back unfinished or cut short");
+  },
+  rowLimit("short")
+);
 
 test(
   "a group whose loads fetched no matching file holds, and exits 0",

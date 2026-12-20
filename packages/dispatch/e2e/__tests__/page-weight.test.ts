@@ -287,6 +287,49 @@ test("a head read refused where the base answered the same read is UNKNOWN", () 
   );
 });
 
+// A change that adds a query to a read (a page of comments rather than all of them) must still be
+// held UNKNOWN when production refuses the new read, or its smaller JSON would pass.
+test("a head read refused on a route the base answered with another query is UNKNOWN", () => {
+  const base = [
+    settingsReading([js("assets/index-AbCdEfGh.js", 100), read("/api/v1/issues/X/comments", 900)]),
+  ];
+  const head = [
+    settingsReading([
+      js("assets/index-AbCdEfGh.js", 100),
+      read("/api/v1/me/state", 40),
+      read("/api/v1/issues/X/comments?artifact=a1&limit=100", 0, 400),
+    ]),
+  ];
+  const { code, lines } = compared(
+    [{ absent_reads: "comments$", json_delta: { max: 0 }, targets: ["settings"] }],
+    base,
+    head
+  );
+  expect(code).toBe(2);
+  expect(lines).toContain(
+    "  UNKNOWN settings: the head run was refused a read the base run answered: 400 /api/v1/issues/X/comments?artifact=a1&limit=100"
+  );
+});
+
+test("a head read refused with another query of the same path is UNKNOWN", () => {
+  const head = [
+    settingsReading([
+      js("assets/index-ZzZzZzZz.js", 101),
+      read("/api/v1/me/state", 40),
+      read("/api/v1/settings?a=2", 0, 400),
+    ]),
+  ];
+  const { code, lines } = compared(
+    [{ js_delta: { max: 1_000 }, targets: ["settings"] }],
+    BASE,
+    head
+  );
+  expect(code).toBe(2);
+  expect(lines).toContain(
+    "  UNKNOWN settings: the head run was refused a read the base run answered: 400 /api/v1/settings?a=2"
+  );
+});
+
 test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
   const [person] = fillTargets([{ id: "person", path: "/people/{login}", route: "person" }], {});
   expect(person).toMatchObject({ missing: ["login"], path: "/people/{login}" });
@@ -447,8 +490,7 @@ test(
 test(
   "an --out that exists and is not empty is refused with exit 2, and its files are unchanged",
   async () => {
-    const used = join(tmpdir(), `page-weight-used-${process.pid}-${Date.now()}`);
-    mkdirSync(used);
+    const used = scratch();
     const readings = join(used, "readings.json");
     writeFileSync(readings, "[]");
     const before = statSync(readings).mtimeMs;
