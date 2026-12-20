@@ -17,20 +17,21 @@ import (
 // filled by a read: the check holds the answer to what the run's one search found. It refuses a
 // reply only where:
 //
+//   - the seeding search found an item, and the answer says Dispatch holds no answer
+//     (noAnswerWords, in any case): it is asked to link the items that come closest and say what
+//     each holds that bears on the question (noAnswerBesideItems, noAnswerBesideItems);
 //   - whatever block it draws, the words ask about the blocks between issues - a word among
 //     blockWords, other than a block of a document such as "the ask block", beside an issue
 //     noun or an issue key, or on an issue's page (Request.Page), and beside no session noun
 //     and no role noun (asksOfLinks), such as "how many blocked issues are in DEMO?" - which no
-//     read a run may call returns, and the answer writes no sentence that says the question
-//     needs the full answer (fullAnswerWords, in any case), or writes a word among blockWords
-//     or the no-answer words (noAnswerWords, in any case) in a sentence that writes none, or
-//     outside the full-answer phrase of one that does (fullAnswerPhrase). It is asked to say that
-//     the question needs the full answer, which reads the links (noLinkRead, linksClaim);
+//     item the run found holds, and the answer writes a word among blockWords: it says what those
+//     links decide, and is asked for the items that come closest instead (noLinkRead,
+//     linksClaim);
 //   - whatever block it draws, the answer says Dispatch lacks something: it writes a sentence
 //     whose subject is Dispatch and whose verb is a denied hold or have (noTextClaim), other
 //     than the no-answer words (deniedThings). The run made its one search and no read, so no
-//     such claim is backed: what a block between issues decides is asked to be said to need the
-//     full answer (noLinkRead), and any other claim to be left out (noneWithoutRead)
+//     such claim is backed: what a block between issues decides is asked for as the previous
+//     rule asks (noLinkRead), and any other claim to be left out (noneWithoutRead)
 //     (uncoveredDenial);
 //   - the words name a chart, a table or a kind of block that draws counts (checkedKinds), and
 //     the answer writes a whole number (answerNumbers) that none of the numbers the words write
@@ -57,10 +58,27 @@ func (r *answerRun) check(value json.RawMessage, _ bool) error {
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
+	if refusal := r.noAnswerBesideItems(final.Answer); refusal != nil {
+		return refusal
+	}
 	if refusal := r.uncoveredDenial(final.Answer); refusal != nil {
 		return refusal
 	}
 	return r.unbacked(final.Answer)
+}
+
+// noAnswerBesideItems is check's refusal of an answer that says Dispatch holds no answer
+// (saysNoAnswer) where the seeding search found an item: the model was given what comes closest,
+// so it is asked to link that and say what each holds (noAnswerBesideItems). nil where the search
+// found nothing, which leaves no item to link, or the answer does not say so.
+func (r *answerRun) noAnswerBesideItems(answer string) error {
+	r.mu.Lock()
+	found := len(r.seedBodies) > 0
+	r.mu.Unlock()
+	if found && saysNoAnswer(answer) {
+		return refuse(noAnswerBesideItems)
+	}
+	return nil
 }
 
 // noTextClaim is the form of a claim that Dispatch holds no text of something, whatever it names:
@@ -98,13 +116,12 @@ func deniedThings(text string) iter.Seq[string] {
 // uncoveredDenial is check's refusal of an answer that says Dispatch lacks something
 // (deniedThings), whatever block the reply draws: the run made its one search and no read, so no
 // such claim is backed. What a block between issues decides, a claim that writes a word among
-// blockWords, is asked to be said to need the full answer, which reads the links (noLinkRead);
-// any other claim to be left out (noneWithoutRead).
+// blockWords, is asked for the items that come closest (noLinkRead); any other claim to be left
+// out (noneWithoutRead).
 //
-// Before any such claim, it holds an answer to words that ask about the blocks between issues
-// (asksOfLinks): one that does not say the question needs the full answer, or that says outside
-// that sentence's full-answer phrase what a block decides or that Dispatch holds no answer, is
-// sent noLinkRead (linksClaim). nil where linksClaim passes the answer and it makes no such claim.
+// Before any such claim, it holds an answer to words that ask about the blocks between issues:
+// one that says what those links decide is sent noLinkRead (linksClaim). nil where linksClaim
+// passes the answer and it makes no such claim.
 func (r *answerRun) uncoveredDenial(answer string) error {
 	if refusal := r.linksClaim(answer); refusal != nil {
 		return refusal
@@ -119,30 +136,12 @@ func (r *answerRun) uncoveredDenial(answer string) error {
 }
 
 // linksClaim is uncoveredDenial's refusal of an answer to words that ask about the blocks between
-// issues (aboutLinks), which no read a run may call returns: an answer none of whose sentences
-// (sentences) writes a full-answer phrase (fullAnswerPhrase), or one with a sentence that writes
-// a word among blockWords or the no-answer words (noAnswerWords, in any case) outside its
-// full-answer phrase, is sent noLinkRead. So "This needs the full answer, which reads the issues'
-// blocks and blocked_by links." passes, and "DEMO has no blocked issues, though the full answer
-// reads the links." and "This needs the full answer, but DEMO-30 blocks no other issue." do not.
-// nil where the words ask about no such block, or the answer's sentences pass.
+// issues (aboutLinks), which no item the run found holds: an answer that writes a word among
+// blockWords says what those links decide, and is sent noLinkRead. So "DEMO-30's spec says it
+// waits on the auth change." passes, and "DEMO has no blocked issues." does not. nil where the
+// words ask about no such block, or the answer names none.
 func (r *answerRun) linksClaim(answer string) error {
-	if !r.aboutLinks {
-		return nil
-	}
-	claims := func(text string) bool { return saysNoAnswer(text) || writesAny(text, blockWords) }
-	full := false
-	for sentence := range sentences(answer) {
-		start, end, ok := fullAnswerPhrase(sentence)
-		if !ok {
-			start, end = len(sentence), len(sentence)
-		}
-		if claims(sentence[:start]) || claims(sentence[end:]) {
-			return refuse(noLinkRead)
-		}
-		full = full || ok
-	}
-	if !full {
+	if r.aboutLinks && writesAny(answer, blockWords) {
 		return refuse(noLinkRead)
 	}
 	return nil

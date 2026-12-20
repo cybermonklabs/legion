@@ -39,6 +39,21 @@ func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 	}
 }
 
+// TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems: where the seeding search found items, an
+// answer that says Dispatch holds no answer is asked for once more, to link the items that come
+// closest and say in a few words what each holds that bears on the question (noAnswerBesideItems);
+// the reply to that ask stands. An answer that opens with the no-answer words was withheld, so the
+// reader is shown the reply the run accepts alone.
+func TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems(t *testing.T) {
+	t.Parallel()
+	const closest = "Nothing names the owner, but the auth route's spec says who reviews it."
+	runCheckRow(t, checkRow{
+		words:   "who owns the broadcast order",
+		replies: []string{"Dispatch holds no answer to that question.", closest},
+		calls:   2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: closest,
+	})
+}
+
 // checkRow is one run of the check: the words, the model's replies in order, the calls the run
 // makes, the sentence each call that asks again ends with by its index from 0, and the answer the
 // reader is shown.
@@ -139,22 +154,23 @@ func TestTheShortAnswerToAChartQuestionGivesNoNumberItsWordsDoNot(t *testing.T) 
 	}
 }
 
-// TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer: no read the card's run makes returns
+// TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems: no item the card's run found holds
 // the blocks and blocked_by links between issues, so an answer to words that ask about them that
-// says what they decide, or that Dispatch holds no answer, is asked for once more, to say that the
-// question needs the full answer, which reads them (noLinkRead); that reply stands.
-func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
+// says what they decide is asked for once more, to link the items that come closest instead
+// (noLinkRead), and one that says Dispatch holds no answer is asked the same way
+// (noAnswerBesideItems); that reply stands. An answer of the closest items passes.
+func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems(t *testing.T) {
 	t.Parallel()
 	const (
 		blocked = "how many blocked issues are in DEMO?"
-		full    = "This needs the full answer, which reads the issues' links."
+		closest = "The auth route's spec says what DEMO's next change waits on."
 	)
 	for _, row := range []checkRow{
-		{name: "what the links decide", words: blocked, replies: []string{"DEMO has no blocked issues.", full},
-			calls: 2, asked: map[int]string{1: going.NoLinkRead}, shown: full},
-		{name: "the no-answer words", words: blocked, replies: []string{"Dispatch holds no answer to that question.", full},
-			calls: 2, asked: map[int]string{1: going.NoLinkRead}, shown: full},
-		{name: "the full answer", words: blocked, replies: []string{full}, calls: 1, shown: full},
+		{name: "what the links decide", words: blocked, replies: []string{"DEMO has no blocked issues.", closest},
+			calls: 2, asked: map[int]string{1: going.NoLinkRead}, shown: closest},
+		{name: "the no-answer words", words: blocked, replies: []string{"Dispatch holds no answer to that question.", closest},
+			calls: 2, asked: map[int]string{1: going.NoAnswerBesideItems}, shown: closest},
+		{name: "the closest items", words: blocked, replies: []string{closest}, calls: 1, shown: closest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

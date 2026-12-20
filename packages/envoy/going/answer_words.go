@@ -1,25 +1,21 @@
 package going
 
 import (
-	"iter"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // The word rules of the answer's check: the word lists it reads the words and the answer by, and
-// the functions, which hold no run state, that read a full-answer phrase and whether the words ask
-// about the blocks between issues.
+// the functions, which hold no run state, that read whether the words ask about the blocks between
+// issues.
 
 // The words the question and its answer are read by where they ask about the blocks between
 // issues (asksOfLinks, linksClaim, uncoveredDenial), lower case.
 var (
 	// blockWords name a block between issues wherever they stand in a denial, in the words or in
-	// a sentence of the answer, but for a "block" or "blocks" of the words that names a block of
-	// a document (asksOfLinks) and one inside the full-answer phrase of a sentence of the answer
-	// (fullAnswerPhrase, linksClaim).
+	// the answer, but for a "block" or "blocks" of the words that names a block of a document
+	// (asksOfLinks).
 	blockWords = []string{"block", "blocks", "blocked", "blocking", "blocker", "blockers", "unblocked", "blocked_by"}
 	// documentBlockWords name a kind of block a Dispatch document holds. A "block" or "blocks"
 	// right after one of them that itself follows a word among documentDeterminers, or a
@@ -29,7 +25,7 @@ var (
 	// between issues (asksOfLinks).
 	documentBlockWords  = []string{"ask", "decision", "check", "requirement"}
 	documentDeterminers = []string{"the", "a", "an", "its", "this", "that", "these", "those", "each", "every"}
-	// sessionNouns and issueNouns are the nouns of what the roster and read_progress return. An
+	// sessionNouns and issueNouns are the nouns of what an issue's and a session's items hold. An
 	// issue noun beside a word among blockWords asks about the blocks between issues, and so does
 	// such a word alone on an issue's page; words that write a session noun do not (asksOfLinks).
 	sessionNouns = []string{"session", "sessions", "agent", "agents", "claim", "claims"}
@@ -39,13 +35,6 @@ var (
 	// issues (asksOfLinks).
 	roleNouns = []string{"role", "roles", "architect", "architects", "planner", "planners", "implementer", "implementers",
 		"tester", "testers", "reviewer", "reviewers", "merger", "mergers", "controller", "controllers"}
-	// clauseBreakWords each begin a clause of their own, so one ends the full-answer phrase of a
-	// sentence (fullAnswerPhrase).
-	clauseBreakWords = []string{"but", "though", "although", "however", "yet", "whereas", "while"}
-	// fullAnswerVerbs say what the full answer is, says or shows: the words after one are a claim
-	// of their own, such as "DEMO has no blocked issues" in "The full answer is that DEMO has no
-	// blocked issues.", so one ends the full-answer phrase of a sentence too (fullAnswerPhrase).
-	fullAnswerVerbs = []string{"is", "are", "was", "were", "says", "shows"}
 )
 
 // wordsOf is each word text writes: a run of letters, digits, hyphens, underscores and
@@ -60,55 +49,10 @@ func wordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_'’", r)
 }
 
-// leadingWord is the word text opens with (wordsOf), or "" where its first rune is of no word.
-func leadingWord(text string) string {
-	if end := strings.IndexFunc(text, func(r rune) bool { return !wordRune(r) }); end >= 0 {
-		return text[:end]
-	}
-	return text
-}
-
 // writesAny reports whether text writes one of words, which are lower case, as a whole word in any
 // case (wordsOf).
 func writesAny(text string, words []string) bool {
 	return slices.ContainsFunc(wordsOf(text), func(word string) bool { return slices.Contains(words, strings.ToLower(word)) })
-}
-
-// fullAnswerMark finds fullAnswerWords in any case.
-var fullAnswerMark = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(fullAnswerWords))
-
-// fullAnswerPhrase is where the full-answer phrase of sentence starts and ends: from the first
-// fullAnswerWords it writes, in any case, to the first clause break after them, or to the
-// sentence's end. A clause break is a semicolon, a colon, a comma whose next word is not "which",
-// or a word among clauseBreakWords or fullAnswerVerbs, in any case (wordsOf). So the phrase of
-// "This needs the full answer, which reads the links." runs to the sentence's end, that of "This
-// needs the full answer, but DEMO-30 blocks no other issue." ends at its comma, and that of "The
-// full answer is that DEMO has no blocked issues." ends before its "is". ok is false where
-// sentence writes no fullAnswerWords.
-func fullAnswerPhrase(sentence string) (start, end int, ok bool) {
-	found := fullAnswerMark.FindStringIndex(sentence)
-	if found == nil {
-		return 0, 0, false
-	}
-	for at := found[1]; at < len(sentence); {
-		r, size := utf8.DecodeRuneInString(sentence[at:])
-		switch {
-		case r == ';' || r == ':':
-			return found[0], at, true
-		case r == ',':
-			if next := leadingWord(strings.TrimLeftFunc(sentence[at+size:], unicode.IsSpace)); !strings.EqualFold(next, "which") {
-				return found[0], at, true
-			}
-		case wordRune(r):
-			word := leadingWord(sentence[at:])
-			if lower := strings.ToLower(word); slices.Contains(clauseBreakWords, lower) || slices.Contains(fullAnswerVerbs, lower) {
-				return found[0], at, true
-			}
-			size = len(word)
-		}
-		at += size
-	}
-	return found[0], len(sentence), true
 }
 
 // asksOfLinks reports whether words, typed on the page of the issue page names or of none, ask
@@ -146,10 +90,4 @@ func ofDocument(written []string, at int) bool {
 	}
 	before := strings.ToLower(written[at-2])
 	return slices.Contains(documentDeterminers, before) || strings.HasSuffix(before, "'s") || strings.HasSuffix(before, "’s")
-}
-
-// sentences is each sentence of text: the text between a full stop, a question mark, an
-// exclamation mark or a line's end and the next.
-func sentences(text string) iter.Seq[string] {
-	return strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune(".?!\n", r) })
 }

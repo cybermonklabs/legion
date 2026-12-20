@@ -605,8 +605,8 @@ func TestStructuredOutputRefusedForAnotherCauseFallsBackForThatRunAlone(t *testi
 	model := goingtest.NewModel(t,
 		goingtest.Reply{Status: http.StatusBadRequest,
 			Message: "The response was filtered due to the prompt triggering the content management policy."},
-		goingtest.Reply{Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."}},
-		goingtest.Reply{Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."}},
+		goingtest.Reply{Final: &goingtest.Final{Answer: "The auth route's spec holds the broadcast order."}},
+		goingtest.Reply{Final: &goingtest.Final{Answer: "The auth route's spec holds the broadcast order."}},
 	)
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	for run := range 2 {
@@ -642,7 +642,7 @@ func TestAStructuredCallRefusedWithA400IsOneOfTheRunsCalls(t *testing.T) {
 	model := goingtest.NewModel(t,
 		goingtest.Reply{Status: http.StatusBadRequest, Message: "response_format is not supported by this model"},
 		search("call_1"), search("call_2"), search("call_3"),
-		goingtest.Reply{Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."}},
+		goingtest.Reply{Final: &goingtest.Final{Answer: "The auth route's spec holds the broadcast order."}},
 	)
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
@@ -1643,7 +1643,7 @@ func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 		body := fmt.Sprintf("%s%d.", marker, i)
 		search.bodies[hit.Key()] = body + strings.Repeat("x", contracts.GoingHitRuneMax-len(body))
 	}
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
+	model := goingtest.NewModel(t, answer("The auth route's spec holds the broadcast order."))
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
 

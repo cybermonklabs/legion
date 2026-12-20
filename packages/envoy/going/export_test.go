@@ -9,11 +9,12 @@ func (a *Answerer) SetAskAgain(times int) { a.askAgain = times }
 // reply its rules refuse, so a test builds the sentence it wants as the program does and reads no
 // copy of the words.
 const (
-	NoLinkRead        = noLinkRead
-	NoneWithoutRead   = noneWithoutRead
-	CountsWithoutRead = countsWithoutRead
-	ChartWithoutRead  = chartWithoutRead
-	UncheckedAnswer   = uncheckedAnswer
+	NoLinkRead          = noLinkRead
+	NoAnswerBesideItems = noAnswerBesideItems
+	NoneWithoutRead     = noneWithoutRead
+	CountsWithoutRead   = countsWithoutRead
+	ChartWithoutRead    = chartWithoutRead
+	UncheckedAnswer     = uncheckedAnswer
 )
 
 // AnswerRules is the run's system message, so a test holds that a call sends it and reads none of
