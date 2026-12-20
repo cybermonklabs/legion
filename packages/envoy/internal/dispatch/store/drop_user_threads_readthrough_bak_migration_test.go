@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // dropUserThreadsReadThroughBakVersion drops user_threads_readthrough_bak_20261105, a copy of
@@ -102,9 +101,9 @@ func TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt(t *testing.T) {
 	}
 
 	err := store.migrate(ctx, migrationsThrough(t, dropUserThreadsReadThroughBakVersion))
-	// 2BP01 is dependent_objects_still_exist: a drop with no cascade refused for the view.
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "2BP01" {
-		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE 2BP01 rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err)
+	// The drop has no cascade, so Postgres refuses it for the view: dependent_objects_still_exist.
+	if !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
+		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE %s rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err, pgerrcode.DependentObjectsStillExist)
 	}
 
 	for _, relation := range []string{"public.user_threads_readthrough_bak_20261105", "public.user_threads_readthrough_bak_logins"} {

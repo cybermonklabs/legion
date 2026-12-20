@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,8 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -980,7 +979,7 @@ const failingProofStoreMessage = "terminating connection due to administrator co
 type failingProofStore struct{}
 
 func (failingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
-	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: failingProofStoreMessage})
+	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown, Message: failingProofStoreMessage})
 }
 
 // blockingProofStore is a DPoP replay store that never answers: each spend says it arrived on
@@ -1071,7 +1070,7 @@ func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
 		{"a canceled context pgconn reports as a timeout", fmt.Errorf("record DPoP proof: %w", canceledTimeoutError{}), "canceled"},
 		{"a deadline exceeded", fmt.Errorf("record DPoP proof: %w", context.DeadlineExceeded), "timeout"},
 		{"a connect error", fmt.Errorf("record DPoP proof: %w", &pgconn.ConnectError{}), "unreachable"},
-		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: "57P01"}), "sqlstate 57P01"},
+		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: pgerrcode.AdminShutdown}), "sqlstate " + pgerrcode.AdminShutdown},
 		{"any other error", errors.New("something else"), "failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -2338,17 +2337,14 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash, err := newAgentToken()
-			if err != nil {
-				t.Fatalf("make a token: %v", err)
-			}
-			_, err = rig.database.Pool.Exec(context.Background(), `
+			plaintext, hash := newAgentToken()
+			_, err := rig.database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
 			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
-				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", scopes, err)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
+				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
 			}
 		}
 	})
