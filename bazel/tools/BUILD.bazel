@@ -180,6 +180,14 @@ linux_tool(
     target = "yaml",
 )
 
+# CPython 3.12's python3, with the standard library it reads, for the target platform's CPU: the
+# interpreter the pyyaml tool puts first on PATH.
+linux_tool(
+    name = "python3",
+    repository = "cpython",
+    target = "python3",
+)
+
 linux_tool(
     name = "quint",
     repository = "quint",
@@ -257,7 +265,10 @@ linux_tool(
         "nats_servers": [],
         "omp": ["omp"],
         "pulumi": ["pulumi"],
-        "pyyaml": ["pyyaml"],
+        "pyyaml": [
+            "pyyaml",
+            "python3",
+        ],
         "quint": [
             "quint",
             "quint_evaluator",

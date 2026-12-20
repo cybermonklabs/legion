@@ -1186,16 +1186,51 @@ tools:
     mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
     mirror_member: ""
 
+  # CPython 3.12, the interpreter the pyyaml tool runs (bazel/tools/defs.bzl), as a declared input
+  # in place of the runner's python3, whose release the runner image sets (3.12 on the ubuntu-24.04
+  # runners, 3.13 in the trixie-based worker image) and no test key holds: python-build-standalone's
+  # install_only build of the release, which loads no library outside glibc. ci_tools_archive
+  # reads this row and the -aarch64 row below for the repositories cpython_linux_amd64 and
+  # cpython_linux_arm64. Its own pin. The digest is the one the release's asset page gives.
+  - name: cpython
+    version: 3.12.16
+    digest: bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
+    digest_of: the release tarball cpython-3.12.16+20261215-x86_64-unknown-linux-gnu-install_only.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 120
+    mirror_from: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz
+    mirror_member: ""
+
+  # CPython for an arm64 machine: the release of the row above, its install_only build for arm64.
+  - name: cpython-aarch64
+    version: 3.12.16
+    digest: 71bdb4f0109369e12e46517eaf12b0b665164afa7742845e7bca9344ae66e7ae
+    digest_of: the release tarball cpython-3.12.16+20261215-aarch64-unknown-linux-gnu-install_only.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-unknown-linux-gnu-install_only.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 120
+    mirror_from: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-unknown-linux-gnu-install_only.tar.gz
+    mirror_member: ""
+
   # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
   # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
   # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
-  # tool): the release's CPython 3.12 wheel, the python3 of the ubuntu-24.04 runners and of the
-  # build pods, with the libyaml binding (yaml/_yaml.cpython-312-*.so, libyaml linked in, so it
-  # loads no library but libc and libpthread). ci_tools_archive reads this row and the -aarch64 row
-  # below for the repositories pyyaml_linux_amd64 and pyyaml_linux_arm64 and unpacks the wheel. The
-  # tree checks parse with yaml.safe_load, yaml.BaseLoader or subclasses of the Python SafeLoader
-  # (most keep each node's line), which the binding does not speed; //.github/scripts:ci_route_test
-  # parses ci.yaml anew in nearly every check, with the binding's CSafeLoader. On a 16-CPU build pod
+  # tool): the release's CPython 3.12 wheel, for the declared CPython of the cpython row above, with
+  # the libyaml binding (yaml/_yaml.cpython-312-*.so, libyaml linked in, so it loads no library but
+  # libc and libpthread). ci_tools_archive reads this row and the -aarch64 row below for the
+  # repositories pyyaml_linux_amd64 and pyyaml_linux_arm64 and unpacks the wheel. The tree checks
+  # parse with yaml.safe_load, yaml.BaseLoader or subclasses of the Python SafeLoader (most keep
+  # each node's line), which the binding does not speed; //.github/scripts:ci_route_test parses
+  # ci.yaml anew in nearly every check, with the binding's CSafeLoader. On a 16-CPU build pod
   # (2026-12-20, five runs a sample, the samples interleaved) it ran in 16.2 s and 19.2 s with the
   # binding, and in 32.7 s and 35.5 s with the source distribution's pure Python, the earlier pin.
   # Its own pin. The digest is the one PyPI records for this file.

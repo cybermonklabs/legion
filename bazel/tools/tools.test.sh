@@ -13,9 +13,10 @@
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
-# - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
-#   release its row file names, whether or not the host holds a yaml of its own, with the libyaml
-#   binding of that directory, whose CSafeLoader parses;
+# - for pyyaml: python3 is the declared runfile and the CPython release its second row file names,
+#   PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the release its row
+#   file names, whether or not the host holds a yaml of its own, with the libyaml binding of that
+#   directory, whose CSafeLoader parses;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
@@ -140,6 +141,12 @@ case $tool in
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
+    # The interpreter: the declared python3, the CPython release its row names, so the binding below
+    # is built for the python3 every test of the tool runs, whatever the runner's python3 is.
+    declared python3 >/dev/null
+    [ "$#" -ge 3 ] || fail "no cpython row file"
+    read -r _ interpreter _ <"$runfiles/$3" || fail "cannot read the cpython row file $3"
+    prints "$interpreter" python3 --version
     # The import as the tree checks make it, with the host's site directories still on sys.path
     # after PYTHONPATH: yaml must come from the declared directory, not from a python3-yaml there.
     imported=$(python3 -c 'import yaml; print(yaml.__file__, yaml.__version__)') || fail "python3 could not import yaml with PYTHONPATH=$PYTHONPATH"

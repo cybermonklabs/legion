@@ -403,6 +403,25 @@ ci_tools_archive(
     strip_prefix = "lean-{version}-linux_aarch64",
 )
 
+# CPython 3.12 for each CPU (python-build-standalone's install_only build), unpacked: python3 and
+# the standard library it reads, the interpreter of bazel/tools/defs.bzl's pyyaml tool. The library
+# leaves out pip, ensurepip, IDLE and Tk, which no test imports.
+ci_tools_archive(
+    name = "cpython_linux_amd64",
+    build_file_content = 'filegroup(name = "python3", srcs = ["bin/python3"], data = glob(["bin/python3.12", "lib/python3.12/**"], exclude = ["lib/python3.12/site-packages/**", "lib/python3.12/ensurepip/**", "lib/python3.12/idlelib/**", "lib/python3.12/tkinter/**", "lib/python3.12/turtledemo/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "cpython",
+    strip_prefix = "python",
+)
+
+ci_tools_archive(
+    name = "cpython_linux_arm64",
+    build_file_content = 'filegroup(name = "python3", srcs = ["bin/python3"], data = glob(["bin/python3.12", "lib/python3.12/**"], exclude = ["lib/python3.12/site-packages/**", "lib/python3.12/ensurepip/**", "lib/python3.12/idlelib/**", "lib/python3.12/tkinter/**", "lib/python3.12/turtledemo/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "cpython-aarch64",
+    strip_prefix = "python",
+)
+
 # PyYAML's CPython 3.12 wheel for each CPU, unpacked: its root holds the yaml package with the
 # libyaml binding, and is what PYTHONPATH names (bazel/tools/defs.bzl's pyyaml tool), the directory
 # of ci_tools_row.txt.

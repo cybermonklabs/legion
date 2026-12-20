@@ -97,10 +97,12 @@ TOOLS = {
         data = ["//bazel/postgres:postgres"],
     ),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
-    # PyYAML for the runner's python3, with its libyaml binding (a CPython 3.12 build for the target
-    # platform's CPU): PYTHONPATH names the repository's root, which holds the yaml package, so
-    # `import yaml` reads the release its row pins and no host copy, and yaml.CSafeLoader is there.
+    # The declared CPython 3.12 (.github/ci-tools.yaml's cpython row) first on PATH, so `python3`
+    # is that release and not the runner's, with PyYAML's wheel for it, libyaml binding included:
+    # PYTHONPATH names the repository's root, which holds the yaml package, so `import yaml` reads
+    # the release its row pins and no host copy, and yaml.CSafeLoader is there.
     "pyyaml": struct(
+        path = ["//bazel/tools:python3"],
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["//bazel/tools:pyyaml"],
     ),
