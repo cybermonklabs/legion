@@ -17,9 +17,13 @@
 #               outcome, the answer and its citations, the client's time to the first text that
 #               stays and to the end, the seed's hits and the item that holds the answer, and what
 #               the run's record and steps line logged. It prints first text p50 and p90, a failed
-#               run counted as the window, and the failed runs.
-#   grade-file  writes grading.tsv, the answers shuffled under random ids with ten controls mixed
-#               in, and grading-key.tsv, which a grader never sees.
+#               run counted as the window, and the failed runs, and splits the first text into the
+#               held seed (the seeding search step) and the answer's part. Where p90 misses --bar,
+#               it says the held seed puts it over when the answer's part has p90 within
+#               --answer-share (3,000 ms), and that the answer's part is over its share otherwise.
+#   grade-file  writes grading.tsv, each answer as the bar shows it (its text rendered, then the
+#               items it links), shuffled under random ids with ten controls of the same shape
+#               mixed in, and grading-key.tsv, which a grader never sees.
 #   score       joins a grader's grades back to the runs and prints the useful rate, overall and
 #               by kind.
 #
@@ -46,7 +50,7 @@ usage:
   card-questions.sh load --corpus <dir> [--binary <envoy-dispatch>]
   card-questions.sh ask --questions <tsv> --frozen-hits <corpus>/frozen-search.jsonl [--tries <n>]
       [--binary <envoy-dispatch> | --server <url> --server-log <file>] [--person <login>] [--build <commit>]
-      [--window-ms <ms>] [--bar <ms>] [--delay-first-text <ms>] [--need-thinking] [--out <dir>]
+      [--window-ms <ms>] [--bar <ms>] [--answer-share <ms>] [--delay-first-text <ms>] [--need-thinking] [--out <dir>]
   card-questions.sh grade-file [--out <dir>] <runs.jsonl>...
   card-questions.sh score [--key <grading-key.tsv>] <runs.jsonl>... <grades.tsv>
 EOF
@@ -198,7 +202,7 @@ case "$command" in
         --out) out="${2:?}"; shift 2 ;;
         --frozen-hits) frozen="${2:?}"; passed+=("$1" "$frozen"); shift 2 ;;
         --need-thinking) passed+=("$1"); shift ;;
-        --questions | --tries | --person | --window-ms | --bar | --delay-first-text) passed+=("$1" "${2:?}"); shift 2 ;;
+        --questions | --tries | --person | --window-ms | --bar | --answer-share | --delay-first-text) passed+=("$1" "${2:?}"); shift 2 ;;
         *) usage ;;
       esac
     done

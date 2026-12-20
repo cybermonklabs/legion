@@ -2022,18 +2022,25 @@ where no model can be called, and production's embedder does not answer a develo
     steps`) logged.
 
   It prints first text p50 and p90 over every run, a failed run counted as the 30 s window, and
-  exits 1 when p90 is above `--bar`. `--delay-first-text` holds each stream's read that long: the
-  control that shows the harness can see a slow card. A run line with no time or no input and
-  output tokens, or, with `--need-thinking`, no thinking tokens, makes the whole run UNKNOWN, as
-  does a set with no question. `--server <url>` and `--server-log <file>` use a server already
-  running instead.
+  exits 1 when p90 is above `--bar`. It also splits each run's first text into its two parts: the
+  held seed, which is the seeding search step of its steps line (production's search time, which no
+  change to the card's answer moves), and the answer's part, which is the rest. It prints both
+  p90s. Where p90 misses `--bar`, it says the held seed puts it over when the answer's part has p90
+  within `--answer-share` (default 3,000 ms: the bar less production's 2,000 ms median search once
+  its speed work is live). Otherwise it says the answer's part is over its share.
+  `--delay-first-text` holds each stream's read that long: the control that shows the harness can
+  see a slow card. A run line with no time, no held seed, or no input and output tokens makes the
+  whole run UNKNOWN, and so does a line with no thinking tokens under `--need-thinking`, or a set
+  with no question. `--server <url>` and `--server-log <file>` use a server already running instead.
 
 Every file goes to `--out`, a `mktemp -d` directory when not given, never the repository.
 
-`grade-file` writes `grading.tsv`, one line per answer of a random id, the words and the answer's
-text, and nothing else (no hit, no `where`), shuffled with ten controls: seven production answers
-that must grade `nothing` and three answers that state the fact asked with a link, which must grade
-`answers`. `grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
+`grade-file` writes `grading.tsv`, one line per answer: a random id, the words, and the answer as
+the bar shows it, which is its text with markdown's escapes rendered, then the items it links.
+Nothing else goes in: no kind, build, time, hit or `where`. The lines are shuffled with ten
+controls of the same shape: seven production answers that must grade `nothing`, and three answers
+that state the fact asked and link the item that holds it, which must grade `answers`.
+`grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
 again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the

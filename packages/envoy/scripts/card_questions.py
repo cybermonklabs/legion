@@ -31,28 +31,44 @@ GRADES = ("answers", "points", "nothing")
 # its question's corpus is UNKNOWN.
 SEARCH_TRIES = 3
 
-# The ten controls grade-file mixes in. The first seven are the production answers of the
-# investigation of the card (dispatch://INFRA-1588/artifact/short-answer-production-investigation-md,
-# section 1a): three runs that failed with no answer, three that said Dispatch holds no answer and
-# one that sent the person to the full answer. Each must grade `nothing`. The last three state the
-# fact asked for with a link, and must grade `answers`.
+# The ten controls grade-file mixes in, each a question, the answer's text as the stream carries
+# it and the items it links. The first seven are the production answers of the investigation of
+# the card (dispatch://INFRA-1588/artifact/short-answer-production-investigation-md, section 1a):
+# three runs that failed with no answer, three that said Dispatch holds no answer and one that sent
+# the person to the full answer. Each must grade `nothing`. The last three state the fact asked for,
+# escaped as the stream escapes an answer, and link the item that holds it, and must grade
+# `answers`.
 CONTROLS = [
-    ("Which pull request added the per-route JavaScript byte budgets to the Dispatch web build?", "", "nothing"),
-    ("What is the status of INFRA-1588?", "", "nothing"),
-    ("Who is working on INFRA-1588?", "", "nothing"),
+    ("Which pull request added the per-route JavaScript byte budgets to the Dispatch web build?", "", [], "nothing"),
+    ("What is the status of INFRA-1588?", "", [], "nothing"),
+    ("Who is working on INFRA-1588?", "", [], "nothing"),
     ("Which pull request added the per-route JavaScript byte budgets to the Dispatch web build?",
-     "Dispatch holds no answer to the question.", "nothing"),
-    ("How many open issues does INFRA-8370 have as children?", "Dispatch holds no answer to the question.", "nothing"),
-    ("What is the command bar's short answer?", "Dispatch holds no answer to the question.", "nothing"),
+     "Dispatch holds no answer to the question\\.", [], "nothing"),
+    ("How many open issues does INFRA-8370 have as children?", "Dispatch holds no answer to the question\\.", [], "nothing"),
+    ("What is the command bar's short answer?", "Dispatch holds no answer to the question\\.", [], "nothing"),
     ("How many open issues does INFRA-8370 have as children?",
-     "The question needs the full answer, which reads it.", "nothing"),
-    ("What is the status of the pager handover issue?",
-     "The pager handover issue, [DEMO-12](/issues/DEMO-12), is in review.", "answers"),
-    ("Who is working on DEMO-31?",
-     "Ada Park holds the claim on [DEMO-31](/issues/DEMO-31) and is working on it.", "answers"),
-    ("How many open child issues does DEMO-40 have?",
-     "[DEMO-40](/issues/DEMO-40) has 4 open child issues.", "answers"),
+     "The question needs the full answer\\, which reads it\\.", [], "nothing"),
+    ("What is the status of the pager handover issue?", "The pager handover issue\\, DEMO\\-12\\, is in review\\.",
+     [{"kind": "issue", "id": "DEMO-12", "title": "The pager handover", "href": "/issues/DEMO-12"}], "answers"),
+    ("Who is working on DEMO-31?", "Ada Park holds the claim on DEMO\\-31 and is working on it\\.",
+     [{"kind": "issue", "id": "DEMO-31", "title": "Count the herons", "href": "/issues/DEMO-31"}], "answers"),
+    ("How many open child issues does DEMO-40 have?", "DEMO\\-40 has 4 open child issues\\.",
+     [{"kind": "issue", "id": "DEMO-40", "title": "The spring count", "href": "/issues/DEMO-40"}], "answers"),
 ]
+
+# A backslash before ASCII punctuation is markdown's escape, which the stream puts before every
+# such character of an answer and the bar's renderer takes away (CommonMark, "Backslash escapes").
+MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def shown(text, cited):
+    """An answer as the bar shows it: its text rendered, then the items it links, which the bar
+    lists under the answer, each a link."""
+    body = MARKDOWN_ESCAPE.sub(r"\1", text or "")
+    if cited:
+        body += "\n\nLinked items: " + "; ".join(
+            "%s (%s, %s)" % (item.get("title") or item.get("id"), item.get("kind"), item.get("href")) for item in cited)
+    return body
 
 
 def unknown(reason):
@@ -530,7 +546,7 @@ def read_stream(args, run, started):
                     seen["first_text_ms"] = elapsed
                 seen["texts"].append(payload.get("text", ""))
             elif event == "item":
-                seen["cited"].append({key: payload.get(key) for key in ("kind", "id", "href")})
+                seen["cited"].append({key: payload.get(key) for key in ("kind", "id", "title", "href")})
             elif event in ("end", "error"):
                 seen["terminal"], seen["end_ms"] = event, elapsed
                 seen["code"] = payload.get("code")
@@ -613,6 +629,10 @@ def run_line(args, question, attempt):
     record, steps = log_lines(args.server_log, offset, answer["id"])
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
+    # The held seed is the seeding search step the steps line names, the time the server held the
+    # frozen answer; a build that logs no steps line is held for the frozen read's took_ms.
+    seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")
+    observed["held_seed_ms"] = int(seeding.group(2)) - int(seeding.group(1)) if seeding else line["seed_took_ms"]
     line.update(observed)
     return line
 
@@ -673,16 +693,29 @@ def ask(args):
                                % (max((max(b) for b in bodies if b), default=0), max(sum(b) for b in bodies))))
     print("ready-made non-answers: %d" % sum(1 for line in lines if READY_MADE.search(line["text"] or "")))
     lacking = [line for line in lines if line["end_ms"] is None or line.get("input_tokens") is None
-               or line.get("output_tokens") is None]
+               or line.get("output_tokens") is None or line.get("held_seed_ms") is None]
     if lacking:
-        unknown("%d of %d runs lack a time or their input and output tokens (first: %s try %d)"
+        unknown("%d of %d runs lack a time, their held seed or their input and output tokens (first: %s try %d)"
                 % (len(lacking), len(lines), lacking[0]["words"], lacking[0]["try"]))
+    # The first text's two parts: the held seed, production's search time the seeding step waited,
+    # which no change to the card's answer moves, and the answer's part, the rest.
+    seeds = [line["held_seed_ms"] for line in lines]
+    parts = [wait - seed for wait, seed in zip(waits, seeds)]
+    part_p90 = percentile(parts, 0.9)
+    print("held seed: p50 %d ms, p90 %d ms; first text less the held seed: p50 %d ms, p90 %d ms"
+          % (percentile(seeds, 0.5), percentile(seeds, 0.9), percentile(parts, 0.5), part_p90))
     if args.need_thinking:
         thoughtless = [line for line in lines if line.get("thinking_tokens") is None]
         if thoughtless:
             unknown("%d of %d runs lack their thinking tokens" % (len(thoughtless), len(lines)))
     if args.bar is not None:
         if p90 > args.bar:
+            if part_p90 <= args.answer_share:
+                print("the held seed puts it over the bar: first text less the held seed has p90 %d ms, "
+                      "within the answer's share of %d ms" % (part_p90, args.answer_share))
+            else:
+                print("the answer's part is over its share: first text less the held seed has p90 %d ms, "
+                      "above the answer's share of %d ms" % (part_p90, args.answer_share))
             print("FAIL: first text p90 %d ms is above the bar of %d ms" % (p90, args.bar))
             sys.exit(1)
         print("PASS: first text p90 %d ms is at most the bar of %d ms" % (p90, args.bar))
@@ -707,8 +740,9 @@ def runs_of(paths):
 
 def grade_file(args):
     runs = runs_of(args.runs)
-    rows = [(source, run["words"], run["text"], "") for source, run in runs.items()]
-    rows += [("control:%d" % index, words, text, grade) for index, (words, text, grade) in enumerate(CONTROLS, 1)]
+    rows = [(source, run["words"], shown(run["text"], run.get("cited")), "") for source, run in runs.items()]
+    rows += [("control:%d" % index, words, shown(text, cited), grade)
+             for index, (words, text, cited, grade) in enumerate(CONTROLS, 1)]
     random.SystemRandom().shuffle(rows)
     ids = set()
     with open(os.path.join(args.out, "grading.tsv"), "w", encoding="utf-8") as grading, \
@@ -789,6 +823,9 @@ def main():
     asking.add_argument("--build", default="")
     asking.add_argument("--window-ms", type=int, default=30000)
     asking.add_argument("--bar", type=int)
+    # The answer's share of the bar: the bar less the median of production's search once its speed
+    # work is live (INFRA-8556, 2,000 ms), against which a slow first text is split.
+    asking.add_argument("--answer-share", type=int, default=3000)
     asking.add_argument("--delay-first-text", type=int, default=0)
     asking.add_argument("--need-thinking", action="store_true")
     asking.add_argument("--out", required=True)

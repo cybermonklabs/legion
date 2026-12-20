@@ -83,6 +83,7 @@ parser.add_argument("--captured", required=True)
 parser.add_argument("--first-text-ms", type=int, default=1000)
 parser.add_argument("--thinking", action="store_true")
 parser.add_argument("--no-record", action="store_true")
+parser.add_argument("--seed-ms", type=int)
 args = parser.parse_args()
 with open(args.captured, encoding="utf-8") as captured:
     lines = captured.read().splitlines()
@@ -115,12 +116,14 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             time.sleep(args.first_text_ms / 1000)
-            self.frame("text", {"text": "DEMO-1 is in progress, "})
-            self.frame("text", {"text": "worked by Ada ([DEMO-1](/issues/DEMO-1))."})
+            # The answer as the stream carries one: markdown-escaped, its link a separate item frame.
+            self.frame("text", {"text": "DEMO\\-1 is in progress\\, "})
+            self.frame("text", {"text": "worked by Ada\\."})
             self.frame("item", {"kind": "issue", "id": "DEMO-1", "title": "Demo", "href": "/issues/DEMO-1"})
             self.frame("end", {"words": 8, "items": 1})
             with open(args.log, "a", encoding="utf-8") as log:
-                log.write(STEPS + "\n")
+                steps = STEPS if args.seed_ms is None else re.sub(r"search 0-\d+", "search 0-%d" % args.seed_ms, STEPS)
+                log.write(steps + "\n")
                 if not args.no_record:
                     record = re.sub(r"\brun=\S+", "run=" + run, RECORD)
                     record = re.sub(r"\bfirst_text_ms=\d+", "first_text_ms=%d" % args.first_text_ms, record)
@@ -212,8 +215,8 @@ judge "$([ "$status" = 0 ] && echo 0 || echo 1)" "a first text at 1 s passes --b
 line="$(head -n 1 "$WORK/fast/runs.jsonl" 2>/dev/null || true)"
 seen="$(jq -r '[.kind, .try, .outcome, (.first_text_ms >= 1000 and .first_text_ms < 5000), (.input_tokens > 0),
   (.output_tokens > 0), .model_calls, .searches, (.text | length > 0), (.cited | length), .seed_read, .seed_took_ms,
-  (.seed_hits | map(.id) | join(",")), .where] | @tsv' <<<"$line" 2>/dev/null || true)"
-judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttrue\t1\t1\t1201\tDEMO-1\tdispatch://DEMO-1')" ] && echo 0 || echo 1)" \
+  (.seed_hits | map(.id) | join(",")), .where, .held_seed_ms] | @tsv' <<<"$line" 2>/dev/null || true)"
+judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttrue\t1\t1\t1201\tDEMO-1\tdispatch://DEMO-1\t1333')" ] && echo 0 || echo 1)" \
   "the run's line keeps its client time, tokens, calls, searches, answer, seed hits, seed read and the answer's holder" \
   "line: $line"
 
@@ -221,6 +224,20 @@ judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttru
 status="$(ask "$WORK/one.tsv" "$WORK/delayed" --bar 5000 --delay-first-text 6000)"
 judge "$([ "$status" = 1 ] && echo 0 || echo 1)" "a first text at 1 s read 6 s late fails --bar 5000" \
   "exit $status: $(tail -n 3 "$WORK/delayed/stdout")"
+
+# 2b. A first text over the bar, split into the held seed (the seeding search step) and the
+# answer's part, whose share is 3,000 ms: with a seed of 3.5 s the answer's 2.5 s fits its share,
+# so the seed puts it over; with a seed of 0.5 s the answer's 5.5 s is over its share.
+for case in "3500 the held seed puts it over" "500 the answer's part is over its share"; do
+  seed="${case%% *}"
+  verdict="${case#* }"
+  start_stand_in --first-text-ms 6000 --seed-ms "$seed"
+  status="$(ask "$WORK/one.tsv" "$WORK/split-$seed" --bar 5000)"
+  judge "$([ "$status" = 1 ] && grep -qF "$verdict" "$WORK/split-$seed/stdout" && echo 0 || echo 1)" \
+    "a first text at 6 s with a held seed of $seed ms misses the bar and says: $verdict" \
+    "exit $status: $(tail -n 4 "$WORK/split-$seed/stdout")"
+done
+start_stand_in --first-text-ms 1000
 
 # 3. No question.
 status="$(ask "$WORK/none.tsv" "$WORK/empty")"
@@ -356,6 +373,10 @@ columns="$(awk -F'\t' '{ print NF }' "$graded/grading.tsv" 2>/dev/null | sort -u
 judge "$([ "$status" = 0 ] && [ "$rows" = 12 ] && [ "$columns" = "3 " ] && echo 0 || echo 1)" \
   "grade-file writes 2 answers and 10 controls, each an id, the words and the answer alone" \
   "exit $status, $rows rows, columns $columns: $(cat "$WORK/grade-file.out")"
+judge "$(grep -qF 'DEMO-1 is in progress, worked by Ada.\n\nLinked items: Demo (issue, /issues/DEMO-1)' "$graded/grading.tsv" &&
+  echo 0 || echo 1)" \
+  "grade-file shows each answer as the bar does: its text rendered, then the items it links" \
+  "grading.tsv: $(head -c 600 "$graded/grading.tsv")"
 # The grades a reader that tells the answers apart writes: each control as it must grade, and
 # each answer `answers`.
 awk -F'\t' '{ print $1 "\t" ($3 == "" ? "answers" : $3) }' "$graded/grading-key.tsv" \
