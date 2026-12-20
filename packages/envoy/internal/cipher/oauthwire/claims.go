@@ -142,7 +142,9 @@ type Claims struct {
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
 // the actor token's own sub and client_id name it, and the actor before it, nested, when the
-// subject token already carried one. The OAuth library writes it (rfc8693's buildActClaim).
+// subject token already carried one. The OAuth library writes it (rfc8693's buildActClaim). The
+// introspection answer of a registered-session delegation carries it too, and keeps the nested
+// actor so a verifier refuses a chain rather than reading it as a single actor.
 type Actor struct {
 	// Subject is the actor token's sub, "" for none.
 	Subject string `json:"sub,omitempty"`

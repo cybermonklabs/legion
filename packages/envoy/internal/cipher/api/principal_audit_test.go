@@ -286,7 +286,9 @@ func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing
 				tagged.Tags[policy.TagProject] = project
 				local.Put(tagged)
 				loader := policytest.Loader(local, service)
-				loader.ProjectChecks = true
+				loader.Configuration.ProjectChecks = true
+				loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, policytest.ProfilesFile()), service)
+				loader = policytest.Bind(loader, d.Machine.Store)
 				current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 				if err != nil {
 					t.Fatal(err)

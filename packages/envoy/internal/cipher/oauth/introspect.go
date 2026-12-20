@@ -256,6 +256,11 @@ func introspectionAnswer(request oauth2.Requester, reader *identity.Account) (oa
 		}
 		return oauthwire.Introspection{}, "", nil, fmt.Errorf("oauth: the token's claims: %w", err)
 	}
+	// Ordinary answers stay wire-compatible; only the delegated shape needs these new fields.
+	if claims.ProjectScope == oauthwire.ProjectScopeDelegated {
+		answer.Subject = session.GetSubject()
+		answer.Act = claims.Act
+	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
 	answer.PersonPod = claims.PersonPod
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf

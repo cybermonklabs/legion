@@ -70,7 +70,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	enrollmentID, key := newEnrollment(t, st, "session", "box-a-"+t.Name(), new(otherPerson), nil)
 	m := &Machine{
 		Store:      st,
-		Policy:     policytest.Current(t, local),
+		Policy:     policytest.BoundCurrent(t, local, st),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   testAudience,
@@ -186,7 +186,7 @@ func targetFixture(t *testing.T, tier, file string) (*Machine, string, *ecdsa.Pr
 	if file == "" {
 		file = policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))
 	}
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 	return m, enrollmentID, key
 }
 

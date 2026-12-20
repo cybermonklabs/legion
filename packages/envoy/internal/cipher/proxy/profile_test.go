@@ -212,7 +212,7 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
 	app := secrets.GitHubApp{Base: pr.minting.URL()}
 	m := &requests.Machine{
-		Store: pr.st, Policy: policytest.ProfiledCurrent(t, pr.local, file, profileServices...), Secrets: pr.local,
+		Store: pr.st, Policy: policytest.BoundProfiled(t, pr.local, pr.st, file, profileServices...), Secrets: pr.local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:  (&enroll.Service{Store: pr.st}).Replay,
 		Minters: map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
@@ -228,7 +228,7 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 // profiles change rolls in does.
 func (pr *profileRig) roll(t *testing.T, file string) {
 	t.Helper()
-	pr.grants.machine.Store(pr.machine(t, file))
+	pr.grants.machine.Store(pr.machine(t, policytest.NextGeneration(t, pr.grants.machine.Load().Policy, file)))
 }
 
 // grant asks for name, narrowed to target where it names one ("" for none), as `cipher run <name>

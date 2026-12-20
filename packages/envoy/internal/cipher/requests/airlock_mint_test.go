@@ -157,7 +157,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.Proxied(policytest.TypeSecret("AZURE_KEY", checkOperator, policy.TierHuman, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)), "example"),
 		policytest.Proxied(policytest.Secret("AWS_PAIR", checkOperator, policy.TierAgent, mintRigPair), "aws"),
 	)
-	r.policy = policytest.ProfiledCurrent(t, r.local, mintRigProfiles)
+	r.policy = policytest.BoundProfiled(t, r.local, r.st, mintRigProfiles)
 	r.enrollmentID, r.key = newEnrollment(t, r.st)
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)

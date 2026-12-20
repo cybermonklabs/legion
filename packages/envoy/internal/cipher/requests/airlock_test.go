@@ -29,7 +29,7 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 	m = &Machine{
 		Store:             st,
 		Persons:           &enroll.Service{},
-		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
+		Policy:            policytest.BoundProfiled(t, local, st, file, fixtureService),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -73,7 +73,7 @@ func installationsMetadata(installations ...secrets.Installation) MetadataReader
 // broker no other way.
 func rollProfiles(t *testing.T, m *Machine, file string) {
 	t.Helper()
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 }
 
 // proxied is the profiles file of policytest.Kinds holding, for each of names, a profile of that
