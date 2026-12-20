@@ -31,6 +31,9 @@ type Log interface {
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
+	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
+	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
 	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
