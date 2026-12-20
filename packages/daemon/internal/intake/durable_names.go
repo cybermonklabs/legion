@@ -548,8 +548,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
 		if err != nil {
-			var api *jetstream.APIError
-			if errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeMaximumConsumersLimit {
+			if fault.NATS(fault.NATSConsumerCreate, err).Class == fault.Permanent {
 				return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 			}
 			return nil, err
