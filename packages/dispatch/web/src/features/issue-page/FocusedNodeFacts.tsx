@@ -40,7 +40,7 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { useCommentActionQueue, useHeldDocumentRead } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
@@ -407,6 +407,7 @@ function ItemControls({
   // anchored suggestion"), and takes its Reject.
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
+  useHeldDocumentRead(undecided && !orphaned ? comment?.anchor?.artifact_id : undefined);
   // The reader's own words by the page's one rule, as the outline's row tells them. A comment its
   // author deleted takes no edit (409 POST_DELETED).
   const own = isReader(comment?.author, viewer);
@@ -538,7 +539,9 @@ function ItemControls({
             <button
               aria-busy={pending || undefined}
               className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
+              onClick={() =>
+                actions.mutateItem({ anchor: comment?.anchor, id: item.id, kind: "reject" })
+              }
               type="button"
               {...pageChrome}
             >

@@ -5171,6 +5171,28 @@ type EditBlockPrecondition struct {
 	Token string `json:"token"`
 }
 
+// WriteTokens is what one write of a document did to its tokens: the document's token on the tree
+// the write was judged on and on the tree it left, and each top-level block whose token it
+// changed, in the order of the tree it left. A client that holds a later write to tokens it read
+// before this one swaps each token equal to a `before` here for its `after`, and keeps every other.
+type WriteTokens struct {
+	Document TokenChange        `json:"document"`
+	Blocks   []BlockTokenChange `json:"blocks"`
+}
+
+// TokenChange is a token before a write and after it.
+type TokenChange struct {
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// BlockTokenChange is one top-level block's token before a write and after it.
+type BlockTokenChange struct {
+	ID     string `json:"id"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
 // EditPreconditionMismatch names a stale document or block and its current token.
 // Current is nil when the expected block no longer exists.
 type EditPreconditionMismatch struct {

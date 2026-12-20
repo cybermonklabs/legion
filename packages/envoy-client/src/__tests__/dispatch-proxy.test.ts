@@ -2496,6 +2496,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   reopenComment: "reopen-comment",
   acceptSuggestion: "accept-suggestion",
   rejectSuggestion: "reject-suggestion",
+  rejectSuggestionHeld: "reject-suggestion",
   editComment: "edit-comment",
   deleteComment: "delete-comment",
   message: "message",

@@ -2402,7 +2402,11 @@ export const dispatchToolSpecs = [
     description:
       "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
       "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
-      `session's write. ${SUGGESTION_DECISION_RULE}`,
+      `session's write. ${SUGGESTION_DECISION_RULE} A suggestion tied to text is held to the ` +
+      "document as the command reads it just before the write, so a change in that gap is " +
+      "refused 409 PRECONDITION_FAILED, and kept text a concurrent change removed is refused 409 " +
+      "EDIT_LOST_TO_CONCURRENT_CHANGE; both write nothing: read again and run the same command " +
+      "again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
@@ -2458,7 +2462,9 @@ export const dispatchToolSpecs = [
       "addressed thread with dispatch resolve-comment. A comment of a closed issue is deleted " +
       "too, and a second delete is refused 409 POST_DELETED. A mention delivery its sender moves " +
       "while the delete is being written is 409 DELETE_CONTENDED, with nothing written: run the " +
-      "same command again.",
+      "same command again. A delete whose reject of a pending insert suggestion rewrote kept " +
+      "text that a concurrent change removed before version capture answers 409 " +
+      "EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing: run the same command again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
