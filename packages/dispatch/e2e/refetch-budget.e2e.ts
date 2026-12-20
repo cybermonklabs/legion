@@ -418,9 +418,9 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** The page's previous first-load GETs, apart from timed polls: 50 summaries and 20 reads of the
- *  page and shell. The Waiting on you count adds the two named reads checked below. */
-const FIRST_LOAD_GETS = 70;
+/** The page's first-load GETs, apart from timed polls: 50 summaries, 20 other reads of the page
+ *  and shell, and two reads for the Waiting on you count. */
+const FIRST_LOAD_GETS = 72;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
@@ -466,16 +466,13 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
-    const waitingReads = [
+    for (const path of [
       `/api/v1/issues/${source.key}/asks?state=open`,
       `/api/v1/me/replies?issue=${source.key}&state=unread`,
-    ].sort();
-    expect(
-      firstLoad.filter((path) => waitingReads.includes(path)).sort(),
-      "the two reads for Waiting on you"
-    ).toEqual(waitingReads);
-    const otherReads = firstLoad.filter((path) => !waitingReads.includes(path));
-    expect(otherReads.length, `other GETs at the first load, by path:\n${byPath(otherReads)}`).toBe(
+    ]) {
+      expect.soft(firstLoad.filter((get) => get === path), `Waiting on you: ${path}`).toHaveLength(1);
+    }
+    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
       FIRST_LOAD_GETS
     );
   } finally {
