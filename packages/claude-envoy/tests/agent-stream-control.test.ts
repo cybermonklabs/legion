@@ -5121,12 +5121,12 @@ test("a step reported while a restore of its row is applying keeps the step once
   }
 })
 
-// The live view keeps the step each noted row is, until the restore has applied, at a bound of
-// AGENT_STREAM_SEEN_ROWS_MAX rows. A note it drops at that bound while a restore applies may be
-// one the restore needs: had the restore drawn that row under its transcript key, the copy would
-// stay beside the step. Before any restore applies a note dropped costs nothing, since a restore
-// begun later reads the row's identity from the transcript's own record.
-test("a step note dropped at the bound while a restore applies is warned of, and one dropped before any restore is not", async () => {
+// The live view keeps the step of each row noted while a restore applies, at a bound of
+// AGENT_STREAM_SEEN_ROWS_MAX rows. A note it drops at that bound may be one the restore needs:
+// had the restore drawn that row under its transcript key, the copy would stay beside the step.
+// A row noted before the restore began needs no note: its step was drawn before the restore's
+// cut, which stands at or below the step (`ClaudePlacement.restoreCut`), so no copy of it is drawn.
+test("a step noted while a restore applies is warned of when the bound drops it, and steps noted before the restore are not kept", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
   // As above: the restore's second open of the transcript waits until the test lets it on.
@@ -5141,29 +5141,23 @@ test("a step note dropped at the bound while a restore applies is warned of, and
     }
     return realOpen(...args)
   })
-  const last = `row-${AGENT_STREAM_SEEN_ROWS_MAX}`
+  const rows = (prefix: string) =>
+    Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, row) =>
+      responseRow(`${prefix}-${row}`, "An answer."),
+    )
+  const noted = (uuid: string) =>
+    waitFor(async () => (await identityPlaces(identities, [uuid])).length > 0, `${uuid}'s identity`)
   try {
     await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
-    live.mod.push(
-      stepAt("turn", "A draft.", 5_000, false),
-      ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, row) =>
-        responseRow(`row-${row}`, "An answer."),
-      ),
-    )
-    await waitFor(
-      async () => (await identityPlaces(identities, [last])).length > 0,
-      "the last row's identity",
-    )
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false), ...rows("before"))
+    await noted(`before-${AGENT_STREAM_SEEN_ROWS_MAX}`)
     expect(live.warnings).toEqual([])
     await live.control(SESSION, watchRequest)
     await waitFor(async () => held, "the restore's read of the response bodies")
-    live.mod.push(responseRow("row-past", "An answer."))
-    await waitFor(
-      async () => (await identityPlaces(identities, ["row-past"])).length > 0,
-      "the identity of the row past the bound",
-    )
+    live.mod.push(...rows("during"))
+    await noted(`during-${AGENT_STREAM_SEEN_ROWS_MAX}`)
     expect(live.warnings).toEqual([
-      `the live view dropped its note that row row-1 is step turn:0, the oldest of the ${AGENT_STREAM_SEEN_ROWS_MAX} it keeps until the restore of the transcript has applied: if the restore drew that row under its transcript key, that copy stays beside the step`,
+      `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row during-0 is step turn:0: if the restore drew that row under its transcript key, that copy stays beside the step`,
     ])
   } finally {
     bodies.resolve()
