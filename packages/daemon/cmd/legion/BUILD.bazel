@@ -40,6 +40,7 @@ go_library(
         "harness.go",
         "harness_hooks.go",
         "harness_mcp.go",
+        "harness_run.go",
         "harness_tool.go",
         "harness_toolwrap.go",
         "intake.go",
@@ -79,7 +80,9 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -225,6 +228,7 @@ go_test(
         "gitcredential_test.go",
         "harness_hooks_test.go",
         "harness_mcp_test.go",
+        "harness_test.go",
         "harness_tool_test.go",
         "harness_toolwrap_test.go",
         "hooks_test.go",

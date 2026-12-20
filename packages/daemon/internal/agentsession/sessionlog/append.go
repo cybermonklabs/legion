@@ -303,6 +303,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 			h.checkpointSeq, h.compactPending = seq, false
 		}
 		return seq, false, err
+	case event.KindCancelApplied:
+		b, err := event.Decode[event.CancelApplied](ev.Body)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		switch b.Code {
+		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow:
+		default:
+			return 0, false, fmt.Errorf("%w: a turn is not stopped for %q", ErrWriter, b.Code)
+		}
+		seq, err := h.insert(ctx, tx, ev)
+		return seq, false, err
 	case event.KindCompactionFailed:
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
@@ -346,6 +358,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 	first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
 	if err != nil || found {
 		return first, found, err
+	}
+	if h.state == StateEnded {
+		return 0, false, ErrEnded
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {

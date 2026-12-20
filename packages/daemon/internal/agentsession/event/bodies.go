@@ -198,10 +198,23 @@ type WorkspaceRef struct {
 	Dir        string `json:"dir"`
 }
 
-// CancelApplied is the body of KindCancelApplied.
+// CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
+// calls, for Code, which is CodeCancelled, CodeCostLimit or CodeContextOverflow. A body with no
+// code, one written before Code existed or with Code left empty, reads as CodeCancelled.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`
+	Code   TurnCode `json:"code,omitempty"`
+}
+
+func (c *CancelApplied) UnmarshalJSON(data []byte) error {
+	type plain CancelApplied
+	read := plain{Code: CodeCancelled}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*c = CancelApplied(read)
+	return nil
 }
 
 // TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
@@ -228,6 +241,8 @@ const (
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
+	// CodeClosed ends a session that a close request ended: session_ended's code, never a turn's.
+	CodeClosed TurnCode = "closed"
 )
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's

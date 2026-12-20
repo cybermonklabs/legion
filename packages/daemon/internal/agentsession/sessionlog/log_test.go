@@ -829,6 +829,18 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	childEpoch := acquire(t, l, child, "driver")
+	// A wake input that arrives during the child's last turn and that its turn_ended does not take
+	// stays in pending_wake after the end; only the state gate keeps it from being unfinished work.
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+		event.TurnEnded{Turn: 1, Code: event.CodeDone})); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
 		event.SessionEnded{Code: event.CodeDone})); err != nil {
 		t.Fatal(err)
@@ -858,8 +870,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
-		t.Fatal(err)
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
 	}
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
