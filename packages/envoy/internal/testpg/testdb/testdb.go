@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package testdb is the half of internal/testpg that needs no container runtime: DatabaseOn makes
 // a Postgres database of a test's own on a server the test already holds, empty or a copy of a
 // template, and DatabaseURL names a database on such a server. It imports no testcontainers
