@@ -141,9 +141,12 @@ func (g *GitHubStand) answerRepositoryByID(w http.ResponseWriter, seen Request, 
 	})
 }
 
-// graphQLFields are the four fields POST /graphql answers, in the order a document is searched
+// graphQLFields are the five fields POST /graphql answers, in the order a document is searched
 // for them: the first one the document calls is the field it asks for.
-var graphQLFields = regexp.MustCompile(`\b(enqueuePullRequest|createPullRequest|createIssue|node)\s*\(`)
+var graphQLFields = regexp.MustCompile(`\b(enqueuePullRequest|createPullRequest|createIssue|addComment|node)\s*\(`)
+
+// graphQLBodyLiteral is the first body: string literal of a document, escapes left as written.
+var graphQLBodyLiteral = regexp.MustCompile(`\bbody\s*:\s*"((?:[^"\\]|\\.)*)"`)
 
 // graphQLStrings are a document's string literals, escapes left as written.
 var graphQLStrings = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
@@ -199,16 +202,17 @@ func graphQLNode(document string, variables any) (string, int64, bool) {
 	return "", 0, false
 }
 
-// answerGraphQL is GitHub's POST /graphql for the four fields of graphQLFields, each by the
+// answerGraphQL is GitHub's POST /graphql for the five fields of graphQLFields, each by the
 // repository of the first node id the request holds (graphQLNode): its data for a live token that
-// sees that repository (shows) - the merge queue entry an enqueue made, the node itself, or the
-// pull request or issue a create made, numbered and linked under the repository - and for any
+// sees that repository (shows) - the merge queue entry an enqueue made, the node itself, the pull
+// request or issue a create made, numbered and linked under the repository, or the comment an
+// addComment made on the pull request or issue the id names (addCommentByGraphQL) - and for any
 // other token GitHub's own answer to a node it does not show that token, 200 with no data and a
 // NOT_FOUND error naming the id. A credential the stand never minted, gave back or let expire is
-// answered 401, a body that is no GraphQL request 400, and a document calling none of the four
+// answered 401, a body that is no GraphQL request 400, and a document calling none of the five
 // fields 200 with an error naming them. Permissions are not read: the route is about which
 // installation a request reaches, which the scope's account decides.
-func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request) {
+func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *GitHubCall) {
 	scope, live := g.liveScope(githubCredential(seen))
 	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -223,7 +227,7 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request) {
 	}
 	field := graphQLField(document)
 	if field == "" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "the GitHub stand-in answers enqueuePullRequest, createPullRequest, createIssue and node"}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "the GitHub stand-in answers enqueuePullRequest, createPullRequest, createIssue, addComment and node"}}})
 		return
 	}
 	id, repository, named := graphQLNode(document, variables)
@@ -250,6 +254,8 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request) {
 		data = map[string]any{"pullRequest": map[string]string{"id": GitHubNodeID("PR", repository, number), "url": link + "/pull/" + strconv.FormatInt(number, 10)}}
 	case "createIssue":
 		data = map[string]any{"issue": map[string]string{"id": GitHubNodeID("I", repository, number), "url": link + "/issues/" + strconv.FormatInt(number, 10)}}
+	case "addComment":
+		data = g.addCommentByGraphQL(full, nodeObject(id), document, variables, call)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{field: data}})
 }

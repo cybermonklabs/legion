@@ -101,6 +101,9 @@ type GitHubCall struct {
 	// GraphQL is the field a POST /graphql document asked for, of the four that route answers
 	// (graphQLFields), and "" for every other call.
 	GraphQL string `json:"graphql,omitempty"`
+	// Dropped says the stand made what the call asked (a comment) and cut its answer before a byte
+	// of it was sent (DropNextWrite).
+	Dropped bool `json:"dropped,omitempty"`
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -226,6 +229,11 @@ type GitHubStand struct {
 	// created counts the pull requests, issues and merge queue entries the GraphQL route made,
 	// which numbers each one.
 	created int
+	// comments is each issue's comments, by commentsKey, nextComment the id of the last one made,
+	// and dropWrites how many of the next comment writes have their answer cut (DropNextWrite).
+	comments    map[string][]GitHubComment
+	nextComment int64
+	dropWrites  int
 }
 
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
@@ -453,11 +461,18 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 		}
 	}
 	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-	g.answerRoute(status, r, seen)
-	call.Status = status.status
-	g.mu.Lock()
-	g.calls = append(g.calls, call)
-	g.mu.Unlock()
+	// Recorded however the answer ends: a write whose answer the stand cuts (DropNextWrite) ends
+	// the handler by panicking, and the call is still one the stand made.
+	defer func() {
+		call.Status = status.status
+		if call.Dropped {
+			call.Status = 0
+		}
+		g.mu.Lock()
+		g.calls = append(g.calls, call)
+		g.mu.Unlock()
+	}()
+	g.answerRoute(status, r, seen, &call)
 	return true
 }
 
@@ -468,9 +483,11 @@ func (g *GitHubStand) Calls() []GitHubCall {
 	return slices.Clone(g.calls)
 }
 
-func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen Request) {
+func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen Request, call *GitHubCall) {
 	w.Header().Set("Content-Type", "application/json")
 	switch route := g.route(seen); route.name {
+	case "issue-comments":
+		g.answerIssueComments(w, seen, route, call)
 	case "app":
 		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
@@ -508,7 +525,7 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	case "repository-id":
 		g.answerRepositoryByID(w, seen, route)
 	case "graphql":
-		g.answerGraphQL(w, seen)
+		g.answerGraphQL(w, seen, call)
 	case "rate-limit":
 		g.answerRateLimit(w, seen)
 	default:
@@ -935,6 +952,9 @@ type githubRoute struct {
 func (g *GitHubStand) route(seen Request) githubRoute {
 	if (seen.Method == http.MethodGet || seen.Method == http.MethodHead) && seen.Path == "/app" {
 		return githubRoute{name: "app"}
+	}
+	if comments, ok := issueCommentsRoute(seen); ok {
+		return comments
 	}
 	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
 		repository, _, _ := strings.Cut(rest, "/")
