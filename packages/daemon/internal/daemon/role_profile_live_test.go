@@ -79,6 +79,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -394,6 +395,24 @@ func roleProfileEnv(t *testing.T, name string) string {
 func kindBrokerFromEnv(t *testing.T) kindBroker {
 	t.Helper()
 	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
+}
+
+// kindBrokerMembers is the members of a kind proof's runtime.kubernetes block that put it on b, at
+// that block's indent: b as agent_secrets, and pod, the proof's own pod block, trusting b's CA and
+// running as the account b lets trade (kindBroker.trustedBy).
+func kindBrokerMembers(t *testing.T, b kindBroker, pod map[string]any) string {
+	t.Helper()
+	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(pod)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block strings.Builder
+	for _, line := range strings.SplitAfter(string(body), "\n") {
+		if line != "" {
+			block.WriteString("    " + line)
+		}
+	}
+	return block.String()
 }
 
 // secretFile writes body into a 0600 file of the run's own named name, and answers its path.

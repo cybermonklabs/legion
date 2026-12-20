@@ -332,8 +332,8 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 // its model route is the deployment's own, as docs/deployment.md says to give it: ANTHROPIC_API_KEY
 // through provider_keys, ANTHROPIC_BASE_URL and ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 // Oh My Pi's route, which the older daemon's image probe reads, is the ConfigMap
-// noInstallRouteConfigMap, mounted in every pod and named in PI_CONFIG_FILES as kindRoutePod
-// does; both boots mount it, and both put the pod on the kind broker (kindBrokerMembers), so HEAD
+// noInstallRouteConfigMap, mounted in every pod and named in PI_CONFIG_FILES by kindRoutePod;
+// both boots mount it, and both put the pod on the kind broker (kindBrokerMembers), so HEAD
 // sees no mount drift on the kept pod. Each boot is on dispatch_token_broker, so neither has a
 // dispatch_token_file: under kubernetes no launch carries a Dispatch token, and the loader
 // refuses that file beside the broker.
@@ -352,21 +352,13 @@ func (r *noInstallKind) config(name, image string) config.Config {
 			r.t.Fatal(err)
 		}
 	}
-	env := map[string]string{}
-	for _, pair := range append([]string{"ANTHROPIC_BASE_URL=" + r.model.url, "ANTHROPIC_MODEL=" + stepModelsClaudeModel,
-		"PI_CONFIG_FILES=" + roleProfileOverlayPath}, stepModelsClaudeQuiet...) {
+	pod := kindRoutePod(noInstallRouteConfigMap, noInstallRouteConfigMap)
+	env := pod["env"].(map[string]string)
+	for _, pair := range append([]string{"ANTHROPIC_BASE_URL=" + r.model.url, "ANTHROPIC_MODEL=" + stepModelsClaudeModel}, stepModelsClaudeQuiet...) {
 		variable, value, _ := strings.Cut(pair, "=")
 		env[variable] = value
 	}
-	broker := kindBrokerMembers(r.t, r.broker, map[string]any{
-		"env": env,
-		"volumes": []any{map[string]any{"name": noInstallRouteConfigMap, "config_map": map[string]any{"name": noInstallRouteConfigMap,
-			"items": []any{map[string]string{"key": "models.yml", "path": "models.yml"}, map[string]string{"key": "overlay.yml", "path": "overlay.yml"}}}}},
-		"volume_mounts": []any{
-			map[string]string{"volume": noInstallRouteConfigMap, "mount_path": roleProfileModelsPath, "sub_path": "models.yml"},
-			map[string]string{"volume": noInstallRouteConfigMap, "mount_path": roleProfileOverlayPath, "sub_path": "overlay.yml"},
-		},
-	})
+	broker := kindBrokerMembers(r.t, r.broker, pod)
 	kubeconfig, kubeContext := r.kubeconfig, r.kubeContext
 	setting, err := liveLeakCheckSetting()
 	if err != nil {

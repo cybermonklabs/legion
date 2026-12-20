@@ -15,7 +15,7 @@ A claim whose launch installs no plugin keeps the policy it had before that wait
 `TestAClaudeCodeClaimOnAnotherContractKeepsItsPod` (`internal/daemon/podupdate_drift_kinds_test.go`) holds that over a fake runtime.
 This control holds it with a real Claude Code, the claude-envoy of an older worker image, that commit's own daemon for launch, and HEAD's whole daemon after the upgrade on a real cluster.
 
-Runs on an amd64 (x86_64) Linux host only, whose `HEAD` is pushed to cybermonklabs/legion, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`;
+Runs on an amd64 (x86_64) Linux host only, whose `HEAD` is pushed to cybermonklabs/legion, with `docker`, `go`, `git`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`;
 it installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), unless `LEGION_E2E_KIND` names a kind, whose own default node image it then takes.
 Its cluster is the lib's, `legion-stale-no-install-<pid>`, and its Postgres and its NATS server, on [`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image, are containers of its own on the kind network; each is deleted on any exit.
 `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh)'s reason, with `head_worker_image`:
@@ -75,18 +75,18 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 |`store`|the Postgres container, with a `sessions` database for the session table the pod's launcher keeps Claude Code's transcript in|
 |`nats`|the NATS server with JetStream|
 |`proof`|the driver ran; its output, both daemons' logs, both `legion.yaml` files, the worker's pod and its `roles` log are copied to the evidence directory|
-|`broker-registrations`|the broker wrote at least one registration of a pod's session|
 |`no-install-register`|the older daemon answered the run's one registration 200 naming the issue's implementer, and its own registration log and the claim record agree on the older contract and generation|
 |`no-install-served`|HEAD answered at least one genuine ready and activity call with 2xx, the store holds post-upgrade activity, no call was refused for its contract, and the operator's post-upgrade task reached a new model request carrying its marker|
 |`no-install-no-relaunch`|the driver's `check no-install-no-relaunch: pass` line: after the second boot, over four drift warnings for the worker's Sandbox (the boot's and three sweeps'), the claim keeps its generation and its process (`PodUID/generation`), records the older contract with a live process, the run holds one registration, and the pod's `roles` container still runs the older image|
 |`no-install-not-counted`|the stale-plugin pass posted nothing and wrote no line naming the claim, and the state's `claimsToRefresh` reads 0 while the project's one claim is stale on every other term the count reads|
+|`broker-registrations`|the broker wrote at least one registration of a pod's session|
 |`verdict`|the driver exited 0 and printed its test's own `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh))|
 
 The driver prints each of the four as `check <name>: pass <detail>`, or `check <name>: fail <detail>` and ends there, and the script's verdict names the first of the four with no pass line.
 What the control stands in for lies outside the policy:
 Dispatch is the daemon package's board behind `stale-plugin-background.sh`'s front, which hands the board the daemon's own calls and answers each call of the pod's plugins (its session's answers, the open asks) 404, logging it.
-Both boots are on `dispatch_token_broker`, since a daemon with a `dispatch_url` boots on nothing else: each trades its Dispatch token at the daemon package's scratch broker, whose answers to that daemon's `whoami` and controller publication the front gives before the board.
-Each boot's `runtime.kubernetes.agent_secrets` is `lib/kind-broker.sh`'s fake broker, where it registers the worker's session, and both put the pod on that broker's CA and account, so the kept pod's spec is the same at both boots.
+Both boots are on `dispatch_token_broker`, since a daemon with a `dispatch_url` boots on nothing else: each trades its Dispatch token at the daemon package's scratch broker, whose answers to that daemon's `whoami` and controller publication the board gives.
+Each boot's `runtime.kubernetes.agent_secrets` is `lib/kind-broker.sh`'s fake broker, where the older boot registers the worker's session, and both put the pod on that broker's CA and account, so the kept pod's spec is the same at both boots.
 Envoy's listener answers the daemon's publishes and role reads as the package's `noticeListener` does and the pod's session as the plugins' pane harness does.
 GitHub serves the public repository (`octocat/Hello-World`), the token-command fixtures' identity and installation reads, and the shared public leak-check tarball.
 The older daemon's HTTPS requests use the closed `loopbackGitHub` CONNECT fixture and its ephemeral certificate.

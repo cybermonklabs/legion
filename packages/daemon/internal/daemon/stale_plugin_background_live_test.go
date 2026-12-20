@@ -35,8 +35,8 @@
 // Dispatch the daemon is told is the run's liveDispatch board; a pane's own Dispatch call is
 // answered 404 and logged to dispatch-pane-requests.log, since the board answers the daemon's
 // calls alone. A side on dispatch_token_broker trades its Dispatch token at the package's scratch
-// broker, whose two calls of a daemon on that setting the front answers before the board
-// (servesBrokerDaemon). GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare
+// broker, whose answers to that daemon's whoami and controller publication the board gives
+// (servedBootCall). GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare
 // acme/widgets that holds main and each issue's branch.
 //
 // The main run ends with the limit case (stale_plugin_background_limit_live_test.go): a hold past
@@ -641,14 +641,12 @@ func (r *staleBackgroundLive) holdSocket() {
 	r.cfg.DaemonURL = "http://" + listener.Addr().String()
 }
 
-// writeConfig writes the legion.yaml both daemons run on, with broker the one setting a side's
-// build decides (archivedRefusesTheSharedBearer): a build that refuses a daemon on the shared
-// dispatch_token_file bearer boots only on dispatch_token_broker, and a build from before that
-// refusal may not take the broker under tmux at all, so each side's file is the same but for that
-// line, and two sides of one build read one file. The pacing holds one refresh credit
-// and lets out one wake a minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what
-// makes R's refresh park behind D's. The registration deadline is thirty boot timeouts, an hour,
-// so I's held start is still adopted, not relaunched, when initial-registration lets it go.
+// writeConfig writes the legion.yaml a side boots on. With broker, which a side's build decides
+// (archivedRefusesTheSharedBearer), the file is legion-broker.yaml and adds dispatch_token_broker,
+// the one line that sets it apart. The pacing holds one refresh credit and lets out one wake a
+// minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what makes R's refresh park
+// behind D's. The registration deadline is thirty boot timeouts, an hour, so I's held start is
+// still adopted, not relaunched, when initial-registration lets it go.
 // `worker_background_hours` is the limit case's short limit (staleLimit), and
 // `worker_silence_minutes` a value under that limit, as the loader requires (staleSilence).
 func (r *staleBackgroundLive) writeConfig(overlays map[string]string, broker bool) string {
@@ -1031,11 +1029,9 @@ func (d *daemonLogTap) decode(line []byte) {
 
 // staleDispatchFront is the Dispatch URL the tmux runtime tells the daemon and every pane: the
 // daemon's own calls (its client names itself `legion-daemon/<release>`) go to the run's board,
-// which answers the calls a workflow daemon makes, but for the two calls only a daemon on
-// dispatch_token_broker makes, its whoami and its controller publication, which the package's
-// scratch broker answers for the token it minted (servesBrokerDaemon); a pane's call is answered
-// 404, as Dispatch answers what it does not hold, and logged, since the board fails the test on a
-// call it does not model and the proof reads nothing a pane asks Dispatch.
+// which answers the calls a workflow daemon makes; a pane's call is answered 404, as Dispatch
+// answers what it does not hold, and logged, since the board fails the test on a call it does not
+// model and the proof reads nothing a pane asks Dispatch.
 type staleDispatchFront struct {
 	board *liveDispatch
 	log   string
@@ -1044,9 +1040,7 @@ type staleDispatchFront struct {
 
 func (f *staleDispatchFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if strings.HasPrefix(req.UserAgent(), "legion-daemon/") {
-		if !sharedScratchBroker().servesBrokerDaemon(w, req) {
-			f.board.ServeHTTP(w, req)
-		}
+		f.board.ServeHTTP(w, req)
 		return
 	}
 	f.mu.Lock()

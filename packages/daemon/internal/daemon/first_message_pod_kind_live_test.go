@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -55,7 +54,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, kindBrokerMembers(t, kindBrokerFromEnv(t), map[string]any{}))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -342,38 +341,12 @@ func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clie
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
 	// The pod block already trusts the broker's CA and runs as the account the broker lets trade
-	// (firstMessagePodBroker); the model's files join it.
+	// (kindBrokerMembers); the model's files join it.
 	pod := &r.cfg.Runtime.Kubernetes.Pod
 	pod.Env["PI_CONFIG_FILES"] = "/etc/legion-first-message/overlay.yml"
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "first-message-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
 	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "first-message-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
 		corev1.VolumeMount{Name: "first-message-model", MountPath: "/etc/legion-first-message/overlay.yml", SubPath: "overlay.yml", ReadOnly: true})
-}
-
-// firstMessagePodBroker is the members of the proof's runtime.kubernetes block that put it on b,
-// the broker scripts/e2e/first-message-pod-kind.sh starts (lib/kind-broker.sh), at that block's
-// indent (kindBrokerMembers), with a pod block of nothing else.
-func firstMessagePodBroker(t *testing.T, b kindBroker) string {
-	t.Helper()
-	return kindBrokerMembers(t, b, map[string]any{})
-}
-
-// kindBrokerMembers is the members of a kind proof's runtime.kubernetes block that put it on b, at
-// that block's indent: b as agent_secrets, and pod, the proof's own pod block, trusting b's CA and
-// running as the account b lets trade (kindBroker.trustedBy).
-func kindBrokerMembers(t *testing.T, b kindBroker, pod map[string]any) string {
-	t.Helper()
-	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(pod)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var block strings.Builder
-	for _, line := range strings.SplitAfter(string(body), "\n") {
-		if line != "" {
-			block.WriteString("    " + line)
-		}
-	}
-	return block.String()
 }
 
 func podURLForward(t *testing.T, host, raw string) string {
