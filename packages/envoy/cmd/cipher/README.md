@@ -320,11 +320,11 @@ and the line ends `(a helper from before this release; its binary is /proc/<pid>
 
 A Kubernetes pod an operator launches by hand needs no credential a person installs and no machine
 login a person approves: it logs in and enrols itself with the projected ServiceAccount token its
-own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, and the token
-must be the pod's own projection, not one `kubectl create token` minted, since a login bound to no
-pod enrols nothing. It then holds a session key and its enrollment id in its key dir, as a box
-does, and a machine login, which Dispatch's machine-login page lists; each `enroll --pod` run logs
-in again with a launcher key it keeps only in memory.
+own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, or a person's
+pod's (below), and the token must be the pod's own projection, not one `kubectl create token`
+minted, since a login bound to no pod enrols nothing. It then holds a session key and its
+enrollment id in its key dir, as a box does, and a machine login, which Dispatch's machine-login
+page lists; each `enroll --pod` run logs in again with a launcher key it keeps only in memory.
 
 ```sh
 export AGENT_SECRETS_URL=https://broker.example AGENT_SECRETS_KEY_DIR=/run/agent-secrets
@@ -365,6 +365,16 @@ names its Dispatch projects as that person's session does: `enroll --pod` sends 
 Dispatch says the person may see every project on it. A restricted member's pod enrols nothing,
 whatever it names (`RESTRICTED_MEMBER_ENROLLS_NOTHING`). Any other pod names no project: the
 broker refuses its list `PROJECTS_NEED_A_PERSON`.
+
+A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names, running as an
+account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
+`person`, and acts as above for the person its `agent-session/owner` label names, while the
+namespace's roster group lists them, under a session the broker names for the pod's UID
+(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
+`PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
+which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
+`ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
 
 **Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
 `agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
