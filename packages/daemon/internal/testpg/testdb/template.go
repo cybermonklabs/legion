@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +82,9 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
 	profConn.Release()
+	if profFirst.CompareAndSwap(false, true) {
+		profInit(s.admin, name, "clone")
+	}
 	fmt.Fprintf(os.Stderr, "PROFILE clone at=%d acquire_us=%d create_us=%d alter_us=%d\n", profStart.UnixMicro(), profAcquired.Sub(profStart).Microseconds(), profCreated.Sub(profAcquired).Microseconds(), time.Since(profCreated).Microseconds())
 	return clone
 }
@@ -250,6 +254,16 @@ func (s *Template) prepare(dsn string) error {
 	if err := testservicetiming.Template(took, server); err != nil {
 		return err
 	}
+	warm, err := pgxpool.New(ctx, templateURL)
+	if err != nil {
+		return err
+	}
+	if _, err := warm.Exec(ctx, "select 1"); err != nil {
+		warm.Close()
+		return err
+	}
+	warm.Close()
+	profInit(admin, name, "template")
 	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
@@ -268,4 +282,12 @@ func templateAdminConfig(dsn string) (*pgxpool.Config, error) {
 	}
 	config.MaxConns = templateAdminConns
 	return config, nil
+}
+
+var profFirst atomic.Bool
+
+func profInit(admin *pgxpool.Pool, name, what string) {
+	var size int64
+	err := admin.QueryRow(context.Background(), "select coalesce((pg_stat_file('base/' || oid || '/pg_internal.init', true)).size, -1) from pg_database where datname = $1", name).Scan(&size)
+	fmt.Fprintf(os.Stderr, "PROFILE init %s %s size=%v err=%v\n", what, name, size, err)
 }

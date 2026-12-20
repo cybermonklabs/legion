@@ -144,5 +144,5 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1055 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_stat_statements,pg_textsearch \
   -c pg_textsearch.compress_segments=off -c pg_stat_statements.track=all -c pg_stat_statements.track_utility=on \
-  -c pg_stat_statements.track_planning=on -c pg_stat_statements.max=20000 -c track_functions=none -c autovacuum=off \
+  -c pg_stat_statements.track_planning=on -c pg_stat_statements.max=20000 -c track_functions=none \
   "$@" >>"$log" 2>&1
