@@ -167,7 +167,7 @@ theorem controls :
       reviewerRun lateNamed true true = "" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
       reviewerRun lateNamed true true = "" := by
-  decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The rule 14c of 498990ec refuses the late report that main takes. -/
 theorem refutes : ¬ TakesLateReport attestCodeOld := by
