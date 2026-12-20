@@ -212,8 +212,10 @@ instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown;
 the task, its place, the step's role and the phase it stands at. Go also writes a reason text, which the copy's state
 has no counterpart for (`NoticeOwed.stopped` owes every notice whose other fields are these). -/
 def stoppedNotice (t : Task) : Notice :=
-  { (default : Notice) with to := Controller, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
-      role := (stepAt t t.«at»).1.role, phase := phaseAt t }
+  { (default : Notice) with
+    to := Controller, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
+    role := (stepAt t t.«at»).1.role, phase := phaseAt t }
+
 instance (t : Task) : Decidable (MovableStop t) := by unfold MovableStop; infer_instance
 
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
