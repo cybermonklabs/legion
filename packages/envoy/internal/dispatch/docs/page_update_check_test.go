@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1681,22 +1682,49 @@ func TestAStaleFrameHeldAcrossTheWideningIsRefusedBeforeAnyEffect(t *testing.T) 
 }
 
 // The refusal of a stale frame is logged once, at WARN, with the room, the connection, the actor,
-// the version the page was admitted at and the room's required version.
+// the version the page was admitted at and the room's required version. The frame comes on the
+// context of a socket admitted writable at 18 to a room whose list requires 19, so the stale-frame
+// step answers it. On a live socket the commit that raised the room's version can close the page
+// before its frame applies, which ends the frame with nothing to log
+// (runStaleFrameAcrossWidening), so this row hands the frame to onPeerUpdate itself.
 func TestAStaleFrameRefusalIsLoggedOnceWithItsFields(t *testing.T) {
 	t.Parallel()
-	run := runStaleFrameAcrossWidening(t)
+	s, room, _, _, logs := pageCheckRoom(t, listSeed)
+	live := s.srv.GetDoc(room)
+	if required, _, _ := roomFactsOf(t, s, room); required != listVersion {
+		t.Fatalf("the room requires %d, want the list's %d", required, listVersion)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	testcleanup.Add(t, func() { cancel(nil) })
+	admission := &schemaAdmission{
+		key:      schemaAdmissionKey{room: room, token: strconv.Itoa(belowList)},
+		page:     schemaPageOf(page(belowList, belowList)),
+		writable: true,
+		cancel:   cancel,
+	}
+	s.schemaAdmissions.admit(admission)
+	const connection = 41
+	ctx = context.WithValue(ctx, connectionContextKey{}, &connectionState{room: room, id: connection, actor: classifiedAgent, admission: admission})
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 856)
+	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
+	update := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
+	origin := &pageUpdateCheckPage{name: "a page admitted at 18"}
+	err := s.onPeerUpdate(websocket.PeerUpdateInfo{Room: room, Doc: live, Update: update, Origin: origin, Context: ctx}, func() error {
+		return crdt.ApplyUpdateV1(live, update, origin)
+	})
+	var closed *websocket.PeerClose
+	if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
+		t.Fatalf("the stale frame was answered %v, want the close %d", err, contracts.DocumentAdmissionRevokedCloseCode)
+	}
 	const line = "dispatch: refuse a document update from a page admitted below the document's read version"
-	lines := run.logs.Lines(line)
+	lines := logs.Lines(line)
 	if strings.Count(lines, line) != 1 {
 		t.Fatalf("the stale frame's refusal logged %d times:\n%s", strings.Count(lines, line), lines)
 	}
-	for _, field := range []string{"level=WARN", "room=" + run.room, "connection=", "actor=", fmt.Sprintf("admitted=%d", belowList), fmt.Sprintf("required=%d", listVersion)} {
+	for _, field := range []string{"level=WARN", "room=" + room, fmt.Sprintf("connection=%d", connection), "actor=", fmt.Sprintf("admitted=%d", belowList), fmt.Sprintf("required=%d", listVersion)} {
 		if !strings.Contains(lines, field) {
 			t.Fatalf("the stale frame's refusal misses %s: %s", field, lines)
 		}
-	}
-	if strings.Contains(lines, "connection=0 ") {
-		t.Fatalf("the stale frame's refusal names no connection: %s", lines)
 	}
 }
 
