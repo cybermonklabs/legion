@@ -627,6 +627,8 @@ filegroup(
         "//packages/contracts:all_files",
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/docker/kubectl:all_files",
+        "//packages/daemon/docker/kubectl/image-check:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
