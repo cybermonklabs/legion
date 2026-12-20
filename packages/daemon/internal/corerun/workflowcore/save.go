@@ -123,7 +123,11 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		}
 		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
 		// one stands, else the role's row of no step, which stands for it until the step's entry moves
-		// it there; a new row of the step only where neither stands.
+		// it there; a new row of the step only where neither stands. A core row at place 0 — a run
+		// whose place a plan version left off its task's line (load.go's runOf) — is written only to
+		// its own (task, 0, role) row, never to the role's row of no step: the loader reads no place-0
+		// row (load.go's rowAt), while the no-step row stands for the role's steps of other tasks, so
+		// the fallback would overwrite a row the core still reads with a completion it never does.
 		task, place := l.rowKey(row.Place)
 		written := record.PhaseRow{Issue: issue, Role: claim.Role(row.Role), StepTask: task, StepPlace: place}
 		own, noStep := -1, -1
@@ -139,7 +143,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		switch {
 		case own >= 0:
 			written = phases[own]
-		case noStep >= 0:
+		case noStep >= 0 && !(l.planned && row.Place == 0):
 			written = phases[noStep]
 		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
