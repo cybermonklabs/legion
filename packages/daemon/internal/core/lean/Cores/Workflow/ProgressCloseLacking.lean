@@ -346,7 +346,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     obtain ⟨L, hL, hids, hall⟩ := SettleAttest.returnLacking_verifying st hc.1 hv
     rw [hL]
     exact ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun _ h => absurd h (by decide),
-      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2 hr hu, fun _ _ => SettleAttest.RowsOf.of_eq rfl⟩⟩
+      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu, fun _ _ => SettleAttest.RowsOf.of_eq rfl⟩⟩
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
   have hne : ∀ j n, j < st.s.tasks.length → n < st.s.tasks.length → j ≠ n → (X n).id ≠ (X j).id := by
