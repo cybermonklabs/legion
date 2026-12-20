@@ -5,15 +5,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 )
 
 const inputLimit = 64 << 20
+
+// archiveLimit bounds one artifact archive that download writes to disk. A test leg's
+// bazel-bep-<job>-<leg> holds its build events, its runs' compact execution logs and its test
+// logs; the largest measured before the logs joined it was 58 MB, near inputLimit, which still
+// bounds every answer read into memory and the one member of an archive that is read. 1 GiB is 16
+// times inputLimit, so an archive the logs double or treble is checked, and it stops a runaway
+// answer before it fills the disk of the runner or pod the checker runs on.
+const archiveLimit = 1 << 30
 
 // statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
 type statusError struct {
@@ -30,12 +40,14 @@ type apiClient struct {
 	github, githubToken, dispatch, dispatchToken string
 }
 
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+// open sends one GitHub request and returns its 2xx answer, which the caller closes, and the
+// request's path; an answer outside 2xx is a statusError.
+func (c *apiClient) open(ctx context.Context, method, path string, body any) (*http.Response, string, error) {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
 		reader = bytes.NewReader(b)
 	}
@@ -45,7 +57,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub request URL is invalid")
+		return nil, "", fmt.Errorf("GitHub request URL is invalid")
 	}
 	if c.githubToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
@@ -57,21 +69,57 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
+		return nil, "", fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
 	}
-	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer func() { _ = resp.Body.Close() }()
 		var answer struct {
 			Message string `json:"message"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+		return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
 	}
+	return resp, req.URL.Path, nil
+}
+
+func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+	resp, urlPath, err := c.open(ctx, method, path, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
+		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", urlPath, inputLimit)
 	}
 	return b, resp.Header, nil
+}
+
+// download writes the answer of GET path, at most limit bytes, to a temporary file and returns
+// it, read from its start, and its size. The caller closes and removes it; download removes it
+// itself on every error.
+func (c *apiClient) download(ctx context.Context, path string, limit int64) (*os.File, int64, error) {
+	resp, urlPath, err := c.open(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	f, err := os.CreateTemp("", "merge-bot-check-*.zip")
+	if err != nil {
+		return nil, 0, err
+	}
+	n, err := io.Copy(f, io.LimitReader(resp.Body, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("GitHub %s: the archive is larger than %d bytes, the most the checker reads of one archive", urlPath, limit)
+	} else if err != nil {
+		err = fmt.Errorf("GitHub %s: response unreadable: %w", urlPath, err)
+	} else if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+		err = seekErr
+	}
+	if err != nil {
+		return nil, 0, errors.Join(err, f.Close(), os.Remove(f.Name()))
+	}
+	return f, n, nil
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {

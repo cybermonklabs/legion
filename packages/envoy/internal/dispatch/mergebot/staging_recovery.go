@@ -143,6 +143,10 @@ var stagingSetupSteps = [...]string{
 	"Keep this leg's evidence",
 	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
 	"Warn that this leg's evidence was not kept",
+	"Keep this leg's result rows",
+	"Find the time ci-ok has left for the result rows",
+	"Download the legs' result rows",
+	"Keep this run's result rows",
 }
 
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the

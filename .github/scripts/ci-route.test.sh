@@ -975,12 +975,21 @@ class Shape(unittest.TestCase):
                     for step in value:
                         for step_key, step_value in step.items():
                             if "needs.targets.outputs" in json.dumps(step_value):
-                                self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
+                                if step.get("name") == "Decode this leg's result rows":
+                                    # It reads its own job's limit, to end inside it (ci-leg.sh rows),
+                                    # and nothing else of targets'.
+                                    self.assertEqual((step_key, [k for k, v in step_value.items() if "needs.targets" in v]),
+                                                     ("env", ["JOB_MINUTES"]), f"job {name}'s rows step")
+                                    self.assertEqual(step_value["JOB_MINUTES"], "${{ fromJSON(needs.targets.outputs.timeouts)"
+                                                     "[format('{0}-{1}', github.job, matrix.leg)] }}")
+                                else:
+                                    self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
                                 readers["targets"].add((name, f"step {step.get('name')}"))
         self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in
                                               ("timeout-minutes", "strategy", "steps",
                                                "step Run this leg's ordinary bazel test",
-                                               "step Run the daily pair from nothing and compare it")})
+                                               "step Run the daily pair from nothing and compare it",
+                                               "step Decode this leg's result rows")})
         self.assertEqual(readers["gate"], {(job, "if") for job in TEST_JOBS} | {("ci-ok", "name"), ("ci-ok", "steps")})
         self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
                          {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
@@ -1287,16 +1296,20 @@ class EmptyLegs(unittest.TestCase):
 
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
+    ROWS_UPLOAD = "Keep this leg's result rows"
 
-    def ran(self, document, job, leg, empty, docker="false", **tools):
+    def ran(self, document, job, leg, empty, docker="false", rows="", **tools):
         """The steps of a leg of job that run on a pull request, where restores wrote empty, docker
-        and, for each variable tool named (uv, docker_plugin), its output."""
+        and, for each variable tool named (uv, docker_plugin), its output, and the rows step wrote
+        rows where it is given."""
         case = next(case for case in CASES if case.name == "pull request")
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
                                           "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
+        if rows:
+            outputs["rows"]["outputs"] = {"rows": rows}
         evaluator = Evaluator({**case.context(document), "matrix": {"leg": leg}, "steps": outputs})
         return [step for index, step in enumerate(steps) if runs(step, evaluator, f"{job} step {index}")]
 
@@ -1311,9 +1324,16 @@ class EmptyLegs(unittest.TestCase):
                         graph = job == "test-arm64" and leg == 1
                         self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                           if not leg_own(step) and not (graph and graph_step(step))], [])
+                        # The rows upload runs only where the rows step decoded rows, which an
+                        # empty part never has (ci-leg.sh rows): it is owed nowhere here, it does
+                        # not run, and the same leg runs it once the rows step says rows=true.
                         owed = [step for step in steps
                                 if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
-                                and "inputs.daily-comparison" not in str(step.get("if", ""))]
+                                and "inputs.daily-comparison" not in str(step.get("if", ""))
+                                and step.get("name") != self.ROWS_UPLOAD]
+                        upload = next(step for step in steps if step.get("name") == self.ROWS_UPLOAD)
+                        self.assertNotIn(upload, ran)
+                        self.assertIn(upload, self.ran(document, job, leg, "true", docker, rows="true"))
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
                         self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
@@ -1572,20 +1592,23 @@ class Verdict(unittest.TestCase):
         after_upload = self.leg_steps_run(document, upload="success")
         self.assertEqual({key for key, go in after_upload.items() if not go},
                          {(job, self.WARNING) for job in self.WARNING_JOBS})
-        # The controls: each step back under always() runs on a cancelled run, in every test job.
-        # The upload carries `id: upload` on the host legs, and test-browser has an upload step of
-        # its own, so both of its places go back.
-        cancelled_if, always_if = "        if: ${{ !cancelled() }}\n", "        if: always()\n"
-        places = {name: [(f"        name: {name}\n", cancelled_if, always_if)] for name in self.LEG_STEPS}
-        places["Keep this leg's evidence"] = [
-            ("        name: Keep this leg's evidence\n        id: upload\n", cancelled_if, always_if),
-            ("      - name: Keep this leg's evidence\n", cancelled_if, always_if)]
-        places[self.WARNING] = [(f"        name: {self.WARNING}\n",
-                                 "        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}\n",
-                                 "        if: always() && steps.upload.outcome != 'success'\n")]
+        # The controls: each step back under always() runs on a cancelled run, in every test job,
+        # whether the job holds it by its anchor or, as test-browser holds its upload, as a step of
+        # its own. Each is changed in the parsed workflow, once for an anchored step that jobs share.
+        cancelled_if = {name: "${{ !cancelled() }}" for name in self.LEG_STEPS}
+        cancelled_if[self.WARNING] = "${{ !cancelled() && steps.upload.outcome != 'success' }}"
+        always_if = {name: "always()" for name in self.LEG_STEPS}
+        always_if[self.WARNING] = "always() && steps.upload.outcome != 'success'"
         for name in self.LEG_STEPS:
             with self.subTest(step=name):
-                broken = mutate(*[(head + old, head + new) for head, old, new in places[name]])
+                broken, changed = load(CI_TEXT), set()
+                for job in TEST_JOBS:
+                    for step in broken["jobs"][job]["steps"]:
+                        if step.get("name") == name and id(step) not in changed:
+                            self.assertEqual(step.get("if"), cancelled_if[name], (job, name))
+                            step["if"] = always_if[name]
+                            changed.add(id(step))
+                self.assertTrue(changed, name)
                 ran = self.leg_steps_run(broken, cancelled=True)
                 jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
                 self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
@@ -2004,9 +2027,11 @@ class StagingSetupSteps(unittest.TestCase):
         "Check the graph, its inputs, the image triggers and the Go test name lists",
         # private-names.
         "Check no file names the private deployment repository, company or internal host",
-        # The graph route's test legs, from the leg's own selection check to its verdict.
+        # The graph route's test legs, from the leg's own selection check to its verdict, and its
+        # decode of its result rows, which reads the members' tree's BEP with their tree's reader.
         "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
-        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Judge this leg",
+        "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Decode this leg's result rows",
+        "Judge this leg",
         # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1; its reading
         # of failed legs against the group's change is a judgement, as its verdict is.
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",

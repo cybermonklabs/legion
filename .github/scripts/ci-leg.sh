@@ -140,7 +140,10 @@
 #             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
 #             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
 #             (a failed build is a warning that leaves no leg/test2json, and the evidence step
-#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             then fails by name); the result reader the rows step runs,
+#             //tools/bazelci/cmd/ci-test-results, built by Bazel and copied to
+#             $RUNNER_TEMP/ci-test-results, outside leg/ (a failed build is a warning, and the
+#             rows step then fails by name); and, in a test-x86_64 or test-browser leg,
 #             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
 #             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
@@ -171,11 +174,13 @@
 #             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
-#             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
-#             named-job dispatch). A lost remote-cache input is recovered inside that one command
-#             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
-#             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             unzipped test outputs, its compact execution log, which holds the input key of each
+#             test spawn, in leg/ordinary/execution-log.binpb.zst, and --nocache_test_results where
+#             CI_LEG_FRESH is true (a fresh named-job dispatch). A lost remote-cache input is
+#             recovered inside that one command (.bazelrc's build:ci --rewind_lost_inputs), and
+#             Bazel's restart of the whole command after one is off
+#             (--experimental_remote_cache_eviction_retries=0), since each restart truncates the
+#             BEP file and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
 #             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
 #             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
@@ -200,10 +205,14 @@
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
 #             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
 #             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
+#             validated empty part) has no ledger, and gets none. Where leg/ exists, it writes
+#             leg/source-run.json, {"run_id": GITHUB_RUN_ID, "run_attempt": GITHUB_RUN_ATTEMPT}, so
+#             a downloaded copy of the artifact names the attempt that uploaded it; readers take
+#             that attempt from GitHub's API, never from this file. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
-#             from nothing, then `bazel-cache daily` over the two BEPs.
+#             from nothing, its BEP and compact execution log in leg/fresh/, then `bazel-cache
+#             daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
@@ -215,13 +224,30 @@
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#   rows      The leg's last step, before the upload of what it writes: the leg's result rows,
+#             `ci-test-results report` over leg/ as its artifact bazel-bep-<job>-<leg> holds it
+#             (the upload step passes the artifact's id in CI_LEG_ARTIFACT_ID), which reads the run
+#             attempt, its artifacts and its jobs from GitHub's API with GITHUB_TOKEN, into
+#             $RUNNER_TEMP/ci-rows/ci-rows-<job>-<leg>/ (report.json, rows.jsonl and
+#             metadata.json), which the next step uploads as ci-rows-<job>-<leg>, and rows=true in
+#             $GITHUB_OUTPUT. It decodes within the time job-time-left.sh gives (the job's limit,
+#             from JOB_MINUTES, less its age and a cleanup reserve) less the upload's minute
+#             (CI_LEG_ROWS_UPLOAD_SECONDS, 60), and publishes nothing where less than that and 30 s
+#             (CI_LEG_ROWS_DECODE_SECONDS) is left, where the time left is unknown, or where the
+#             decode reaches its deadline. Each way it publishes nothing prints "derivative rows not
+#             published: <reason>"; a leg no run of which left a BEP publishes nothing either. It
+#             fails by name with no reader, when the report fails, and when the report holds no
+#             source or unread invocation of the artifact, or one of another id: the API listed
+#             another artifact of that name, or none. Each invocation of the leg the report names
+#             unread is a warning: its rows are unread, as the daily reading reads them.
+#             why: .github/ci-notes/ci-job-test-arm64.md#the-result-rows
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack
-# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
-# records its client's environment in its build events, so the script unsets the token-request
-# variables before any Bazel command.
+# service, ordinary, daily and rows do nothing. Then each exports the variables leg/images,
+# leg/envoy-stack and leg/omp record (export_prepared), which a subcommand before prepare finds
+# none of. Bazel records its client's environment in its build events, so the script unsets the
+# token-request variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -229,10 +255,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets|rows <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | rows:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -527,6 +553,7 @@ cmd_prepare() {
   if [ -s "$legdir/go-tests" ]; then
     prepare_test2json
   fi
+  prepare_reader
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
@@ -559,6 +586,28 @@ prepare_test2json() {
     return 0
   fi
   printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
+}
+
+# prepare_reader: the result reader the rows step runs, //tools/bazelci/cmd/ci-test-results, which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/ci-test-results, out
+# of leg/, so the leg's artifact holds no binary. It is built here, before the tests, so the steps
+# after the test step, which LEG_TAIL_MINUTES bounds (.github/scripts/ci-targets/targets.py), build
+# nothing. The binary is rules_go's <name>_/<name> under bazel-bin, read as prepare_test2json reads
+# its own. A failure is a warning: the tests still run, and the rows step fails, naming the reader.
+prepare_reader() {
+  local bin why='' program=tools/bazelci/cmd/ci-test-results/ci-test-results_/ci-test-results
+  rm -f -- "$RUNNER_TEMP/ci-test-results"
+  if ! bazel build --config=ci //tools/bazelci/cmd/ci-test-results; then
+    why="building //tools/bazelci/cmd/ci-test-results failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //tools/bazelci/cmd/ci-test-results failed"
+  elif [ ! -x "$bin/$program" ]; then
+    why="//tools/bazelci/cmd/ci-test-results built no executable $bin/$program"
+  elif ! cp -f -- "$bin/$program" "$RUNNER_TEMP/ci-test-results"; then
+    why="copying //tools/bazelci/cmd/ci-test-results to $RUNNER_TEMP/ci-test-results failed"
+  fi
+  [ -z "$why" ] ||
+    echo "::warning::ci-leg: $job leg $leg: $why, so the rows step fails and the daily reading reads the leg from its artifact" >&2
 }
 
 # holds <label>: true when the part holds the label.
@@ -872,10 +921,16 @@ go_ledger() {
 }
 
 # cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
-# ledger, and its status.
+# ledger, and its status; then leg/source-run.json, where leg/ holds something the upload keeps.
+# A leg with nothing to keep uploads no artifact, as before, so the file never stands alone.
 cmd_evidence() {
   local status=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
+  if [ -n "$(find "$legdir" -mindepth 1 -print -quit 2> /dev/null)" ]; then
+    jq -n --argjson run_id "${GITHUB_RUN_ID:-}" --argjson run_attempt "${GITHUB_RUN_ATTEMPT:-}" '{$run_id, $run_attempt}' \
+      > "$legdir/source-run.json" ||
+      echo "::warning::ci-leg: $job leg $leg: GITHUB_RUN_ID \"${GITHUB_RUN_ID:-}\" and GITHUB_RUN_ATTEMPT \"${GITHUB_RUN_ATTEMPT:-}\" are no run and attempt, so the artifact names neither" >&2
+  fi
   exit "$status"
 }
 
@@ -936,6 +991,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1019,6 +1075,7 @@ cmd_daily() {
   local status=0
   bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/fresh/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
   # Its server holds memory the steps after it need.
@@ -1158,6 +1215,62 @@ cmd_failed_targets() {
   bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
   exit "$status"
 }
+
+# cmd_rows: the leg's result rows (the header's rows). Each way it publishes none prints one line,
+# "derivative rows not published: <reason>", and the daily reading then reads the leg from its
+# artifact; a reason that is a fault, not a lack of results or of time, also fails the step.
+cmd_rows() {
+  local unpublished="ci-leg: $job leg $leg: derivative rows not published"
+  if [ ! -f "$legdir/ordinary/bep.json" ] && [ ! -f "$legdir/fresh/bep.json" ]; then
+    echo "$unpublished: no run of the leg left a BEP"
+    return 0
+  fi
+  local reader=$RUNNER_TEMP/ci-test-results name=bazel-bep-$job-$leg id=${CI_LEG_ARTIFACT_ID:-}
+  local input=$RUNNER_TEMP/ci-rows-input out=$RUNNER_TEMP/ci-rows/ci-rows-$job-$leg
+  [[ $id =~ ^[1-9][0-9]*$ ]] ||
+    fail "derivative rows not published: CI_LEG_ARTIFACT_ID is \"$id\", not the id of the artifact $name this job uploaded"
+  [ -x "$reader" ] || fail "derivative rows not published: no result reader at $reader, which prepare builds"
+  # The rows steps are the leg's last, so the time left is what every step before them left, and a
+  # step after them would spend the reserve. The upload's share is its step's timeout-minutes, 1.
+  local left upload=${CI_LEG_ROWS_UPLOAD_SECONDS:-60} least=${CI_LEG_ROWS_DECODE_SECONDS:-30}
+  if ! left=$(bash "$script_dir/job-time-left.sh"); then
+    echo "$unpublished: the job's time left is unknown (job-time-left.sh's error is above)"
+    return 0
+  fi
+  if [ "$left" -lt $((least + upload)) ]; then
+    echo "$unpublished: $left s of the job's limit are left before its cleanup reserve, and the decode and the upload need $((least + upload)) s"
+    return 0
+  fi
+  rm -rf -- "$input" "$RUNNER_TEMP/ci-rows"
+  mkdir -p "$input"
+  # report reads each artifact of the run from the directory of its name under --input.
+  ln -s "$legdir" "$input/$name"
+  local status=0
+  timeout "$((left - upload))" "$reader" report --input "$input" --out "$out" || status=$?
+  if [ "$status" -eq 124 ]; then
+    echo "$unpublished: the decode reached its deadline of $((left - upload)) s, the job's time left less the upload's $upload s"
+    return 0
+  fi
+  [ "$status" -eq 0 ] || fail "derivative rows not published: ci-test-results report exited $status on $name (its error is above)"
+  # --input holds this leg alone, so the report names every other artifact of the run unread; the
+  # daily reading skips those (a part holds only what it read) and reads them where they are held.
+  local ids unread line
+  ids=$(jq -r --arg name "$name" '[.sources[], .unread[] | select(.artifact.name == $name) | .artifact.id] | unique | map(tostring) | join(" ")' "$out/report.json")
+  [ "$ids" = "$id" ] ||
+    fail "derivative rows not published: the report's artifact id(s) of $name are [$ids], and the upload's is $id: GitHub's API listed another artifact of that name, or none"
+  unread=$(jq -r --arg name "$name" '.unread[] | select(.artifact.name == $name) | "\(.invocation): \(.reason)"' "$out/report.json")
+  while IFS= read -r line; do
+    [ -z "$line" ] || echo "::warning::ci-leg: $job leg $leg: an invocation of $name is unread, $line" >&2
+  done <<<"$unread"
+  local size logs=() run
+  size=$(jq -r --argjson id "$id" '[.artifacts[] | select(.id == $id) | .size_in_bytes] | first // "unknown"' "$out/metadata.json")
+  for run in ordinary fresh; do
+    [ ! -f "$legdir/$run/execution-log.binpb.zst" ] || logs+=("$run $(wc -c < "$legdir/$run/execution-log.binpb.zst") bytes")
+  done
+  echo "rows=true" >> "${GITHUB_OUTPUT:?ci-leg: rows writes its output to GITHUB_OUTPUT, which is unset}"
+  echo "ci-leg: $job leg $leg: $(wc -l < "$out/rows.jsonl") row(s) of $name, artifact $id of $size bytes (compact logs: ${logs[*]:-none}), in $out"
+}
+
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
 # <restores output>=<the variable its tests declare in env_inherit>.
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)

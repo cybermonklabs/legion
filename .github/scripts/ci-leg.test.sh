@@ -43,6 +43,17 @@
 #     executed.jsonl before Bazel starts, then bep.json and go-targets.txt, which lists a go_test
 #     and a Go service_test and never a shell service_test; none for a leg that runs no bazel test,
 #     only the pre-execution part for a run that left no BEP, and the fresh run's own;
+#   - the result rows: the ordinary and fresh runs' compact execution logs, each named on its
+#     command line, the ordinary run's left in the leg; the evidence step's source-run.json, run
+#     4711 attempt 2, and none in a leg with nothing to keep; rows' report over the leg alone, after
+#     it reads the job's time left, with the job's token and no Bazel command, into
+#     ci-rows-<job>-<leg>/, bound to the artifact id the upload gave; another id, none and no
+#     uploaded id refused, each naming its ids; an unread invocation of the leg a warning naming it;
+#     nothing published, each with its "derivative rows not published" reason, where the time left
+#     is too short (89 s against the 90 s the decode and upload need, and 90 s publishing) or
+#     unknown, where the decode reaches its deadline (stopped there), and for a leg no run of which
+#     left a BEP; a failed report and a reader prepare could not build refused by name; and no rows
+#     for an empty part;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
@@ -149,7 +160,9 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 # on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third and
 # LEGION_TEST_OMP on a fourth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
-#         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
+#         --build_event_json_file, to that file when set, writes a stand-in compact execution log
+#         ("compact log", 12 bytes) to --execution_log_compact_file where the run names one, and
+#         exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
 #         1 when its target is $STUB_FAILING_BUILD and 0 otherwise; with $STUB_ORDINARY_STALL set,
 #         the ordinary run stalls as an interrupted client does (its comment below says how);
@@ -164,6 +177,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         (+_repo_rules2+omp_linux_amd64 by default, the name Bazel 8.9.0 gives it);
 #   build //bazel/go:test2json   writes the stand-in test2json, which prints that it ran, under
 #         bazel-bin (info bazel-bin names $RUNNER_TEMP/fake-bazel-bin);
+#   build //tools/bazelci/cmd/ci-test-results   writes the stand-in result reader (below) at
+#         rules_go's ci-test-results_/ci-test-results under bazel-bin;
 #   cquery, as Bazel's, reads one expression and exits 2 for more than one argument that is not
 #         an option (Bazel: "unexpected token ... after query expression");
 #   build exits 1 when any of its targets is $STUB_FAILING_BUILD;
@@ -226,6 +241,11 @@ case "$command" in
     printf '#!/bin/sh\necho "stand-in test2json $*"\n' > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     # Read-only, as Bazel leaves its outputs.
     chmod 0555 "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    reader=$RUNNER_TEMP/fake-bazel-bin/tools/bazelci/cmd/ci-test-results/ci-test-results_/ci-test-results
+    mkdir -p "${reader%/*}"
+    rm -f "$reader"
+    cp "$STUB_RESULT_READER" "$reader"
+    chmod 0555 "$reader"
     ;;
   info)
     case "${!#}" in
@@ -256,9 +276,12 @@ case "$command" in
     esac
     ;;
   test)
-    bep=
+    bep= log=
     for argument in "$@"; do
-      case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
+      case "$argument" in
+        --build_event_json_file=*) bep=${argument#*=} ;;
+        --execution_log_compact_file=*) log=${argument#*=} ;;
+      esac
     done
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
@@ -304,6 +327,7 @@ case "$command" in
       exit 8
     fi
     [ -z "$source" ] || cp "$source" "$bep"
+    [ -z "$log" ] || printf 'compact log\n' > "$log"
     exit "$status"
     ;;
   run)
@@ -393,6 +417,47 @@ printf '%s' "${STUB_BROWSER_OUTPUT-$(printf 'LEGION_SERVICE_IMAGES=v1:sha256:%06
 printf '\n'
 STUB
 chmod +x "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs"
+# The stand-in result reader, which the stand-in Bazel's build of //tools/bazelci/cmd/ci-test-results
+# lays out under bazel-bin. `report --input <dir> --out <dir>` logs its arguments and GITHUB_TOKEN
+# to $STUB_LOG, exits $STUB_REPORT_EXIT where set, runs no further than a sleep of
+# $STUB_REPORT_SLEEP seconds where set, and otherwise writes the out directory as the
+# reader does for the one leg directory under --input, which must hold ordinary/bep.json:
+# report.json, whose sources hold that leg's artifact as id $STUB_REPORT_ID (901 by default; no
+# source where 0) and whose unread entries are another leg's, not downloaded, then
+# $STUB_REPORT_UNREAD; rows.jsonl, one row; and metadata.json, which lists that artifact at
+# $STUB_ARTIFACT_SIZE bytes (1000 by default) and the other leg's at 99999999999.
+cat > "$work/result-reader" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'reader %s GITHUB_TOKEN=%s\n' "$*" "${GITHUB_TOKEN-unset}" >> "$STUB_LOG"
+if [ "$#" -ne 5 ] || [ "$1" != report ] || [ "$2" != --input ] || [ "$4" != --out ]; then
+  echo "stand-in reader: no answer for $*" >&2
+  exit 2
+fi
+if [ -n "${STUB_REPORT_SLEEP:-}" ]; then
+  exec sleep "$STUB_REPORT_SLEEP"
+fi
+if [ -n "${STUB_REPORT_EXIT:-}" ]; then
+  echo "stand-in reader: the report failed" >&2
+  exit "$STUB_REPORT_EXIT"
+fi
+legs=("$3"/*)
+if [ "${#legs[@]}" -ne 1 ] || [ ! -f "${legs[0]}/ordinary/bep.json" ]; then
+  echo "stand-in reader: --input holds no one leg directory with a BEP" >&2
+  exit 1
+fi
+name=${legs[0]##*/} id=${STUB_REPORT_ID:-901}
+other='{"artifact": {"id": 999, "name": "bazel-bep-test-x86_64-3"}, "invocation": "", "final": false, "reason": "the artifact was not downloaded"}'
+mkdir -p "$5"
+jq -n --arg name "$name" --argjson id "$id" --argjson other "$other" --argjson unread "${STUB_REPORT_UNREAD:-[]}" \
+  '{schema: 1, sources: (if $id == 0 then [] else [{artifact: {id: $id, name: $name}, invocations: [{run: "ordinary"}]}] end),
+    unread: ([$other] + $unread)}' > "$5/report.json"
+printf '{"target":"//:pass_test"}\n' > "$5/rows.jsonl"
+jq -n --arg name "$name" --argjson id "$id" --argjson size "${STUB_ARTIFACT_SIZE:-1000}" \
+  '{artifacts: [{id: $id, name: $name, size_in_bytes: $size}, {id: 999, name: "bazel-bep-test-x86_64-3", size_in_bytes: 99999999999}]}' \
+  > "$5/metadata.json"
+STUB
+chmod +x "$work/result-reader"
 # The stand-in output base's Oh My Pi repositories: the pinned one, an executable bin/omp beside a
 # lib/ file the archive also holds and the row bazel/ci_tools.bzl writes (<pin> <version>
 # <sha256>), and one whose row names no sha256.
@@ -463,6 +528,17 @@ if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
 fi
 STUB
 done
+# The stand-in job-time-left.sh logs `time-left` to $STUB_LOG and prints $STUB_TIME_LEFT (600 by
+# default), or fails, naming why, where $STUB_TIME_UNKNOWN is set.
+cat > "$root/.github/scripts/job-time-left.sh" <<'STUB'
+#!/usr/bin/env bash
+echo time-left >> "$STUB_LOG"
+if [ -n "${STUB_TIME_UNKNOWN:-}" ]; then
+  echo "job-time-left.sh: GET /repos/o/r/actions/runs/4711/attempts/2/jobs?per_page=100 failed" >&2
+  exit 1
+fi
+echo "${STUB_TIME_LEFT:-600}"
+STUB
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -475,7 +551,9 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
+    CI_LEG_ARTIFACT_ID GITHUB_TOKEN GITHUB_OUTPUT STUB_REPORT_EXIT STUB_REPORT_ID STUB_REPORT_UNREAD STUB_ARTIFACT_SIZE \
+    STUB_REPORT_SLEEP STUB_TIME_LEFT STUB_TIME_UNKNOWN CI_LEG_ROWS_UPLOAD_SECONDS CI_LEG_ROWS_DECODE_SECONDS
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -512,6 +590,7 @@ leg() {
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" STUB_OUTPUT_BASE="$work/output_base" \
+    STUB_RESULT_READER="$work/result-reader" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
@@ -537,7 +616,7 @@ leg validate test-x86_64 2
 check "validate exits 0" "$(is "$status" 0)"
 check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
 check "says the part is a validated empty part" "$(contains "$out" "a validated empty part")"
-for step in prepare service ordinary daily; do
+for step in prepare service ordinary daily rows; do
   leg "$step" test-x86_64 2
   check "$step exits 0" "$(is "$status" 0)"
   check "$step runs nothing" "$(contains "$out" "a validated empty part, so $step runs nothing")"
@@ -622,7 +701,7 @@ export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "runs bazel test over attempt 1's part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 leg verdict test-arm64 1
@@ -1154,7 +1233,7 @@ leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
@@ -1665,8 +1744,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
@@ -1739,7 +1818,7 @@ check "exits 0" "$(is "$status" 0)"
 check "writes the set" "$(is "$(cat "$temp/leg/daily/set.txt")" "//:pass_test
 //:reports_test")"
 check "the run from nothing has its own output base, reads the frozen file, no cache and no cached result, makes no symlink, and writes its own BEP" \
-  "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc test --config=ci --remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
+  "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc test --config=ci --remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/fresh/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
 check "one run from nothing" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
 check "the ordinary run's output base is not that one" "$(is "$(count "$calls" "--output_base=")" 2)"
 check "its server is stopped after it" "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc shutdown")"
@@ -1847,6 +1926,147 @@ check "the ordinary status is kept" "$(is "$(cat "$temp/leg/ordinary/status")" 1
 check "the fresh run and the comparator ran" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json") $(count "$calls" "bazel-cache -- daily")" "1 1")"
 
+# ------------------------------------------------------------------------------- the result rows
+
+# rows_ready: test-arm64 leg 1 of //:pass_test prepared, so the result reader is built, run over
+# the captured cold shape with its evidence kept, as the rows step finds it after the leg's other
+# steps, with the upload's artifact id 901, the job's token and a fresh GITHUB_OUTPUT; Bazel's log
+# starts again.
+rows_ready() {
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+  leg validate test-arm64 1
+  leg prepare test-arm64 1
+  leg service test-arm64 1
+  export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+  leg ordinary test-arm64 1
+  leg evidence test-arm64 1 ordinary
+  export CI_LEG_ARTIFACT_ID=901 GITHUB_TOKEN=t0ken GITHUB_OUTPUT="$temp/output"
+  rm -f "$temp/bazel.log" "$temp/output"
+}
+
+# unpublished <text>: the reason of the text's first "derivative rows not published: <reason>"
+# line, or nothing.
+unpublished() { sed -n 's/^.*derivative rows not published: //p' <<<"$1" | sed -n 1p; }
+# mentions <text> <word>...: true when the text holds each word, as a fixed string.
+mentions() {
+  local text=$1 word
+  shift
+  for word; do
+    grep -qF -- "$word" <<<"$text" || { echo false; return 0; }
+  done
+  echo true
+}
+# kept: what the rows step told the upload step, empty where it wrote nothing.
+kept() { cat "$temp/output" 2> /dev/null || true; }
+
+new_case "rows decodes the leg with the reader prepare built, bound to the artifact this job uploaded"
+rows_ready
+check "the ordinary run left its compact execution log in the leg" \
+  "$(is "$(cat "$temp/leg/ordinary/execution-log.binpb.zst")" "compact log")"
+check "evidence names the run and attempt that upload the artifact" \
+  "$(is "$(jq -c . "$temp/leg/source-run.json")" '{"run_id":4711,"run_attempt":2}')"
+leg rows test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "asks the job's time left, then runs the reader's report over the leg alone, with the job's token, and no Bazel command" \
+  "$(is "$calls" "time-left
+reader report --input $temp/ci-rows-input --out $temp/ci-rows/ci-rows-test-arm64-1 GITHUB_TOKEN=t0ken")"
+check "the leg's directory under --input is the leg itself, named as its artifact" \
+  "$(is "$(readlink "$temp/ci-rows-input/bazel-bep-test-arm64-1")" "$temp/leg")"
+check "writes report.json, rows.jsonl and metadata.json in the leg's own directory of the upload" \
+  "$(is "$(cd "$temp/ci-rows" && find . -type f | sort | tr '\n' ' ')" "./ci-rows-test-arm64-1/metadata.json ./ci-rows-test-arm64-1/report.json ./ci-rows-test-arm64-1/rows.jsonl ")"
+check "says rows=true for the upload step" "$(is "$(kept)" "rows=true")"
+check "names its row count, the artifact's id and size, and its compact log's size" \
+  "$(mentions "$out" "1 row(s)" "artifact 901" "1000 bytes" "ordinary 12 bytes")"
+check "publishes, and warns of nothing: another leg's unread entry is not this leg's" \
+  "$(is "$(unpublished "$out$err")|$(contains "$err" "::warning::")" "|false")"
+
+new_case "rows refuses a report bound to another artifact of the name, to none, or an upload with no id"
+rows_ready
+export STUB_REPORT_ID=902
+leg rows test-arm64 1
+check "another id exits 1" "$(is "$status" 1)"
+check "  naming the leg's artifact, the report's id and the upload's" \
+  "$(mentions "$(unpublished "$err")" "bazel-bep-test-arm64-1" "[902]" "901")"
+check "  and keeps no rows" "$(is "$(kept)" "")"
+export STUB_REPORT_ID=0
+leg rows test-arm64 1
+check "no entry of the leg exits 1" "$(is "$status" 1)"
+check "  naming no id of the report and the upload's" "$(mentions "$(unpublished "$err")" "[]" "901")"
+export STUB_REPORT_ID=901 CI_LEG_ARTIFACT_ID=
+leg rows test-arm64 1
+check "no uploaded id exits 1" "$(is "$status" 1)"
+check "  naming CI_LEG_ARTIFACT_ID" "$(mentions "$(unpublished "$err")" "CI_LEG_ARTIFACT_ID")"
+check "  before it asks the time or runs a report" "$(is "$(count "$calls" "time-left") $(count "$calls" "reader report")" "2 2")"
+
+new_case "an unread invocation of the leg is a warning, and the leg keeps its rows"
+rows_ready
+export STUB_REPORT_UNREAD='[{"artifact": {"id": 901, "name": "bazel-bep-test-arm64-1"}, "invocation": "fresh", "final": true, "reason": "the log is cut after entry 7"}]'
+leg rows test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "warns, naming the artifact, the invocation and the reason" \
+  "$(mentions "$(grep -F '::warning::' <<<"$err" || true)" "bazel-bep-test-arm64-1" "fresh" "the log is cut after entry 7")"
+check "says rows=true" "$(is "$(kept)" "rows=true")"
+
+new_case "rows publishes nothing where the job's time left cannot hold the decode and the upload"
+rows_ready
+export STUB_TIME_LEFT=89
+leg rows test-arm64 1
+check "89 s left exits 0" "$(is "$status" 0)"
+check "  naming the time left and the 90 s it needs" "$(mentions "$(unpublished "$out")" "89 s" "90 s")"
+check "  and runs no report and keeps no rows" "$(is "$(count "$calls" "reader report")|$(kept)" "0|")"
+export STUB_TIME_LEFT=90
+leg rows test-arm64 1
+check "90 s left decodes and keeps its rows" "$(is "$status $(kept)" "0 rows=true")"
+rm -f "$temp/output"
+unset STUB_TIME_LEFT
+export STUB_TIME_UNKNOWN=1
+leg rows test-arm64 1
+check "an unknown time left exits 0" "$(is "$status" 0)"
+check "  saying so" "$(mentions "$(unpublished "$out")" "unknown")"
+check "  and runs no report and keeps no rows" "$(is "$(count "$calls" "reader report")|$(kept)" "1|")"
+
+new_case "a decode that reaches its deadline is stopped there and publishes nothing"
+rows_ready
+export STUB_TIME_LEFT=3 CI_LEG_ROWS_UPLOAD_SECONDS=1 CI_LEG_ROWS_DECODE_SECONDS=1 STUB_REPORT_SLEEP=30
+started=$SECONDS
+leg rows test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "  within its 2 s deadline, not the decode's 30 s" "$(is "$((SECONDS - started < 10))" 1)"
+check "  naming the deadline" "$(mentions "$(unpublished "$out")" "deadline" "2 s")"
+check "  and keeps no rows" "$(is "$(kept)" "")"
+
+new_case "a failed report, or no reader, fails rows by name and keeps no rows"
+rows_ready
+export STUB_REPORT_EXIT=1
+leg rows test-arm64 1
+check "a failed report exits 1" "$(is "$status" 1)"
+check "  naming the report's exit and the artifact" "$(mentions "$(unpublished "$err")" "exited 1" "bazel-bep-test-arm64-1")"
+check "  and keeps no rows" "$(is "$(kept)" "")"
+unset STUB_REPORT_EXIT
+export STUB_FAILING_BUILD=//tools/bazelci/cmd/ci-test-results
+leg prepare test-arm64 1
+check "a failed build of the reader leaves prepare passing, so the tests still run" "$(is "$status" 0)"
+check "  warns, naming the reader and the rows step" \
+  "$(mentions "$(grep -F '::warning::' <<<"$err" || true)" "//tools/bazelci/cmd/ci-test-results" "rows step")"
+check "  and leaves no reader" "$(is "$(test -e "$temp/ci-test-results" && echo reader || echo none)" none)"
+leg rows test-arm64 1
+check "rows then exits 1" "$(is "$status" 1)"
+check "  naming the missing reader" "$(mentions "$(unpublished "$err")" "no result reader" "$temp/ci-test-results")"
+unset STUB_FAILING_BUILD
+
+new_case "a leg no run of which left a BEP has no rows, and evidence adds no file to a leg with nothing to keep"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "  and leaves the leg's directory empty, so its upload keeps no artifact" \
+  "$(is "$(find "$temp/leg" -mindepth 1 | wc -l | tr -d ' ')" 0)"
+export CI_LEG_ARTIFACT_ID=901 GITHUB_OUTPUT="$temp/output"
+leg rows test-arm64 1
+check "rows exits 0" "$(is "$status" 0)"
+check "  naming the missing BEP" "$(mentions "$(unpublished "$out")" "BEP")"
+check "  with no output and no reader run" "$(is "$(kept)$(count "$calls" "reader report")" 0)"
+
 # ------------------------------------------------------------------------- prepare and usage
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
@@ -1871,12 +2091,12 @@ LEGION_ENVOY_STACK_BIN $smoke_role_test
 LEGION_ENVOY_STACK_BIN $nats_stall_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
-new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
+new_case "prepare publishes @bun_checkout and builds the result reader, and does nothing more for a part that needs none of what it readies"
 select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, builds the result reader, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
@@ -1887,7 +2107,13 @@ query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
-query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
+query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))
+build --config=ci //tools/bazelci/cmd/ci-test-results
+info --config=ci bazel-bin")"
+check "copies the reader out of Bazel's output tree, out of leg/" \
+  "$(is "$(test -x "$temp/ci-test-results" && echo reader) $(test -e "$temp/leg/ci-test-results" && echo in-leg)" "reader ")"
+leg prepare test-arm64 1
+check "a second prepare in the same RUNNER_TEMP exits 0, replacing the read-only reader" "$(is "$status" 0)"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "builds no test2json, and records none" \
   "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
@@ -2267,7 +2493,7 @@ rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
 new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -2500,6 +2726,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets|rows <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

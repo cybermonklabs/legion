@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,76 @@ import (
 	"strings"
 	"testing"
 )
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// largeLegArchive serves a leg artifact whose ordinary/bep.json starts invocation "big", beside a
+// compact execution log of logBytes zero bytes stored uncompressed, so the archive is larger than
+// logBytes.
+func largeLegArchive(t *testing.T, logBytes int64) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		z := zip.NewWriter(w)
+		bep, err := z.Create("ordinary/bep.json")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		enc := json.NewEncoder(bep)
+		_ = enc.Encode(map[string]any{"started": map[string]any{"uuid": "big", "command": "test"}})
+		_ = enc.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{
+			map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": []any{}}}}}})
+		log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/execution-log.binpb.zst", Method: zip.Store})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// A checker that refuses the archive stops reading it, so a failed write here is no fault.
+		if _, err := io.CopyN(log, zeroReader{}, logBytes); err == nil {
+			_ = z.Close()
+		}
+	}))
+}
+
+// A leg artifact larger than inputLimit, as its compact execution logs can make one, is read from
+// a temporary file within archiveLimit: its build events' invocation is checked, and the file is
+// gone after.
+func TestStagingCacheReadsAnArchiveAboveTheResponseLimit(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	server := largeLegArchive(t, inputLimit+(1<<20))
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	got, err := c.cacheEvidence(t.Context(), "acme/widgets", artifact{ID: 601, Name: "bazel-bep-test-arm64-1"})
+	if err != nil || len(got.Invocations) != 1 || got.Invocations[0].ID != "big" {
+		t.Fatalf("an archive above inputLimit: %+v, %v; want invocation big read", got, err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("the temporary archive was left behind: %v, %v", left, err)
+	}
+}
+
+// An archive above the checker's bound is refused, naming the artifact and the bound, and the
+// temporary file is gone after.
+func TestStagingCacheRefusesAnArchiveAboveItsBound(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	server := largeLegArchive(t, 2<<20)
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	_, err := c.cacheEvidenceWithin(t.Context(), "acme/widgets", artifact{ID: 601, Name: "bazel-bep-test-arm64-1"}, 1<<20)
+	if err == nil || !strings.Contains(err.Error(), "artifact bazel-bep-test-arm64-1:") || !strings.Contains(err.Error(), "larger than 1048576 bytes") {
+		t.Fatalf("an archive above its bound: %v; want a refusal naming the artifact and 1048576 bytes", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("the temporary archive was left behind: %v, %v", left, err)
+	}
+}
 
 func TestStagingRecordedDrill(t *testing.T) {
 	for _, tc := range []fixtureCase{

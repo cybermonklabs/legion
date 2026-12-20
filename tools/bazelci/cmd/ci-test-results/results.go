@@ -127,6 +127,23 @@ type reportMetadata struct {
 	Jobs      []gh.Job      `json:"jobs"`
 }
 
+// reportMetadataRecord is metadata.json: reportMetadata with each artifact as artifactObservation,
+// which keeps no workflow_run.head_branch. The run's ref stays in Run, as each row holds it.
+// `report --metadata` reads the file back as reportMetadata.
+type reportMetadataRecord struct {
+	Run       runIdentity           `json:"run"`
+	Artifacts []artifactObservation `json:"artifacts"`
+	Jobs      []gh.Job              `json:"jobs"`
+}
+
+func (m reportMetadata) record() reportMetadataRecord {
+	r := reportMetadataRecord{Run: m.Run, Artifacts: make([]artifactObservation, 0, len(m.Artifacts)), Jobs: m.Jobs}
+	for i := range m.Artifacts {
+		r.Artifacts = append(r.Artifacts, observeArtifact(&m.Artifacts[i]))
+	}
+	return r
+}
+
 // fetchMetadata reads the run attempt, its artifacts and its jobs through the API.
 func fetchMetadata(ctx context.Context, client *gh.Client, repository string, run int64, attempt int) (reportMetadata, error) {
 	r, err := client.Attempt(ctx, run, attempt)
@@ -330,7 +347,7 @@ func keyFaults(rows []sourceRow) []string {
 // reportCommand is `report --input <dir> --out <dir> [--metadata <file>]`: the run attempt's
 // result report of the bazel-bep-* artifacts downloaded under --input. Without --metadata it
 // reads the attempt from GitHub's API with GITHUB_TOKEN, as GITHUB_REPOSITORY, GITHUB_RUN_ID and
-// GITHUB_RUN_ATTEMPT name it, and keeps what it read as metadata.json.
+// GITHUB_RUN_ATTEMPT name it, and keeps what it read as metadata.json (reportMetadataRecord).
 func reportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("report", flag.ContinueOnError)
 	legs := flags.String("input", "", "the directory of the run's downloaded bazel-bep-* artifacts")
@@ -368,7 +385,7 @@ func reportCommand(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	if *metadata == "" {
-		if err := writeJSONFile(filepath.Join(*out, "metadata.json"), meta); err != nil {
+		if err := writeJSONFile(filepath.Join(*out, "metadata.json"), meta.record()); err != nil {
 			return 1, err
 		}
 	}

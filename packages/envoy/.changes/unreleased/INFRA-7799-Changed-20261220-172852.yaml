@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `merge-bot-check staging` reads each leg's `bazel-bep-*` archive from a temporary file it removes
+  afterward, up to 1 GiB, so an archive larger than 64 MiB is checked; the `ordinary/bep.json` it
+  reads stays bounded by 64 MiB, and a larger archive is refused, naming the artifact and the bound.
+  The merge bot reads a failure of the steps that publish CI's result rows (`Keep this leg's result
+  rows`, `Find the time ci-ok has left for the result rows`, `Download the legs' result rows` and
+  `Keep this run's result rows`) as a setup failure of its staging run.
+time: 2026-12-20T17:28:52Z
+custom:
+    Issue: INFRA-7799

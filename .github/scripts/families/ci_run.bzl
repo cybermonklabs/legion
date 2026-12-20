@@ -35,6 +35,19 @@ def ci_run_targets():
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
+    # Job test-arm64: the time a job has left before its own limit, less a reserve for the steps
+    # GitHub runs after its last (job-time-left.sh), which a leg's rows step and ci-ok's result
+    # rows read, over a stand-in curl: the job's start from the API, the token kept off curl's
+    # command line, and each refusal by name.
+    harness_test(
+        name = "job_time_left_test",
+        src = "job-time-left.test.sh",
+        data = [
+            "job-time-left.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
     # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
     harness_test(

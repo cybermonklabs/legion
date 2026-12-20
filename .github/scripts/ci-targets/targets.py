@@ -227,7 +227,10 @@ LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
 # (the `ordinary-timeouts` output: the leg's limit less its setup and this, and less the daily
 # step's own limit on a run that owes the daily pair) leaves time for: the evidence, upload and
-# verdict steps, leg 1's graph checks, the post steps and the containers' stop.
+# verdict steps, leg 1's graph checks, the post steps and the containers' stop. The result rows'
+# decode and upload come after all of them and take no share of this: they run only in what the
+# job's own limit has left less a 120 s reserve for the post steps (ci-leg.sh rows, through
+# job-time-left.sh), and publish nothing where that cannot hold them.
 # ci-leg.sh interrupts the Bazel client 60 s before that limit (its own deadline, from the leg's
 # step_minutes, which a step in a job container needs, since the runner's signal at the limit
 # reaches no process there), so the server cancels the run and the step ends `failure`. Those steps

@@ -4,12 +4,13 @@
 A test that failed and passed at one input key is flaky by definition, so the reading names each such test from the results CI already keeps.
 
 The workflow runs on a dispatch of main alone.
-Until the producer merges, no run of ci.yaml publishes a ci-results report, so a scheduled reading would fail as incomplete every day; the pull request that adds the producer adds the daily schedule.
+Each leg of ci.yaml keeps its compact execution log and its rows, and ci-ok merges them into each run's `ci-results-<attempt>` report ([the result rows](ci-job-test-arm64.md#the-result-rows)).
+`producerStart` (`daily.go`) stays zero, so a reading reads no day yet; the daily schedule and `producerStart` come in a follow-up pull request after that producer merges, with `producerStart` the start of the UTC day after the merge day, the first day every run of that day keeps its logs and rows.
 
 ## What the reading reads and publishes
 
-Each run of ci.yaml publishes one report for each attempt, `ci-results-<attempt>`: each test leg decodes its own invocations into `ci-rows-<job>-<leg>` (report.json and rows.jsonl, one row for each Bazel test result), and ci-ok merges the attempt's legs into one archive, a directory for each leg.
-A row holds the result's input key, computed from the leg's compact execution log, together with its target, configuration, shard, attempt, status, time and JUnit cases.
+Each run of ci.yaml publishes one report for each attempt, `ci-results-<attempt>`: each test leg decodes its own invocations into `ci-rows-<job>-<leg>` (report.json and rows.jsonl, one row for each Bazel test result, and metadata.json, what GitHub's API said of the run attempt, its artifacts and its jobs, each artifact without its run's branch name), and ci-ok merges the attempt's legs into one archive, a directory for each leg.
+A row holds the result's input key, computed from the leg's compact execution log, together with its target, configuration, shard, attempt, status, time and JUnit cases, and the run's ref, event and head and the job's runner.
 The reading's cutoff is the start of the current day in UTC, or the earlier day's start that a dispatch names.
 It reads the day before the cutoff, and takes the six days before that from earlier readings' artifacts, which it reads again only where one is missing, incomplete or of another schema.
 A day is complete over what was published in it. Its population is each `bazel-bep-<job>-<leg>` (each job's legs 1 to 16) and each `ci-results-<attempt>` artifact whose API `created_at` falls in the day, as GitHub lists them now; a day is complete only when the reading read each of them with its digest.
@@ -43,7 +44,7 @@ A reading that left a source unread, whose discovery stopped, or that was cut at
 The next reading takes that progress and reads only the sources it left.
 A reading makes about 1,100 calls: each name walked twice over the day and the 6-hour margin, about 15 pages for a busy leg name. It records its token's hourly limit and what remained of it from GitHub's first answer (`first_rate` in collection.json and the manifest). Under a budget of 1,000 calls an hour, the client waits for the reset GitHub names, inside the step's deadline, and a reading cut at that deadline publishes incomplete; the next reading reads what it left.
 A re-run attempt collects nothing: it publishes an incomplete refusal under its own attempt's name, which names a new dispatch on main as the way to read again.
-Days that end by `producerStart` (`daily.go`), which the producer's pull request sets, are recorded as before the producer, and no source of them is read.
+Days that end by `producerStart` (`daily.go`) are recorded as before the producer, and no source of them is read.
 
 ## One reading at a time
 

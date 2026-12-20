@@ -51,6 +51,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
+The run also writes Bazel's compact execution log, `ordinary/execution-log.binpb.zst` (`--execution_log_compact_file`), the one place a test spawn's input key can be read from; the daily pair's run from nothing writes its own in `fresh/`.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 `--config=ci` gives Bazel `--keep_going` (`.bazelrc`), so a failed build stops no other target of the part (a failing test never did: `--test_keep_going` is Bazel's default): the targets it does not reach still run, and those it reaches are FAILED TO BUILD. One run reports every failing test, and the verdict still fails the leg on each; a crash or an interrupt still ends the run.
 
@@ -102,8 +103,36 @@ The step's limit is 2 minutes.
 Over 1,444 uploads of these two jobs in 112 passing runs of 2026-12-15, the longest took 6 s and 99 percent took 3 s or less.
 The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 49672638092, which uploaded in 4 s; 2 minutes uploads it at 0.5 MB/s.
 
+The artifact also holds each run's compact execution log, its one copy, which Bazel writes compressed with zstd, so the upload's zip does not shrink it.
+Its size follows the spawns the leg ran or took from the remote cache, and the 58 MB above was measured before any leg wrote one; the rows step prints each leg artifact's size, from the API, with its compact logs' sizes.
+`merge-bot-check staging` reads each `bazel-bep-*` archive from a temporary file it removes afterward, up to 1 GiB (`archiveLimit`, `packages/envoy/cmd/merge-bot-check/github.go`), and the one member it reads, `ordinary/bep.json`, up to 64 MiB (`inputLimit`); a larger archive is refused, naming the artifact and the bound.
+Where `leg/` holds anything to upload, the evidence step adds `leg/source-run.json`, the run id and attempt that uploaded the artifact, so a downloaded copy names them; every reader takes the run and attempt from GitHub's API, never from that file.
+
 test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
 That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
+
+## The result rows
+
+The leg's last two steps, after its verdict, its failed targets and, on test-arm64's leg 1, the graph checks, are "Decode this leg's result rows", which runs `ci-leg.sh rows`, and "Keep this leg's result rows", which uploads what it wrote as `ci-rows-<job>-<leg>`, 90 days, replaced by a re-run of the leg as its `bazel-bep-*` artifact is.
+`rows` runs `tools/bazelci/cmd/ci-test-results report` over `leg/`, the files its artifact holds: one row for each Bazel test result of each invocation (`ordinary/`, and `fresh/` on a run that owes the daily pair), with the input key of the result's own test spawn from the compact execution log, its JUnit cases, and its run, job, runner and artifact.
+The archive holds one directory, `ci-rows-<job>-<leg>/`, with report.json, rows.jsonl and metadata.json, so ci-ok's merge lays every leg's beside the others ([the run's result rows](ci-job-targets.md#the-runs-result-rows)).
+
+`report` reads the run attempt, the run's artifacts and the attempt's jobs from GitHub's API under the job's own `GITHUB_TOKEN`, with the `actions: read` the legs hold for it; the step's environment hands the token to `rows` alone, which runs no Bazel command, whose build events would record it.
+So a row's run, ref, head, event and job come from the API, never from a file of the leg.
+`metadata.json` keeps that answer with each artifact as `artifactObservation`, without its run's branch name; report.json and rows.jsonl keep the run's ref and the job's runner, which each result needs.
+The step binds the report to the artifact this job kept: the report's entries for `bazel-bep-<job>-<leg>` must name the id the upload step gave (`CI_LEG_ARTIFACT_ID`), or the step fails and the leg keeps no rows.
+The report names every other artifact of the run unread, since `leg/` holds this leg alone, and the daily reading skips a part's unread legs and reads each where it is held.
+An invocation of the leg that `report` cannot read (a log cut short, a run with no compact log) is a warning, and its rows are unread in the report as they are to the daily reading.
+
+The rows are optional evidence, and the leg's job limit holds its required steps, so they take only what that limit leaves: a job its limit cancels is `cancelled`, and ci-ok fails it, whatever a step's `continue-on-error` says.
+`rows` reads the job's start from the API (`.github/scripts/job-time-left.sh`, the job whose check run is `job.check_run_id`, as a step of test-browser's container cannot read the runner's processes) and its limit from `targets`' `timeouts`, and keeps 120 s for what runs after the last step: the post steps, setup-bazel's remote-cache drain of up to 60 s among them, the containers' stop and Complete job.
+Of what is left it gives the upload its step's limit, 1 minute, and the decode the rest, which `timeout` holds it to; it decodes nothing where less than 90 s is left (the decode's least 30 s and the upload's 60), or where the time left is unknown.
+Each way the leg publishes no rows prints `derivative rows not published: <reason>`.
+The two steps are the leg's last on purpose: what runs before them is in the time they read, and a step added after them would spend the reserve, so a later step goes before them.
+
+`prepare` builds the reader with Bazel and copies it to `$RUNNER_TEMP/ci-test-results`, so the rows step builds nothing in the time after the test step; a failed build is a warning there, and `rows` then fails by name.
+Neither step fails the leg (`continue-on-error`): the daily reading reads a leg that kept no rows from its `bazel-bep-*` artifact, as it reads any leg no report holds.
+An empty part, a leg whose runs left no BEP, and a leg whose evidence upload failed keep no rows.
 
 ## The failed targets
 

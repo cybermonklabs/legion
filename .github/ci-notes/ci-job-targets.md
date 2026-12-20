@@ -371,6 +371,15 @@ The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `!cancelled()` (
 `ci-ok` is the job's own check in the correct workflow suite; no job of ci.yaml needs `checks: write`.
 `contents: read` permits checkout, and `actions: write` permits artifact downloads and the force-cancel of the withheld verdict; the held check's reads of the queue branch and of the base's history are git's, of the public repository, with no token.
 
+## The run's result rows
+
+After its verdict, ci-ok merges the legs' result rows into this attempt's report, `ci-results-<attempt>`, which the daily reading reads ([the daily reading](ci-test-daily.md#what-the-reading-reads-and-publishes)), so the reading reads one archive a run attempt in place of every leg's artifact.
+The step "Download the legs' result rows" takes the newest `ci-rows-<job>-<leg>` of each name the run holds, each with the digest its upload gave, and "Keep this run's result rows" uploads them together, 90 days, a directory a leg ([the result rows](ci-job-test-arm64.md#the-result-rows)).
+On a re-run attempt the newest of a leg not run again is the earlier attempt's, so `ci-results-2` holds attempt 1's rows of such a leg beside attempt 2's of the legs run again, and each part names its own attempt.
+A run whose legs kept no rows, a pull request's run that tests nothing among them, uploads no report, and the reading reads its legs' originals.
+They run where the verdict runs (`!cancelled()`, `always()` on a merge group), after it, so the report holds a failed run's rows too, and only in what ci-ok's own 15 minutes have left: "Find the time ci-ok has left for the result rows" reads its start from the API (`.github/scripts/job-time-left.sh`) and keeps 120 s for the post steps; with less than 120 s more it prints `derivative rows not published: <reason>` and the two steps skip, and otherwise the download gets what is left less the upload's 1 minute.
+None of the three fails ci-ok (`continue-on-error`), and no job of its own runs them, so a run starts no more jobs than before.
+
 ## A failure the group did not cause
 
 On a merge group, a test that fails while no pull request of the group changes any of its inputs does not hold the group: the group did not cause the failure (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy).

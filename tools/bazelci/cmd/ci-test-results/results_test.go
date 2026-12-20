@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -149,6 +153,102 @@ func TestAReportOfTheSameSourcesIsTheSameBytes(t *testing.T) {
 	rows, err := readRows(first)
 	if err != nil || len(rows) != 8 {
 		t.Errorf("reading the written rows: %d rows, %v", len(rows), err)
+	}
+}
+
+// A leg's rows step runs report with no --metadata: report reads its run attempt, the run's
+// artifacts and the attempt's jobs from GitHub's API and keeps them as metadata.json. Each artifact
+// there is its artifactObservation, with no workflow_run.head_branch; report.json and each row
+// keep the run's ref and the job's runner. report --metadata reads the file back to the same bytes.
+func TestAReportKeepsItsMetadataWithNoArtifactBranch(t *testing.T) {
+	const branch = "legion/ACME-1.secret-branch"
+	legs, meta := legsFixture(t)
+	for i := range meta.Artifacts {
+		w := &meta.Artifacts[i].WorkflowRun
+		w.HeadBranch, w.RepositoryID, w.HeadRepositoryID = branch, 7, 7
+	}
+	answer := func(v any) []byte {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	run := answer(map[string]any{"id": 77, "run_attempt": 1, "path": meta.Run.Workflow, "event": meta.Run.Event, "head_branch": meta.Run.HeadBranch,
+		"head_sha": reportHead, "status": "in_progress", "repository": map[string]any{"id": 7, "full_name": meta.Run.Repository},
+		"head_repository": map[string]any{"id": 7, "full_name": meta.Run.HeadRepository}})
+	artifacts := answer(map[string]any{"total_count": len(meta.Artifacts), "artifacts": meta.Artifacts})
+	jobs := answer(map[string]any{"total_count": len(meta.Jobs), "jobs": meta.Jobs})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/cybermonklabs/legion/actions/runs/77/attempts/1":
+			w.Write(run)
+		case "/repos/cybermonklabs/legion/actions/runs/77/attempts/1/jobs":
+			w.Write(jobs)
+		case "/repos/cybermonklabs/legion/actions/runs/77/artifacts":
+			w.Write(artifacts)
+		default:
+			t.Errorf("an unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for name, value := range map[string]string{"GITHUB_API_URL": server.URL, "GITHUB_TOKEN": "", "GITHUB_REPOSITORY": "cybermonklabs/legion",
+		"GITHUB_RUN_ID": "77", "GITHUB_RUN_ATTEMPT": "1"} {
+		t.Setenv(name, value)
+	}
+	live, offline := t.TempDir(), t.TempDir()
+	if status, err := reportCommand(context.Background(), []string{"--input", legs, "--out", live}); status != 0 || err != nil {
+		t.Fatalf("report from the API: status %d, %v", status, err)
+	}
+	kept, err := os.ReadFile(filepath.Join(live, "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(kept, []byte(branch)) || bytes.Contains(kept, []byte("ACME-1")) {
+		t.Errorf("metadata.json holds the artifacts' branch %q:\n%s", branch, kept)
+	}
+	var record struct {
+		Artifacts []struct {
+			WorkflowRun map[string]any `json:"workflow_run"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(kept, &record); err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Artifacts) != len(meta.Artifacts) {
+		t.Fatalf("metadata.json holds %d artifacts, want the API's %d", len(record.Artifacts), len(meta.Artifacts))
+	}
+	want := []string{"head_repository_id", "head_sha", "id", "repository_id"}
+	for _, a := range record.Artifacts {
+		var keys []string
+		for key := range a.WorkflowRun {
+			keys = append(keys, key)
+		}
+		if slices.Sort(keys); !slices.Equal(keys, want) {
+			t.Errorf("an artifact's workflow_run holds %v, want %v", keys, want)
+		}
+	}
+	report, err := readReport(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readRows(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Run.HeadBranch != meta.Run.HeadBranch || len(rows) != 8 || rows[0].Run.HeadBranch != meta.Run.HeadBranch || rows[0].Job.RunnerName == "" {
+		t.Errorf("report run %+v and %d rows, the first %+v: want the run's ref %q in each and the job's runner", report.Run, len(rows), rows[0].Run, meta.Run.HeadBranch)
+	}
+	if status, err := reportCommand(context.Background(), []string{"--input", legs, "--out", offline, "--metadata", filepath.Join(live, "metadata.json")}); status != 0 || err != nil {
+		t.Fatalf("report from metadata.json: status %d, %v", status, err)
+	}
+	for _, name := range []string{reportFile, rowsFile} {
+		a, errA := os.ReadFile(filepath.Join(live, name))
+		b, errB := os.ReadFile(filepath.Join(offline, name))
+		if errA != nil || errB != nil || !bytes.Equal(a, b) {
+			t.Errorf("%s from metadata.json differs from the API's (%v, %v)", name, errA, errB)
+		}
 	}
 }
 

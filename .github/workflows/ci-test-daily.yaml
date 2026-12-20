@@ -8,7 +8,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # days before it, and publish the tests that failed and passed at one input key
 # (flaky-tests.json) and that evidence at main's key (main-confirmed.json). A reading that left a
 # source unread fails, after publishing its progress.
-# No run publishes a ci-results report until the producer merges, which adds the daily schedule.
+# The schedule comes with producerStart (daily.go), in a pull request after the producer merges.
 # why: .github/ci-notes/ci-test-daily.md#what-the-reading-reads-and-publishes
 on:
   workflow_dispatch:

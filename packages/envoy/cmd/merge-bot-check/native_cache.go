@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 )
 
@@ -133,15 +133,23 @@ type stagingCache struct {
 }
 
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
+	return c.cacheEvidenceWithin(ctx, repo, a, archiveLimit)
+}
+
+// cacheEvidenceWithin reads the leg artifact's archive, at most limit bytes, from a temporary file
+// it removes before it returns, so an archive larger than inputLimit is read without holding it in
+// memory; the one member it reads, ordinary/bep.json, stays bounded by inputLimit.
+func (c *apiClient) cacheEvidenceWithin(ctx context.Context, repo string, a artifact, limit int64) (stagingCache, error) {
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
 	if a.Expired {
 		return evidence, fmt.Errorf("artifact %s expired", a.Name)
 	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	f, size, err := c.download(ctx, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), limit)
 	if err != nil {
-		return evidence, err
+		return evidence, fmt.Errorf("artifact %s: %w", a.Name, err)
 	}
-	archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+	archive, err := zip.NewReader(f, size)
 	if err != nil {
 		return evidence, fmt.Errorf("artifact %s is unreadable", a.Name)
 	}
