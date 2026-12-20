@@ -12,8 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Run is one check run at a head, as GitHub's listing gives it (the results read) or the
-// listener's CI record keeps it (the settler).
+// Run is one check run at a head, as Dispatch's CI record keeps it (cievents.SelectionInput).
 type Run struct {
 	ID int64
 	// Name is the check run's name, matched to an asked name exactly.
@@ -35,19 +34,15 @@ type Run struct {
 	URL         string
 }
 
-// SuiteState is what the listener's CI record holds of a GitHub Actions check suite.
+// SuiteState is what the record holds of a GitHub Actions check suite.
 type SuiteState int
 
 const (
-	// SuiteMissing is a suite the record holds no facts of, and that no listing of the head's
-	// workflow runs has run for: a whole read of the head can fill it. A suite absent from
-	// Head.Suites is missing.
+	// SuiteMissing is a suite the record holds no facts of. A suite absent from Head.Suites is
+	// missing.
 	SuiteMissing SuiteState = iota
 	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
-	// SuiteListed is a suite that the reconcile's listing of the head's workflow runs did not
-	// give: a later delivery can fill it, and no whole read is asked again for it.
-	SuiteListed
 )
 
 // Attempt is one attempt of a suite's workflow run: its number, from 1, and its run_started_at,
@@ -80,8 +75,12 @@ type Head struct {
 	// suite of an asked name is then needed. At any other head, only a suite whose facts can
 	// change the answer is needed.
 	OpenCurrent bool
-	// RunsWhole says Runs holds every run of the head. Where it is false, every name reads unread.
-	RunsWhole bool
+	// Unread answers, for a check-run name, the reason of a gap of the record that touches it, and
+	// whether one does: a name a gap touches reads unread (CaseReadFailed) with that reason, whatever
+	// its runs say, since a run the record lacks may hold its fail; so does a name resolved through
+	// the map where a gap touches a mapped name and no mapped name failed. Nil where no gap touches
+	// any name.
+	Unread func(name string) (reason string, touched bool)
 	// Repo names the head's repository, and Place the head (the commit, and the pull request whose
 	// head it is), in the words of a detail.
 	Repo  string
@@ -114,12 +113,9 @@ type Answer struct {
 	Conclusion string
 	// Mapped says the name resolved through the map (R3's rule 2).
 	Mapped bool
-	// Missing are the needed suites that are SuiteMissing, sorted: a whole read of a current head
-	// can fill them.
-	Missing []int64
 	// AttemptsUnrecorded says an ambiguous answer stands because the record holds no attempt for a
 	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
-	// before the record kept them: no whole read gives them, and a new head decides.
+	// before the record kept them: a new head decides.
 	AttemptsUnrecorded bool
 }
 
@@ -136,8 +132,7 @@ func (m Map) RunNames(names []string) map[string]struct{} {
 	return runNames
 }
 
-// Select decides each of names at head, by name. A head whose check runs GitHub could not be read
-// for (github_unreadable) is the caller's: it calls Select for no such head.
+// Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
 	s := selection{head: head, runs: make(map[string][]Run)}
 	for _, run := range head.Runs {
@@ -177,11 +172,6 @@ type choice struct {
 }
 
 func (s *selection) answer(name string) Answer {
-	if !s.head.RunsWhole {
-		return Answer{Case: CaseReadFailed, Detail: fmt.Sprintf(
-			"The listener's CI record of %s does not hold every check run of the head, so Dispatch decides nothing from it until the CI reconcile reads the head whole.",
-			s.head.Place)}
-	}
 	own := s.choose(name)
 	if mapped := s.head.Map.Checks[name]; !own.held && len(mapped) > 0 {
 		return s.throughMap(name, own, mapped)
@@ -189,11 +179,18 @@ func (s *selection) answer(name string) Answer {
 	return own.answer
 }
 
-// choose applies the rules to the runs of name: its App's (R2), then for a name of ci-ok's the end
-// of its evidence (contracts.CIOKRunProves), then the map's workflow for it or the events GitHub
-// counts for a pull request (R7's rules 2 and 3), then decide.
+// choose applies the rules to the runs of name: a gap of the record that touches it, then its
+// App's (R2), then for a name of ci-ok's the end of its evidence (contracts.CIOKRunProves), then
+// the map's workflow for it or the events GitHub counts for a pull request (R7's rules 2 and 3),
+// then decide. A name a gap touches is held, so its own answer stands and the map is not read for
+// it: a mapped name's pass must not stand in for a run of the name the record lacks.
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
+	if s.head.Unread != nil {
+		if reason, touched := s.head.Unread(name); touched {
+			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
+		}
+	}
 	var kept, others []Run
 	for _, run := range s.runs[name] {
 		if run.AppID == app {
@@ -216,13 +213,7 @@ func (s *selection) choose(name string) choice {
 		kept = proving
 	}
 	if unknown := s.unknownNeeded(name, kept); len(unknown) > 0 {
-		answer := Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}
-		for _, suite := range unknown {
-			if s.head.Suites[suite].State == SuiteMissing {
-				answer.Missing = append(answer.Missing, suite)
-			}
-		}
-		return choice{answer: answer, held: true, app: app, others: others}
+		return choice{answer: Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}, held: true, app: app, others: others}
 	}
 	workflow, named := s.head.Map.Workflows[name]
 	var counted, dropped, unknownWorkflow []Run
@@ -254,10 +245,10 @@ func (s *selection) choose(name string) choice {
 
 // unknownNeeded is each suite of kept, the runs of name by its App, whose facts Select needs and
 // the record does not hold, sorted. At an open pull request's current head every GitHub Actions
-// suite of the name is needed, since its event says whether its runs count. At any other head,
-// where no listing comes, only a suite whose facts can change the answer is: each suite of a name
-// whose runs stand in two or more suites or that the map names a workflow for, and a suite whose
-// runs that are not skipped did not all conclude alike, which its attempts may decide.
+// suite of the name is needed, since its event says whether its runs count. At any other head only
+// a suite whose facts can change the answer is: each suite of a name whose runs stand in two or
+// more suites or that the map names a workflow for, and a suite whose runs that are not skipped
+// did not all conclude alike, which its attempts may decide.
 func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 	var suites, actions []int64
 	for _, run := range kept {
@@ -396,7 +387,6 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 	var ambiguous, unrecorded, unread, pending, absent bool
 	for index, mappedName := range mapped {
 		sub := s.choose(mappedName)
-		answer.Missing = append(answer.Missing, sub.answer.Missing...)
 		states[index] = mappedState(mappedName, sub)
 		switch sub.answer.Case {
 		case CaseAmbiguous:
@@ -433,8 +423,6 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 			}
 		}
 	}
-	slices.Sort(answer.Missing)
-	answer.Missing = slices.Compact(answer.Missing)
 	counts := ""
 	if own.dropped {
 		counts = " that counts"
@@ -531,8 +519,14 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped []R
 		name, s.head.Place, joinAnd(items), Path)
 }
 
+// gapDetail is the detail of name, which a gap of the record touches for reason.
+func (s *selection) gapDetail(name, reason string) string {
+	return fmt.Sprintf("Dispatch's CI record of %s does not hold every fact of the runs named %s: %s. It reads unread until a GitHub delivery, a repair or the backfill fills it.",
+		s.head.Place, name, reason)
+}
+
 func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64) string {
-	var missing, listed []string
+	items := make([]string, 0, len(unknown))
 	for _, suite := range unknown {
 		var ids []string
 		for _, run := range kept {
@@ -548,21 +542,10 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 		if suite == 0 {
 			item = fmt.Sprintf("the check suite of %s, which is not known", runs)
 		}
-		if s.head.Suites[suite].State == SuiteListed {
-			listed = append(listed, item)
-		} else {
-			missing = append(missing, item)
-		}
+		items = append(items, item)
 	}
-	var parts []string
-	if len(missing) > 0 {
-		parts = append(parts, "the listener's CI record holds no facts of "+joinAnd(missing))
-	}
-	if len(listed) > 0 {
-		parts = append(parts, "the CI reconcile's listing of the head's workflow runs did not give "+joinAnd(listed))
-	}
-	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: %s.",
-		name, s.head.Place, strings.Join(parts, "; "))
+	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: Dispatch's CI record holds no facts of %s.",
+		name, s.head.Place, joinAnd(items))
 }
 
 func (s *selection) unknownWorkflowDetail(name, workflow string, runs []Run) string {
