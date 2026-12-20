@@ -85,6 +85,7 @@ export function ArtifactRoutePanel({
               <ArtifactHeader
                 artifact={artifact}
                 highlight
+                isClosed={isClosed}
                 nameTiming={
                   artifact.kind === "doc" && documentHasWords === false
                     ? "issue-panel-content"
