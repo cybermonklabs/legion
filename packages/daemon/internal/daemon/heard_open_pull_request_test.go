@@ -17,11 +17,13 @@ import (
 // that row. So what GitHub intake hears at a boot (heardAtBoot) names the repository of every open
 // pull request row of the project, beside the repositories its records and links name: a boot after
 // the move, when no record names the repository the issue left, still hears it while such a pull
-// request stays open. A row that ended adds nothing, nor does an open row of another project's
-// issue, and a repository a record names keeps the record's spelling. An open row's spelling,
-// GitHub's, replaces a link's all-lowercase one: a link with no row keeps Dispatch's lowercase, and
-// Envoy publishes under GitHub's spelling, which NATS matches case-sensitively, so a boot that heard
-// acme/widgets for LEGION-2's link would miss every event of Acme/Widgets#86.
+// request stays open. A row that ended adds nothing, unless its close or merge was written while
+// its issue worked elsewhere (ended_while_left), since GitHub's reopen of it is still news of the
+// row; nor does an open row of another project's issue, and a repository a record names keeps the
+// record's spelling. An open row's spelling, GitHub's, replaces a link's all-lowercase one: a link
+// with no row keeps Dispatch's lowercase, and Envoy publishes under GitHub's spelling, which NATS
+// matches case-sensitively, so a boot that heard acme/widgets for LEGION-2's link would miss every
+// event of Acme/Widgets#86.
 func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -47,6 +49,9 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 			{Issue: "LEGION-1", Repo: "acme/widgets", Number: 93, State: record.PullRequestOpen},
 			// One it left on acme/finished that GitHub closed: nothing of it is news any more.
 			{Issue: "LEGION-1", Repo: "acme/finished", Number: 87, State: record.PullRequestClosed},
+			// One it left on acme/reopenable whose close was written while LEGION-1 worked on
+			// acme/gadgets: GitHub's reopen of it is still news.
+			{Issue: "LEGION-1", Repo: "acme/reopenable", Number: 92, State: record.PullRequestClosed},
 			// LEGION-2's own pull request, on the repository its record names in GitHub's spelling.
 			{Issue: "LEGION-2", Repo: "acme/tools", Number: 88, State: record.PullRequestOpen},
 			// Another project's open pull request, which that project's daemon hears.
@@ -56,6 +61,9 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
+		}
+		if err := records.MarkPullRequestEndedWhileLeft(ctx, tx, "acme/reopenable", 92); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ('LEGION-2', 'acme/widgets', 90)`)
 		return err
@@ -68,7 +76,7 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 	if err != nil {
 		t.Fatalf("heardAtBoot: %v", err)
 	}
-	if got, want := repositoryNames(heard), []string{"acme/gadgets", "Acme/Tools", "Acme/Widgets"}; !slices.Equal(got, want) {
+	if got, want := repositoryNames(heard), []string{"acme/gadgets", "acme/reopenable", "Acme/Tools", "Acme/Widgets"}; !slices.Equal(got, want) {
 		t.Fatalf("the boot hears %v, want %v: the repository of LEGION-1's open pull request #86 heard beside those the records name", got, want)
 	}
 }
