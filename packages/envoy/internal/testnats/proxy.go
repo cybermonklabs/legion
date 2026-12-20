@@ -317,8 +317,20 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 // request, and its client hears late or never. A publish with no reply subject is not counted.
 // Lost says when the nth answer is dropped. Nothing releases a dropped answer.
 func (p *Proxy) LoseAnswers(subject, contains string, n int, late time.Duration) *LostAnswers {
-	l := &LostAnswers{proxy: p, left: n, n: n, late: late, lost: make(chan struct{})}
-	if n == 0 {
+	return p.answers(subject, contains, &LostAnswers{proxy: p, left: n, n: n, late: late, lost: make(chan struct{})})
+}
+
+// SlowAnswers lets each publish a client sends through the proxy on subject whose message contains
+// contains reach the server, holds back the server's answer to each of the next n for after and
+// then passes it on, and passes the answer to each later one at once. Lost says when the nth held
+// answer is passed on.
+func (p *Proxy) SlowAnswers(subject, contains string, n int, after time.Duration) *LostAnswers {
+	return p.answers(subject, contains, &LostAnswers{proxy: p, left: n, n: n, late: after, slow: true, lost: make(chan struct{})})
+}
+
+// answers puts l in force on the publishes on subject whose message contains contains.
+func (p *Proxy) answers(subject, contains string, l *LostAnswers) *LostAnswers {
+	if l.n == 0 {
 		close(l.lost)
 	}
 	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{}), lose: l}
@@ -328,17 +340,19 @@ func (p *Proxy) LoseAnswers(subject, contains string, n int, late time.Duration)
 	return l
 }
 
-// LostAnswers is a LoseAnswers in force.
+// LostAnswers is a LoseAnswers or a SlowAnswers in force.
 type LostAnswers struct {
 	proxy *Proxy
-	// lost is closed once n answers are dropped; late is how long each later answer is held.
+	// lost is closed once n answers are dropped, or held and passed on where slow; late is how
+	// long each later answer is held, or each of the n where slow.
 	lost chan struct{}
 	n    int
 	late time.Duration
+	slow bool
 
 	mu sync.Mutex
-	// left is how many more publishes have their answers dropped, dropped how many answers are,
-	// and requests how many publishes it matched.
+	// left is how many more publishes have their answers dropped or held, dropped how many answers
+	// are dropped or held and passed on, and requests how many publishes it matched.
 	left, dropped, requests int
 }
 
@@ -353,32 +367,43 @@ func (l *LostAnswers) Requests() int {
 }
 
 // take holds back the server's next message to reply, a matched publish's reply subject: for good
-// while the LoseAnswers has answers left to drop, and for late after.
+// while the LoseAnswers has answers left to drop, and for late after; for late while a SlowAnswers
+// has answers left to hold, and not at all after.
 func (l *LostAnswers) take(reply string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.requests++
 	late := l.left == 0
-	if late && l.late == 0 {
+	if late && (l.slow || l.late == 0) {
 		return
 	}
 	if !late {
 		l.left--
 	}
-	answer := &Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l, late: late}
+	answer := &Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l, late: late || l.slow}
 	l.proxy.mu.Lock()
 	defer l.proxy.mu.Unlock()
 	l.proxy.replies = append(slices.Clip(l.proxy.replies), answer)
 }
 
 // hold takes answer out of the server's Withholds once it holds its message: it releases a late
-// answer after late, and counts any other dropped.
+// answer after late, and counts any other dropped, or a slow one once it is released.
 func (l *LostAnswers) hold(answer *Withheld) {
 	if answer.late {
-		time.AfterFunc(l.late, answer.Release)
+		time.AfterFunc(l.late, func() {
+			answer.Release()
+			if l.slow {
+				l.count()
+			}
+		})
 		return
 	}
 	l.proxy.stopWithholding(answer)
+	l.count()
+}
+
+// count counts one answer dropped, or held and passed on, and closes lost at the nth.
+func (l *LostAnswers) count() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.dropped++

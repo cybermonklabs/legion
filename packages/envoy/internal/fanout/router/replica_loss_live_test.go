@@ -25,8 +25,9 @@ import (
 // the partition's key gone as late as its read interval allows: 10.9 s after the renewal with reads
 // each second, its default, and 14.9 s with reads every five seconds, as a five-second default
 // would read. Its proxy drops the answers to some of its deletes of the crashed owner's fence
-// versions of the partition, and holds each other delete or its answer just under the delete
-// timeout (fanouttest.AnsweredDeleteLate); every delete reaches the stream.
+// versions of the partition, and, in a row that weighs the time a takeover takes, holds each other
+// delete or its answer 0.6 s, just under the delete timeout (fanouttest.AnsweredDeleteLate); every
+// delete reaches the stream.
 //
 // With reads each second and two answers lost, one to each fence's delete, the second replica takes
 // the router over, sends each delete again, takes the partition over and copies the message within
@@ -36,11 +37,13 @@ import (
 // crashed owner's two versions alone, never three. With a third answer lost, the partition takeover
 // stops there, reporting NATS unavailable (store.ErrUnavailable), before any copy and with no
 // further delete: a takeover that sent the delete again would install the mailbox fence and copy,
-// and report nothing. The deletes are then answered again, and its next round takes the partition
-// over within 120 s of the renewal (fanouttest.RetryBound), installing both fences, and copies the
-// message and one stored after the report, each once. With reads every five seconds and one answer
-// lost, the copy lands past the 15 s. Each takeover leaves each fence holding its own version
-// alone: no delete takes the current one.
+// and report nothing. So it does where the stream answers the copy fence's delete twice at 0.75 s,
+// past the timeout (fanouttest.SlowDeleteAnswer), and the mailbox fence's delete loses its answer:
+// both slow answers count as lost. The deletes are then answered again, and its next round takes
+// the partition over within 120 s of the renewal (fanouttest.RetryBound), installing both fences,
+// and copies the message and one stored after the report, each once. With reads every five seconds
+// and one answer lost, the copy lands past the 15 s. Each takeover leaves each fence holding its
+// own version alone: no delete takes the current one.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -53,8 +56,10 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		// contendEvery is the second replica's ContendEvery, 0 for the arm's default.
 		contendEvery time.Duration
 		// lostCopy and lostMailbox are how many answers to its deletes of the crashed owner's
-		// copy-fence and mailbox-fence versions of the partition its proxy drops.
-		lostCopy, lostMailbox int
+		// copy-fence and mailbox-fence versions of the partition its proxy drops, and slowCopy how
+		// many answers to its deletes of the copy-fence version its proxy holds
+		// fanouttest.SlowDeleteAnswer.
+		lostCopy, lostMailbox, slowCopy int
 		// leftover says the crashed owner left an older copy-fence version below its newest, as a
 		// refresh that stopped before deleting the version it replaced leaves it, and the proxy
 		// drops one answer to its delete.
@@ -64,6 +69,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		{name: "reads each second, two answers lost", lostCopy: 1, lostMailbox: 1, want: resumes},
 		{name: "reads each second, a leftover, one answer lost", leftover: true, want: resumes},
 		{name: "reads each second, three answers lost", lostCopy: 2, lostMailbox: 1, want: unavailable},
+		{name: "reads each second, two slow answers and one lost", slowCopy: 2, lostMailbox: 1, want: unavailable},
 		{name: "reads every five seconds, one answer lost", contendEvery: 5 * time.Second, lostCopy: 1, want: late},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -94,8 +100,19 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			var logs logtest.Recorder
 			cfg.Logger = slog.New(&logs)
 			_, b := w.startArm(t, 1, cfg)
-			lostCopy := fanouttest.LoseDeleteAnswers(b.proxy, bus.Stream, copyFence, row.lostCopy)
-			lostMailbox := fanouttest.LoseDeleteAnswers(b.proxy, native.MailboxStream, mailboxFence, row.lostMailbox)
+			// A row that weighs where the takeover stops passes every answer after the ones it
+			// drops or slows on at once, so a slow machine adds no loss of its own.
+			lose := fanouttest.LoseDeleteAnswers
+			if row.want == unavailable {
+				lose = fanouttest.LoseDeleteAnswersOnly
+			}
+			var lostCopy *testnats.LostAnswers
+			if row.slowCopy > 0 {
+				lostCopy = fanouttest.SlowDeleteAnswers(b.proxy, bus.Stream, copyFence, row.slowCopy)
+			} else {
+				lostCopy = lose(b.proxy, bus.Stream, copyFence, row.lostCopy)
+			}
+			lostMailbox := lose(b.proxy, native.MailboxStream, mailboxFence, row.lostMailbox)
 			var lostLeftover *testnats.LostAnswers
 			if row.leftover {
 				lostLeftover = fanouttest.LoseDeleteAnswers(b.proxy, bus.Stream, leftover, 1)

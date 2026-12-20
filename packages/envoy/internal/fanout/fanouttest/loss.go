@@ -38,8 +38,14 @@ const RetryBound = 120 * time.Second
 const SurvivorStart = 4900 * time.Millisecond
 
 // AnsweredDeleteLate is how long a replica-loss test holds each fence delete, or its answer, that
-// it does not drop: just under store.DeleteTimeout, the slowest an answered delete can be.
-const AnsweredDeleteLate = store.DeleteTimeout - 100*time.Millisecond
+// it does not drop: 0.6 s, just under store.DeleteTimeout, about the slowest an answered delete can
+// be. It is fixed rather than taken from the timeout, so a build with a longer timeout meets the
+// same answers.
+const AnsweredDeleteLate = 600 * time.Millisecond
+
+// SlowDeleteAnswer is how long a replica-loss test holds each answer it slows: 0.75 s, past
+// store.DeleteTimeout, so the takeover counts each as lost though the stream answers it.
+const SlowDeleteAnswer = 750 * time.Millisecond
 
 // AwaitRenewal waits, reading through js, for partition's owner to renew its liveness key next,
 // and answers the time the bucket stored the renewal.
@@ -68,6 +74,20 @@ func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.T
 func LoseDeleteAnswers(proxy *testnats.Proxy, stream string, seq uint64, n int) *testnats.LostAnswers {
 	subject, contains := deleteOf(stream, seq)
 	return proxy.LoseAnswers(subject, contains, n, AnsweredDeleteLate)
+}
+
+// LoseDeleteAnswersOnly is LoseDeleteAnswers with each later answer passed on at once, for a case
+// that weighs where a takeover stops rather than how long it takes.
+func LoseDeleteAnswersOnly(proxy *testnats.Proxy, stream string, seq uint64, n int) *testnats.LostAnswers {
+	subject, contains := deleteOf(stream, seq)
+	return proxy.LoseAnswers(subject, contains, n, 0)
+}
+
+// SlowDeleteAnswers has proxy hold the answers to the next n deletes of the message at seq of
+// stream that fan-out sends for SlowDeleteAnswer each, and pass each later one on at once.
+func SlowDeleteAnswers(proxy *testnats.Proxy, stream string, seq uint64, n int) *testnats.LostAnswers {
+	subject, contains := deleteOf(stream, seq)
+	return proxy.SlowAnswers(subject, contains, n, SlowDeleteAnswer)
 }
 
 // RequireLost fails t unless lost dropped every answer it was to drop, which names.

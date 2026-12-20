@@ -388,11 +388,11 @@ type routerArm struct {
 	// router's last committed checkpoint, after which the router routes each source again
 	// (router.Router.CopyStep).
 	routed, committed uint64
-	clocks map[int]*clocktest.Fake
-	acq    map[int]*router.OwnerAcquisition
-	owners map[int]*router.Owner
-	stops  map[int]func()
-	conns  map[int]connection
+	clocks            map[int]*clocktest.Fake
+	acq               map[int]*router.OwnerAcquisition
+	owners            map[int]*router.Owner
+	stops             map[int]func()
+	conns             map[int]connection
 	// watch is a storage connection no hold cuts, on which marks takes each mark of the router's
 	// tail of envoy_presence routed to partition 0; tailed is each model term whose owner holds it.
 	watch  *natsgo.Conn
