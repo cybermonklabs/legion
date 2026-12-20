@@ -40,6 +40,20 @@ type connectionState struct {
 
 type connectionContextKey struct{}
 
+// socketAdmissionOf is the schema admission of the socket whose request context ctx is, or which
+// ygo hands a hook beside it (connectionState.admission): nil for a nil ctx, which only a direct
+// call from outside ygo passes, and for a context that carries no connection or a connection with
+// no admission.
+func socketAdmissionOf(ctx context.Context) *schemaAdmission {
+	if ctx == nil {
+		return nil
+	}
+	if connection, _ := ctx.Value(connectionContextKey{}).(*connectionState); connection != nil {
+		return connection.admission
+	}
+	return nil
+}
+
 type ownerVerifiedContextKey struct{}
 
 // ownerVerifiedToken is installed only on the server's own calls, by a caller that already
@@ -1065,15 +1079,10 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	defer s.pageApplies.Delete(info.Origin)
 	// The socket is named by the origin its updates apply with before the apply, so a guarded
 	// entry the apply queues names it whichever drain classifies the commit (classifyDrained).
-	// Only a direct call from outside ygo passes no context.
+	// Only a direct call from outside ygo passes no context, and names no socket.
 	instance := s.instanceOf(info.Doc)
-	var admission *schemaAdmission
-	if info.Context != nil {
-		if connection, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && connection != nil {
-			admission = connection.admission
-			instance.notePeer(info.Origin, admission)
-		}
-	}
+	admission := socketAdmissionOf(info.Context)
+	instance.notePeer(info.Origin, admission)
 	// The listing ends however the apply ends, a panic of its apply check included, which ygo
 	// raises again once the commit is done.
 	instance.beginFrame(info.Origin, admission, info.Update)

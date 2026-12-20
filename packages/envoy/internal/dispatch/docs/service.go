@@ -3412,12 +3412,13 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 //
 // The refused instance fails first, as refuseClosedIssueAppend's does, so it sends nothing more,
 // and the delete's close of its sockets is recorded with the failure (failDeliveryForDelete). Its
-// sockets are then closed as the delete's own close closes them, each with its own code
-// (closeSocketsForDelete: 4410 for a page with the capability, 4412 for an earlier page, or 4410
-// under earlier_page_close_4410), and not with the store hold's 4412: a socket's first close
-// stands, and this refusal can come before the delete's close of the room, so a page with the
-// capability that got 4412 here would reconnect to the deleted document and never open its fresh
-// copy. A socket that joins the instance once it has failed is closed as it joins, with the
+// sockets are then closed as refuseClosedIssueAppend's are (awaitCloseFrames), which for an
+// instance the delete marked is the delete's own close, each socket with its own code
+// (closeSocketLocked, deletedRoomClose: 4410 for a page with the capability, 4412 for an earlier
+// page, or 4410 under earlier_page_close_4410), and not the store hold's 4412: a socket's first
+// close stands, and this refusal can come before the delete's close of the room, so a page with
+// the capability that got 4412 here would reconnect to the deleted document and never open its
+// fresh copy. A socket that joins the instance once it has failed is closed as it joins, with the
 // delete's code too (bindSocketLocked).
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
 	instance.failDeliveryForDelete(fmt.Errorf("%w: the document is deleted", errStoreDropped), s.safeDeleteHooks.EarlierPageClosedWith4410())
@@ -3437,8 +3438,7 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
 			return
 		}
-		instance.closeSocketsForDelete(s.safeDeleteHooks.EarlierPageClosedWith4410())
-		s.awaitClosedSockets(room, instance)
+		s.awaitCloseFrames(room, instance)
 		s.closeDeletedRefusalRoom(room, instance)
 	}()
 }
@@ -4208,23 +4208,23 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 
 // readLiveDeletes reads from q how many times the document artifactID has been deleted
 // (artifact_deletions.delete_count, 0 for a document with no row there), in the statement that
-// finds it live, through the one left join that gives the mark and the count: a room's load records it on the
-// instance it leaves (roomLoad.start), and the gate holds every run of that instance to it
-// (roomCursor.outlivedDelete). The row is read live, as issueOpen reads it, an error where the
-// document is deleted or has gone, so the count it answers is one a live document had at the
-// read: a delete that commits after the read raises the row's count above it, and the instance
-// that recorded it is behind that count from then on. Read apart from the check that the document
-// is live, the count could include a delete that committed between the two: the instance would
-// record it, be published after the delete, and take keystrokes while the document was deleted
-// that nothing would refuse once a restore had cleared the mark. q is the pool that owns loads
-// (Pool.Rooms), as the load's other reads are.
+// finds it live, which reads the mark and the count together (readDeletes): a room's load records
+// it on the instance it leaves (roomLoad.start), and the gate holds every run of that instance to
+// it (roomCursor.outlivedDelete). The row is read live, as issueOpen reads it, an error wrapping
+// pgx.ErrNoRows where the document is marked deleted or has gone, so the count it answers is one a
+// live document had at the read: a delete that commits after the read raises the row's count
+// above it, and the instance that recorded it is behind that count from then on. Read apart from
+// the check that the document is live, the count could include a delete that committed between
+// the two: the instance would record it, be published after the delete, and take keystrokes while
+// the document was deleted that nothing would refuse once a restore had cleared the mark. q is the
+// pool that owns loads (Pool.Rooms), as the load's other reads are.
 func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var deletes int64
-	if err := q.QueryRow(ctx, `
-		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id
-		where a.id = $1 and a.kind = 'doc' and d.deleted_at is null
-	`, artifactID).Scan(&deletes); err != nil {
-		return 0, fmt.Errorf("read the live document's count of deletes: %w", err)
+	deletes, marked, err := readDeletes(ctx, q, artifactID)
+	switch {
+	case err != nil:
+		return 0, err
+	case marked:
+		return 0, fmt.Errorf("read the live document's count of deletes: the document is marked deleted: %w", pgx.ErrNoRows)
 	}
 	return deletes, nil
 }

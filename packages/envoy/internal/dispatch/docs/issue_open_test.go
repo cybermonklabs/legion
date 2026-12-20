@@ -127,7 +127,7 @@ func connectCurrentPage(t *testing.T, database *store.Store, serverURL, artifact
 // answers, the document's count as it stands (countedSocketURL, readDeletes).
 func currentPageURL(t *testing.T, database *store.Store, serverURL, artifactID string) string {
 	t.Helper()
-	deletes, err := readDeletes(context.Background(), database.Pool, artifactID)
+	deletes, _, err := readDeletes(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("read the count of deletes of %s: %v", artifactID, err)
 	}

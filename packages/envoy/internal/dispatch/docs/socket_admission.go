@@ -731,11 +731,10 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // takes nothing more of the socket all the same: the gate refuses every run of that instance
 // (gateAppend, errRoomDroppedRefusal), and the next admission refuses it (admitDeleteFence).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
-	connection, ok := ctx.Value(connectionContextKey{}).(*connectionState)
-	if !ok {
+	admission := socketAdmissionOf(ctx)
+	if admission == nil {
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
-	admission := connection.admission
 	s.socketPause(ctx, room, SocketPauseBeforeToken)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
 	s.socketPause(ctx, room, SocketPauseAfterTokenRead)

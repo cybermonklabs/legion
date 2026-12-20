@@ -49,7 +49,7 @@ const earlierPageRefusal = "EARLIER_PAGE_REFUSED: " + EarlierPageRefusedMessage
 // holds the socket to, and whether it has answered the request. A room id that names no document
 // is left to the issue's read, which refuses it 404.
 func (s *Service) refuseEarlierPage(w http.ResponseWriter, r *http.Request, room string) (deletes int64, refused bool) {
-	deletes, err := readDeletes(r.Context(), s.queryFrom(r.Context()), room)
+	deletes, _, err := readDeletes(r.Context(), s.queryFrom(r.Context()), room)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return 0, false
@@ -65,18 +65,20 @@ func (s *Service) refuseEarlierPage(w http.ResponseWriter, r *http.Request, room
 	return deletes, false
 }
 
-// readDeletes reads from q how many times the document artifactID has been deleted
-// (artifact_deletions.delete_count, 0 for a document with no row there), whether or not it is
-// marked deleted now: an error where artifactID names no document.
-func readDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var deletes int64
+// readDeletes reads from q, in one statement, how many times the document artifactID has been
+// deleted (artifact_deletions.delete_count, 0 for a document with no row there) and whether it is
+// marked deleted now: an error where artifactID names no document. An earlier page's admission
+// reads the count whatever the mark (refuseEarlierPage); every other reader holds the document to
+// live (readLiveDeletes).
+func readDeletes(ctx context.Context, q store.Queryer, artifactID string) (deletes int64, marked bool, err error) {
 	if err := q.QueryRow(ctx, `
-		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id
+		select coalesce(d.delete_count, 0), d.deleted_at is not null
+		from artifacts a left join artifact_deletions d on d.artifact_id = a.id
 		where a.id = $1 and a.kind = 'doc'
-	`, artifactID).Scan(&deletes); err != nil {
-		return 0, fmt.Errorf("read the document's count of deletes: %w", err)
+	`, artifactID).Scan(&deletes, &marked); err != nil {
+		return 0, false, fmt.Errorf("read the document's count of deletes: %w", err)
 	}
-	return deletes, nil
+	return deletes, marked, nil
 }
 
 // admitDeleteFence is the part of a document socket's admission that holds the socket to the
