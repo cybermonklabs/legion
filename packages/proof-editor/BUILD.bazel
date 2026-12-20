@@ -58,6 +58,8 @@ bun_test(
         ) + [
             "//packages/contracts:srcs",
             "//packages/test-fixtures:srcs",
+            # The block schema that tests/block-schema-fixture.ts reads by relative path.
+            "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
         ],
         env = env,
         script = None,
