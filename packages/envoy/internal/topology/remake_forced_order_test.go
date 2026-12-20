@@ -21,12 +21,12 @@ import (
 )
 
 // remakeCycles is how many times TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers
-// deletes Dispatch's durable and makes it again on one hub (remakeConsumer); forcedCycle is the one
-// cycle in which no member answers AddConsumer's read of the durable; remakeDecoy is the consumer
-// whose assignment the proofs hold on the meta leader or every member; stepDownWait bounds each
-// step-down request that moves the durable's leadership off the meta leader, as testnats' readWait
-// bounds a read; unansweredWait is the longest the forced cycle's unanswered send may take:
-// testnats' readWait (10 s), which remakeConsumer gives each send, and 5 s for the scheduler.
+// deletes ClickHouse's durable and makes it again on one hub (remakeConsumer); forcedCycle is the
+// one cycle in which no member answers AddConsumer's read of the durable; remakeDecoy is the
+// consumer whose assignment the proofs hold on the meta leader or every member; stepDownWait bounds
+// each step-down request that moves the durable's leadership off the meta leader, as testnats'
+// readWait bounds a read; unansweredWait is the longest the forced cycle's unanswered send may
+// take: testnats' readWait (10 s), which remakeConsumer gives each send, and 5 s for the scheduler.
 const (
 	remakeCycles   = 200
 	forcedCycle    = 1
@@ -35,8 +35,8 @@ const (
 	unansweredWait = 15 * time.Second
 )
 
-// Dispatch's durable, deleted and made again 200 times on one three-member hub (remakeConsumer), is
-// each time a new consumer: created after the one it replaced, with nothing delivered or
+// ClickHouse's durable, deleted and made again 200 times on one three-member hub (remakeConsumer),
+// is each time a new consumer: created after the one it replaced, with nothing delivered or
 // acknowledged, every copy current, and exactly the configuration the cycle asked for, the last
 // one's with a new ack wait and the other storage.
 //
@@ -76,16 +76,17 @@ func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing
 	h.applied(t, topology.Declared())
 	hooks := testnats.Hook(t)
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
 	)
-	copies := revisionsRow(t).Consumers[0].Config.Replicas
+	row := eventsRow(t)
+	copies := consumerCopies(row, row.Consumers[0])
 	setup := h.admin
 	conn, traced, trace := tracedAdminOn(t, h.cluster.URL())
 	admin := &unansweredRelease{JetStreamContext: traced, t: t, cluster: h.cluster, trace: trace}
 	h.admin = admin
 
-	previous := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
+	previous := testnats.AwaitConsumerCopies(t, setup, events, durable, copies)
 	var decoyMade <-chan error
 	for cycle := range remakeCycles {
 		change := func(c *nats.ConsumerConfig) {
@@ -95,23 +96,23 @@ func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing
 		if cycle == forcedCycle {
 			admin.hold, decoyMade = holdTheMetaLeaderBehindADecoy(t, h, hooks, conn, setup, copies)
 		}
-		h.remakeConsumer(t, revisions, durable, change)
+		h.remakeConsumer(t, events, durable, change)
 		if cycle == forcedCycle {
-			read := "$JS.API.CONSUMER.INFO." + revisions + "." + durable
+			read := "$JS.API.CONSUMER.INFO." + events + "." + durable
 			if !slices.Equal(admin.unanswered, []string{read}) {
 				t.Fatalf("cycle %d: the requests that drew no answer while the meta leader was held were %q, want AddConsumer's read of the durable alone, %s", cycle, admin.unanswered, read)
 			}
 			if err := testwait.Receive(t, "the decoy's create", decoyMade); err != nil {
-				t.Fatalf("make the decoy %s on %s: %v", remakeDecoy, revisions, err)
+				t.Fatalf("make the decoy %s on %s: %v", remakeDecoy, events, err)
 			}
 		}
-		remade := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
+		remade := testnats.AwaitConsumerCopies(t, setup, events, durable, copies)
 		if err := checkRemadeConsumer(t, previous, remade, change); err != nil {
 			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		previous = remade
 	}
-	t.Logf("made %s on %s again %d times on one hub; in cycle %d no member answered AddConsumer's read of it", durable, revisions, remakeCycles, forcedCycle)
+	t.Logf("made %s on %s again %d times on one hub; in cycle %d no member answered AddConsumer's read of it", durable, events, remakeCycles, forcedCycle)
 }
 
 // tracedAdminOn opens an admin connection to url, closed when t ends, and traces its JetStream
@@ -150,7 +151,7 @@ func checkRemadeConsumer(t *testing.T, previous, remade *nats.ConsumerInfo, chan
 	return nil
 }
 
-// holdTheMetaLeaderBehindADecoy readies the forced cycle. While the meta leader leads Dispatch's
+// holdTheMetaLeaderBehindADecoy readies the forced cycle. While the meta leader leads ClickHouse's
 // durable, it asks the durable's leader to step down for another member, until a member other than
 // the meta leader leads it with every copy current, so that a member the hold does not park applies
 // the removal and answers the delete. It puts every other copy of the durable into observer mode
@@ -162,8 +163,8 @@ func checkRemadeConsumer(t *testing.T, previous, remade *nats.ConsumerInfo, chan
 func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, conn *nats.Conn, setup nats.JetStreamContext, copies int) (*testnats.Hold, <-chan error) {
 	t.Helper()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
 	)
 	meta := h.cluster.MetaLeader()
 	if meta < 0 {
@@ -176,21 +177,21 @@ func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, 
 		t.Fatalf("encode the step-down request: %v", err)
 	}
 	testwait.Until(t, fmt.Sprintf("durable %s to be led by a member other than the meta leader %s, every copy current", durable, metaName), func() (string, bool) {
-		led := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies).Cluster.Leader
+		led := testnats.AwaitConsumerCopies(t, setup, events, durable, copies).Cluster.Leader
 		if led != metaName {
 			return "led by " + led, true
 		}
-		_, err := conn.Request("$JS.API.CONSUMER.LEADER.STEPDOWN."+revisions+"."+durable, stepDown, stepDownWait)
+		_, err := conn.Request("$JS.API.CONSUMER.LEADER.STEPDOWN."+events+"."+durable, stepDown, stepDownWait)
 		return fmt.Sprintf("led by the meta leader; its step-down for %s drew %v", preferred, err), false
 	})
-	observed := h.cluster.ObserveFollowers(t, revisions, durable)
+	observed := h.cluster.ObserveFollowers(t, events, durable)
 	if len(observed) != copies-1 || !slices.Contains(observed, metaName) {
 		t.Fatalf("observer mode took the copies of durable %s on %v, want the %d copies its leader does not hold, the meta leader %s's among them", durable, observed, copies-1, metaName)
 	}
-	hold := hooks.Hold(testnats.MetaApply, testnats.OnServer(h.cluster.Servers[meta]), testnats.Stream(revisions), testnats.Consumer(remakeDecoy))
+	hold := hooks.Hold(testnats.MetaApply, testnats.OnServer(h.cluster.Servers[meta]), testnats.Stream(events), testnats.Consumer(remakeDecoy))
 	made := make(chan error, 1)
 	go func() {
-		_, err := setup.AddConsumer(revisions, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
+		_, err := setup.AddConsumer(events, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
 		made <- err
 	}()
 	t.Logf("the copies of %s on %v observe its leader; the meta leader %s is held before it applies the assignment of %s: %s", durable, observed, metaName, remakeDecoy, hold.Reached(t))

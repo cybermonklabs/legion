@@ -11,7 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -304,64 +305,60 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	}
 }
 
-// Only a settlement at the row's head clears its checks from unread: a late settlement of an
-// older head says nothing of the head's own checks, which stay unread until their own record or
-// settlement comes.
+// Only a view of the row's head clears its checks from unread: a view of an older head, recorded
+// late, says nothing of the head's own checks, which stay unread until a view of the head itself
+// comes, and its failure is no failure of the head.
 func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}})
+	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"lint", 100, "failure"}))
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks= failed=[] passed=[] running=[] unread=true"; got != want {
-		t.Fatalf("after a late settlement of h1, #7 reads %s, want %s", got, want)
+		t.Fatalf("after a late view of h1, #7 reads %s, want %s", got, want)
 	}
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h2"})
-	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h2 failed=[] passed=[] running=[] unread=false"; got != want {
-		t.Fatalf("after the settlement of h2, #7 reads %s, want %s", got, want)
+	recordWindowView(t, ctx, pool, 7, "h2", windowRecord(1, windowRecordRun{"lint", 200, "success"}))
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h2 failed=[] passed=[lint] running=[] unread=false"; got != want {
+		t.Fatalf("after the view of h2, #7 reads %s, want %s", got, want)
 	}
 }
 
-// recordWindowSettlement records a checks settlement of #7 of acme/widgets, as the listener
-// publishes one (cistore.Summary), failing the test on an error.
-func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
+// recordWindowView records the window's view of record, a CI record of acme/widgets#number at
+// head (windowViewOf), with statuses merged into it (cievents.WindowChecks.MergeStatuses), as the
+// CI intake and the reconcile record a view (recordWindowObservation), failing the test on an
+// error.
+func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, record cievents.Head, statuses ...cievents.WindowStatus) {
 	t.Helper()
-	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
-	raw, err := json.Marshal(s)
+	view, err := windowViewOf(ctx, pool, number, head, record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
-		t.Fatalf("record the settlement %s: %v", raw, err)
+	if len(statuses) > 0 {
+		view.MergeStatuses(statuses)
+	}
+	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", number, head, view, nil); err != nil {
+		t.Fatalf("record the window's view of #%d at %s: %v", number, head, err)
 	}
 }
 
-// windowSettlement is a settlement of sha at generation: each run named with its id and what it
-// concluded ("" while it runs), in the groups the listener puts it in, and statuses.
-func windowSettlement(sha string, generation uint64, runs []windowSettledRun, statuses ...cistore.StatusRef) cistore.Summary {
-	none := cistore.StatusGroup{Checks: []string{}}
-	s := cistore.Summary{SHA: sha, Generation: generation, Snapshot: fmt.Sprintf("%s-%d-%v-%v", sha, generation, runs, statuses), Statuses: statuses,
-		Failed: none, Cancelled: none, Passed: none, Running: none, Skipped: none}
+// windowRecord is a CI record at generation that holds runs, each GitHub Actions' run in one check
+// suite, started at windowRunStart.
+func windowRecord(generation uint64, runs ...windowRecordRun) cievents.Head {
+	head := cievents.Head{Known: true, Generation: generation}
 	for _, run := range runs {
-		s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: run.name, ID: run.id, Conclusion: run.conclusion})
-		group := &s.Passed
-		switch run.conclusion {
-		case "failure":
-			group = &s.Failed
-		case "cancelled":
-			group = &s.Cancelled
-		case "skipped":
-			group = &s.Skipped
-		case "":
-			group = &s.Running
+		held := cievidence.CheckRun{ID: run.id, Name: run.name, AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunInProgress, StartedAt: windowRunStart}
+		if run.conclusion != "" {
+			held.Status, held.Conclusion = cievidence.RunCompleted, cievidence.Conclusion(run.conclusion)
 		}
-		group.Checks, group.Count = append(group.Checks, run.name), group.Count+1
+		head.Runs = append(head.Runs, held)
 	}
-	return s
+	return head
 }
 
-type windowSettledRun struct {
+// windowRecordRun is a run of a windowRecord: its name, its id, and what it concluded, "" while it
+// runs.
+type windowRecordRun struct {
 	name       string
-	id         uint64
+	id         int64
 	conclusion string
 }
 
@@ -536,19 +533,19 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	}
 }
 
-// The window reads a head's checks as one fact per head, reduced from every settlement of that
-// head by the order packages/contracts/README.md gives consumers: each check name by its newest
-// run id, the same attempt set by generation, and each status by its created_at. A settlement can
-// reach Dispatch before the push that made its head the pull request's, a record recreated after
-// its TTL can leave out a check that failed, two settlements can each hold the newer run of a
-// different check, and an older settlement can come last; none of them loses a failure or brings
-// one back. Beside its failed checks the fact names each check that passed (a run concluded
-// success, neutral or skipped, a status in state success) and each that still runs (a run with no
-// conclusion or one of pending or waiting, a pending status): a name passed only where each of its
-// runs and statuses passed, and failed wherever one failed. A run that concluded with another word
-// in no failed group, such as action_required, neither passed nor runs. The three lists come from
-// the reduced view alone, never from the row's failed_checks column: a column that names a check
-// the view holds passed, which no writer stores, leaves that check passed and in no other list.
+// The window reads a head's checks as one view per head, taken from Dispatch's CI record of that
+// head (recordWindowView). A view can reach Dispatch before the push that made its head the pull
+// request's, and a view of an older state of the record, of a lower generation, can come last: it
+// changes nothing, while a view of a higher generation replaces the one held. ci-ok is required
+// (seedWindowRepository), so it is judged as GitHub's required check judges it, by its newest
+// run. Beside its failed checks the view names each check that passed (a run concluded success,
+// neutral or skipped, a status in state success) and each that still runs (a run that has not
+// concluded, queued and waiting ones among them, a pending status): a failed status fails its name
+// whatever its runs say, and a pending one runs a name its runs passed. A required check that a
+// gap of the record touches is in no list, and Ready refuses it by the view's reason. The three
+// lists come from the view alone, never from the row's failed_checks column: a column that names
+// a check the view holds passed, which no writer stores, leaves that check passed and in no other
+// list.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -557,68 +554,42 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		steps func(t *testing.T, ctx context.Context, pool *store.Pool)
 		want  string
 	}{
-		{"a red settlement before its push", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"a red view before its push", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ok}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h2", 1, []windowSettledRun{{"ci-ok", 200, failed}}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ok}))
+			recordWindowView(t, ctx, pool, 7, "h2", windowRecord(1, windowRecordRun{"ci-ok", 200, failed}))
 			seedApprovedSeven(t, ctx, pool, "h2")
 		}, "checks=h2 failed=[ci-ok] passed=[] running=[] unread=false"},
-		{"a sparse replay that leaves out an earlier failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"an older view recorded last", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 100, failed}, {"lint", 101, ok}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"lint", 102, ok}}))
-		}, "checks=h1 failed=[ci-ok] passed=[lint] running=[] unread=false"},
-		{"mixed attempts, each name by its newest run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}, {"lint", 800, failed}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}, {"lint", 801, ok}}))
-		}, "checks=h1 failed=[] passed=[ci-ok lint] running=[] unread=false"},
-		{"an older settlement delivered last", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(3, windowRecordRun{"ci-ok", 900, failed}, windowRecordRun{"ci-ok", 901, ok}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(2, windowRecordRun{"ci-ok", 900, failed}))
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
-		{"a later commit status, then an older one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, ok}},
-				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 100, ok}},
-				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"}))
-		}, "checks=h1 failed=[legacy] passed=[ci-ok] running=[] unread=false"},
-		{"a later status in an otherwise stale settlement", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, failed}},
-				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 99, ok}},
-				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:03:00Z"}))
-		}, "checks=h1 failed=[ci-ok] passed=[legacy] running=[] unread=false"},
 		{"a run still running, a skipped and a neutral one, and a pending status", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}, {"docs", 101, "neutral"}, {"lint", 102, "skipped"}},
-				cistore.StatusRef{Context: "deploy", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ""}, windowRecordRun{"docs", 101, "neutral"}, windowRecordRun{"lint", 102, "skipped"}),
+				cievents.WindowStatus{Context: "deploy", State: "pending"})
 		}, "checks=h1 failed=[] passed=[docs lint] running=[ci-ok deploy] unread=false"},
-		{"pending and waiting conclusions still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"queued and waiting runs still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
-				CheckRuns: []cistore.CheckRunRef{
-					{Name: "build", ID: 100, Conclusion: "pending"},
-					{Name: "ci-ok", ID: 101, Conclusion: "waiting"},
-				}})
+			record := windowRecord(1, windowRecordRun{"build", 100, ""}, windowRecordRun{"ci-ok", 101, ""})
+			record.Runs[0].Status, record.Runs[1].Status = cievidence.RunQueued, cievidence.RunWaiting
+			recordWindowView(t, ctx, pool, 7, "h1", record)
 		}, "checks=h1 failed=[] passed=[] running=[build ci-ok] unread=false"},
 		{"a running check that completes", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 100, ok}}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ""}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(2, windowRecordRun{"ci-ok", 100, ok}))
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a run and a status of one name", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"build", 100, ok}, {"ci-ok", 101, ok}},
-				cistore.StatusRef{Context: "build", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
-				cistore.StatusRef{Context: "ci-ok", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"build", 100, ok}, windowRecordRun{"ci-ok", 101, ok}),
+				cievents.WindowStatus{Context: "build", State: "failure"},
+				cievents.WindowStatus{Context: "ci-ok", State: "pending"})
 		}, "checks=h1 failed=[build] passed=[] running=[ci-ok] unread=false"},
 		{"a failed_checks column the view does not hold", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ok}}))
+			recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"ci-ok", 100, ok}))
 			tag, err := pool.Exec(ctx, `
 				update pull_request_window_checks set failed_checks = '{ci-ok}'
 				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`)
@@ -626,12 +597,13 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("store a failed_checks the view does not hold: %v, %v", tag, err)
 			}
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
-		{"a run concluded action_required in no failed group", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"a required check a gap of the record touches", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			// The window accepts the listener's failed groups, but decides passing and running
-			// from each run's conclusion. A concluded run outside those groups is not running.
-			recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1,
-				CheckRuns: []cistore.CheckRunRef{{Name: "ci-ok", ID: 100, Conclusion: "action_required"}}})
+			// The run passed, but a state of it the record holds differs and no read has settled
+			// which is GitHub's, so the run may hide a failure.
+			record := windowRecord(1, windowRecordRun{"ci-ok", 100, ok})
+			record.Missing = []cievents.Gap{{SuiteID: 1, Name: "ci-ok", Reason: cievents.GapUnresolved}}
+			recordWindowView(t, ctx, pool, 7, "h1", record)
 			read, err := ReadWindow(ctx, pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
@@ -641,14 +613,15 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
-				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
+			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || !strings.HasPrefix(ready.Reason, "the required check ci-ok reads unread: ") {
+				t.Fatalf("Ready(#7) = %+v, want ci-ok refused as unread", ready)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
+			seedWindowRepository(t, ctx, pool)
 			row.steps(t, ctx, pool)
 			if got := windowCurrentChecks(t, ctx, pool); got != row.want {
 				t.Fatalf("#7's checks = %s, want %s", got, row.want)

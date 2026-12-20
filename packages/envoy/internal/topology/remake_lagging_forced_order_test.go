@@ -44,11 +44,12 @@ func TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog(t *testing.T) {
 	h.applied(t, topology.Declared())
 	hooks := testnats.Hook(t)
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
+		events    = topology.CIEventsStream
+		durable   = topology.ClickHouseCIDurable
 		held, led = 1, 2
 	)
-	copies := revisionsRow(t).Consumers[0].Config.Replicas
+	row := eventsRow(t)
+	copies := consumerCopies(row, row.Consumers[0])
 	h.cluster.MoveMetaLeader(t, 0)
 	conn0 := testnats.Connect(t, h.cluster.Servers[0].URL())
 	t.Cleanup(conn0.Close)
@@ -62,15 +63,15 @@ func TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", h.cluster.Name(led), err)
 	}
-	if ok, last := leadDurable(conn0, admin0, revisions, durable, h.cluster.Name(0), time.Now().Add(60*time.Second)); !ok {
+	if ok, last := leadDurable(conn0, admin0, events, durable, h.cluster.Name(0), time.Now().Add(60*time.Second)); !ok {
 		t.Fatalf("move the old durable's leadership to member %s: %s", h.cluster.Name(0), last)
 	}
-	testnats.AwaitConsumerCopies(t, admin0, revisions, durable, copies)
+	testnats.AwaitConsumerCopies(t, admin0, events, durable, copies)
 
-	hold := hooks.Hold(testnats.MetaApply, testnats.OnServer(h.cluster.Servers[held]), testnats.Stream(revisions), testnats.Consumer(laggingDecoy))
+	hold := hooks.Hold(testnats.MetaApply, testnats.OnServer(h.cluster.Servers[held]), testnats.Stream(events), testnats.Consumer(laggingDecoy))
 	decoyMade := make(chan error, 1)
 	go func() {
-		_, err := admin0.AddConsumer(revisions, &nats.ConsumerConfig{Durable: laggingDecoy, AckPolicy: nats.AckExplicitPolicy})
+		_, err := admin0.AddConsumer(events, &nats.ConsumerConfig{Durable: laggingDecoy, AckPolicy: nats.AckExplicitPolicy})
 		decoyMade <- err
 	}()
 	t.Logf("member %s is held before it applies %s: %s", h.cluster.Name(held), laggingDecoy, hold.Reached(t))
@@ -103,9 +104,9 @@ func TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog(t *testing.T) {
 			return
 		}
 		end := time.Now().Add(60 * time.Second)
-		w.led, w.note = leadDurable(conn0, jsLed, revisions, durable, h.cluster.Name(led), end)
+		w.led, w.note = leadDurable(conn0, jsLed, events, durable, h.cluster.Name(led), end)
 		for w.led && time.Now().Before(end) && !w.saw503 {
-			_, err := h.js.ConsumerInfo(revisions, durable, nats.MaxWait(2*time.Second))
+			_, err := h.js.ConsumerInfo(events, durable, nats.MaxWait(2*time.Second))
 			w.saw503 = leaderUnknown(err)
 			w.note = errorText(err)
 		}
@@ -114,7 +115,7 @@ func TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog(t *testing.T) {
 		observed <- w
 	}()
 	h.admin = created
-	h.remakeConsumer(t, revisions, durable, func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy })
+	h.remakeConsumer(t, events, durable, func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy })
 	remade.Store(true)
 	w := testwait.Receive(t, "the window's observation", observed)
 	if !w.led {
@@ -128,7 +129,7 @@ func TestForcedOrderTheRemakeWaitsForAMemberBehindTheMetaLog(t *testing.T) {
 	}
 	drew := 0
 	for range laggingChecks {
-		if _, _, err := reconcile.Check(testwait.Context(t), h.api, topology.Declared(), reconcile.FixedNames); leaderUnknown(err) {
+		if _, err := reconcile.Check(testwait.Context(t), h.api, topology.Declared()); leaderUnknown(err) {
 			drew++
 		}
 	}

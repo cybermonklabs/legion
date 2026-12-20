@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,22 +21,29 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+// windowChecksAnswer is a write of the view of record (windowViewOf) as head-7's checks, into a row
+// the failed read finds absent (before ""), unread, or read at windowGreenRecord's view; writes
+// says whether it changes the row.
 type windowChecksAnswer struct {
 	name   string
 	before string
-	view   cistore.Summary
+	record cievents.Head
 	writes bool
 }
 
 func windowChecksAnswers() []windowChecksAnswer {
 	return []windowChecksAnswer{
-		{"inserts head-7's checks row", "", cistore.SummaryOf(windowGreenRecord), true},
-		{"answers head-7's unread checks row", "unread", cistore.SummaryOf(windowGreenRecord), true},
-		{"writes head-7's read checks row again for a changed view", "read", windowChangedSummary(), true},
-		{"finds head-7's read checks row at the view it holds", "read", cistore.SummaryOf(windowGreenRecord), false},
+		{"inserts head-7's checks row", "", windowGreenRecord, true},
+		{"answers head-7's unread checks row", "unread", windowGreenRecord, true},
+		{"writes head-7's read checks row again for a changed view", "read", windowChangedRecord(), true},
+		{"finds head-7's read checks row at the view it holds", "read", windowGreenRecord, false},
 	}
 }
 
+// windowChecksWriter is a writer of the view of a head's checks, as the CI intake writes one after
+// a batch (CIWindow.RecordHead): this build's through recordWindowObservation, and the preceding
+// build's through its own statements (precedingChecksObservationWrite), each with the approval
+// check's ask where ask is set. The rows call each such write a settlement.
 type windowChecksWriter struct {
 	name      string
 	preceding bool
@@ -142,7 +149,7 @@ func testWindowChecksOrders(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		ci.set(cistore.State{}, true, nil)
+		ci.set(cievents.Head{}, true, nil)
 		if err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err == nil {
 			t.Fatal("the read whose answer the trigger refused succeeded")
 		}
@@ -153,6 +160,10 @@ func testWindowChecksOrders(t *testing.T) {
 // A full pass writes facts before it reads CI, so a settlement holding the facts row could not
 // begin before a pass's capture. The real read, called after a healthy pass, takes no facts lock
 // before its capture, and no hook in production is needed to place a settlement there.
+//
+// The pass reads head-7 before it records the repository's required checks, so the view it writes
+// judges ci-ok as no required check. The view of the same record under the checks it then records,
+// as the CI intake writes it, replaces that view, so a later write of that record is the same view.
 func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *windowTestCI) {
 	t.Helper()
 	ci := &windowTestCI{present: true}
@@ -160,6 +171,7 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the healthy pass before the failed read: %v", err)
 	}
+	recordGreenChecks(t, t.Context(), r.pool, 7, "head-7")
 	switch before {
 	case "":
 		if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_checks
@@ -169,7 +181,7 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	case "unread":
 		precedingChecksMark(t, r, 7, "head-7")
 	}
-	ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
+	ci.set(cievents.Head{}, false, errors.New("the CI record could not be read"))
 	return r, ci
 }
 
@@ -195,7 +207,7 @@ type windowChecksSettlement struct {
 	t            *testing.T
 	pool         *store.Pool
 	writer       windowChecksWriter
-	answer       windowChecksAnswer
+	view         cievents.WindowChecks
 	ctx          context.Context
 	cancel       context.CancelFunc
 	pid          uint32
@@ -210,9 +222,9 @@ type windowChecksSettlement struct {
 	resumeWrite  func()
 }
 
-func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWriter, a windowChecksAnswer, delayWrite bool) *windowChecksSettlement {
+func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWriter, view cievents.WindowChecks, delayWrite bool) *windowChecksSettlement {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	s := &windowChecksSettlement{t: t, pool: pool, writer: w, answer: a, ctx: ctx, cancel: cancel,
+	s := &windowChecksSettlement{t: t, pool: pool, writer: w, view: view, ctx: ctx, cancel: cancel,
 		reached: make(chan struct{}), release: make(chan bool, 1), done: make(chan struct{})}
 	if w.preceding {
 		return s
@@ -257,11 +269,11 @@ func (s *windowChecksSettlement) observe() {
 	go func() {
 		defer close(s.done)
 		if !s.writer.preceding {
-			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, s.hold)
+			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.view, s.hold)
 			return
 		}
 		defer rollbackOnItsOwnContext(s.ctx, s.tx)
-		if s.err = precedingChecksObservationWrite(s.ctx, s.tx, 7, "head-7", s.answer.view); s.err != nil {
+		if s.err = precedingChecksObservationWrite(s.ctx, s.tx, 7, "head-7", s.view); s.err != nil {
 			return
 		}
 		if s.err = s.hold(s.tx); s.err != nil {
@@ -275,7 +287,7 @@ func (s *windowChecksSettlement) hold(tx pgx.Tx) error {
 	if s.writer.ask {
 		var asked bool
 		asked, s.askErr = askWindowApprovalCheckRead(s.ctx, tx, "acme/widgets", 7, "head-7", "ci-ok",
-			cistore.CheckRunRef{ID: 1, Name: "ci-ok", Conclusion: "success"})
+			cievents.RunRef{ID: 1, Name: "ci-ok", Status: "completed", Conclusion: "success"})
 		if s.askErr == nil && !asked {
 			s.askErr = errors.New("the ask of an approval check read asked nothing, so it locked no facts row")
 		}
@@ -429,7 +441,11 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock}
 	delayWrite := !w.preceding && o.end == windowAfterRead &&
 		(o.begin == windowBeforeCapture || o.begin == windowDuringCIRead) && (a.before != "" || w.ask)
-	s := newWindowChecksSettlement(t, r.pool, w, a, delayWrite)
+	view, err := windowViewOf(t.Context(), r.pool, 7, "head-7", a.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newWindowChecksSettlement(t, r.pool, w, view, delayWrite)
 	var unpark func()
 	var parkPID uint32
 	if o.begin == windowWhileReadHolds || o.end == windowWhileReadHolds {
@@ -565,7 +581,7 @@ type windowChecksStored struct {
 	found   bool
 	unread  bool
 	version *int64
-	view    cistore.Summary
+	view    cievents.WindowChecks
 }
 
 func windowStoredChecks(t *testing.T, r *WindowReconcile) windowChecksStored {
@@ -598,13 +614,14 @@ func assertWindowChecksState(t *testing.T, r *WindowReconcile, present, unread b
 		t.Errorf("stored checks reason %v; want %q, and no key for none", windowValue(stored), cause)
 	}
 	if row.found {
-		runs := []cistore.CheckRunRef{{Name: "CodeQL", ID: 2, Conclusion: "success"}, {Name: "ci-ok", ID: 1, Conclusion: "success"}}
+		runs := []cievents.RunRef{{ID: 2, Name: "CodeQL", Status: "completed", Conclusion: "success"},
+			{ID: 1, Name: "ci-ok", Status: "completed", Conclusion: "success"}}
 		generation := uint64(1)
 		if changed {
-			runs = append(runs, cistore.CheckRunRef{Name: "lint", ID: 3, Conclusion: "success"})
+			runs = append(runs, cievents.RunRef{ID: 3, Name: "lint", Status: "completed", Conclusion: "success"})
 			generation = 2
 		}
-		if !slices.Equal(row.view.CheckRuns, runs) || row.view.Generation != generation || len(row.view.Failed.Checks) != 0 {
+		if !slices.Equal(row.view.Runs, runs) || row.view.Generation != generation || len(row.view.Failed) != 0 {
 			t.Errorf("stored checks view %+v; want generation %d with runs %+v and nothing failed", row.view, generation, runs)
 		}
 	}

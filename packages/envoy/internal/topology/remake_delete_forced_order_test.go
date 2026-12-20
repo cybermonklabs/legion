@@ -26,22 +26,23 @@ import (
 func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
 	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
-	h.applied(t, []topology.Store{revisionsRow(t)})
+	row := eventsRow(t)
+	h.applied(t, []topology.Store{row})
 	hooks := testnats.Hook(t)
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
 	)
-	copies := revisionsRow(t).Consumers[0].Config.Replicas
+	copies := consumerCopies(row, row.Consumers[0])
 	setup := h.admin
-	previous := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
+	previous := testnats.AwaitConsumerCopies(t, setup, events, durable, copies)
 	holds := make([]*testnats.Hold, len(h.cluster.Servers))
 	for i, srv := range h.cluster.Servers {
-		holds[i] = hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(revisions), testnats.Consumer(remakeDecoy))
+		holds[i] = hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(events), testnats.Consumer(remakeDecoy))
 	}
 	decoyMade := make(chan error, 1)
 	go func() {
-		_, err := setup.AddConsumer(revisions, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
+		_, err := setup.AddConsumer(events, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
 		decoyMade <- err
 	}()
 	for _, hold := range holds {
@@ -53,17 +54,17 @@ func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
 	h.admin = admin
 	change := func(c *nats.ConsumerConfig) {
 		c.AckPolicy = nats.AckAllPolicy
-		c.AckWait = time.Minute
+		c.AckWait = 2 * time.Minute
 		c.MemoryStorage = true
 	}
-	h.remakeConsumer(t, revisions, durable, change)
+	h.remakeConsumer(t, events, durable, change)
 	if admin.deletes != 2 || !admin.retryMissing || !admin.oldRead || !admin.removedRead {
 		t.Fatalf("remake made %d delete sends, retry not found %t, confirmation read old consumer %t and then not found %t; want two sends and every observation", admin.deletes, admin.retryMissing, admin.oldRead, admin.removedRead)
 	}
 	if err := testwait.Receive(t, "the decoy's create", decoyMade); err != nil {
-		t.Fatalf("make the decoy %s on %s: %v", remakeDecoy, revisions, err)
+		t.Fatalf("make the decoy %s on %s: %v", remakeDecoy, events, err)
 	}
-	remade := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
+	remade := testnats.AwaitConsumerCopies(t, setup, events, durable, copies)
 	if err := checkRemadeConsumer(t, previous, remade, change); err != nil {
 		t.Fatal(err)
 	}

@@ -44,6 +44,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+	// The CI-results repair reads the CI-results runs an event missed, before the settings gate,
+	// so it runs whether or not delivery is configured (delivery.Reconcile.WithCIResults).
+	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
+	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
