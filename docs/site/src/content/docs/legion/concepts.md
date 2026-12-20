@@ -668,10 +668,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. Read the new head
   before submitting again. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff
-  and its verdict, `pass` or `fail`. For a task whose work is already on main, that verdict alone
-  decides the step, and no review on GitHub does: a pass moves the task on, a fail records a defect
-  of the issue, and a request for changes on GitHub is told the reviewer once and records nothing.
-  For other work the round below still decides, and the verdict changes nothing yet.
+  and its verdict, `pass` or `fail`. Where the work the step judges is already on main (the task's
+  own work, or every input a step that attests inputs judges), that verdict alone decides the step,
+  and no review on GitHub does: a pass moves the task on, a fail records a defect of the issue, and
+  a request for changes on GitHub is told the reviewer once and records nothing. For other work the
+  round below still decides, and the verdict changes nothing yet. A reviewer's `pass` that names
+  failed tasks is refused, as a tester's is.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
   nor its review holds or rejects the round.
