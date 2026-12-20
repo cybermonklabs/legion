@@ -31,7 +31,7 @@ func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
