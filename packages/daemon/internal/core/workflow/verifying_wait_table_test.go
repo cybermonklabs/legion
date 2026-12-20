@@ -5,16 +5,16 @@ import (
 	"testing"
 )
 
-// The copy's Witnesses/VerifyingWait.lean holds these states. While m, the merge task, verifies,
-// nothing re-attests: t, a reviewer of x that passed, is held where the settle would rejoin it. It
-// records why it waits (its wait is the verifying), so its next move, the end of that verifying, is
-// read from the task; once m's verifying ends, the next settle rejoins t, which ends that wait.
+// While m, the merge task, verifies, nothing re-attests: t, a reviewer of x that passed, is held
+// where the settle would rejoin it. It records why it waits (its wait is the verifying), so its next
+// move, the end of that verifying, is read from the task; once m's verifying ends, the next settle
+// rejoins t, which ends that wait. The copy states the hold in LackingRules.lean (RejoinRecordsHold,
+// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
 //
-//   - unread (G1SE's fact_finish_unread): t passed with no run in the generation, so no read of its
-//     head can be asked; the settle finishes x, and its last pass would rejoin t (rejoinsUnread).
-//   - stale (G1SE's fact_pull_then_retro): x's own pull request merged at a new head x9, so t's join
-//     of x1 is stale; the settle's pass would rejoin t, inside the loop whose quiet test counts the
-//     wait (verifyingWaits).
+//   - unread: t passed with no run in the generation, so no read of its head can be asked; the
+//     settle finishes x, and its last pass would rejoin t (rejoinsUnread).
+//   - stale: x's own pull request merged at a new head x9, so t's join of x1 is stale; the
+//     attestation settle would rejoin t.
 func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
