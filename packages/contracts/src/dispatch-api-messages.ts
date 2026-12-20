@@ -48,7 +48,7 @@ export const DeliveryTakeToolRecordSchema = z.enum(["named", "none", "unknown"])
 
 /** A session's report of a take whose transcript record is missing: Claude Code took the Send,
  *  proved by evidence other than its row. `row_unsaved` is a take whose row is not saved yet;
- *  `turn_incomplete` a take a restart found with its turn incomplete, with the tool requests its
+ *  `turn_incomplete` a take a restart found with its row missing, with the tool requests its
  *  output records name (`tools`, `tool_record` `named`), none recorded where a capture that
  *  started before the handoff recorded no response after it (`none`), or tools it could not
  *  record (`unknown`); `turn_ended` is a turn that reached its own result with no Stop's
