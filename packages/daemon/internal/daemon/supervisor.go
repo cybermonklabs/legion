@@ -165,20 +165,21 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 	return "", false
 }
 
-// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting
-// claim included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where
-// the activity route writes it. A report of running work holds from when it was read until a
-// later report of the same launch says nothing runs, whatever turns came between: a pane sends
-// nothing while its jobs are unchanged. A claim whose process cannot run (RunsNothing,
-// ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the store keeps its
-// report until its relaunch is written.
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption from every
+// other claim of the issue. Each claim's report is read at the launch it runs now
+// (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
+// when it was read until a later report of the same launch says nothing runs, whatever turns came
+// between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
+// (RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
+// store keeps its report until its relaunch is written.
 //
-// Another claim holds only where its agent may work in the adopted working copy
-// (supervise.ClaimView.MayWorkIn): the copy of the last phase task it took, which its jobs go on
-// using after that task retired, or any copy where its machine does not know which. Its report is
-// not read otherwise. The adopting claim's own report holds whatever copy it adopts: its jobs run
-// in the copy its agent works in, which the task's prompt would move, and the copy they run in
-// would then read as free to the next claim that adopts it.
+// Another claim holds only where a job of its agent may run in the adopted working copy
+// (supervise.ClaimView.JobsMayRunIn): the copy of the last phase task it took, any other copy
+// whose phase task it took in the launch it runs, since its jobs go on there after it moves, or
+// any copy where its machine does not know which it works in. Its report is not read otherwise.
+// The adopting claim's own report holds nothing (supervise.Machine.AdoptionClaim): its jobs are its
+// own agent's, which the task goes to, and the copy it leaves stays among the copies its jobs may
+// run in, for the next claim that adopts that copy.
 //
 // Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
 // the architect always, and a worker while it works an open step of that run that is not its
@@ -214,7 +215,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 		if !running && !owed {
 			continue
 		}
-		if c.Token != adoption.Claim && s.worksCurrentRun != nil {
+		if s.worksCurrentRun != nil {
 			works, err := s.worksCurrentRun(ctx, c)
 			if err != nil {
 				return supervise.AdoptionBackgroundHold{}, err
@@ -224,7 +225,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 			}
 		}
 		if running {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.BackgroundSince}, nil
 		}
 		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
 			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
