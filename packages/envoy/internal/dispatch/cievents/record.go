@@ -47,7 +47,7 @@ const (
 	GapRepairGaveUp = "repair_gave_up"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
 	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
-	// newer status of it may have been lost in the gap (INFRA-6722's ruling 3).
+	// newer status of it may have been lost in the gap.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
 )
 
@@ -459,7 +459,7 @@ func attemptsGap(w *Workflow) (reason string, below int) {
 
 // heldBelow reports whether the record holds each attempt of workflow run run below below under a
 // suite other than suiteID: GitHub may give an attempt a suite of its own (V7-5 (c); unobserved:
-// the re-runs dispatch://INFRA-3663/artifact/facts-suite-count-md read stay in one suite), and then
+// the re-runs read so far stay in one suite), and then
 // the attempts below it are that run's, not a hole of this suite (plan D5). A hole no suite of the
 // run holds stays a gap.
 func heldBelow(ctx context.Context, q store.Queryer, run, suiteID int64, below int) (bool, error) {

@@ -250,7 +250,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 // run clear the contexts again: the run's start is in each message's id, so the second run's
 // answers are not the first run's duplicates. Then a third gap makes two of the heads incomplete
 // again, and the full run reads them and the head with no row, and never the merge-group head,
-// which is no pull request's head (INFRA-7179's architect, c-one-writer of Verification v19).
+// which is no pull request's head.
 // Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
