@@ -115,6 +115,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// builds of the read of a project's repositories hold issues, pull_request_heads,
 	// delivery_pull_requests and issue_resolved to the same lock, each its own table, and the
 	// concurrent build of the boot snapshot's index of visibility events holds events to it.
+	// check_states and check_state_sets, which the widening of a head's check alters, came with this
+	// change (20261206090012_check_states), and the outage's migration makes two new tables, so
+	// neither of those two migrations locks a relation that existed before this change.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -201,6 +204,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261217091456_issue_resolved_repo": {
 			"issue_resolved": {"ShareUpdateExclusiveLock"},
 		},
+		"20261217175329_check_states_sha256_heads": {},
+		"20261217230838_core_outage_items":         {},
 		"20261220003939_events_project_visibility": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
