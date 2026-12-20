@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,31 +86,71 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	})
 }
 
-// Repeated checks extend one open row; a quiet check closes it before a
-// later outage. Mutants count every extension or reuse the closed row.
-func TestAQuietCheckSeparatesTwoTimeBasedGaps(t *testing.T) {
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
-	r.start()
-	r.awaitBound()
-	failingCommits(r)
-	r.publishDelivery(ciTestKind, "first-loss", `{}`)
-	r.awaitGaps(1)
-	r.awaitFetches(3)
-	if r.gapCounter() != 1 {
-		t.Fatalf("first gap count %d, want 1", r.gapCounter())
-	}
-	testwait.Until(t, "the first gap to close when caught up", func() (int, bool) {
-		var closed int
-		if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps where closed_at is not null`).Scan(&closed); err != nil {
+// A gap row stays open until a quiet check and the time rule counts it once: repeated checks of
+// one stall extend the row, and a quiet check closes it before a later stall opens a second row
+// with the same sequences. A changed durable while a row is open is a new loss: it extends the row
+// and counts again. Mutants: a count on every recording (the stall counts more than 1); a merge
+// across a quiet check (one row); a changed durable counted only when it opens a row (it counts
+// nothing).
+func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
+	t.Run("a stall, a quiet check, then a second stall", func(t *testing.T) {
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+		r.start()
+		r.awaitBound()
+		failingCommits(r)
+		r.publishDelivery(ciTestKind, "first-loss", `{}`)
+		r.awaitGaps(1)
+		r.awaitFetches(3)
+		if r.gapCounter() != 1 {
+			t.Fatalf("first gap count %d, want 1", r.gapCounter())
+		}
+		testwait.Until(t, "the first gap to close when caught up", func() (int, bool) {
+			var closed int
+			if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps where closed_at is not null`).Scan(&closed); err != nil {
+				t.Fatal(err)
+			}
+			return closed, closed == 1
+		})
+		r.publishDelivery(ciTestKind, "second-loss", `{}`)
+		r.awaitGaps(2)
+		if r.gapCounter() != 2 {
+			t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
+		}
+	})
+	t.Run("a changed durable while the row is open counts again", func(t *testing.T) {
+		pool := storetest.Open(t).Pool
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		reading := ciStreamReading{epoch: 1, lastSeq: 5, consumerCreated: 7, now: base, maxAge: time.Hour, quiet: true}
+		check := func(at time.Time, quiet bool, created int64) []ciGap {
+			t.Helper()
+			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
+			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+				return reading, nil
+			}, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return counted
+		}
+		check(base, true, 7)
+		stall := base.Add(2 * time.Hour)
+		if counted := check(stall, false, 7); len(counted) != 1 || counted[0].reason != ciGapOldestUncommitted {
+			t.Fatalf("the stall counted %+v, want one time-rule gap", counted)
+		}
+		if counted := check(stall.Add(time.Minute), false, 7); len(counted) != 0 {
+			t.Fatalf("the stall's second check counted %+v, want nothing", counted)
+		}
+		if counted := check(stall.Add(2*time.Minute), false, 8); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated {
+			t.Fatalf("the changed durable counted %+v, want one gap", counted)
+		}
+		var rows, open int
+		if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where closed_at is null) from ci_event_gaps`).Scan(&rows, &open); err != nil {
 			t.Fatal(err)
 		}
-		return closed, closed == 1
+		if rows != 1 || open != 1 {
+			t.Fatalf("gap rows = %d, open = %d; want the one open row extended", rows, open)
+		}
 	})
-	r.publishDelivery(ciTestKind, "second-loss", `{}`)
-	r.awaitGaps(2)
-	if r.gapCounter() != 2 {
-		t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
-	}
 }
 
 // A continuous stream of committed work does not become behind merely because
@@ -289,9 +330,13 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 	}
 }
 
-// The second process must bind the existing durable: recreating it at its
-// floor drops this pending copy once the stand-in has acknowledged it.
-func TestRollingRestartKeepsThePendingCopy(t *testing.T) {
+// A change of holder binds dispatch-ci as it stands: process B applies the copy process A left
+// unacknowledged, which a stand-in durable on ClickHouse's filters has already acknowledged, with
+// the durable's created unchanged and no gap row. The fault-injected subtest deletes and creates
+// the durable at its floor, as the delivery intakes' take-over does: the copy is gone and a gap row
+// is written. Code mutant: ensureCIDurable deleting and creating dispatch-ci at its floor (the
+// first subtest fails).
+func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 	for _, mutant := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delete-and-recreate=%t", mutant), func(t *testing.T) {
 			counts := &heldCalls{}
@@ -324,6 +369,7 @@ func TestRollingRestartKeepsThePendingCopy(t *testing.T) {
 			}
 			testwait.Until(t, "first holder starts", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
 			floor := r.consumer().AckFloor.Stream
+			created := r.consumer().Created
 			close(release)
 			stop()
 			if mutant {
@@ -354,6 +400,9 @@ func TestRollingRestartKeepsThePendingCopy(t *testing.T) {
 				r.awaitAckFloor(seq)
 				if counts.started.Load() != 2 || len(r.gapRows()) != 0 {
 					t.Errorf("after handover holder starts %d, gaps %+v", counts.started.Load(), r.gapRows())
+				}
+				if got := r.consumer().Created; !got.Equal(created) {
+					t.Errorf("the durable's created moved from %s to %s across the change of holder", created, got)
 				}
 			}
 		})
