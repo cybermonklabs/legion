@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -70,6 +71,12 @@ func (u Update) ref() string {
 // deletion reports whether this update has no local commit to push.
 func (u Update) deletion() bool {
 	return u.LocalSHA == "" || zeroSHA(u.LocalSHA)
+}
+
+// addsObjects reports whether some update of the push is no deletion: a push of deletions alone
+// adds nothing, and the guard reads nothing of the repository for it.
+func (r PushRequest) addsObjects() bool {
+	return slices.ContainsFunc(r.Updates, func(update Update) bool { return !update.deletion() })
 }
 
 // ParseUpdates reads git's pre-push lines, four fields a line, as a `legion leak-check` standing
@@ -166,19 +173,15 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	}
 	defer check.remove()
 	rules, rulesErr := g.rules(what)
-	var read *pushRead
-	planned := false
-	defer func() {
-		if read != nil && read.parent.scratch != "" {
-			g.removeParentScratch(ctx, req, read.parent.scratch)
-		}
-	}()
+	// plan reads the destination's visibility and what the push adds (Guard.planPush) once: before
+	// the shared check in a partial clone, after it in any other.
+	plan := sync.OnceValues(func() (*pushRead, error) { return g.planPush(ctx, req, what) })
 	if rulesErr == nil && rules != nil {
 		if remotes := g.pushPromisors(ctx, req); len(remotes) > 0 {
-			if read, err = g.planPush(ctx, req, what); err != nil {
+			read, err := plan()
+			if err != nil {
 				return err
 			}
-			planned = true
 			if read != nil {
 				g.prefetch(ctx, req, remotes, read)
 			}
@@ -206,25 +209,22 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	if rules == nil {
 		return nil
 	}
-	if !planned {
-		if read, err = g.planPush(ctx, req, what); err != nil {
-			return err
-		}
+	read, err := plan()
+	if err != nil {
+		return err
 	}
 	if read == nil {
 		return nil
 	}
 	pass := rules.newPass(ctx)
 	if err := g.pushRecords(ctx, req, read, pass.add); err != nil && pass.err == nil {
-		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
+		return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
 	}
 	return pass.end(what)
 }
 
 // planPush reads the destination's visibility (Guard.scanThrough) and, for a public destination,
-// what the push adds (Guard.readPush), and answers nil for a destination that is not public. Where
-// the read of what the push adds fails, the answer still holds it, so that the caller removes the
-// fork parent's scratch repository the read made.
+// what the push adds (Guard.readPush), and answers nil for a destination that is not public.
 func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pushRead, error) {
 	slug := RepoFromURL(req.URL)
 	public, err := g.scanThrough(ctx, what, slug)
@@ -235,12 +235,10 @@ func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pu
 }
 
 // pushRead is what the guard reads of a push before its records (Guard.readPush): objects, the
-// tag objects, blobs and trees the destination holds at its refs (Guard.advertised); parent, the
-// fork parent's read (Guard.readParent); and updates, the commits each update would add
-// (Guard.pushCommits).
+// tag objects, blobs and trees the destination holds at its refs (Guard.advertised); and updates,
+// the commits each update would add (Guard.pushCommits).
 type pushRead struct {
 	objects []string
-	parent  parentHistory
 	updates [][]pushCommit
 }
 
@@ -258,37 +256,45 @@ func (r *pushRead) held() map[string]bool {
 // fork parent, where slug names a repository on GitHub, and lists each update's commits. If a walk
 // with the parent's exclusions fails, every update is listed again using only the destination's
 // exclusions. A failed read of the destination, and a listing that fails, refuse the push as a
-// setup failure; a failed parent read is told in one line (Guard.parentWarning). The answer holds
-// the parent's read whatever the error, so that the caller removes its scratch repository.
+// setup failure; a failed parent read is told in one line (Guard.parentWarning). It removes the
+// parent's scratch repository once the commits are listed, the scratch's last use.
 func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
 	read := &pushRead{}
 	var not string
-	if slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
+	var parent parentHistory
+	if req.addsObjects() {
 		var err error
 		if not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
-			return read, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
 		if slug != "" {
-			read.parent = g.readParent(ctx, req, slug)
+			parent = g.readParent(ctx, req, slug)
+			if parent.scratch != "" {
+				defer g.removeParentScratch(ctx, req, parent.scratch)
+			}
 		}
 	}
-	updates, err := g.pushCommits(ctx, req, not, read.parent)
+	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
 	case errors.As(err, &walk):
 		// One diagnostic describes both failures if the parent read was partial and the walk
 		// with the remaining tips also fails. Cleanup can still report a separate failure.
-		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(read.parent.readErr, err))
+		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
 		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
-	case read.parent.readErr != nil:
-		g.parentWarning(ctx, req, read.parent.consequence, read.parent.readErr)
+	case parent.readErr != nil:
+		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
 	if err != nil {
-		return read, &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
+		return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
 	}
 	read.updates = updates
 	return read, nil
 }
+
+// pushReadFailed is the setup failure of a read of what a push adds: the listing of its commits
+// (Guard.readPush) and the read of its records (Guard.pushRecords).
+const pushReadFailed = "what the push adds could not be read"
 
 // RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it after
 // the hook returns (Guard.pushSourceObject), and refuses the push where a source names another

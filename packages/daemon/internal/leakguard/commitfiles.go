@@ -195,6 +195,12 @@ func blobMode(mode string) (blob, ok bool) {
 	return kind == 0o100000 || kind == 0o120000, err == nil
 }
 
+// linkMode is whether mode, a mode of diff-tree's raw listing, is a symbolic link's (0o120000).
+func linkMode(mode string) bool {
+	bits, err := strconv.ParseUint(mode, 8, 32)
+	return err == nil && bits&0o170000 == 0o120000
+}
+
 // rawShape is the failure of a listing of the files of commit, a commit, a tree or a merge (kind),
 // that holds an entry of a shape diff-tree does not write: a listing misread would be of other
 // files than the commit's.

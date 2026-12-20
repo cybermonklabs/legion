@@ -21,7 +21,7 @@ import (
 // fetches none either; and none where the configuration cannot be read, which leaves every read
 // to fetch what it lacks.
 func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
-	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
+	if !req.addsObjects() {
 		return nil
 	}
 	if configTrue(value(g.base(), "GIT_NO_LAZY_FETCH"), true) {
@@ -274,10 +274,9 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 				if theirs, ours, status, ok = rawMeta(meta); !ok {
 					return shape
 				}
-				// The field's first two words are the modes rawMeta has read; diff-tree writes a
-				// symbolic link's as 120000.
+				// The field's first two words are the modes rawMeta has read.
 				modes := strings.Fields(meta[1:])
-				theirLink, ourLink = modes[0] == "120000", modes[1] == "120000"
+				theirLink, ourLink = linkMode(modes[0]), linkMode(modes[1])
 				head = true
 				return nil
 			}
