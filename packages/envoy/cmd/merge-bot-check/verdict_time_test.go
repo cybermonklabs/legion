@@ -500,13 +500,19 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 		{http.StatusBadGateway, "open", "label-missing", 3, errorUnknown},
 		{http.StatusBadGateway, "closed", "pass", 3, errorUnknown},
 		{http.StatusBadGateway, "closed", "label-missing", 3, errorUnknown},
+		// Two more cells: a label writer whose pull request cannot be read matters only on a 404.
+		{http.StatusNotFound, "unreadable", "pass", 3, "repos/cybermonklabs/legion/pulls/11123: HTTP 502|the labels route answered 404, and the label writer's pull request is unread"},
+		{http.StatusOK, "unreadable", "label-missing", 1, judgedFail},
 	} {
 		t.Run(fmt.Sprintf("route %d, writer %s, %s", tc.route, tc.writer, tc.fixture), func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
 			fixture["label_writer"] = writers[tc.writer]
-			shape := standInShape{}
+			shape := standInShape{refuse: map[string]int{}}
 			if tc.route != http.StatusOK {
-				shape.refuse = map[string]int{"/api/v2/merge-window/labels": tc.route}
+				shape.refuse["/api/v2/merge-window/labels"] = tc.route
+			}
+			if tc.writer == "unreadable" {
+				shape.refuse[fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull)] = http.StatusBadGateway
 			}
 			var byEnded atomic.Int64
 			server := verdictTimeStandIn(t, fixture, shape, &byEnded)
