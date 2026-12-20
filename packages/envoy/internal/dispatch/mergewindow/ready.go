@@ -55,19 +55,21 @@ func queuedAndRead(pr PullRequest) bool {
 // not read or not passed answers before them, so a pull request whose check failed holds nothing
 // as not ready rather than as not judged. A pull request
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
-// queue place was not read, since it may be queued.
+// queue place was not read, since it may be queued. Ready judges rules that pin no check to an
+// App; ReadyWithChecks takes the rules' pins, by which a pinned check passes only by its App's run.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
-	return ReadyWithChecks(pr, required, required, approval)
+	return ReadyWithChecks(pr, required, required, nil, approval)
 }
 
-// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness.
-func ReadyWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
+// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness,
+// with apps, the Apps the rules take each required check from alone (BranchRules.CheckApps).
+func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
-		readiness = ApprovalReadinessWithChecks(pr, rules, checks, approval)
+		readiness = ApprovalReadinessWithChecks(pr, rules, checks, apps, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
 		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
@@ -81,13 +83,14 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 
 // ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
 // the head's state and GitHub's conflict answer, the approval of the repository's mode, then
-// the checks at Head. Fact identifies an unread fact and Failed a required check that did not pass.
-func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
-	return ApprovalReadinessWithChecks(pr, required, required, approval)
+// the checks at Head, each check that apps (BranchRules.CheckApps) pins to an App from that App's
+// run alone. Fact identifies an unread fact and Failed a required check that did not pass.
+func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
+	return ApprovalReadinessWithChecks(pr, required, required, apps, approval)
 }
 
 // ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
-func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
+func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
@@ -116,7 +119,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
-	if name, refusal := requiredChecksRefusal(pr, checks, approvalCheck); refusal != "" {
+	if name, refusal := requiredChecksRefusal(pr, checks, apps, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
@@ -263,17 +266,32 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
 // check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. The window's check, by either name, and the bot's check
+// holds nothing, also while it runs. A check that apps (BranchRules.CheckApps) pins to an App
+// stands as the run of that App stands (pinnedRun), a skipped or a neutral one passing as GitHub
+// passes it, and has no run from that App where none posted one: a commit status, and a run of
+// another App, never pass it. The window's check, by either name, and the bot's check
 // never hold readiness.
 // Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
 // checkApproval reads that check by its App, while the CI record keys runs by name alone.
 // It answers two empty strings when each required check passed.
-func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) (string, string) {
+func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck string) (string, string) {
 	for _, name := range required {
 		var stands string
+		run, found, pinned := pinnedRun(pr, name, apps)
+		class := cievidence.Conclusion(run.Conclusion).Class()
 		switch {
 		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
 			continue
+		case pinned && !found:
+			stands = "has no run from " + appsText(apps[name])
+		case pinned && run.Failed:
+			stands = "failed"
+		case pinned && class == cievidence.ClassNotCompleted:
+			stands = "is still running"
+		case pinned && (class == cievidence.ClassPass || class == cievidence.ClassNoResult):
+			continue
+		case pinned:
+			stands = "has no passing run"
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
 		case slices.Contains(pr.PassedChecks, name):
@@ -286,4 +304,17 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 		return name, "the required check " + name + " " + stands
 	}
 	return "", ""
+}
+
+// appsText names the Apps a rule takes a check from as a refusal names them: "App 15368", or
+// "Apps 15368, 5341240".
+func appsText(apps []int64) string {
+	if len(apps) == 1 {
+		return fmt.Sprintf("App %d", apps[0])
+	}
+	ids := make([]string, len(apps))
+	for k, id := range apps {
+		ids[k] = fmt.Sprint(id)
+	}
+	return "Apps " + strings.Join(ids, ", ")
 }

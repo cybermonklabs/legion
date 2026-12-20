@@ -362,7 +362,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
