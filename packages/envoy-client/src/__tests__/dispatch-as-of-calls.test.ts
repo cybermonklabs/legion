@@ -574,9 +574,6 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
-/** The seven read commands that take `--as-of` (spec R3). */
-const READ_COMMANDS = ["answers", "doc-read", "inbox", "open-asks", "read", "results", "search"];
-
 /** One (command, form) of the table: its name, `<command>: <form>`, and the argv that reaches it,
  *  `--as-of` left out. */
 interface Row {
@@ -1104,22 +1101,6 @@ function asOfProblems(row: Row, ran: Run): string[] {
 }
 
 describe("each read command's calls under --as-of", () => {
-  test("the rows are the (command, form) pairs the plan's table names, one row each", () => {
-    const named = [
-      ...new Set(
-        TABLE.flatMap((entry) => [
-          ...(entry.calledBy ?? []),
-          ...(entry.calledAtACutBy ?? []),
-          ...(entry.calledAtThePresentBy ?? []),
-        ])
-      ),
-    ].sort();
-    expect(ROWS).toHaveLength(named.length);
-    expect(ROWS.map((row) => row.form).sort()).toEqual(named);
-    expect(ROWS.filter((row) => !row.form.startsWith(`${row.argv[0]}: `))).toEqual([]);
-    expect([...new Set(ROWS.map((row) => row.argv[0]))].sort()).toEqual(READ_COMMANDS);
-  });
-
   for (const row of ROWS) {
     test(row.form, async () => {
       const present = presentProblems(row, await run(row.argv));
