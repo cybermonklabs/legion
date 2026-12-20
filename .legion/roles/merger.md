@@ -23,11 +23,12 @@
   A failed required check other than `merge-bot` goes to step 6, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
   A departure of this head with `Reason: the failed test reads a file that this pull request changes`, with a `Reason:` that starts `its staging held only it`, or with the line `This unit is held until a new head.` goes to step 6, with the run that the comment names.
   The run that a departure names is a staging run, the bot's: rerun none of its jobs.
-  Where step 6 shows that the change is not the cause, tell the architect, with the comment.
-  A departure of this head with `Reason: it conflicts with main` goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect, with the comment.
+  Where step 6 shows that the change is not the cause, tell the architect once, with the comment, then declare the wait below.
+  At each end of that wait, read the comments again, and tell the architect again only if a comment names a different cause or a new head.
+  A departure of this head with `Reason: it conflicts with main` goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect once, with the comment, and again only if a comment names a different cause or a new head.
   A departure of this head with `Reason: this stacked pull request does not include its current lower layer` gets a merge of that layer, its base, into it, as step 4 says.
   A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
-  Otherwise take step 1's cases, with this in place of steps 2 and 3: call the `legion` tool's `declare_wait` once, with a `waiting_on` that names Dispatch's merge bot and the head and a `wake_at` at which to read the comments again, and end the turn.
+  After each case above that did not move the work back, the cases that told the architect or the reviewer among them, and when no departure names this head, take step 1's cases with this in place of steps 2 and 3: call the `legion` tool's `declare_wait` once, with a `waiting_on` that names Dispatch's merge bot and the head and a `wake_at` at which to read the comments again, and end the turn.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
