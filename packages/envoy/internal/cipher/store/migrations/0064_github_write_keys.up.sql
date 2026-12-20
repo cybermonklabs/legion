@@ -21,7 +21,10 @@
 --     identical write is given the stored answer;
 --   - lapsed: the row was still open when its window (keyedWindow, 15 minutes from its last send)
 --     passed, so an identical write after it is a new attempt.
--- A done, refused or lapsed row is closed: an identical write after it is a deliberate repeat.
+-- A done, refused or lapsed row is closed: an identical write after it is a deliberate repeat, but
+-- for a done row of a 2xx answer that had no body (answer_body of no bytes, a workflow dispatch's
+-- 204) inside the window: the proxy learns that its copy of an answer to gh failed only from a
+-- write of the answer's body, so it gives that answer to the identical write rather than send it.
 --
 -- answer_status, answer_body and object_url are GitHub's answer to the attempt as the proxy kept
 -- it (a body of at most 1 MiB, else none), which a joined write is answered with. first_sent and
@@ -50,3 +53,4 @@ create table if not exists github_write_keys (
 );
 create unique index if not exists github_write_keys_open on github_write_keys (key) where state in ('sending', 'unresolved', 'undelivered');
 create index if not exists github_write_keys_first_sent on github_write_keys (first_sent);
+create index if not exists github_write_keys_key on github_write_keys (key, last_sent);
