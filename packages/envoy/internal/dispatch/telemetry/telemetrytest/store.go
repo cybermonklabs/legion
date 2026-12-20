@@ -275,18 +275,15 @@ func (s *Store) Settle(t testing.TB) {
 	}
 }
 
-// HoldAcks makes the reader hold each message on subjects unacknowledged past its durable's
-// acknowledgement wait, so the stream delivers it again while the reader still inserts it, as it
-// does when the reader stops between an insert and its acknowledgement: each durable that reads a
-// subject (testnatsstream.DurableOf) waits wait for each acknowledgement, and a view of the test's
-// own on events.bus sleeps hold once for each block that holds a row on a subject, which the
-// reader's insert, and so its acknowledgement, waits on. A subject no durable reads fails t: no
-// hold could make the stream deliver it again. The sleep is once a block, not once a row:
-// ClickHouse caps a sleep at 3 s a block and fails the insert past it, and a failed insert stops
-// before the views after the failing one, so a block of the copies the stream delivered again
-// would reach events.bus and no typed table. The view runs as its definer, the administrator,
-// since the reader's login may insert into the bus and read nothing. release, which runs once
-// however often it is called, drops the view and gives each durable back its own wait.
+// HoldAcks makes the reader hold messages on subjects unacknowledged past their durable's
+// acknowledgement wait, so the stream delivers them again while the reader still inserts them.
+// Each durable waits wait for an acknowledgement. A test view on events.bus sleeps hold for a
+// block containing a subject and body it has not held yet, then records that pair in control.held.
+// A redelivery of the same bytes is not held again. The reader inserts one block at a time, so the
+// first block's record is visible before it inserts the next. A subject no durable reads fails t.
+// ClickHouse caps sleep at 3 s a block; a longer sleep fails the insert before later views run.
+// The view runs as its definer, the administrator, since the reader may not read the bus.
+// release, which runs once however often it is called, drops the view and restores each wait.
 func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
 	held := map[durable]time.Duration{}
@@ -309,8 +306,8 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	}
 	for _, statement := range []string{
 		"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
-		"CREATE TABLE control.held (slept UInt8) ENGINE = Null",
-		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(%g) AS slept FROM events.bus WHERE subject IN (%s)", hold.Seconds(), strings.Join(quoted, ", ")),
+		"CREATE TABLE control.held (subject String, body_hash String, slept UInt8) ENGINE = Memory",
+		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, hex(MD5(body)) AS body_hash, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, hex(MD5(body))) NOT IN (SELECT subject, body_hash FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
 		s.exec(t, statement)
 	}

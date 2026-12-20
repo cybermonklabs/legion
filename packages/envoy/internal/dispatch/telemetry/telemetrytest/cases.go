@@ -378,8 +378,8 @@ type CaseCounts map[string]TableCounts
 const redeliveryDeadline = 3 * time.Minute
 
 // The first way's hold (Store.HoldAcks): each durable that reads a publish waits 1 s for an
-// acknowledgement, and the reader's insert of each block on a held subject takes 2.5 s, so the
-// stream delivers each held message again before its first acknowledgement.
+// acknowledgement, and the reader's first insert of a message takes 2.5 s, so the stream
+// delivers it again before that acknowledgement. The redelivery is not held again.
 const (
 	ackWait = time.Second
 	ackHold = 2500 * time.Millisecond
