@@ -71,9 +71,9 @@
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
 # pull request's events, under the check name private-names, and list-only on an edit of the
 # title or the body that changes no base, where private-names-text-rules.sh finds that the pull
-# request changes neither pr-title.yaml nor this check's scripts against its merge base with main
-# and that GitHub runs pr-title.yaml for the edit; without the list there, a pull_request_target
-# run, the script exits 2, and so does a list-only run on any event.
+# request is into main, changes neither pr-title.yaml nor this check's scripts against its merge
+# base with main, and that GitHub runs pr-title.yaml for the edit; without the list there, a
+# pull_request_target run, the script exits 2, and so does a list-only run on any event.
 #
 # THE MODES. With the list, a run applies the title rule and check-private-names.sh's four rules;
 # public-only (PRIVATE_NAME_PUBLIC_ONLY=yes), the title rule and the first three, which that script
