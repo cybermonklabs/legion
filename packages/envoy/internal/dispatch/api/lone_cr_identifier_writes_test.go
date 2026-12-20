@@ -463,6 +463,14 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					response := identifierWrite(t, logs, "POST "+prefix+"/broadcasts", "session_ids", sent, func() *httptest.ResponseRecorder {
 						return keyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
 					})
+					// An id that keeps its CR or LF after the trim is outside a session route's grammar,
+					// so the broadcast is refused before anything is written (validateBroadcastInput).
+					if strings.ContainsAny(strings.TrimSpace(sent), "\r\n") {
+						if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"BROADCAST_INPUT"`) {
+							t.Errorf("broadcast to %q: status=%d body=%s, want 400 BROADCAST_INPUT", sent, response.Code, response.Body.String())
+						}
+						continue
+					}
 					id := idOf(t, wantStatus(t, "broadcast", response, http.StatusCreated))
 					awaitBroadcastDeliveries(t, handler, id)
 					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
