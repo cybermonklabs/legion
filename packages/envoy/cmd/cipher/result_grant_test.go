@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
@@ -66,10 +68,18 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 	return b
 }
 
-// placeholderGrant is the token endpoint's answer to a result entry's run (C8), with an airlock
-// authority whose certificate the command's trust bundle can hold, its entry binding hosts, or
-// resultHost alone when none is given.
+// placeholderGrant is the token endpoint's answer to a result entry's run (C8) with
+// resultPlaceholder (placeholderGrantOf), its entry binding hosts, or resultHost alone when none
+// is given.
 func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
+	t.Helper()
+	return placeholderGrantOf(t, resultPlaceholder, hosts...)
+}
+
+// placeholderGrantOf is the token endpoint's answer to a result entry's run (C8) that hands it
+// held, in each member the client holds to it, with an airlock authority whose certificate the
+// command's trust bundle can hold, its entry binding hosts, or resultHost alone when none is given.
+func placeholderGrantOf(t *testing.T, held string, hosts ...string) map[string]any {
 	t.Helper()
 	if len(hosts) == 0 {
 		hosts = []string{resultHost}
@@ -79,11 +89,11 @@ func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"access_token": resultPlaceholder, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
+		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
 		oauthwire.ExtraGrantID: resultGrantID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
-			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: resultPlaceholder,
-			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: resultPlaceholder, Slots: map[string]string{"value": resultPlaceholder}, Hosts: hosts}},
+			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: held,
+			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: held, Slots: map[string]string{"value": held}, Hosts: hosts}},
 		},
 	}
 }
@@ -341,6 +351,57 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
 	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
 		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	}
+}
+
+// TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the placeholder goes on stdout in the
+// mask's workflow command, so one that holds a line break would let the broker's answer write
+// workflow commands of its own into the job's log. A placeholder that is not the result grant's
+// prefix and exactly placeholder.Length characters of placeholder.Alphabet, as the broker mints
+// one, is refused in a GitHub job and outside one: result-grant exits 1 with nothing on stdout -
+// no mask, and no environment printed by a command it ran - and stderr is exactly the one fixed
+// refusal line, which names the form by its public prefix and placeholder.Length, so a refusal
+// that quotes any part of the answered placeholder, of any length, fails. Each row but R7 breaks
+// one clause of the form and keeps the others: R1 to R3 the prefix, R4 and R5 the length, R6 the
+// alphabet, and R8 and R9 the result grant's kind, with a well-formed placeholder of another
+// kind. R7 is the attack the check stops, and breaks the length and the alphabet at once.
+// TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the
+// form, and runs.
+func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
+	t.Parallel()
+	results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
+	refusal := fmt.Sprintf("agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
+		results, placeholder.Length)
+	tail := resultPlaceholder[len(results):]
+	changed := []byte(resultPlaceholder)
+	changed[len(results)/2]++
+	for _, c := range []struct{ row, name, held string }{
+		{"R1", "the tail alone", tail},
+		{"R2", "a middle byte of the prefix changed", string(changed)},
+		{"R3", "a space before", " " + resultPlaceholder},
+		{"R4", "one character too few", resultPlaceholder[:len(resultPlaceholder)-1]},
+		{"R5", "one character too many", resultPlaceholder + "c"},
+		{"R6", "a line break in place of the last character", resultPlaceholder[:len(resultPlaceholder)-1] + "\n"},
+		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
+		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
+		// cmd/cipher does not import internal/cipher/oauth, which names the approve kind's word.
+		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
+	} {
+		for _, job := range []struct {
+			name string
+			env  []string
+		}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+			t.Run(c.row+"/"+job.name, func(t *testing.T) {
+				broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
+				stdout, stderr, exit := runResultGrant(t, broker, job.env...)
+				if exit != 1 || stdout != "" {
+					t.Errorf("%s, %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, c.held, exit, stdout, stderr)
+				}
+				if stderr != refusal {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, stderr, refusal)
+				}
+			})
+		}
 	}
 }
 
