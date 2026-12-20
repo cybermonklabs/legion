@@ -142,7 +142,7 @@ await_new_ask() {
   while ((SECONDS < deadline)); do
     while IFS= read -r candidate; do
       [[ -n "$candidate" ]] || continue
-      if ! printf '%s\n' "$previous_ids" | grep -Fqx -- "$candidate"; then
+      if ! grep -Fqx -- "$candidate" <<<"$previous_ids"; then
         printf '%s\n' "$candidate"
         return 0
       fi

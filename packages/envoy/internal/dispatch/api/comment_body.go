@@ -7,7 +7,7 @@ package api
 // /api/v2/comments/{id}/body replaces the body only where If-Match names that ETag. The guard is
 // a route of its own, never a member of PATCH /api/v1/comments/{id} or PATCH
 // /api/v2/comments/{id}: a build that does not know a member or a header ignores it and makes the
-// edit without it (cmd/dispatch/README.md, "Request bodies"), and those two keep the answer the
+// edit without it (docs/site/src/content/docs/dispatch/server/processes.md, "Request bodies"), and those two keep the answer the
 // clients already deployed rely on.
 
 import (
