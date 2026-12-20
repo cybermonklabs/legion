@@ -661,6 +661,10 @@ harness_test(
 # envoy-dispatch and dispatch.js: GITHUB_SHA puts the commit CI checked out into the test spawn's
 # environment, which Bazel's execution log records, so a reader compares each receipt with it. No
 # test reads it.
+# The two scenarios of the whole twobuild tag bundle this tree's dispatch command with
+# build-dispatch-cli.sh in the checkout (twobuild_cli_test.go), and Bun resolves its imports from
+# the checkout's node_modules: they take the bun and bun_checkout tools, so with-tools.sh publishes
+# the declared install there before the run, as for the Dispatch Playwright targets.
 # Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
 # dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
@@ -707,6 +711,10 @@ dispatch_build_test(
         "release-comparison",
         "requires-network",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
@@ -770,6 +778,10 @@ dispatch_build_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
