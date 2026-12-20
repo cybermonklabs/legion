@@ -296,13 +296,11 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 
 // The restore path (Review11126, Review11126Deep on #11126): a rollback's roll forward marks the
 // step's run uncounted, and the boot opens a run of entry 0 in its place
-// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns); the issue runs a generation whose
-// role raised no counted entry, while an earlier generation's run of that role raised entry 1,
-// which the claim still serves. The route's ancestry read is of entry 0, the run's own, so the core
-// takes the completion: record.EntryRunAt answers the earlier generation's run there (the number
-// the next raise rises above), and readEntry holds the read to this generation. Its control is the
-// same state with the step's run on entry 2 and the claim serving entry 1 of another task's run,
-// which stands for no entry of that run and is refused.
+// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns), while the claim still serves the
+// entry the ended run raised. The route's ancestry read is of that open run's entry, 0, and rule
+// 14c compares entries only where both are above 0, so the completion is taken rather than refused
+// at every try. Its control is the same state with the open run on entry 2, where the entry the
+// claim serves stands for no entry of it and the completion is refused.
 func TestAnUncountedRunsCompletionIsTakenWhileAnEarlierGenerationRaisedTheClaimsEntry(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -353,7 +351,6 @@ func TestAnUncountedRunsCompletionIsTakenWhileAnEarlierGenerationRaisedTheClaims
 			}); err != nil {
 				t.Fatal(err)
 			}
-			earlierGenerationRaised(t, h, key, tester, 1)
 			req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
 			if tc.refused != "" {
 				refused(t, h.complete(req), http.StatusConflict, tc.refused)
@@ -364,20 +361,5 @@ func TestAnUncountedRunsCompletionIsTakenWhileAnEarlierGenerationRaisedTheClaims
 				t.Fatalf("the completion's read is %+v, want a read of the uncounted run's entry 0", last.AttestationRead)
 			}
 		})
-	}
-}
-
-// earlierGenerationRaised records a run of the tester's step at generation 0 of key whose start
-// raised entry, the entry its claim serves: the run a release before this one started, which the
-// restore left behind, and which record.RoleEntryRun answers for a role with no counted entry at
-// the issue's generation.
-func earlierGenerationRaised(t *testing.T, h *harness, key string, tester liveClaim, entry int64) {
-	t.Helper()
-	at := time.Now().Add(-time.Hour)
-	if _, err := h.store.Pool().Exec(context.Background(), `insert into step_starts
-		(issue, generation, task, kind, place, starts, claim, entry, entry_task, started_at, run, record, role, branch)
-		values ($1, 0, 'c', 'step', 1, 1, $2, $3, 'Attest the work of A and B.', $4, 'ended', '{}'::jsonb, 'tester', '')`,
-		key, string(tester.token), entry, at); err != nil {
-		t.Fatalf("record the earlier generation's run of %s: %v", key, err)
 	}
 }

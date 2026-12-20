@@ -71,7 +71,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
 		return nil, false
 	}
-	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
+	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {
@@ -113,10 +113,15 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 }
 
 // readEntry is the entry an ancestry read names for run, the run of role's step where the task
-// stands (roleEntry): its own, and 0 where it is of another generation than the issue's, or where
-// the store holds no such run. The core holds the read to the entry of the run it reads the report
-// against, which is that step's run at this generation (workflow's attestationOf).
-func (p completionPosition) readEntry(run record.Run) int64 {
+// stands (roleEntry): the entry of the position's own run where that run is the step's, since the
+// core reads the report against it, whatever its start raised (a run a restore left uncounted
+// raised none, record.RunEntry); else run's own, and 0 where run is of another generation than the
+// issue's, which roleEntry answers for a role that raised no entry at this one, or where the store
+// holds no such run.
+func (p completionPosition) readEntry(run record.Run, place int) int64 {
+	if own := p.run.Ref.Place(); own.Task == p.task && own.Kind == record.PlaceStep && own.Place == place {
+		return p.run.Entry.Entry
+	}
 	if run.Ref.Generation() != p.issue.Generation {
 		return 0
 	}
