@@ -575,7 +575,7 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 // refsTriggers is every trigger on refs: refs_excerpts_owed_notify (migration 0153), which
 // announces each mention left owed, refs_forms_owed_delete (migration 20261117025906), which owes
 // the forms queue each source whose edges a delete removes, and the four issue_backlink_mark_refs_*
-// triggers. Those four are the backlink count's statement-level marks (migration 20261219120013),
+// triggers. Those four are the backlink count's statement-level marks (migration 20261220130013),
 // which mark each write of refs for the count kept in the background.
 var refsTriggers = []string{
 	"issue_backlink_mark_refs_delete", "issue_backlink_mark_refs_insert", "issue_backlink_mark_refs_truncate",

@@ -1,16 +1,16 @@
--- 20261219120010_issue_backlink_mark_message_block_refs_triggers.up.sql — the four triggers
+-- 20261220130010_issue_backlink_mark_message_block_refs_triggers.up.sql — the four triggers
 -- that mark each write of message_block_refs for the issue's backlink count kept in the
 -- background: after insert, after update and after delete, for each statement, with the
 -- statement's transition rows, each running issue_backlink_mark_message_block_refs(), and before
--- truncate, running issue_backlink_mark_truncate(), functions 20261219120000 creates, whose
+-- truncate, running issue_backlink_mark_truncate(), functions 20261220130000 creates, whose
 -- header says what a mark holds.
 --
 -- Locks: every statement here is a `set` or a `create trigger`, so no row of any existing table
 -- is read or rewritten. `create trigger` takes SHARE ROW EXCLUSIVE on message_block_refs
 -- alone (waits for writers only, never for readers), under a 500ms `lock_timeout`, and this
 -- migration locks no other existing table: each counted relation's triggers are a migration
--- of their own, 20261219120001 to 20261219120014 in the store's lock order, for the reason
--- 20261219120000's "What it locks" gives.
+-- of their own, 20261220130001 to 20261220130014 in the store's lock order, for the reason
+-- 20261220130000's "What it locks" gives.
 set local lock_timeout = '500ms';
 
 create trigger issue_backlink_mark_message_block_refs_insert after insert on public.message_block_refs
