@@ -572,6 +572,9 @@ LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/tes
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
+Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 480 s setup bound counts a build.
+With `LEGION_ENVOY_STACK_BIN` already set, it uses that directory and builds no stack.
+A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
 It exits 1 if any version fails, even if another version is unknown.
 With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
@@ -598,7 +601,7 @@ its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
 The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
-A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
+A Held run gives the built plugin one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
 Before the stop, each run prints every plugin process with its command line, and the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.

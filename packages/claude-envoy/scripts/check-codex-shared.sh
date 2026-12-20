@@ -64,6 +64,45 @@ if [[ -n $plugin_ref ]]; then
   printf 'Plugin source commit %s\n' "$commit"
 fi
 
+stack_bin=${LEGION_ENVOY_STACK_BIN:-}
+if [[ -z $stack_bin ]]; then
+  stack_bin=$scratch/stack-bin
+  # Built here, before any case's bun test starts its setup clock, so that clock counts no compile:
+  # a compile's time grows with the machine's load and with how empty Go's cache is. Built through
+  # the stacks' own helper, so the packages, flags, directory and environment are the ones setup
+  # would use, and stay so when the helper changes.
+  if ! (cd "$repo/packages/envoy-client" && bun -e '
+    import { checkoutBinaries, STACK_COMMANDS } from "./test/envoy-stack.ts";
+    const names = ["natsd", "fixturebuckets", "listener", "dispatch"];
+    await checkoutBinaries({
+      bin: process.argv[1],
+      packages: names.map((name) => STACK_COMMANDS[name]),
+      stack: "shared Codex check",
+      binaries: names.join(", "),
+    });
+  ' "$stack_bin") >"$scratch/stack-build.log" 2>&1; then
+    cat "$scratch/stack-build.log" >&2
+    die 'the build of the Envoy and Dispatch stacks failed'
+  fi
+fi
+
+plugin_dir=$scratch/plugin
+if [[ -n ${LEGION_TEST_CODEX_SHARED_PLUGIN:-} ]]; then
+  # The source under test is this script's choice (--plugin-ref), so a caller's plugin is
+  # replaced, and the run says so rather than replace it silently.
+  echo "check-codex-shared.sh: using the plugin built from $source, not LEGION_TEST_CODEX_SHARED_PLUGIN=$LEGION_TEST_CODEX_SHARED_PLUGIN" >&2
+fi
+# Built once here, before any case's bun test starts its setup clock, so that clock counts no
+# Bun.build. Built from the resolved source with the environment setup gives the same build
+# (codex-shared-real.test.ts setup; tests/transpiler-cache.ts), so each case copies what it would
+# have built.
+if ! (cd "$source" && env -i PATH="$PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  bun scripts/build.ts --codex-out "$plugin_dir") >"$scratch/plugin-build.log" 2>&1; then
+  cat "$scratch/plugin-build.log" >&2
+  echo "FAIL $case_name: the plugin build from $source failed"
+  exit 1
+fi
+
 install_codex() {
   local version=$1 npm_pin native_pin prefix=$scratch/codex-$1 recorded binary
   case $version in
@@ -137,6 +176,8 @@ run_case() {
     LEGION_TEST_CODEX_SHARED_OLD_BINARY=$old_binary \
     LEGION_TEST_CODEX_SHARED_SOURCE=$source \
     LEGION_TEST_CODEX_SHARED_NO_TRUST=$no_trust \
+    LEGION_ENVOY_STACK_BIN=$stack_bin \
+    LEGION_TEST_CODEX_SHARED_PLUGIN=$plugin_dir \
       bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
         tests/codex-shared-real.test.ts \
         --test-name-pattern " $2$"
