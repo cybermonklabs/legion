@@ -129,8 +129,8 @@ infra/gcp/dispatch_merge_window_test.go internal/dispatch/mergewindow/conflicts/
 internal/cipher/api/route_bound_stall_test.go internal/dispatch/cipher dispatch-internal-from-dispatch-only rm-cut-envoy
 internal/cipher/api/route_bounds_test.go internal/dispatch/cipher dispatch-internal-from-dispatch-only rm-cut-envoy
 internal/cipher/oauth/legion_status_test.go internal/dispatch/auth dispatch-internal-from-dispatch-only rm-cut-envoy
-internal/ciphertoken/brokertoken_test.go internal/dispatch/store/dpopreplay dispatch-internal-from-dispatch-only rm-cut-rest
-internal/ciphertoken/brokertoken_test.go internal/dispatch/store/storetest dispatch-internal-from-dispatch-only rm-cut-rest
+internal/ciphertoken/brokertoken_test.go internal/dispatch/store/dpopreplay dispatch-internal-from-dispatch-only INFRA-7329
+internal/ciphertoken/brokertoken_test.go internal/dispatch/store/storetest dispatch-internal-from-dispatch-only INFRA-7329
 internal/cistore/marks.go internal/kvwatch dispatch-reaches-envoy-through-public-packages rm-cut-rest
 internal/cistore/marks_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/marks_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
