@@ -5,7 +5,7 @@
         "id": "composed-reader",
         "kind": "session",
         "origin": {
-          "cwd": "\u003cscratch\u003e/TestComposedWorkflowsLivereaders1356961033/006",
+          "cwd": "\u003cscratch\u003e/TestComposedWorkflowsLivereaders1631756374/005",
           "host": "omp",
           "machine": "\u003chost\u003e"
         },
@@ -37,7 +37,7 @@
         "type": "plan_task"
       }
     ],
-    "created_at": "2026-12-08T17:46:47.46674Z",
+    "created_at": "2026-12-16T18:05:58.610094Z",
     "markdown": ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n",
     "named": false,
     "number": 1,
@@ -46,6 +46,6 @@
     "summary": null
   },
   "method": "GET",
-  "path": "/api/v1/artifacts/3ac3f1f9-492f-4899-b069-f97a28c11e2c/versions/1?blocks=true",
+  "path": "/api/v1/artifacts/9d312c0d-4b12-4c17-b065-bbbd62dd821b/versions/1?blocks=true",
   "status": 200
 }

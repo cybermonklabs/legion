@@ -1,4 +1,4 @@
-import { type QueryClient, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
+import { useKeyedMutationState } from "../../api/pending-writes";
 import { inboxQuery, myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -376,7 +377,7 @@ interface TakenOutPress {
  * press that took nothing out kept no rows (`AnswerAttempt.before`), so it is not one of them.
  */
 export function useAsksTakenOut(): AskTakenOut {
-  const presses = useMutationState({
+  const presses = useKeyedMutationState({
     filters: {
       exact: true,
       mutationKey: OUTSTANDING_ANSWER_KEY,
@@ -392,8 +393,8 @@ export function useAsksTakenOut(): AskTakenOut {
       };
     },
   });
-  // `useMutationState` hands back the array it held while every press reads as it did, so the
-  // test is made again only when a press starts, lands or goes.
+  // `useKeyedMutationState` keeps the array while every press reads as it did, so the test is
+  // made again only when a press starts, lands or goes.
   return useMemo<AskTakenOut>(() => {
     const landings = new Map<string, number | undefined>();
     for (const press of presses) {

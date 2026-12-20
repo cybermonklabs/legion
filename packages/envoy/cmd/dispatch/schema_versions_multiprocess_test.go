@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	taskMetadataWriter  = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
-	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	taskMetadataWriter    = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter   = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter   = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schemaVersion19Writer = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
@@ -45,8 +46,8 @@ const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"
 // created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
 // 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
 // changes, and their versions are not counted, nor is size's creatable_since, 19, the version of
-// the raise that creates check's branches and size with them; a fourth distinct version among this
-// tree's own declarations fails.
+// the raise that creates the five elements the releases before it staged; a fourth distinct
+// version among this tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
@@ -118,12 +119,13 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
 // deletes the nodes and tuples of the task metadata, issue and check branches
-// migrations and the size move's tuple. An element these migrations add has a
-// since above 15, which a manifest of version 15 refuses. It then reruns
-// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back
-// the version 15 attributes of the nodes those migrations moved. That models
-// processes that have not installed a committed type migration yet; neither
-// process's boot reruns a migration already recorded in the ledger.
+// migrations, the size move's tuple and the version tuples of the raise to 19.
+// An element these migrations add has a since above 15, which a manifest of
+// version 15 refuses. It then reruns versionFifteenTypeMigration and
+// askWaitsOnPersonMigration, which write back the version 15 attributes of the
+// nodes those migrations moved. That models processes that have not installed a
+// committed type migration yet; neither process's boot reruns a migration
+// already recorded in the ledger.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,6 +134,11 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	// The raise to 19 wrote no node of its own; the version-15 migrations below put back the
+	// attributes it set on the nodes the migrations before it made.
+	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {
+		t.Fatal(err)
+	}
 	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
@@ -397,17 +404,17 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 }
 
 // writeTaskMetadata appends skills and docs, which version 16 reads and creates
-// and version 15 does not read. Neither page creates size: it is not readable at
-// version 15 and this build cannot create it until version 19.
+// and version 15 does not read. Neither page writes size, which version 15 does
+// not read.
 func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly.
-// The test process's current pmdoc writer cannot create size before version 19, while a browser
-// can still send a raw Yjs update. Version 15 cannot itself create size, so this also probes an
-// obsolete page sending an update it could not have authored through its own schema.
+// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly: a
+// browser can send a raw Yjs update whatever its page's schema creates. Version 15 cannot itself
+// read or create size, so this also probes an obsolete page sending an update it could not have
+// authored through its own schema.
 func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	fragment := page.Doc.GetXmlFragment("prosemirror")

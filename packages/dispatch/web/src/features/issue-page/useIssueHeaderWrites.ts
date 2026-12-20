@@ -1,7 +1,8 @@
-import { useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
+import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
@@ -292,7 +293,7 @@ export function useIssueHeaderWrites(
   // the last that holds a status is the newest pick. A pick waiting its turn in the issue's line
   // is pending from its press, so it shows at once. The mutation cache holds each as the press
   // its keyed write made (`KeyedPress`), with the save inside it.
-  const pendingStatuses = useMutationState({
+  const pendingStatuses = useKeyedMutationState({
     filters: { exact: true, mutationKey, status: "pending" },
     select: (mutation) => {
       const press = mutation.state.variables as KeyedPress<IssueFieldsSave> | undefined;

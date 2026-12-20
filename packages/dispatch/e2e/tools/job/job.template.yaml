@@ -1,0 +1,107 @@
+# One browser-job.sh run of cybermonklabs/legion: `bazel test --config=ci` of the named targets at
+# one commit (and a patch), in a build pod of the image ci.yaml's test-browser job runs in, as that
+# job's uid 1001. pod.sh, which render.sh puts into the args, says what the pod does. render.sh
+# fills every @...@ value; the namespace, the label domain, the classes and the bucket are the
+# catalog's (browser-job.sh reads them at run time), so this public file names none of them.
+# browser-job.sh dry-runs it on the server, creates it, follows its pod and deletes it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: legion-browser-job-
+  namespace: @NAMESPACE@
+  labels:
+    owner: &owner @OWNER@
+    project: &project @PROJECT@
+    @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
+    # browser-job.sh deletes the Job by this label, so a Job whose name it never read goes too.
+    @LABEL_DOMAIN@/browser-job-run: @RUN@
+  annotations:
+    @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
+spec:
+  # A Spot reclaim or a drain starts the run again from the start, at most twice; any other end of
+  # the container that is not exit 0 ends the Job, since pod.sh exits 0 once it has reported, a
+  # failed setup included, and a rerun would fail the same way.
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+    - action: Count
+      onPodConditions: [{type: DisruptionTarget, status: "True"}]
+    - action: FailJob
+      onExitCodes: {containerName: run, operator: NotIn, values: [0]}
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: @DEADLINE@
+  template:
+    metadata:
+      labels:
+        @LABEL_DOMAIN@/kind: legion-browser-job
+        @LABEL_DOMAIN@/omp-session: *omp-session
+        owner: *owner
+        project: *project
+      annotations:
+        @LABEL_DOMAIN@/omp-session-title: *omp-session-title
+        size.@LABEL_DOMAIN@/source: placeholder
+        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and one four-worker browser target at a time, as each target is tagged exclusive and cpu:4"}'
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: @RUNTIME_CLASS@
+      activeDeadlineSeconds: @DEADLINE@
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: @CLASS@
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      volumes:
+      # The checkout, Bazel's output base, its disk and repository caches, the outputs and their
+      # archives: all on the claim, never on the container's own ephemeral storage. The claim is
+      # /tmp as well: a real-stack target's suite starts its file store under /tmp when no
+      # RUNNER_TEMP reaches it (the case under Bazel), and SeaweedFS grows no volume on the
+      # container's small root, so the store never gets ready.
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: build-scratch
+              resources:
+                requests:
+                  storage: @DISK@
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 4Gi}
+      containers:
+      - name: run
+        image: @IMAGE@
+        env:
+        - {name: HOME, value: /work/home}
+        - {name: TMPDIR, value: /work/tmp}
+        - {name: PATH, value: "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"}
+        - {name: BJ_COMMIT, value: "@COMMIT@"}
+        - {name: BJ_TARGETS, value: "@TARGETS@"}
+        - {name: BJ_BUILD, value: "@BUILD@"}
+        - {name: BJ_PATCH, value: "@PATCH@"}
+        - {name: BJ_SELECT, value: "@SELECT@"}
+        - {name: BJ_LANE, value: "@LANE@"}
+        - {name: BJ_CACHE, value: "@CACHE@"}
+        - {name: BJ_CACHE_SAVE, value: "@CACHE_SAVE@"}
+        - {name: BJ_BUCKET, value: "@BUCKET@"}
+        - {name: BJ_CACHE_OBJECT, value: "@CACHE_OBJECT@"}
+        - {name: BJ_PATCH_OBJECT, value: "@PATCH_OBJECT@"}
+        - {name: BJ_OUT_OBJECT, value: "@OUT_OBJECT@"}
+        - {name: BROWSER_IMAGE, value: "@IMAGE@"}
+        - {name: BROWSER_CONTAINER_OPTIONS, value: "@OPTIONS@"}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+@POD_SH@
+        - browser-job
+        - https://github.com/cybermonklabs/legion
+        volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: work, mountPath: /tmp}
+        - {name: shm, mountPath: /dev/shm}
+        resources:
+          requests: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}
+          limits: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}

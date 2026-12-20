@@ -169,8 +169,10 @@ func main() {
 	fmt.Println("kubectl config control: wrote HOME config, left fallback untouched")
 	plugins := filepath.Join(root, "plugins")
 	must(os.Mkdir(plugins, 0700))
+	stub := filepath.Join(root, "plugin-stub")
+	must(os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"${KUBECONFIG-UNSET}\"\n"), 0600))
 	for _, name := range []string{"kubectl-sample", "kubectl-create-sample"} {
-		must(os.WriteFile(filepath.Join(plugins, name), []byte("#!/bin/sh\nprintf '%s\\n' \"${KUBECONFIG-UNSET}\"\n"), 0755))
+		must(exec.Command("install", "-m", "0755", stub, filepath.Join(plugins, name)).Run())
 	}
 	pluginHome := newHome("plugin-home")
 	for _, args := range [][]string{{"sample", "--request-timeout=5s"}, {"create", "sample", "--request-timeout=5s"}} {

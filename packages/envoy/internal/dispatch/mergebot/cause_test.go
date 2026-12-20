@@ -160,8 +160,8 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	}
 }
 
-// A job whose Bazel commands stopped before every target they asked for ran (a build failure stops
-// one) cannot show that the group's change breaks nothing: a failed test no member reaches does
+// A job whose Bazel commands stopped before every target they asked for ran (a run cut or crashed
+// before them) cannot show that the group's change breaks nothing: a failed test no member reaches does
 // not land the group, which splits. A member that a failed target names alone still leaves.
 func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	t.Parallel()
