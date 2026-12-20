@@ -1140,6 +1140,18 @@ func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir st
 	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
 }
 
+// UseWatchman makes watchman jj's file monitor for every workspace of an issue pod's shared clone
+// (`fsmonitor.backend`, in the repository's configuration, which jj keeps in the config home every
+// role's own is copied from), so a role's jj reads which files changed from the watchman the pod's
+// launcher runs rather than the metadata of every file of the tree. It is the last jj command of the
+// pod's provision: provisioning has no watchman to ask, and a jj of its own told the setting would
+// start one or fail to. A role's jj that finds no watchman at the socket it is told walks the tree,
+// as it does without the setting.
+func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {
+	_, err := runCheckedOnClone(ctx, run, cloneDir, "config", "set", "--repo", "fsmonitor.backend", "watchman")
+	return err
+}
+
 // replaceCloneConfig sets each of pairs in the shared clone's own configuration, in order, with
 // --replace-all, so one line of each key stays whatever the file held.
 func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs [][2]string) error {
