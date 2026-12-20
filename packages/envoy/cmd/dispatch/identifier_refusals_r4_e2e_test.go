@@ -298,7 +298,12 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, fa
 
 					switch spec.Class {
 					case formClassControl, formClassAnsweredBy:
-						if ans.status != spec.WarningStatus {
+						if spec.Base != nil {
+							if problem := identifierBaseAnswerProblem(spec, strings.EqualFold(req.Method, http.MethodHead), ans.status, ans.body); problem != "" {
+								t.Fatalf("B main-control %s %s (%s, class=%s): %s (body_sha256=%s)",
+									req.Method, req.Path, form, spec.Class, problem, sha256HexString(string(ans.body))[:12])
+							}
+						} else if ans.status != spec.WarningStatus {
 							t.Fatalf("B main-control %s %s (%s, class=%s): status=%d, want %d (body_sha256=%s)",
 								req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, sha256HexString(string(ans.body))[:12])
 						}
