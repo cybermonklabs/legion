@@ -667,12 +667,18 @@ go_test_part(
     ],
     # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here. No
     # service: two of its tests pack the plugins in the checkout (testcheckout), which the sandbox
-    # mounts read-only, so it runs outside the sandbox as before.
+    # mounts read-only, so it runs outside the sandbox as before. scripts/e2e/lib/pack-plugin.sh
+    # packs them with bun over the checkout's node_modules, where the bun_checkout tool publishes the
+    # declared Bun install first.
     services = [],
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
@@ -702,9 +708,10 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
 # changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
 # timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner. Its tests run the pinned Claude Code (testbin.Claude), the declared
 # claude tool (bazel/tools/defs.bzl): with-tools.sh sets LEGION_TEST_CLAUDE to the binary
-# .claude-code-pin names before the runner starts, inside the deadline.
+# .claude-code-pin names before the runner starts, inside the deadline. Its chain packs the plugins
+# and builds claude-envoy with bun in the checkout, over the declared Bun install, which the
+# bun_checkout tool publishes there first.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
@@ -751,7 +758,11 @@ with_tools_test(
         "x86_64",
     ]),
     test = "step-models-chain-run.sh",
-    tools = ["claude"],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "claude",
+    ],
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
