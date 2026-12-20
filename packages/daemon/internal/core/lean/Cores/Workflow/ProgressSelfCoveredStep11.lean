@@ -585,6 +585,8 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     refine ind_congr (ind_set hF.ind ?_) hct hce hca
     exact clause_atOne (hF.lines _ (getD_mem' hr.1)).1 rfl hr.2.1.1 (by dsimp only; decide)
   | startRun r run rows h1 h2 => exact frame_same hF rfl rfl rfl
+  | retroStart r run => exact frame_same hF rfl rfl rfl
+  | retroRestart r run => exact frame_same hF rfl rfl rfl
   | runEnd r h1 h2 => exact frame_same hF rfl rfl rfl
   | snapshot ra h1 => exact frame_same hF rfl rfl rfl
   | moved m h1 => exact frame_same hF rfl rfl rfl

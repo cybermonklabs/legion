@@ -3,6 +3,7 @@ import Cores.Workflow.ProgressSelfCoveredStep11
 import Cores.Workflow.ProgressWrites
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.RetroStart
 
 /-!
 # Every engine write, act list, close and fact keeps `JoinedHeadKept` (INFRA-6532)
@@ -847,6 +848,20 @@ theorem write_joinedHeadKept {s s' : State} {Q R : List (String × Int64)} (hw :
   | joinAnswer i head inputs blocked hw0 _ hh => exact Or.inr (kept_joinAnswer hK hw0 hh)
   | startRun r run rows _ h2 hrt _ _ _ _ _ _ _ hex =>
     exact Or.inr (kept_startRun hK hC.1 (fun t ht hid hat => (h2 t ht hid hat).2.2.1) hrt hex)
+  | retroStart r run _ he _ _ _ _ _ _ hex =>
+    obtain ⟨t, ht, hid, -, hp, hcase⟩ := hex
+    rcases hcase with ⟨-, -, hph⟩ | ⟨hout, -, -⟩
+    · exact Or.inr (kept_same hK rfl rfl
+        (Retro.startWrite_runs he (Retro.retro_unstood hC.1 ht hid hph hp)))
+    · exact Or.inl hout
+  | retroRestart r run _ _ _ _ _ _ _ _ _ hex =>
+    obtain ⟨t, ht, hid, -, -, hw⟩ := hex
+    cases hout : s.outOfWorkflow with
+    | true => exact Or.inl hout
+    | false =>
+      obtain ⟨hp0, he, hph⟩ := hw hout
+      exact Or.inr (kept_same hK rfl rfl
+        (Retro.startWrite_runs he (Retro.retro_unstood hC.1 ht hid hph (Or.inl hp0))))
   | runEnd => exact Or.inr (kept_same hK rfl rfl rfl)
   | gitHub s' _ hG _ => exact Or.inr (kept_gitHub hK hG)
   | snapshot => exact Or.inr (kept_same hK rfl rfl rfl)

@@ -1358,3 +1358,80 @@ func TestLean_Progress_HeldBridge_Twin_inv_two_held_starts(t *testing.T) {
 func TestLean_Progress_HeldBridge_loadContract_of_inv(t *testing.T) {
 	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.loadContract_of_inv")
 }
+
+// The retro's starts (INFRA-6532, RunStartCheck): no reader takes a retro run for a task's current run, and the
+// retro beside the merge is a fact the registered writes admit and the old ones refuse.
+
+var progressRetro = leanlink.NewTheorems("../../lean", "Cores.Workflow.RetroStart",
+	"Workflow.Progress.Retro.place_zero_no_step",
+	"Workflow.Progress.Retro.step_place_ge_one",
+	"Workflow.Progress.Retro.isStepPlace_ne_zero",
+	"Workflow.Progress.Retro.retro_unstood",
+	"Workflow.Progress.Retro.retroStart_unread",
+	"Workflow.Progress.Retro.retroRestart_unread",
+	"Workflow.Progress.Retro.retroStart_out_progressing")
+
+func TestLean_Progress_Retro_place_zero_no_step(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.place_zero_no_step")
+}
+
+func TestLean_Progress_Retro_step_place_ge_one(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.step_place_ge_one")
+}
+
+func TestLean_Progress_Retro_isStepPlace_ne_zero(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.isStepPlace_ne_zero")
+}
+
+func TestLean_Progress_Retro_retro_unstood(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.retro_unstood")
+}
+
+func TestLean_Progress_Retro_retroStart_unread(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.retroStart_unread")
+}
+
+func TestLean_Progress_Retro_retroRestart_unread(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.retroRestart_unread")
+}
+
+func TestLean_Progress_Retro_retroStart_out_progressing(t *testing.T) {
+	progressRetro.Check(t, "Workflow.Progress.Retro.retroStart_out_progressing")
+}
+
+var faultsRetroBesideMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RetroBesideMerge",
+	"Workflow.Faults.RetroBesideMerge.retro_write",
+	"Workflow.Faults.RetroBesideMerge.acts_ok",
+	"Workflow.Faults.RetroBesideMerge.acts_loads",
+	"Workflow.Faults.RetroBesideMerge.unread",
+	"Workflow.Faults.RetroBesideMerge.control",
+	"Workflow.Faults.RetroBesideMerge.refutes",
+	"Workflow.Faults.RetroBesideMerge.old_startRun_refuses")
+
+func TestLean_Faults_RetroBesideMerge_retro_write(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.retro_write")
+}
+
+func TestLean_Faults_RetroBesideMerge_acts_ok(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.acts_ok")
+}
+
+func TestLean_Faults_RetroBesideMerge_acts_loads(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.acts_loads")
+}
+
+func TestLean_Faults_RetroBesideMerge_unread(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.unread")
+}
+
+func TestLean_Faults_RetroBesideMerge_control(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.control")
+}
+
+func TestLean_Faults_RetroBesideMerge_refutes(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.refutes")
+}
+
+func TestLean_Faults_RetroBesideMerge_old_startRun_refuses(t *testing.T) {
+	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.old_startRun_refuses")
+}

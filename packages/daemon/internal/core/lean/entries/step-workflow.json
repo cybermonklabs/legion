@@ -105,7 +105,9 @@
       "Cores.Workflow.ProgressHeldChain",
       "Cores.Workflow.HeldRelease",
       "Cores.Workflow.Faults.HeldReleaseEarly",
-      "Cores.Workflow.ProgressHeldBridge"
+      "Cores.Workflow.ProgressHeldBridge",
+      "Cores.Workflow.RetroStart",
+      "Cores.Workflow.Faults.RetroBesideMerge"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5919,6 +5921,18 @@
     { "name": "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_waitersRunNothing_of_inv" },
     { "name": "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_Twin_inv_two_held_starts" },
     { "name": "Workflow.Progress.HeldBridge.loadContract_of_inv", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_loadContract_of_inv" },
+    { "name": "Workflow.Progress.Retro.place_zero_no_step", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_place_zero_no_step" },
+    { "name": "Workflow.Progress.Retro.step_place_ge_one", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_step_place_ge_one" },
+    { "name": "Workflow.Progress.Retro.isStepPlace_ne_zero", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_isStepPlace_ne_zero" },
+    { "name": "Workflow.Progress.Retro.retro_unstood", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_retro_unstood" },
+    { "name": "Workflow.Progress.Retro.retroStart_unread", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_retroStart_unread" },
+    { "name": "Workflow.Progress.Retro.retroRestart_unread", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_retroRestart_unread" },
+    { "name": "Workflow.Progress.Retro.retroStart_out_progressing", "module": "Cores.Workflow.RetroStart", "test": "TestLean_Progress_Retro_retroStart_out_progressing" },
+    { "name": "Workflow.Faults.RetroBesideMerge.retro_write", "module": "Cores.Workflow.Faults.RetroBesideMerge", "test": "TestLean_Faults_RetroBesideMerge_retro_write" },
+    { "name": "Workflow.Faults.RetroBesideMerge.acts_ok", "module": "Cores.Workflow.Faults.RetroBesideMerge", "test": "TestLean_Faults_RetroBesideMerge_acts_ok" },
+    { "name": "Workflow.Faults.RetroBesideMerge.acts_loads", "module": "Cores.Workflow.Faults.RetroBesideMerge", "test": "TestLean_Faults_RetroBesideMerge_acts_loads" },
+    { "name": "Workflow.Faults.RetroBesideMerge.unread", "module": "Cores.Workflow.Faults.RetroBesideMerge", "test": "TestLean_Faults_RetroBesideMerge_unread" },
+    { "name": "Workflow.Faults.RetroBesideMerge.old_startRun_refuses", "module": "Cores.Workflow.Faults.RetroBesideMerge", "test": "TestLean_Faults_RetroBesideMerge_old_startRun_refuses" },
     { "name": "Workflow.HeldRelease.waitAgentOf_twin", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_waitAgentOf_twin" },
     { "name": "Workflow.HeldRelease.not_ready_of_twin", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_not_ready_of_twin" },
     { "name": "Workflow.HeldRelease.notReady_before", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_notReady_before" },
@@ -10230,6 +10244,16 @@
       "test": "TestLean_Faults_LateReportJoinWait_refutes",
       "valid": "Workflow.Faults.LateReportJoinWait.control_open",
       "valid_test": "TestLean_Faults_LateReportJoinWait_control_open"
+    },
+    {
+      "id": "retro-beside-merge-unadmitted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RetroBesideMerge",
+      "refutes": "Workflow.Faults.RetroBesideMerge.acts_ok",
+      "witness": "Workflow.Faults.RetroBesideMerge.refutes",
+      "test": "TestLean_Faults_RetroBesideMerge_refutes",
+      "valid": "Workflow.Faults.RetroBesideMerge.control",
+      "valid_test": "TestLean_Faults_RetroBesideMerge_control"
     }
   ]
 }

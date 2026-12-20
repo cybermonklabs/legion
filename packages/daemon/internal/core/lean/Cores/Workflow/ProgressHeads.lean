@@ -6861,6 +6861,10 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
       HeadsNarrowed (EngineWrite.joinAnswer s i head inputs blocked h1 h2 h3)
   | startRun {s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
       HeadsNarrowed (EngineWrite.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
+  | retroStart {s r run h1 h2 h3 h4 h5 h6 h7 h8 h9} :
+      HeadsNarrowed (EngineWrite.retroStart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9)
+  | retroRestart {s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
+      HeadsNarrowed (EngineWrite.retroRestart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | runEnd {s r h1 h2} : HeadsNarrowed (EngineWrite.runEnd s r h1 h2)
   | gitHub {s s' h0 h1 h2} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1 h2)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)
@@ -6915,6 +6919,8 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | readAnswer => exact writeB_readAnswer h _ _
   | joinAnswer => exact writeB_joinAnswer h _ _ _ _
   | startRun => exact heads_rows h hr rfl rfl rfl
+  | retroStart => exact heads_rows h hr rfl rfl rfl
+  | retroRestart => exact heads_rows h hr rfl rfl rfl
   | runEnd => exact heads_update h rfl rfl rfl rfl
   | @gitHub _ _ hG => exact writeB_gitHub h hG hr
   | snapshot => exact heads_update h rfl rfl rfl rfl
@@ -6982,6 +6988,8 @@ theorem write_startsKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     exact startsKept_set hN hS rfl rfl (fun hu => absurd hu.2.2 hat0)
       (fun _ hU => absurd (hw0.symm.trans hU.2.1) (by decide)) (fun hw => absurd hw (by dsimp only; decide))
   | startRun => exact startsKept_of_tasks rfl hS
+  | retroStart => exact startsKept_of_tasks rfl hS
+  | retroRestart => exact startsKept_of_tasks rfl hS
   | runEnd => exact startsKept_of_tasks rfl hS
   | @gitHub _ _ hG =>
     obtain ⟨-, -, htl, htk, -⟩ := hG
@@ -8153,6 +8161,8 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
   | readAnswer i inputs => exact fin (ended_setK h hS rfl)
   | joinAnswer i head inputs blocked hw0 => exact absurd (hw0.symm.trans (ended_getD h i).2.2.2.2.2) (by decide)
   | startRun r run rows => exact fin (ended_sameK h hS rfl)
+  | retroStart r run => exact fin (ended_sameK h hS rfl)
+  | retroRestart r run => exact fin (ended_sameK h hS rfl)
   | runEnd => exact fin (ended_sameK h hS rfl)
   | gitHub s' _ hg =>
     obtain ⟨-, -, hl, hk, he⟩ := hg
@@ -8262,6 +8272,8 @@ theorem narrowed_or_endTasks {s s' : State} {Q R : List (String × Int64)} (hw :
   | readAnswer => exact Or.inl (by apply HeadsNarrowed.readAnswer <;> assumption)
   | joinAnswer => exact Or.inl (by apply HeadsNarrowed.joinAnswer <;> assumption)
   | startRun => exact Or.inl (by apply HeadsNarrowed.startRun <;> assumption)
+  | retroStart => exact Or.inl (by apply HeadsNarrowed.retroStart <;> assumption)
+  | retroRestart => exact Or.inl (by apply HeadsNarrowed.retroRestart <;> assumption)
   | runEnd => exact Or.inl (by apply HeadsNarrowed.runEnd <;> assumption)
   | gitHub => exact Or.inl (by apply HeadsNarrowed.gitHub <;> assumption)
   | snapshot => exact Or.inl (by apply HeadsNarrowed.snapshot <;> assumption)
