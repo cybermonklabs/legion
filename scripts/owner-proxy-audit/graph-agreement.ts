@@ -102,7 +102,7 @@ function lowerText(score: ClassScore): string {
 /** Why a case was not judged: an unreadable packet, or evidence it cannot hold to the cut. */
 type Skip = "unreadable" | "refused";
 
-export interface CaseResult {
+interface CaseResult {
   event: OutcomeEvent;
   dir: string;
   /** Why the case was not judged, or the judge's answer. */
@@ -110,7 +110,7 @@ export interface CaseResult {
 }
 
 /** How many cases were not judged, of each kind. */
-export function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
+function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
   const counts = { unreadable: 0, refused: 0 };
   for (const { outcome } of results) if ("skipped" in outcome) counts[outcome.skipped] += 1;
   return counts;

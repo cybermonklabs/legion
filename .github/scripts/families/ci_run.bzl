@@ -18,9 +18,9 @@ def ci_run_targets():
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
-    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
-    # the step's timeout-minutes.
-    harness_test(
+    # ordinary step's own `run:` text, read from ci.yaml with the declared yq, is signalled as the
+    # runner signals it at the step's timeout-minutes.
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
@@ -34,6 +34,7 @@ def ci_run_targets():
             "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["yq"],
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
@@ -278,7 +279,8 @@ def ci_run_targets():
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
-    # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
+    # that must disagree, ci-ok's verdict over fixtures of its needs, a planted planning fault
+    # (targets failed or skipped) that starts no test job and fails ci-ok, the jobs each route starts
     # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
     # step and composite-action step a merge group runs that the merge bot's staging push runs too,
     # each step that push runs, the runner's own included, placed as setup (mergebot's

@@ -10,13 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// A bundle holds a lease minted on every owner of a repository of the claim the role's App is
-// installed on, whatever a configured pair moved away from one of them. The pair moves one
-// repository, not the account, so the owner's repositories are reached by that owner's own
+// A bundle holds a lease minted on every owner the role's App is installed on, whatever a
+// configured pair moved away from one of them. The pair moves one repository, not the account,
+// so the owner's repositories are reached by that owner's own
 // installation token, and the repository the pair moved is reached by the token of the owner
 // GitHub holds it under.
 //
-// The case: the claim works cybermonklabs/legion, sjawhar/oh-my-pi and sjawhar/tools, the pair
+// The case: the project serves cybermonklabs/legion, sjawhar/oh-my-pi and sjawhar/tools, the pair
 // sjawhar/legion -> cybermonklabs/legion resolves, the App is installed on both accounts, and the
 // issue is recorded on sjawhar/oh-my-pi. The sjawhar directory then holds sjawhar's own lease,
 // which reaches sjawhar/tools too. The fault this test caught: the bundle's leases
@@ -27,7 +27,7 @@ import (
 func TestTheBundleReachesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	served := servesOneOf("cybermonklabs/legion", "sjawhar/oh-my-pi", "sjawhar/tools")
 	credential := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("cybermonklabs", "sjawhar")), served,
-		ghrepo.MustRenames(legionRename), nil, nil, RoleApps{}, claimsOf("cybermonklabs/legion", "sjawhar/tools"),
+		ghrepo.MustRenames(legionRename), nil, nil, RoleApps{},
 		quietBundleLog())
 
 	bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("sjawhar/oh-my-pi"))
@@ -55,17 +55,14 @@ func TestTheBundleReachesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-// An owner a resolving pair moved the issue's repository away from keeps its directory where the
-// App is installed on it but the claim works no repository of its own there: the directory holds
-// the lease of the owner the pair moved the repository to, as it does for such an owner the App is
-// not installed on, since the one repository the claim reaches under that name is the one the pair
-// moved. A pod launched while both names were served holds that directory and its GH_CONFIG_DIR
-// may name it, so a bundle without it would stop that pod's refresh.
-func TestAMovedAwayOwnerOfNoClaimRepositoryHoldsTheMovedRepositorysLease(t *testing.T) {
+// When the old owner of a moved repository also has an installation, its directory keeps its
+// own installation-wide lease even if the issue names only the moved repository. Routing the
+// moved repository still selects the new owner's directory.
+func TestAMovedAwayOwnerWithAnInstallationKeepsItsOwnLease(t *testing.T) {
 	served := servesOneOf("cybermonklabs/legion")
 	installed := NewInstalled()
 	credential := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("cybermonklabs", "sjawhar")), served,
-		ghrepo.MustRenames(legionRename), installed, nil, RoleApps{}, nil, quietBundleLog())
+		ghrepo.MustRenames(legionRename), installed, nil, RoleApps{}, quietBundleLog())
 	issue := ghrepo.MustParse("sjawhar/legion")
 
 	bundle, err := credential(context.Background(), "", claim.RoleImplementer, issue)
@@ -75,10 +72,10 @@ func TestAMovedAwayOwnerOfNoClaimRepositoryHoldsTheMovedRepositorysLease(t *test
 	if want := []string{"cybermonklabs", "sjawhar"}; !slices.Equal(bundle.DirNames(), want) || bundle.Default != "cybermonklabs" {
 		t.Fatalf("the bundle holds %q with default %q, want %q with default cybermonklabs", bundle.DirNames(), bundle.Default, want)
 	}
-	if tokens := bundleTokens(t, bundle); tokens["sjawhar"] != "implement-token-for-cybermonklabs" {
-		t.Errorf("the sjawhar directory holds %q, want cybermonklabs' lease of the repository the pair moved", tokens["sjawhar"])
+	if tokens := bundleTokens(t, bundle); tokens["sjawhar"] != "implement-token-for-sjawhar" || tokens["cybermonklabs"] != "implement-token-for-cybermonklabs" {
+		t.Errorf("the bundle holds %v, want each installed owner's own lease", tokens)
 	}
-	if dirs := GitHubDirs(served, ghrepo.MustRenames(legionRename), installed, nil, nil, []AppRole{Implement}, issue); !slices.Equal(dirs, bundle.DirNames()) {
+	if dirs := GitHubDirs(served, ghrepo.MustRenames(legionRename), installed, nil, []AppRole{Implement}, issue); !slices.Equal(dirs, bundle.DirNames()) {
 		t.Errorf("GitHubDirs = %q, want the bundle's own %q", dirs, bundle.DirNames())
 	}
 }
