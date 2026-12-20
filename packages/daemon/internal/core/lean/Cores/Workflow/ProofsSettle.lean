@@ -766,8 +766,8 @@ theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id))
 
 /-- A member's entry moves the task of its id only. -/
 theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterMember st t p mb c reason told) := by
+    (told : Notice) (fa : Bool) (fd : FailedInput) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (enterMember st t p mb c reason told fa fd) := by
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
@@ -781,9 +781,25 @@ theorem frame_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String
   | [], st, _, _ => Frame.refl j st
   | p :: ps, st, told, hti => by
     simp only [enterMembers]
-    have h1 := frame_enterMember st t p mb c reason told j hti
+    have h1 := frame_enterMember st t p mb c reason told false default j hti
     exact h1.trans (frame_enterMembers t mb c reason j ps _ default
       (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
+
+/-- A hand-off of a group's start moves the task at its index only. -/
+theorem frame_handMembers (ti : Nat) (start : Owe) (j : Nat) :
+    ∀ (ps : List Int64) (st : Stepping), taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (j, true) →
+      Frame j st (handMembers ti start ps st)
+  | [], st, _ => Frame.refl j st
+  | p :: ps, st, hti => by
+    simp only [handMembers]
+    split
+    · exact frame_handMembers ti start j ps st hti
+    · have h1 := frame_enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed j hti
+      have hid : ((enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason default
+          true start.failed).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id :=
+        getD_id h1.1.2.2.1 ti
+      exact h1.trans (frame_handMembers ti start j ps _ (by rw [hid, taskIndex_of_map h1.1.2.2.1]; exact hti))
 
 /-- A group's entry moves the task of its id only. -/
 theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
@@ -874,8 +890,15 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
-theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+/-- `moveOn` under a member's report (`Stepping.group`) only marks the group's take reported. -/
+theorem moveOn_group (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {g : GroupTake}
+    (hg : st.group = some g) : moveOn st j c n w = { st with group := some { g with reported := true } } := by
+  unfold moveOn
+  simp only [hg]
+  rfl
+
+theorem moveOn_frame_none (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) (hg : st.group = none) :
     Frame j st (moveOn st j c n w) ∧
     ((((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
@@ -883,6 +906,7 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
      ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
   obtain ⟨hF, hH⟩ := passAttested_frame st j
   unfold moveOn
+  simp only [hg]
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hF hH ⊢
   obtain ⟨held, st1⟩ := p
@@ -919,6 +943,24 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     split
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
+
+/-- `moveOn` moves the task at its index only; outside a member's report, the task's step ends (an `end_step` of
+its run), or, where the merge's gate holds it, the task waits for its attestation. -/
+theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Frame j st (moveOn st j c n w) ∧
+    (st.group = none →
+     (((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
+      ((st.s.tasks.getD j default).state ≠ TaskPassed →
+        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
+     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
+  cases hg : st.group with
+  | some g =>
+    rw [moveOn_group st j c n w hg]
+    exact ⟨(Frame.refl j st).same ⟨rfl, rfl, rfl, [], by simp⟩, fun h => nomatch h⟩
+  | none =>
+    obtain ⟨h1, h2⟩ := moveOn_frame_none st j c n w hj hN hg
+    exact ⟨h1, fun _ => h2⟩
 
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, its entered step's round cleared, and the `join` of its id
 emitted. -/
@@ -1040,6 +1082,15 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     (c : Handoff) (e : Notice) (w : StepRecord) (hwt : w.task = (S.getD n default).id) :
     Inv st0 S (n + 1) (moveOn x n c e w) := by
   obtain ⟨hF, hm⟩ := moveOn_frame x n c e w hn hN
+  by_cases hg : x.group = none
+  rotate_left
+  · cases hx : x.group with
+    | none => exact absurd hx hg
+    | some g =>
+      refine h.step hF fun m l _ hM => ?_
+      rw [moveOn_group x n c e w hx]
+      exact hM.done (DoneOrSame.refl _) l
+  replace hm := hm hg
   have hT : S.getD n default = st0.s.tasks.getD n default := by
     rcases hS n with h0 | ⟨-, h0⟩
     · exact h0

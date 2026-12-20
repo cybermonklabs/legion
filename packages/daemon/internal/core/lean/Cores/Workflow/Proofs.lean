@@ -2480,7 +2480,7 @@ theorem emitAll_eq (st : Stepping) (es : List Effect) :
 
 theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.attests = false) :
     returnAttested st ti c = (false, st) := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
 theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
@@ -6185,7 +6185,7 @@ theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
 theorem Al.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Al L st) :
     Al L (returnAttested st ti c).2 := by
   show AlP L _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnAttestedAt]
   repeat' al_step
 
 theorem Al.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

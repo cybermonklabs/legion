@@ -1129,11 +1129,11 @@ theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
   show KeepsMerged a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [Id.run_pure, hg, ↓reduceIte]
     exact h
   by_cases hf : (failedFor x ti).length == 0
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]

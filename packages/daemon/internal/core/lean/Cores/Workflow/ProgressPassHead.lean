@@ -932,7 +932,7 @@ theorem Ph.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
 theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
     Ph (returnAttested st ti c).2 := by
   show PhP _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnAttestedAt]
   repeat' ph_step
 
 theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
