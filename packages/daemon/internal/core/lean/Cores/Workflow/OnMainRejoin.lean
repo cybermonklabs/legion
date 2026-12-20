@@ -25,8 +25,9 @@ the rejoin keeps its id, its own pull request's merge (`pullState`, `pullMergedI
 
 - `rejoins_on_main` (`RejoinsOnMain`): over every stepping with distinct task ids, on a plan that attests and a tree
   that does not linger, each pass of the settle of the attestations (`settlePass`) rejoins each task on main in
-  `RejoinsIdle` whose first attesting place is on its line: back at that place, running, waiting for its join, its
-  count raised by one (the next move M5), and those five fields kept (`KeepsMergedWork`).
+  `RejoinsIdle` whose first attesting place is on its line, where no task of the stepping the pass reaches it with
+  verifies (`rejoinAttester`'s guard: nothing re-attests while a task verifies): back at that place, running, waiting
+  for its join, its count raised by one (the next move M5), and those five fields kept (`KeepsMergedWork`).
 - `rejoins_waiting_on_main` (`RejoinsWaitingOnMain`): the same of each task on main in `RejoinsWaiting`.
 - Over every step, no task on main is sent back but by these rejoins of one that implements nothing
   (`MergedNeverBack.lean`, `step_merged_never_back`), and over every run but by such rejoins (`run_merged_never_back`).
@@ -50,40 +51,44 @@ instance (T T' : Task) : Decidable (KeepsMergedWork T T') := by unfold KeepsMerg
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-18 20:16Z): from every stepping with distinct task
 ids, on a plan that attests and a tree that does not linger, each task on main that the stale-join rejoin takes
-(`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept. -/
+(`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept, where no task of the stepping
+the copy's pass reaches it with verifies (`settleAt`, which `rejoinAttester`'s guard reads). -/
 def RejoinsOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
       RejoinsIdle st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      ((settleAt st j).s.tasks.any fun t => t.state == TaskVerifying) = false →
       KeepsMergedWork (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
 /-- **The rule.** Each pass of the copy's settle of the attestations rejoins each task on main that the stale-join
 rejoin takes, and keeps its merged work: `settle_rule`'s rejoin, `outT = Rejoined T`. -/
 theorem rejoins_on_main : RejoinsOnMain settlePass := by
-  intro st hN ha hl j hj _ hR hok
+  intro st hN ha hl j hj _ hR hok hv
   obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
-  rw [((hA j hj).2.1 (Or.inl hR) hok).1]
+  rw [((hA j hj).2.1 (Or.inl hR) hok hv).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-19 02:28:59Z): from every stepping with distinct
 task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
 step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
-or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept. -/
+or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept,
+where no task of the stepping the copy's pass reaches it with verifies (`settleAt`). -/
 def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
       RejoinsWaiting st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      ((settleAt st j).s.tasks.any fun t => t.state == TaskVerifying) = false →
       KeepsMergedWork (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
 /-- **The waiting rule.** Each pass of the copy's settle of the attestations rejoins each task on main that waits for
 its attestation and that the waiting rejoin takes, and keeps its merged work: `settle_rule`'s rejoin,
 `outT = Rejoined T`. -/
 theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settlePass := by
-  intro st hN ha hl j hj _ hR hok
+  intro st hN ha hl j hj _ hR hok hv
   obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
-  rw [((hA j hj).2.1 (Or.inr hR) hok).1]
+  rw [((hA j hj).2.1 (Or.inr hR) hok hv).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1398,12 +1398,16 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
+  · rw [RejoinVerifyingFrame.waitVerifying_frame]
+    exact grows_of_eq rfl rfl
+  split
   · exact Grows.refl _
   · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
-starts withdrawn. -/
+starts withdrawn; while a task verifies, a passed task records that the verifying holds it, which `Carried` admits
+(`Progress.carried_waitVerifying`). -/
 theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
     Keeps P (rejoinAttester st ti) := by
   rcases h with hb | hI
@@ -1411,6 +1415,28 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   have hc := (invAt_iff.mp hI).1
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
+  split
+  · by_cases hw : RejoinVerifyingFrame.Writes st ti
+    · rw [RejoinVerifyingFrame.waitVerifying_eq st ti hw]
+      have hti := RejoinVerifyingFrame.writes_lt hw
+      have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hti
+      have hp : (st.s.tasks.getD ti default).state = TaskPassed := hw.1
+      refine putTask_keeps (Or.inr hI) hti _ rfl rfl rfl (fun _ => ?_)
+        (Ledger.always hc.ledger (st.s.tasks.getD ti default) hTm)
+        (fun _ o ho hid => ?_) (fun _ hx _ => hx) ?_
+      · obtain ⟨-, -, -, -, n5, -⟩ := hc.noHolds
+        refine ⟨?_, ?_, ?_, (n5 _ hTm).2.2.2⟩ <;> (dsimp only; rw [hp]; decide)
+      · exfalso
+        obtain ⟨t, htm, htid, hti'⟩ := hc.occupants.2 o ho
+        have he : t = st.s.tasks.getD ti default :=
+          C5Frames.eq_of_ids_nodup hc.contract.nodup htm hTm (htid.trans hid)
+        rw [he] at hti'
+        rcases hti' with ⟨⟨hr, -⟩, -⟩ | ⟨hr, -⟩ <;> rw [hp] at hr <;> exact absurd hr (by decide)
+      · by_cases hq : ((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») ∈ P
+        · exact Or.inl ⟨hq, by dsimp only; decide⟩
+        · exact Or.inr fun _ => Progress.carried_waitVerifying (Ledger.carried hc.ledger _ hTm hq) hp rfl
+    · rw [RejoinVerifyingFrame.waitVerifying_noop st ti hw]
+      exact Or.inr hI
   split
   · exact Or.inr hI
   rename_i hok
@@ -1451,7 +1477,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     · exact hx
   · right
     intro _
-    refine ⟨Or.inl rfl, Or.inr ⟨rfl, Or.inr (Or.inl rfl)⟩, fun _ => Or.inl hok, fun h => ?_, fun h => ?_, fun h => ?_,
+    refine ⟨Or.inl rfl, Or.inr (Or.inl ⟨rfl, Or.inr (Or.inl rfl)⟩), fun _ => Or.inl hok, fun h => ?_, fun h => ?_,
+      fun h => ?_,
       fun h => ?_, fun h => ?_, fun _ h => ?_⟩
     · rcases h with h | h <;> exact absurd h (by dsimp only; decide)
     · exact absurd h (by dsimp only; decide)
@@ -2025,7 +2052,8 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
   · exact core_same (by same_rfl) h3
-  refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_,
+  refine ⟨Or.inl hrun, Or.inr (Or.inl ⟨hrun, Or.inl rfl⟩), fun _ => Or.inl hstep, fun h => ?_, fun h => ?_,
+    fun h => ?_,
     fun h => ?_, fun h => ?_, fun _ _ => ?_⟩
   · rcases h with h | h
     · rw [hrun] at h; exact absurd h (by decide)

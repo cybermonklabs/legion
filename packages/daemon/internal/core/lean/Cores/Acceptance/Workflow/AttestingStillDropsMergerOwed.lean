@@ -65,21 +65,30 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · rfl
-  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
+  · rw [RejoinVerifyingFrame.waitVerifying_frame]
+  · split
+    · rfl
+    · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
-/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join. -/
+/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join, and the
+task it holds while a task verifies waits for that verifying. -/
 theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     ∀ u ∈ (rejoinAttester st ti).s.tasks, u.wait ≠ WaitAttestation := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact h
-  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
-    intro u hu
-    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+  · intro u hu
+    rcases RejoinVerifyingFrame.waitVerifying_mem st ti u hu with hu | ⟨t, -, -, rfl⟩
     · exact h u hu
-    · simp [WaitJoin, WaitAttestation]
+    · show WaitVerifying ≠ WaitAttestation
+      decide
+  · split
+    · exact h
+    · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
+      intro u hu
+      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+      · exact h u hu
+      · simp [WaitJoin, WaitAttestation]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
@@ -125,7 +134,8 @@ theorem pass_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait 
 stays. -/
 theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     (settleAttestations st).s.mergerOwed = st.s.mergerOwed :=
-  (SettleRepeat.settle_inv (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
+  (SettleRepeat.settle_inv2 (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
+    (fun x ti hx => ⟨(rejoinAttester_mergerOwed x ti).trans hx.1, rejoinAttester_no_wait x ti hx.2⟩)
     (fun x hx => ⟨(pass_keeps_mergerOwed x hx.2).1.trans hx.1, (pass_keeps_mergerOwed x hx.2).2⟩) st ⟨rfl, h⟩).1
 
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task

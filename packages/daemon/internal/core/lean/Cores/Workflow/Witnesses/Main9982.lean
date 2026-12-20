@@ -42,11 +42,13 @@ Row 10, a task that implements nothing, waits at its merge's gate and has no run
 
 Row 8b, the join-ready check (`workflow/attestation.go:1045-1047`):
 
-- `no_run_transitive_input_running_waits`: `t` implements, needs `n`, which implements nothing and is done; `n` needs
-  `i`, which implements and runs again. `t` passed with no read and no run: its join is not ready, so no read could be
-  asked yet, and the settle leaves it as it was. The copy before read only the direct needs and returned `t`
-  (`Faults/UnreadJoinUnready.lean`).
-- `no_run_transitive_input_done_returns`, the control: `i` done: `t` cannot be read, and returns.
+- `no_run_transitive_input_running_waits`: `t` implements, needs `n`, which implements nothing and is done, its own
+  pass of `i` standing; `n` needs `i`, which implements and runs again. `t` passed with no read and no run: its join is
+  not ready, so no read could be asked yet, and the settle leaves it as it was. The copy before read only the direct
+  needs and returned `t` (`Faults/UnreadJoinUnready.lean`).
+- `no_run_transitive_input_done_returns`, the control: `i` done: `t` cannot be read, and returns. `n`'s own pass of
+  `i` at `head-i` keeps `n` out of the stale-evidence rerun of a done attester (`rerunsDone`, LEGION 2026-12-18
+  07:39Z), which without it would run `n` again and leave `t`'s join not ready.
 
 Row 5, the start names the missing inputs (`workflow/attestation.go:787-808`, `lackingInputs` `:830-840`):
 
@@ -212,9 +214,15 @@ def tImpl : Task :=
     id := "t", line := [implStep], «at» := 1, state := TaskPassed, needs := ["n"], passedHead := "head-t",
     joinedHead := "head-t", pullState := PullRequestOpen, pullHead := "head-t" }
 
-/-- `i` in `state`, `n` done, and `t` passed, in a generation that holds no run of `t`. -/
+/-- `n`'s pass of `i` at `head-i`: `n`'s own evidence stands. -/
+def nPassesI : Attestation :=
+  { (default : Attestation) with
+    task := "i", attester := "n", position := 1, entry := 1, sourceHead := "head-i", readHead := "head-n",
+    verdict := VerdictPass }
+
+/-- `i` in `state`, `n` done with its own pass of `i`, and `t` passed, in a generation that holds no run of `t`. -/
 def throughAttester (state : TaskState) : State :=
-  { (default : State) with attests := true, tasks := [iTask state, nTask, tImpl] }
+  { (default : State) with attests := true, tasks := [iTask state, nTask, tImpl], evidence := [nPassesI] }
 
 def runningOut : State × List Effect := step (throughAttester TaskRunning) (NewSettle 100)
 

@@ -7,7 +7,8 @@ import Cores.Workflow.Rows.EnterFields
 The settle of the attestations repeats its pass until a pass changes nothing. A later pass moves on only a task that
 runs and waits for its attestation where it stands, and every such task is one the settle's
 input held so, unchanged (`waits_settle`): a pass leaves each task as it was, made done from passed, rejoined (waiting
-for its join), moved on (passed, done, or at its next place waiting for nothing or for its agent, `enter_wait`), or
+for its join), passed and waiting for a verifying (`waitVerifying`), moved on (passed, done, or at its next place
+waiting for nothing or for its agent, `enter_wait`), or
 held at the merge's gate, unchanged (`passAttested_held_task`). So what holds of each task the input's settle can move
 on, such as the event's entry of the place after it (`C5.SettleOK`), holds of each task any pass moves on.
 -/
@@ -270,18 +271,26 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     intro _ _
     exact hheld rfl
 
-/-- A rejoin leaves the task at its index as it was, or waiting for its join. -/
+/-- A rejoin leaves the task at its index as it was, waiting for its join, or, while a task verifies, waiting for the
+verifying (`waitVerifying`). -/
 theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
     (rejoinAttester st j).s.tasks.getD j default = st.s.tasks.getD j default ∨
-      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin := by
+      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin ∨
+      ((rejoinAttester st j).s.tasks.getD j default).wait = WaitVerifying := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact Or.inl rfl
-  · right
-    rw [Rows.emit_tasks, (same_clearRejoinedRound _ _ _ _).1]
-    dsimp only
-    rw [putTask_getD (by rw [Rows.mootOwed_tasks]; exact hj)]
+  · by_cases h : RejoinVerifyingFrame.Writes st j
+    · rw [RejoinVerifyingFrame.waitVerifying_getD_self st j h]
+      exact Or.inr (Or.inr rfl)
+    · rw [RejoinVerifyingFrame.waitVerifying_noop st j h]
+      exact Or.inl rfl
+  · split
+    · exact Or.inl rfl
+    · right; left
+      rw [Rows.emit_tasks, (same_clearRejoinedRound _ _ _ _).1]
+      dsimp only
+      rw [putTask_getD (by rw [Rows.mootOwed_tasks]; exact hj)]
 
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by
@@ -308,8 +317,9 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       exact taskIndex_nodup hxN hxl
     have hrej : Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n) ∧ Waits st (rejoinAttester x n) :=
       ⟨rejoin_step hx.1, hx.2.frame (rejoin_frame x n).1 fun _ hw => by
-        rcases rejoin_task x n hxl with h | h
+        rcases rejoin_task x n hxl with h | h | h
         · exact h
+        · rw [h] at hw; exact absurd hw (by decide)
         · rw [h] at hw; exact absurd hw (by decide)⟩
     try dsimp only
     rw [hti]
@@ -333,12 +343,38 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
 
+/-- A rejoin leaves each task running and waiting for its attestation as it found it. -/
+theorem waits_rejoin (x : Stepping) (n : Nat) : Waits x (rejoinAttester x n) := by
+  refine (Waits.refl x).frame (rejoin_frame x n).1 fun hs hw => ?_
+  by_cases hn : n < x.s.tasks.length
+  · rcases rejoin_task x n hn with h | h | h
+    · exact h
+    · rw [h] at hw; exact absurd hw (by decide)
+    · rw [h] at hw; exact absurd hw (by decide)
+  · have hl : (rejoinAttester x n).s.tasks.length = x.s.tasks.length :=
+      length_of_ids (rejoin_frame x n).1.1.2.2.1
+    have h1 : (rejoinAttester x n).s.tasks.getD n default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : (rejoinAttester x n).s.tasks.length ≤ n)]
+    have h2 : x.s.tasks.getD n default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : x.s.tasks.length ≤ n)]
+    rw [h1, h2]
+
+/-- The rerun of the done attesters leaves each task running and waiting for its attestation as it found it. -/
+theorem waits_rerun (st : Stepping) : Waits st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Waits st) (fun x n hx => hx.trans (waits_rejoin x n)) st (Waits.refl st)
+
+/-- One pass of the settle, the rerun then `settlePass`, leaves each task running and waiting for its attestation as
+it found it. -/
+theorem waits_passDone (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePassDone st) := by
+  have hN' : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [(settled_rerun st).2.2.1]; exact hN
+  exact (waits_rerun st).trans (waits_pass _ hN')
+
 /-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
 attestation as its input held it. -/
 theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
-    (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Waits Waits.refl
-    (fun _ _ _ => Waits.trans) waits_pass st hN
+    (fun x hx => by rw [(settled_passDone x hx).2.2.1]; exact hx) Waits Waits.refl
+    (fun _ _ _ => Waits.trans) waits_passDone st hN
 
 end SettleWaits
 

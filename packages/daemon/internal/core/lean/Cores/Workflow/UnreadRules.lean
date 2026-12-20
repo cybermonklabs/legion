@@ -94,11 +94,13 @@ def ReturnsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : 
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
     ReturnedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
-/-- The statement over a settle pass and a case: from every stepping whose tasks keep the rows' contract, each task in
-the case is rejoined: back at its first attesting place, running, waiting for the join of its next attempt, its Pass
-and JoinAttempt raised. -/
+/-- The statement over a settle pass and a case: from every stepping whose tasks keep the rows' contract and none of
+whose tasks verifies, each task in the case is rejoined: back at its first attesting place, running, waiting for the
+join of its next attempt, its Pass and JoinAttempt raised. While a task verifies the rejoin rejoins nothing
+(`rejoinAttester`, LEGION: nothing re-attests while a task verifies). -/
 def RejoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
+    (st.s.tasks.any fun t => t.state == TaskVerifying) = false →
     (pass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
 
 theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by
@@ -150,13 +152,13 @@ theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st h
   ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu)
 
 /-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z). -/
-theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hu.2.2.2
+theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu hv =>
+  ((((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hv).1 hu.2.2.2
 
 /-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
 (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
-theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu hv =>
+  ((((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hv).1 hu.2.2.2.2.2
 
 /-! ## Every other case is as it was -/
 

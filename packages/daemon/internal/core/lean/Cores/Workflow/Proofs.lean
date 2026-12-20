@@ -114,7 +114,8 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     attestations settle: the key applied with its body, `movedAt` the time, every task at its place,
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
-    T still waits for its attestation or is done, unless the settle emitted something: every move the
+    T still waits for its attestation or is done, or, passed, waits for a verifying that holds its rejoin
+    (`waitVerifying`, LEGION's (B') of 2026-12-20 00:57:40Z), unless the settle emitted something: every move the
     settle makes ends a run, and every rejoin tells its attester (`settle_soFar`). So a step that
     takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
     clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
@@ -205,7 +206,8 @@ starts one and passes over it while its agent is busy.
 In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
 report left it, made done, or (waiting for its attestation or not implementing) waits for it or has
-the end of its run or its attester's join emitted. With two tasks of one id the settle moves a task by
+the end of its run or its attester's join emitted, or, passed, waits for a verifying that holds its rejoin
+(`waitVerifying`). With two tasks of one id the settle moves a task by
 the other's pass, which neither waits nor emits for it (`settle_moves_false_dup`), so the facts are
 stated for distinct ids. `Faults/AttestingMoves.lean` (steps that take such a report and move its
 task, emitting nothing) refutes clauses 19, 20 and 21 so.
@@ -5331,8 +5333,10 @@ theorem grows_of_frame {a b : Stepping} (h : AttestFrame a b) : Grows a b := by
   obtain ⟨-, -, -, -, -, l, hl, -⟩ := h
   exact ⟨l, hl⟩
 
-/-- A kept task: waiting for its attestation, or done. -/
-def Kept (t : Task) : Prop := t.wait = WaitAttestation ∨ t.state = TaskDone
+/-- A kept task: waiting for its attestation, done, or, passed, waiting for a verifying that holds its rejoin
+(`waitVerifying`, LEGION's (B') of 2026-12-20 00:57:40Z: nothing re-attests while a task verifies). -/
+def Kept (t : Task) : Prop :=
+  t.wait = WaitAttestation ∨ t.state = TaskDone ∨ t.state = TaskPassed ∧ t.wait = WaitVerifying
 
 /-- `b` grows `a`'s effects, and where it emits nothing it keeps task `i` kept. -/
 def KeepsAt (i : Nat) (a b : Stepping) : Prop :=
@@ -5353,7 +5357,7 @@ theorem keeps_doneAt {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneAt a.s
   refine ⟨m, hm, fun _ hh => ?_⟩
   rcases hd with hd | hd
   · rw [hd]; exact hh
-  · rw [hd]; exact Or.inr rfl
+  · rw [hd]; exact Or.inr (Or.inl rfl)
 
 /-- What the settle keeps so far from `st0`: it grew `st0`'s effects, and where it emitted nothing task `i` is kept. -/
 def SoFar (i : Nat) (st0 x : Stepping) : Prop :=
@@ -5419,7 +5423,7 @@ theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttes
       exact hK
   · rcases hF.2.2 i hj with hd | hd
     · rw [hd]; exact hK
-    · rw [hd]; exact Or.inr rfl
+    · rw [hd]; exact Or.inr (Or.inl rfl)
 
 theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : KeepsAt i a (emit b e).2 := by
   obtain ⟨m, hm⟩ := h
@@ -5427,13 +5431,29 @@ theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keep
   · show b.effects ++ [_] = _
     rw [hm, List.append_assoc]
   · simp at h0
+/-- The rejoin held while a task verifies (`waitVerifying`) emits nothing and keeps a kept task kept: where it writes,
+the task passed, and it then waits for the verifying. -/
+theorem keeps_waitVerifying (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (waitVerifying st ti) := by
+  refine ⟨[], by rw [RejoinVerifyingFrame.waitVerifying_frame, List.append_nil], fun _ hK => ?_⟩
+  by_cases h : RejoinVerifyingFrame.Writes st ti
+  · by_cases hi : i = ti
+    · subst hi
+      rw [RejoinVerifyingFrame.waitVerifying_getD_self st i h]
+      exact Or.inr (Or.inr ⟨h.1, rfl⟩)
+    · rw [RejoinVerifyingFrame.waitVerifying_getD_ne st ti i hi]
+      exact hK
+  · rw [RejoinVerifyingFrame.waitVerifying_noop st ti h]
+    exact hK
+
 theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (rejoinAttester st ti) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact KeepsAt.refl i st
-  · rw [clearRejoinedRound_eq]
-    exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+  · exact keeps_waitVerifying i st ti
+  · split
+    · exact KeepsAt.refl i st
+    · rw [clearRejoinedRound_eq]
+      exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
@@ -5473,10 +5493,18 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
 
+/-- The rerun of the done attesters only appends effects. -/
+theorem rerun_grows (st : Stepping) : Grows st (rerunDone st) :=
+  SettleRepeat.rerunDone_rel Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x ti => (keeps_rejoinAttester 0 x ti).grows) st
+
+/-- One pass of the settle, the rerun then `settlePass`, only appends effects. -/
+theorem passDone_grows (st : Stepping) : Grows st (settlePassDone st) := (rerun_grows st).trans (pass_grows _)
+
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
-    (fun x _ => pass_grows x) st trivial
+    (fun x _ => passDone_grows x) st trivial
 
 /-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
 keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
@@ -5495,20 +5523,38 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
 
-/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
-done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
-    SoFar i st (settleAttestations st) := by
-  refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
-  obtain ⟨m1, e1, h1⟩ := hx
+/-- `SoFar` from `a` to `b`, then a step from `b` to `c` that grows and, from a kept task, keeps `SoFar`. -/
+theorem SoFar.then {i : Nat} {a b c : Stepping} (h1 : SoFar i a b) (hg : Grows b c)
+    (h2 : Kept (b.s.tasks.getD i default) → SoFar i b c) : SoFar i a c := by
+  obtain ⟨m1, e1, h1⟩ := h1
   rcases h1 with h1 | h1
-  · obtain ⟨m2, e2⟩ := pass_grows x
+  · obtain ⟨m2, e2⟩ := hg
     exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
-  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+  · obtain ⟨m2, e2, h2⟩ := h2 h1
     refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
     rcases h2 with h2 | h2
     · exact Or.inl (by simp [h2])
     · exact Or.inr h2
+
+/-- The rerun of the done attesters keeps a task waiting for its attestation, or makes it done, unless it emits: each
+rejoin emits its join. -/
+theorem rerun_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (SoFar i st) (fun y ti hy => hy.step (keeps_rejoinAttester i y ti)) st
+    ⟨[], by simp, Or.inr hK⟩
+
+/-- One pass of the settle, the rerun then `settlePass`, keeps a task waiting for its attestation, or makes it done,
+unless it emits. -/
+theorem passDone_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settlePassDone st) :=
+  (rerun_soFar i st hK).then (pass_grows _) (fun h => pass_soFar i _ h)
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
+done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) :=
+  SettleRepeat.settle_inv (SoFar i st) (fun x hx => hx.then (passDone_grows x) (fun h => passDone_soFar i x h)) st
+    ⟨[], by simp, Or.inr hK⟩
 
 
 
@@ -6179,6 +6225,11 @@ theorem Al.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+/-- The rejoin held while a task verifies writes only one task's wait. -/
+theorem Al.waitVerifying {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitVerifying st ti) := by
+  rw [RejoinVerifyingFrame.waitVerifying_frame]
+  exact h
+
 theorem Al.rejoinAttester {st : Stepping} {ti : Nat} (h : Al L st) : Al L (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' al_step
@@ -6240,7 +6291,7 @@ theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   repeat' al_step
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
-  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Al L) (fun _ _ hx => Al.rejoinAttester hx) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -6721,7 +6772,7 @@ end
 /-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
 whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
 or, waiting for attestation or not implementing, waits for attestation or has its run ended or its attester
-rejoined by an emitted effect. -/
+rejoined by an emitted effect, or, passed, waits for a verifying that holds its rejoin (`waitVerifying`). -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
@@ -6730,7 +6781,9 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
          (((pre.s.tasks.getD j default).wait = WaitAttestation ∨ implements (pre.s.tasks.getD j default) = false) ∧
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id)))
+                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
+         ((pre.s.tasks.getD j default).state = TaskPassed ∧
+          out.1.tasks.getD j default = { pre.s.tasks.getD j default with wait := WaitVerifying })
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by

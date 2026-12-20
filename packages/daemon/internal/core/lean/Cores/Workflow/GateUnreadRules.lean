@@ -57,15 +57,17 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
-theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu hv =>
+  ((((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hv).1 hu.2.2.2.2.2
 
-/-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
+/-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5), where no
+task verifies. -/
 theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
-    (hu : UnreadGateAttesterCase st.s (st.s.tasks.getD j default)) :
+    (hu : UnreadGateAttesterCase st.s (st.s.tasks.getD j default))
+    (hv : (st.s.tasks.any fun t => t.state == TaskVerifying) = false) :
     ((returnLacking st).s.tasks.getD j default).state = TaskRunning ∧
       ((returnLacking st).s.tasks.getD j default).wait = WaitJoin := by
-  rw [gate_attester_unread_rejoins st hc j hj hu]
+  rw [gate_attester_unread_rejoins st hc j hj hu hv]
   exact ⟨rfl, rfl⟩
 
 /-! ## Every other case is as it was -/

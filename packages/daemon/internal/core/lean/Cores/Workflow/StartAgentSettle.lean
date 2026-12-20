@@ -260,18 +260,29 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. One held
+while a task verifies (`waitVerifying`) passed, so it is no live start either. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · exact Calm.refl _
-  · rw [clearRejoinedRound_eq, mootOwed_eq]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
-    · exact absurd hw waitJoin_ne
-    · have hf := (List.mem_filter.1 ho).2
-      simp [hot] at hf
+  · by_cases hw : RejoinVerifyingFrame.Writes x ti
+    · rw [RejoinVerifyingFrame.waitVerifying_eq x ti hw]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => h) ?_
+      rintro - ⟨h1, -, -⟩ -
+      have h2 : (x.s.tasks.getD ti default).state = TaskRunning := h1
+      rw [hw.1] at h2
+      exact absurd h2 (by decide)
+    · rw [RejoinVerifyingFrame.waitVerifying_noop x ti hw]
+      exact Calm.refl _
+  · split
+    · exact Calm.refl _
+    · rw [clearRejoinedRound_eq, mootOwed_eq]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+      rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+      · exact absurd hw waitJoin_ne
+      · have hf := (List.mem_filter.1 ho).2
+        simp [hot] at hf
 
 /-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
@@ -316,7 +327,8 @@ theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
+  SettleRepeat.settle_inv2 (fun x => AgentInv x.s) (fun x ti hx => calm_keeps (rejoin_calm x ti) hx)
+    (fun x hx => settlePass_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 

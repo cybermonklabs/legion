@@ -579,6 +579,11 @@ theorem KeepsDone.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem KeepsDone.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kd_step
+
 theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
     KeepsDone a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -1075,7 +1080,8 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
 gate, as each pass does. -/
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx) x h
+  SettleRepeat.settle_inv2 (KeepsDone a) (fun _ _ hx => KeepsDone.rejoinAttester hx)
+    (fun _ hx => KeepsDone.settlePass hx) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by

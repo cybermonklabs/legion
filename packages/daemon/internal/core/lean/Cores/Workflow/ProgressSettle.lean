@@ -352,8 +352,10 @@ theorem rejoinAttester_past (st : Stepping) (ti : Nat) (h : st.s.tasks.length �
   unfold rejoinAttester
   simp only [Id.run, hd]
   have h1 : (stepAt (default : Task) (firstAttesting default)).2 = false := by decide
-  simp [h1]
-  rfl
+  split
+  · exact RejoinVerifyingFrame.waitVerifying_noop st ti fun hw =>
+      absurd (RejoinVerifyingFrame.writes_lt hw) (Nat.not_lt.mpr h)
+  · (try simp [h1]) <;> rfl
 
 /-- The place a return sends a task to is a step of its line. -/
 theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) {k : Nat}

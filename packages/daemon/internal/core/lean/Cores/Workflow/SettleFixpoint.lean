@@ -1,22 +1,28 @@
 import Cores.Workflow.SettleStill
 import Cores.Workflow.SettleWaits
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.RerunDone
 
 /-!
 # The settle is a fixpoint of its pass
 
-`settleAttestations` repeats its whole pass (`settlePass`: the finish, then the rejoins, the gate reads and the moves)
-until a pass changes nothing, bounded by the task count, so that no fact ends where one more settle with nothing
-between would move anything. This module proves that guarantee of the copy:
+`settleAttestations` repeats its whole pass until a pass changes nothing, bounded by the task count, so that no fact
+ends where one more settle with nothing between would move anything. The pass is `settlePassDone`: the rerun of the
+done attesters (`rerunDone`), then `settlePass` (the finish, then the rejoins, the gate reads and the moves). This
+module proves that guarantee of the copy:
 
-- `settle_pass_quiet`: the loop's stop test is sound. A pass that emits no effect and makes no task done changes
-  nothing at all, so the loop stops only at a fixpoint.
-- `settle_bound`: one pass more than the tasks reaches a fixpoint. A pass that moves no task on leaves a state the
-  next pass keeps (`SettleStill.pass_after_still`): its finishes and rejoins enable nothing in the next pass, and its
-  tells and ancestry reads are all already emitted. A pass that moves a task on lowers the count of tasks that run and
-  wait for their attestation (`moves_lower_waits`), which no pass raises (`SettleWaits.waits_pass`). So at most as many
-  passes as there are tasks move a task on, and the pass after the last of them is the last that changes anything.
-- `settle_fixpoint`, `settle_again`: one more pass, or one more whole settle, with nothing between, changes nothing.
+- `settle_pass_quiet`: the loop's stop test is sound. A pass that emits no effect, makes no task done and leaves the
+  count of tasks waiting for a verifying changes nothing at all, so the loop stops only at a fixpoint: the rerun emits
+  a join for each task it takes (`quiet_rerun`), and `settlePass`'s own stop test is sound (`pass_quiet`): a hold
+  while a task verifies (`waitVerifying`, LEGION's (B')) raises that count.
+- `settle_bound`: one pass more than the tasks reaches a fixpoint. A pass whose `settlePass` moves no task on leaves a
+  state the next pass keeps (`passDone_after_still`): the next rerun takes no task (`RerunDone.still_clear`), and the
+  next `settlePass` changes nothing (`SettleStill.pass_after_still`). A pass whose `settlePass` moves a task on lowers
+  the count of tasks that run and wait for their attestation (`moves_lower_waits`), which neither the rerun
+  (`waits_rerun_le`) nor `settlePass` (`SettleWaits.waits_pass`) raises. So at most as many passes as there are tasks
+  move a task on, and the pass after the last of them is the last that changes anything.
+- `settle_fixpoint`, `settle_again`: one more pass, or one more whole settle, with nothing between, changes nothing;
+  `fixed_parts`, `settle_fixpoint_parts`: so neither the rerun nor `settlePass` changes anything there.
 - `settle_repeats`: the settle is the pass repeated to its first fixpoint, at most one pass more than the tasks.
 -/
 
@@ -194,9 +200,98 @@ theorem held_mono (X : Stepping) (k : Nat) :
   · exact key R (Ext.refl R) rfl
   · exact key _ (quiet_queue R R.s (R.s.tasks.getD k default)).1 (count_queue R R.s _)
 
-/-- **The loop's stop test is sound.** A pass of the settle that emits no effect and makes no task done (`PassQuiet`,
-the test `settleRounds` stops on) changes nothing: its input is a fixpoint. -/
-theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : PassQuiet x) :
+/-- The rounds that make no task done leave the tasks as they were. -/
+theorem roundsWritten_tasks_frozen : ∀ (n : Nat) (X : Stepping),
+    doneCount (roundsWritten n X).s.tasks ≤ doneCount X.s.tasks → (roundsWritten n X).s.tasks = X.s.tasks
+  | 0, _, _ => rfl
+  | n + 1, X, hd => by
+    unfold roundsWritten at hd ⊢
+    by_cases hc : doneCount (SettleAttest.roundOf X.s X.s.tasks) = doneCount X.s.tasks
+    · rw [if_pos hc] at hd ⊢
+      rw [roundWritten_tasks]
+      exact (roundOf_count X.s X.s.tasks).2 hc
+    · rw [if_neg hc] at hd ⊢
+      have hm := (roundsWritten_mono n (roundWritten X)).2
+      rw [roundWritten_tasks] at hm
+      have hlt := (roundOf_count X.s X.s.tasks).1
+      exact absurd (by omega : doneCount (SettleAttest.roundOf X.s X.s.tasks) = doneCount X.s.tasks) hc
+
+/-- The hold while a task verifies keeps the count of done tasks. -/
+theorem count_waitVerifying (X : Stepping) (k : Nat) :
+    doneCount (waitVerifying X k).s.tasks = doneCount X.s.tasks := by
+  by_cases h : RejoinVerifyingFrame.Writes X k
+  · rw [RejoinVerifyingFrame.waitVerifying_eq X k h]
+    exact doneCount_set_wait X.s.tasks k WaitVerifying
+  · rw [RejoinVerifyingFrame.waitVerifying_noop X k h]
+
+/-! ## The count of tasks waiting for a verifying -/
+
+theorem verifyingWaits_eq (ts : List Task) :
+    verifyingWaits ts = ts.countP (fun t => t.wait == WaitVerifying) := by
+  unfold verifyingWaits
+  simp only [Id.run_pure, Id.run_bind]
+  suffices ∀ n, (forIn ts n fun t r => if (t.wait == WaitVerifying) = true then pure (ForInStep.yield (r + 1))
+      else pure (ForInStep.yield r) : Id Nat) = n + ts.countP (fun t => t.wait == WaitVerifying) by
+    exact (this 0).trans (Nat.zero_add _)
+  induction ts with
+  | nil => intro n; rfl
+  | cons t ts ih =>
+    intro n
+    rw [List.forIn_cons, List.countP_cons]
+    by_cases h : (t.wait == WaitVerifying) = true
+    · simp only [h, ↓reduceIte]
+      show (forIn ts (n + 1) _ : Id Nat) = _
+      rw [ih, Nat.add_assoc, Nat.add_comm 1]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      exact ih n
+
+/-- Where each task of `b` is `a`'s, or `a`'s held waiting for a verifying, `b` holds as many done tasks as `a`. -/
+theorem doneCount_held : ∀ (a b : List Task), a.length = b.length →
+    (∀ i, b.getD i default = a.getD i default ∨ b.getD i default = RejoinMono.Waited (a.getD i default)) →
+    doneCount b = doneCount a
+  | [], [], _, _ => rfl
+  | [], _ :: _, h, _ => absurd h (by simp)
+  | _ :: _, [], h, _ => absurd h (by simp)
+  | u :: a, v :: b, h, hi => by
+    have h0 := hi 0
+    simp only [List.getD_cons_zero] at h0
+    have ih := doneCount_held a b (by simpa using h) fun i => by simpa using hi (i + 1)
+    rw [doneCount_cons, doneCount_cons, ih]
+    rcases h0 with rfl | rfl <;> rfl
+
+/-- Where each task of `b` is `a`'s, or `a`'s held waiting for a verifying, `b` holds no fewer tasks waiting for a
+verifying than `a`, and as many only where `b` is `a`. -/
+theorem waits_held : ∀ (a b : List Task), a.length = b.length →
+    (∀ i, b.getD i default = a.getD i default ∨ b.getD i default = RejoinMono.Waited (a.getD i default)) →
+    a.countP (fun t => t.wait == WaitVerifying) ≤ b.countP (fun t => t.wait == WaitVerifying) ∧
+    (b.countP (fun t => t.wait == WaitVerifying) = a.countP (fun t => t.wait == WaitVerifying) → b = a)
+  | [], [], _, _ => ⟨Nat.le_refl _, fun _ => rfl⟩
+  | [], _ :: _, h, _ => absurd h (by simp)
+  | _ :: _, [], h, _ => absurd h (by simp)
+  | u :: a, v :: b, h, hi => by
+    have h0 := hi 0
+    simp only [List.getD_cons_zero] at h0
+    obtain ⟨ih1, ih2⟩ := waits_held a b (by simpa using h) fun i => by simpa using hi (i + 1)
+    simp only [List.countP_cons]
+    rcases h0 with rfl | rfl
+    · exact ⟨by omega, fun he => by rw [ih2 (by omega)]⟩
+    · have h1 : ((RejoinMono.Waited u).wait == WaitVerifying) = true := beq_self_eq_true _
+      cases hu : (u.wait == WaitVerifying)
+      · simp only [h1, ↓reduceIte, Bool.false_eq_true]
+        exact ⟨by omega, fun he => absurd he (by omega)⟩
+      · have hw : RejoinMono.Waited u = u := by
+          have hu' : u.wait = WaitVerifying := by simpa using hu
+          show { u with wait := WaitVerifying } = u
+          rw [← hu']
+        rw [hw]
+        simp only [hu, ↓reduceIte]
+        exact ⟨by omega, fun he => by rw [ih2 (by omega)]⟩
+
+/-- `settlePass`'s stop test is sound: a `settlePass` that emits no effect, makes no task done and leaves the count of
+tasks waiting for a verifying changes nothing. -/
+theorem pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hq : (settlePass x).effects.length = x.effects.length ∧ doneTasks (settlePass x).s.tasks = doneTasks x.s.tasks ∧
+      verifyingWaits (settlePass x).s.tasks = verifyingWaits x.s.tasks) :
     settlePass x = x := by
   by_cases hg : x.s.attests = false ∨ x.s.lingers = true
   · exact pass_idle x hg
@@ -213,7 +308,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   have hX : settlePass x = settleAt x n := hL.2.2.2.2.1
   have hsteps : ∀ k, k < n → SettleStep x k (settleAt x k) (settleAt x (k + 1)) := hL.2.2.2.2.2.1
   have hgood : ∀ k, k < n → SettleAttest.Good x k (settlePass x) := fun k hk => hL.2.2.2.1 k hk
-  obtain ⟨hqe, hqd⟩ := hq
+  obtain ⟨hqe, hqd, hqw⟩ := hq
   obtain ⟨m, hm, -⟩ := (settled_pass x hN).2.2.2
   have hm0 : m = [] := by
     rw [hm, List.length_append] at hqe
@@ -225,23 +320,26 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     rw [← hxe]; exact (hlen' k hk).le
   have hnorej : ∀ k, k < n → (RejoinsIdle x.s (x.s.tasks.getD k default) ∨
       RejoinsWaiting x.s (x.s.tasks.getD k default)) →
-      (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = false := by
+      (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = false ∨
+        ((settleAt x k).s.tasks.any fun t => t.state == TaskVerifying) = true := by
     intro k hk hr
     cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2
-    · rfl
-    · obtain ⟨-, l, hl', f, hf, -⟩ := (hgood k hk).1 hr hok
-      rw [hxe] at hl'
-      have : l = [] := by
-        have := congrArg List.length hl'
-        rw [List.length_append] at this
-        exact List.eq_nil_of_length_eq_zero (by omega)
-      subst this
-      exact absurd hf (List.not_mem_nil)
+    · exact Or.inl rfl
+    · cases hv : (settleAt x k).s.tasks.any fun t => t.state == TaskVerifying
+      · obtain ⟨-, l, hl', f, hf, -⟩ := (hgood k hk).1 hr hok hv
+        rw [hxe] at hl'
+        have : l = [] := by
+          have := congrArg List.length hl'
+          rw [List.length_append] at this
+          exact List.eq_nil_of_length_eq_zero (by omega)
+        subst this
+        exact absurd hf (List.not_mem_nil)
+      · exact Or.inr rfl
   have hnomove : ∀ k, k < n → SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
       GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k := by
     intro k hk hmv
     by_cases hc : ¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k
-    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2 hmv).1 hc
+    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2.1 hmv).1 hc
       rw [hxe] at hl'
       have : l = [] := by
         have := congrArg List.length hl'
@@ -253,25 +351,33 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       exact ⟨hc.1, hc.2⟩
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
-        settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) := by
+        settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) ∨
+      ((RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) ∧
+        ((settleAt x k).s.tasks.any fun t => t.state == TaskVerifying) = true ∧
+        settleAt x (k + 1) = waitVerifying (settleAt x k) k) := by
     intro k hk
     have hs := hsteps k hk
     unfold SettleStep at hs
     dsimp only at hs
     by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
-    · exact Or.inl ((hs.1 hr).2 (hnorej k hk hr))
+    · cases hv : (settleAt x k).s.tasks.any fun t => t.state == TaskVerifying
+      · rcases hnorej k hk hr with hok | hv'
+        · exact Or.inl ((hs.1 hr).2.1 hok hv)
+        · rw [hv] at hv'; exact Bool.noConfusion hv'
+      · exact Or.inr (Or.inr ⟨hr, rfl, (hs.1 hr).2.2 hv⟩)
     · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
       · have hms := hs.2.1 hmv
         unfold MovedStep at hms
         dsimp only at hms
         obtain ⟨hgr, hgo⟩ := hnomove k hk hmv
-        exact Or.inr ⟨hmv, (hms.2 hgr hgo).2.2.2⟩
+        exact Or.inr (Or.inl ⟨hmv, (hms.2 hgr hgo).2.2.2⟩)
       · exact Or.inl (hs.2.2 hr hmv)
   have hcount_step : ∀ k, k < n → doneCount (settleAt x k).s.tasks ≤ doneCount (settleAt x (k + 1)).s.tasks := by
     intro k hk
-    rcases hstep k hk with h | ⟨-, h⟩
+    rcases hstep k hk with h | ⟨-, h⟩ | ⟨-, -, h⟩
     · rw [h]; exact Nat.le_refl _
     · rw [h]; exact (held_mono _ k).2.1
+    · rw [h, count_waitVerifying]; exact Nat.le_refl _
   have hcount : ∀ i j, i ≤ j → j ≤ n → doneCount (settleAt x i).s.tasks ≤ doneCount (settleAt x j).s.tasks := by
     intro i j hij hj
     induction j with
@@ -282,6 +388,78 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       · rw [h]; exact Nat.le_refl _
   have hpc : doneCount (settlePass x).s.tasks = doneCount x.s.tasks := by
     rw [← doneTasks_eq, ← doneTasks_eq]; exact hqd
+  have hrel : ∀ k, k ≤ n → ((settleAt x k).s.tasks.length = x.s.tasks.length ∧
+      ∀ i, (settleAt x k).s.tasks.getD i default = x.s.tasks.getD i default ∨
+        ((x.s.tasks.getD i default).state = TaskPassed ∧
+          (settleAt x k).s.tasks.getD i default = RejoinMono.Waited (x.s.tasks.getD i default))) ∨
+      doneCount x.s.tasks < doneCount (settleAt x k).s.tasks := by
+    intro k hk
+    induction k with
+    | zero =>
+      rw [settleAt_zero]
+      by_cases hc : doneCount (finishAttested x).s.tasks ≤ doneCount x.s.tasks
+      · have ht : (finishAttested x).s.tasks = x.s.tasks := by
+          rw [finishAttested_eq] at hc ⊢
+          exact roundsWritten_tasks_frozen _ x hc
+        exact Or.inl ⟨by rw [ht], fun i => Or.inl (by rw [ht])⟩
+      · exact Or.inr (by omega)
+    | succ k ih =>
+      have hk' : k < n := by omega
+      rcases hstep k hk' with h | ⟨hmv, h⟩ | ⟨-, -, h⟩
+      · rw [h]; exact ih (by omega)
+      · rcases ih (by omega) with ⟨hl, hrl⟩ | hc
+        · have hcc : doneCount (settleAt x k).s.tasks = doneCount x.s.tasks :=
+            doneCount_held _ _ hl.symm fun i => (hrl i).imp id fun h => h.2
+          by_cases hR : doneCount (roundsWritten ((settleAt x k).s.tasks.length + 1) (settleAt x k)).s.tasks ≤
+              doneCount (settleAt x k).s.tasks
+          · have hRt := roundsWritten_tasks_frozen _ _ hR
+            have hQt : (gateRead (settleAt x k) k).s.tasks = (settleAt x k).s.tasks := by
+              unfold gateRead
+              dsimp only
+              split
+              · exact hRt
+              · rw [count_queue]; exact hRt
+            have hck : (settleAt x k).s.tasks.getD k default = x.s.tasks.getD k default := by
+              rcases hrl k with h1 | ⟨hp, -⟩
+              · exact h1
+              · rw [hmv.1.1] at hp; exact absurd hp (by decide)
+            have hxk : { x.s.tasks.getD k default with wait := WaitAttestation } = x.s.tasks.getD k default := by
+              rw [← hmv.1.2.1]
+            have ht : (settleAt x (k + 1)).s.tasks = (settleAt x k).s.tasks := by
+              rw [h, waitAttestation_setTasks, hQt, hck, hxk, ← hck]
+              exact RejoinVerifyingFrame.set_getD_self _ _
+            exact Or.inl ⟨by rw [ht]; exact hl, fun i => by rw [ht]; exact hrl i⟩
+          · refine Or.inr ?_
+            rw [h]
+            have := (held_mono (settleAt x k) k).2.2.2
+            omega
+        · exact Or.inr (Nat.lt_of_lt_of_le hc (by rw [h]; exact (held_mono _ k).2.1))
+      · rcases ih (by omega) with ⟨hl, hrl⟩ | hc
+        · rw [h]
+          by_cases hw : RejoinVerifyingFrame.Writes (settleAt x k) k
+          · refine Or.inl ⟨by rw [RejoinVerifyingFrame.waitVerifying_length]; exact hl, fun i => ?_⟩
+            by_cases hik : i = k
+            · subst hik
+              rw [RejoinVerifyingFrame.waitVerifying_getD_self _ _ hw]
+              rcases hrl i with h1 | ⟨hp, h1⟩
+              · have hp : (x.s.tasks.getD i default).state = TaskPassed := by rw [← h1]; exact hw.1
+                rw [h1]
+                exact Or.inr ⟨hp, rfl⟩
+              · rw [h1]
+                exact Or.inr ⟨hp, rfl⟩
+            · rw [RejoinVerifyingFrame.waitVerifying_getD_ne _ _ _ hik]
+              exact hrl i
+          · rw [RejoinVerifyingFrame.waitVerifying_noop _ _ hw]
+            exact Or.inl ⟨hl, hrl⟩
+        · exact Or.inr (by rw [h, count_waitVerifying]; exact hc)
+  have hfinal : (settlePass x).s.tasks = x.s.tasks := by
+    rcases hrel n (Nat.le_refl n) with ⟨hl, hrl⟩ | hc
+    · rw [hX]
+      have hw := waits_held x.s.tasks (settleAt x n).s.tasks hl.symm fun i => (hrl i).imp id fun h => h.2
+      rw [verifyingWaits_eq, verifyingWaits_eq, hX] at hqw
+      exact hw.2 hqw
+    · rw [← hX, hpc] at hc
+      exact absurd hc (Nat.lt_irrefl _)
   have hall : ∀ k, k ≤ n → settleAt x k = x := by
     intro k hk
     induction k with
@@ -293,7 +471,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         exact hcount 0 n (Nat.zero_le _) (Nat.le_refl n)
     | succ k ih =>
       have hx := ih (by omega)
-      rcases hstep k (by omega) with h | ⟨hmv, h⟩
+      rcases hstep k (by omega) with h | ⟨hmv, h⟩ | ⟨hr, hv, h⟩
       · rw [h, hx]
       · rw [hx] at h
         have hY := held_mono x k
@@ -320,8 +498,66 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
             exact (quiet_queue x x.s (x.s.tasks.getD k default)).eq (Nat.le_trans hQY.le hYe)
         rw [h, hGx]
         exact waitAttestation_waiting x k hmv.1.2.1
+      · rw [h, hx]
+        refine RejoinVerifyingFrame.waitVerifying_noop x k fun hw => ?_
+        have hG := (hgood k (by omega)).2.2.2 hr hv
+        rw [hfinal] at hG
+        unfold waitedTask at hG
+        rw [if_pos hw.1] at hG
+        rcases hG with hG | ⟨-, hG⟩
+        · exact hw.2 (congrArg Task.wait hG)
+        · have h2 : (x.s.tasks.getD k default).state = TaskDone := congrArg Task.state hG
+          rw [hw.1] at h2
+          exact absurd h2 (by decide)
   rw [hX]
   exact hall n (Nat.le_refl n)
+
+/-- A rejoin where no task verifies changes nothing or emits its attester's join. -/
+theorem quiet_rejoin (x : Stepping) (n : Nat) (hv : (x.s.tasks.any fun t => t.state == TaskVerifying) = false) :
+    Quiet x (rejoinAttester x n) := by
+  refine ⟨(rejoin_frame x n).1.1.2.2.2, ?_⟩
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  rw [if_neg (by rw [hv]; exact Bool.false_ne_true)]
+  split
+  · exact Or.inl rfl
+  · rename_i hc
+    have hi : implements (x.s.tasks.getD n default) = false := by
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+      simpa using hc.1
+    refine Or.imp id (fun h => ?_) (rejoin_leaf x n _ _ _ _ _ _ ?_ ?_ ?_ hi).2
+    · obtain ⟨-, l, hl, f, hf, -⟩ := h
+      rw [hl, List.length_append]
+      have : 0 < l.length := List.length_pos_of_mem hf
+      omega
+    all_goals rfl
+
+/-- The rerun of the done attesters changes nothing or emits: each task it takes, while no task verifies, is rejoined,
+which asks its join. -/
+theorem quiet_rerun (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Quiet st (rerunDone st) :=
+  RerunDone.rerunDone_inv_done (Quiet st) (fun x n hx _ _ hv => hx.trans (quiet_rejoin x n hv)) st hN (Quiet.refl st)
+
+theorem ext_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) : Ext x (settlePass x) := by
+  obtain ⟨-, -, -, m, hm, -⟩ := settled_pass x hN
+  exact ⟨m, hm⟩
+
+/-- **The loop's stop test is sound.** A pass of the settle (the rerun, then `settlePass`) that emits no effect, makes
+no task done and leaves the count of tasks waiting for a verifying (`PassQuiet`, the test `settleRounds` stops on)
+changes nothing: its input is a fixpoint. The rerun emits a `join` for each task it takes, so a quiet pass reran no
+task. -/
+theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : PassQuiet x) :
+    settlePassDone x = x := by
+  obtain ⟨hqe, hqd, hqw⟩ := hq
+  change (settlePass (rerunDone x)).effects.length = x.effects.length at hqe
+  change doneTasks (settlePass (rerunDone x)).s.tasks = doneTasks x.s.tasks at hqd
+  change verifyingWaits (settlePass (rerunDone x)).s.tasks = verifyingWaits x.s.tasks at hqw
+  have hR := quiet_rerun x hN
+  have hN' : ((rerunDone x).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  have hP := ext_pass (rerunDone x) hN'
+  have hrx : rerunDone x = x := hR.eq (by have := hP.le; omega)
+  change settlePass (rerunDone x) = x
+  rw [hrx] at hqe hqd hqw ⊢
+  exact pass_quiet x hN ⟨hqe, hqd, hqw⟩
 
 /-! ## A pass that moves a task on lowers the count of tasks waiting for their attestation -/
 
@@ -409,7 +645,7 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     have hlf : k < (finishAttested x).s.tasks.length := by
       rw [length_of_ids (whole_finishAttested x).1.2.2.1]; exact hk
     have hgood := hL.2.2.2.1 k hlf
-    obtain ⟨-, hmo⟩ := ((hgood.2 hmv).1 hg)
+    obtain ⟨-, hmo⟩ := ((hgood.2.1 hmv).1 hg)
     obtain ⟨s', effs, -, -, hB, hMF, -, hd⟩ := hmo
     have hBl : k < (passedFrom (settleAt x k) k).s.tasks.length := by
       refine Decidable.byContradiction fun hc => ?_
@@ -446,9 +682,9 @@ theorem passes_ids : ∀ (k : Nat) (st : Stepping), (st.s.tasks.map (·.id)).Nod
     ((passes k st).s.tasks.map (·.id)).Nodup ∧ (passes k st).s.tasks.length = st.s.tasks.length
   | 0, _, h => ⟨h, rfl⟩
   | k + 1, st, h => by
-    have hids := (settled_pass st h).2.2.1
-    have h' : ((settlePass st).s.tasks.map (·.id)).Nodup := by rw [hids]; exact h
-    obtain ⟨h1, h2⟩ := passes_ids k (settlePass st) h'
+    have hids := (settled_passDone st h).2.2.1
+    have h' : ((settlePassDone st).s.tasks.map (·.id)).Nodup := by rw [hids]; exact h
+    obtain ⟨h1, h2⟩ := passes_ids k (settlePassDone st) h'
     exact ⟨h1, h2.trans (length_of_ids hids)⟩
 
 /-- A pass keeps whether the plan attests and whether the tree lingers. -/
@@ -466,16 +702,22 @@ theorem pass_attests (x : Stepping) :
     rw [settleStep_attests]
     exact hy
 
+/-- A pass of the settle, the rerun then `settlePass`, keeps them too. -/
+theorem passDone_attests (x : Stepping) :
+    (settlePassDone x).s.attests = x.s.attests ∧ (settlePassDone x).s.lingers = x.s.lingers := by
+  obtain ⟨h1, h2⟩ := pass_attests (rerunDone x)
+  exact ⟨h1.trans (RerunDone.rerunDone_attests x), h2.trans (RerunDone.rerunDone_lingers x)⟩
+
 theorem passes_attests : ∀ (k : Nat) (st : Stepping),
     (passes k st).s.attests = st.s.attests ∧ (passes k st).s.lingers = st.s.lingers
   | 0, _ => ⟨rfl, rfl⟩
   | k + 1, st => by
-    obtain ⟨h1, h2⟩ := passes_attests k (settlePass st)
-    obtain ⟨h3, h4⟩ := pass_attests st
+    obtain ⟨h1, h2⟩ := passes_attests k (settlePassDone st)
+    obtain ⟨h3, h4⟩ := passDone_attests st
     exact ⟨h1.trans h3, h2.trans h4⟩
 
 /-- From a fixpoint, every later pass stays there. -/
-theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePass (passes k st) = passes k st) :
+theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePassDone (passes k st) = passes k st) :
     ∀ j, k ≤ j → passes j st = passes k st := by
   intro j hj
   induction j with
@@ -485,13 +727,42 @@ theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePass (passes k st) = p
     · rw [passes_succ', ih (by omega), h]
     · rw [h']
 
-/-- **The bound.** One pass more than the tasks reaches a fixpoint of the pass: at most as many passes as there are
-tasks move a task on (each lowers the count of tasks waiting for their attestation, which no pass raises), and the pass
-after the last of them leaves a state the next pass keeps. -/
+/-- The rerun raises no count of tasks waiting for their attestation: it takes only done tasks. -/
+theorem waits_rerun_le (y : Stepping) : waitCount (rerunDone y).s.tasks ≤ waitCount y.s.tasks := by
+  have hW := waits_rerun y
+  have hlen : y.s.tasks.length = (rerunDone y).s.tasks.length := (length_of_ids (RerunDone.rerunDone_ids y)).symm
+  refine (waitCount_lt _ _ hlen fun j h => ?_).1
+  simp only [waiting, Bool.and_eq_true, beq_iff_eq] at h
+  exact hW j h.1 h.2
+
+/-- The pass after a pass whose `settlePass` moved no task changes nothing: its rerun takes nothing
+(`RerunDone.still_clear`, from the input the rerun left with nothing to take, `RerunDone.rerunDone_clear`), and its
+`settlePass` changes nothing (`SettleStill.pass_after_still`). -/
+theorem passDone_after_still (y : Stepping) (hN : (y.s.tasks.map (·.id)).Nodup) (ha : y.s.attests = true)
+    (hl : y.s.lingers = false) (hm : NoMove (rerunDone y)) :
+    settlePassDone (settlePassDone y) = settlePassDone y := by
+  have hg : ¬ (y.s.attests = false ∨ y.s.lingers = true) := by simp [ha, hl]
+  have hN' : ((rerunDone y).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  have ha' : (rerunDone y).s.attests = true := (RerunDone.rerunDone_attests y).trans ha
+  have hl' : (rerunDone y).s.lingers = false := (RerunDone.rerunDone_lingers y).trans hl
+  have hc : ∀ u ∈ (rerunDone y).s.tasks, rerunsDone (rerunDone y).s u = false :=
+    RerunDone.all_of_getD (P := fun u => rerunsDone (rerunDone y).s u = false) (RerunDone.rerunDone_clear y hN hg)
+  have hfix : rerunDone (settlePass (rerunDone y)) = settlePass (rerunDone y) :=
+    RerunDone.rerunDone_fixed _ (RerunDone.still_clear _ hN' ha' hl' hm hc)
+  change settlePass (rerunDone (settlePass (rerunDone y))) = settlePass (rerunDone y)
+  rw [hfix]
+  exact pass_after_still _ hN' ha' hl' hm
+
+/-- **The bound.** One pass more than the tasks reaches a fixpoint of the pass, the rerun included: at most as many
+passes as there are tasks move a task on in their `settlePass` (each lowers the count of tasks waiting for their
+attestation, `moves_lower_waits`, which neither the rerun, `waits_rerun_le`, nor `settlePass` raises), and the pass
+after the last of them leaves a state the next pass keeps (`passDone_after_still`): its rerun takes no task and its
+`settlePass` changes nothing. A later pass's rerun can take a task an earlier pass's move made one it takes; that
+earlier pass moved a task, so it counts against the bound. -/
 theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    settlePass (passes (st.s.tasks.length + 1) st) = passes (st.s.tasks.length + 1) st := by
+    settlePassDone (passes (st.s.tasks.length + 1) st) = passes (st.s.tasks.length + 1) st := by
   by_cases hg : st.s.attests = false ∨ st.s.lingers = true
-  · have h0 : settlePass (passes 0 st) = passes 0 st := pass_idle st hg
+  · have h0 : settlePassDone (passes 0 st) = passes 0 st := passDone_idle st hg
     rw [passes_fixed h0 _ (Nat.zero_le _)]
     exact h0
   have ha : st.s.attests = true := by
@@ -505,26 +776,33 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   have hNi : ∀ i, ((passes i st).s.tasks.map (·.id)).Nodup := fun i => (passes_ids i st hN).1
   have hai : ∀ i, (passes i st).s.attests = true := fun i => (passes_attests i st).1.trans ha
   have hli : ∀ i, (passes i st).s.lingers = false := fun i => (passes_attests i st).2.trans hl
-  by_cases hex : ∃ i, i ≤ st.s.tasks.length ∧ NoMove (passes i st)
+  have hNr : ∀ i, ((rerunDone (passes i st)).s.tasks.map (·.id)).Nodup := fun i => by
+    rw [RerunDone.rerunDone_ids]; exact hNi i
+  have har : ∀ i, (rerunDone (passes i st)).s.attests = true := fun i =>
+    (RerunDone.rerunDone_attests _).trans (hai i)
+  have hlr : ∀ i, (rerunDone (passes i st)).s.lingers = false := fun i =>
+    (RerunDone.rerunDone_lingers _).trans (hli i)
+  by_cases hex : ∃ i, i ≤ st.s.tasks.length ∧ NoMove (rerunDone (passes i st))
   · obtain ⟨i, hi, hnm⟩ := hex
-    have hfix : settlePass (passes (i + 1) st) = passes (i + 1) st := by
+    have hfix : settlePassDone (passes (i + 1) st) = passes (i + 1) st := by
       rw [passes_succ']
-      exact pass_after_still _ (hNi i) (hai i) (hli i) hnm
+      exact passDone_after_still _ (hNi i) (hai i) (hli i) hnm
     rw [passes_fixed hfix _ (by omega)]
     exact hfix
   · have hdec : ∀ i, i ≤ st.s.tasks.length →
         waitCount (passes (i + 1) st).s.tasks < waitCount (passes i st).s.tasks := by
       intro i hi
-      have hnm : ¬ NoMove (passes i st) := fun h => hex ⟨i, hi, h⟩
+      have hnm : ¬ NoMove (rerunDone (passes i st)) := fun h => hex ⟨i, hi, h⟩
       unfold NoMove at hnm
-      have hmv : ∃ k, k < (passes i st).s.tasks.length ∧
-          SettleAttest.MovesOn (passes i st).s ((passes i st).s.tasks.getD k default) ∧
-          (¬ GateRead ((passes i st).s.tasks.getD k default) ∨ GateOpensAt (settleAt (passes i st) k) k) := by
+      have hmv : ∃ k, k < (rerunDone (passes i st)).s.tasks.length ∧
+          SettleAttest.MovesOn (rerunDone (passes i st)).s ((rerunDone (passes i st)).s.tasks.getD k default) ∧
+          (¬ GateRead ((rerunDone (passes i st)).s.tasks.getD k default) ∨
+            GateOpensAt (settleAt (rerunDone (passes i st)) k) k) := by
         refine Classical.byContradiction fun hno => hnm fun k hk hm => ?_
         refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,
           fun ho => hno ⟨k, hk, hm, Or.inr ho⟩⟩
       rw [passes_succ']
-      exact (moves_lower_waits _ (hNi i) (hai i) (hli i)).2 hmv
+      exact Nat.lt_of_lt_of_le ((moves_lower_waits _ (hNr i) (har i) (hlr i)).2 hmv) (waits_rerun_le _)
     have hsum : ∀ i, i ≤ st.s.tasks.length + 1 → waitCount (passes i st).s.tasks + i ≤ waitCount st.s.tasks := by
       intro i hi
       induction i with
@@ -537,10 +815,10 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     have := waitCount_le_length st.s.tasks
     omega
 
-/-- The settle is a fixpoint of its pass: one more pass of the settle of the attestations, with nothing between,
-changes nothing. -/
+/-- The settle is a fixpoint of its pass: one more pass of the settle of the attestations, the rerun of the done
+attesters included, with nothing between, changes nothing. -/
 theorem settle_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    settlePass (settleAttestations st) = settleAttestations st := by
+    settlePassDone (settleAttestations st) = settleAttestations st := by
   unfold settleAttestations
   rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨-, h⟩ | ⟨k, hk, hq, -, h⟩
   · rw [h]; exact settle_bound st hN
@@ -553,17 +831,38 @@ theorem settle_again (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settleAttestations (settleAttestations st) = settleAttestations st :=
   settle_of_pass_eq (settle_fixpoint st hN)
 
+/-- At a fixpoint of the pass, each of its parts changes nothing: the rerun takes no task (it would emit a join that
+`settlePass` keeps), and so `settlePass` changes nothing either. -/
+theorem fixed_parts {Z : Stepping} (hN : (Z.s.tasks.map (·.id)).Nodup) (h : settlePassDone Z = Z) :
+    rerunDone Z = Z ∧ settlePass Z = Z := by
+  have hN' : ((rerunDone Z).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  have hP := ext_pass (rerunDone Z) hN'
+  have he : (settlePass (rerunDone Z)).effects.length = Z.effects.length :=
+    congrArg (fun x => x.effects.length) h
+  have hr : rerunDone Z = Z := (quiet_rerun Z hN).eq (by have := hP.le; omega)
+  refine ⟨hr, ?_⟩
+  have h' : settlePass (rerunDone Z) = Z := h
+  rw [hr] at h'
+  exact h'
+
+/-- The settle's result is a fixpoint of each part of its pass: the rerun takes no task, and `settlePass` changes
+nothing. -/
+theorem settle_fixpoint_parts (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    rerunDone (settleAttestations st) = settleAttestations st ∧
+      settlePass (settleAttestations st) = settleAttestations st :=
+  fixed_parts (by rw [(settled_settle st hN).2.2.1]; exact hN) (settle_fixpoint st hN)
+
 /-- A pass that changes nothing is quiet. -/
-theorem quiet_of_eq {x : Stepping} (h : settlePass x = x) : PassQuiet x := by
+theorem quiet_of_eq {x : Stepping} (h : settlePassDone x = x) : PassQuiet x := by
   unfold PassQuiet
   rw [h]
-  exact ⟨rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- **The settle, whole**: the pass repeated from `st` to its first fixpoint, which at most one pass more than the
 tasks reaches. With `settle_moves`, which states each pass, this states what the settle does. -/
 theorem settle_repeats (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     ∃ k, k ≤ st.s.tasks.length + 1 ∧ settleAttestations st = passes k st ∧
-      (∀ i, i < k → passes (i + 1) st ≠ passes i st) ∧ settlePass (passes k st) = passes k st := by
+      (∀ i, i < k → passes (i + 1) st ≠ passes i st) ∧ settlePassDone (passes k st) = passes k st := by
   unfold settleAttestations
   rcases settleRounds_stop (st.s.tasks.length + 1) st with ⟨hnq, h⟩ | ⟨k, hk, hq, hfirst, h⟩
   · refine ⟨st.s.tasks.length + 1, Nat.le_refl _, h, fun i hi he => hnq i hi ?_, settle_bound st hN⟩
@@ -599,5 +898,9 @@ end SettleFixpoint
 #guard_msgs in #print axioms SettleFixpoint.settle_repeats
 /-- info: 'Workflow.SettleFixpoint.settle_again_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleFixpoint.settle_again_still
+/-- info: 'Workflow.SettleFixpoint.fixed_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.fixed_parts
+/-- info: 'Workflow.SettleFixpoint.settle_fixpoint_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.settle_fixpoint_parts
 
 end Workflow

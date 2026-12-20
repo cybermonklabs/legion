@@ -142,7 +142,7 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noJoinOut.effects = m := hm
   subst hm'
-  have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
+  have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel) (by decide +kernel)
   exact absurd h2.2 (by decide +kernel)
 
 theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=

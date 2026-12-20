@@ -706,6 +706,7 @@ MODULES = {
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.C5Settle",
+        "Cores.Workflow.CoverSpec",
     ],
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
@@ -713,6 +714,9 @@ MODULES = {
     "Cores.Workflow.Codec": [
         "Cores.Codec",
         "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.CoverSpec": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.DoneKept": [
         "Cores.Workflow.DoneOnlyStep",
@@ -1119,6 +1123,9 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Faults.WindowFull": [
+        "Cores.Workflow.Witnesses.WindowFull",
+    ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
@@ -1196,6 +1203,7 @@ MODULES = {
         "Cores.Workflow.C5",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.RerunDone",
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.SettleAttest",
     ],
@@ -1220,6 +1228,7 @@ MODULES = {
         "Cores.Workflow.ProgressEntryAttest",
         "Cores.Workflow.ProgressEntryMoves",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.ProgressAvailable": [
         "Cores.Workflow.ProgressEvents",
@@ -1240,6 +1249,7 @@ MODULES = {
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.RejoinVerifyingFrame",
         "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.ProgressCloseCx": [
@@ -1266,12 +1276,17 @@ MODULES = {
     "Cores.Workflow.ProgressCloseRead": [
         "Cores.Workflow.ProgressCloseLacking",
     ],
+    "Cores.Workflow.ProgressCloseResidue": [
+        "Cores.Workflow.ProgressCloseCx3",
+    ],
     "Cores.Workflow.ProgressCloseRoute": [
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressCloseSettle": [
         "Cores.Workflow.ProgressCloseRead",
+        "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressPassHead",
+        "Cores.Workflow.RerunDone",
     ],
     "Cores.Workflow.ProgressCloseWhole": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1431,6 +1446,7 @@ MODULES = {
     "Cores.Workflow.ProofsSettle": [
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.RejoinVerifyingFrame",
         "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
@@ -1445,9 +1461,17 @@ MODULES = {
     "Cores.Workflow.RejoinRound": [
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.RejoinVerifyingFrame": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.RerunDone": [
+        "Cores.Workflow.SettleKeeps",
+        "Cores.Workflow.SettleStill",
+        "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -1507,6 +1531,7 @@ MODULES = {
         "Cores.Workflow.Rows.Effects",
     ],
     "Cores.Workflow.SettleAttest": [
+        "Cores.Workflow.CoverSpec",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.Proofs",
     ],
@@ -1514,6 +1539,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.SettleFixpoint": [
+        "Cores.Workflow.RerunDone",
         "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleStill",
         "Cores.Workflow.SettleWaits",
@@ -1609,8 +1635,42 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.VerifyingDoneInputs": [
+        "Cores.Workflow.AwaitAgentRepeat",
+        "Cores.Workflow.C5",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProgressCloseAvail",
+        "Cores.Workflow.ProgressReportTaken",
+        "Cores.Workflow.ProgressSettle",
+        "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.Rows.EnterFields",
+        "Cores.Workflow.Rows.Inputs",
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.VerifyingStillReach",
+    ],
+    "Cores.Workflow.VerifyingStill": [
+        "Cores.Workflow.Progress",
+    ],
+    "Cores.Workflow.VerifyingStillReach": [
+        "Cores.Workflow.VerifyingStill",
+    ],
+    "Cores.Workflow.VerifyingStillStep": [
+        "Cores.Workflow.MergeDoneStep",
+        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ProofsReturn",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.VerifyingDoneInputs",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Witnesses.DoneRerunWindow": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.DoneRerunWindowRed": [
+        "Cores.Workflow.Witnesses.DoneRerunWindow",
     ],
     "Cores.Workflow.Witnesses.DoneUnattested": [
         "Cores.Workflow.DoneKept",
@@ -1671,6 +1731,27 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.VerifyingRejoin": [
+        "Cores.Workflow.ProgressStalls",
+    ],
+    "Cores.Workflow.Witnesses.VerifyingWait": [
+        "Cores.Workflow.VerifyingStill",
+    ],
+    "Cores.Workflow.Witnesses.VerifyingWaitFacts": [
+        "Cores.Workflow.VerifyingDoneInputs",
+        "Cores.Workflow.Witnesses.VerifyingWait",
+    ],
+    "Cores.Workflow.Witnesses.WindowFull": [
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.Witnesses.WindowFullPlant",
+    ],
+    "Cores.Workflow.Witnesses.WindowFullGuard": [
+        "Cores.Workflow.RejoinVerifyingFrame",
+    ],
+    "Cores.Workflow.Witnesses.WindowFullPlant": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",
@@ -1822,6 +1903,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.Faults.WindowFull",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
@@ -1836,6 +1918,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressCloseCx3",
             "Cores.Workflow.ProgressCloseLacking",
             "Cores.Workflow.ProgressCloseRead",
+            "Cores.Workflow.ProgressCloseResidue",
             "Cores.Workflow.ProgressCloseRoute",
             "Cores.Workflow.ProgressCloseSettle",
             "Cores.Workflow.ProgressCloseWhole",
@@ -1868,6 +1951,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressWhole",
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
+            "Cores.Workflow.RejoinVerifyingFrame",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
@@ -1881,9 +1965,21 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
+            "Cores.Workflow.VerifyingDoneInputs",
+            "Cores.Workflow.VerifyingStill",
+            "Cores.Workflow.VerifyingStillReach",
+            "Cores.Workflow.VerifyingStillStep",
+            "Cores.Workflow.Witnesses.DoneRerunWindow",
+            "Cores.Workflow.Witnesses.DoneRerunWindowRed",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.VerifyingRejoin",
+            "Cores.Workflow.Witnesses.VerifyingWait",
+            "Cores.Workflow.Witnesses.VerifyingWaitFacts",
+            "Cores.Workflow.Witnesses.WindowFull",
+            "Cores.Workflow.Witnesses.WindowFullGuard",
+            "Cores.Workflow.Witnesses.WindowFullPlant",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },
