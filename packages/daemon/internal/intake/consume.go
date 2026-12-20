@@ -912,29 +912,56 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 }
 
 // firstStoredAfter is the first message the stream stores after sequence after on any of info's
-// consumer's filter subjects, one STREAM.MSG.GET per filter, or nil when it stores none. A message
-// at the sequence right after is the first any filter can give, so the filters after it are not
-// read.
+// consumer's filter subjects, or nil when it stores none. Every filter is read at once, one
+// STREAM.MSG.GET each within ctx, the caller's one bound for them all (consumerOldestBound): the
+// GitHub consumer has two filters for each kind of each repository, and read one after another, a
+// filter whose read did not answer would spend the bound of every filter after it. A message at
+// the sequence right after is the first any filter can give, so it is the answer as soon as one
+// filter gives it, whatever the reads not yet answered do, and they are cancelled. Otherwise the
+// answer waits for every read, and a read that failed is the error, since the message it did not
+// give could be the first.
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
 	}
-	var first *jetstream.RawStreamMsg
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type filterRead struct {
+		message *jetstream.RawStreamMsg
+		err     error
+	}
+	// Buffered for every read, so a read that answers after the first message was found ends
+	// without a reader.
+	reads := make(chan filterRead, len(filters))
+	stream := c.stream
 	for _, filter := range filters {
-		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-			continue
+		go func() {
+			message, err := stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
+			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+				message, err = nil, nil
+			}
+			reads <- filterRead{message: message, err: err}
+		}()
+	}
+	var first *jetstream.RawStreamMsg
+	var failed error
+	for range filters {
+		read := <-reads
+		switch {
+		case read.err != nil:
+			if failed == nil {
+				failed = read.err
+			}
+		case read.message != nil && (first == nil || read.message.Sequence < first.Sequence):
+			first = read.message
 		}
-		if err != nil {
-			return nil, err
+		if first != nil && first.Sequence == after+1 {
+			return first, nil
 		}
-		if first == nil || message.Sequence < first.Sequence {
-			first = message
-		}
-		if first.Sequence == after+1 {
-			break
-		}
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return first, nil
 }
