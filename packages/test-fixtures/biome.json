@@ -8,5 +8,11 @@
         "useLiteralKeys": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"],
+      "plugins": ["../../.github/biome/no-test-sleep.grit"]
+    }
+  ]
 }
