@@ -91,6 +91,13 @@ func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owne
 	return (outboxTokens{}).ReadToken(ctx, app, owner, repositories)
 }
 
+// schedulingBroker puts the daemon on dispatch_token_broker over the run's kind broker: it edits
+// the legion.yaml at path before the load and answers the wrapper of the Dispatch stand-in. Only a
+// tree whose daemon refuses dispatch_url on the shared bearer sets it
+// (pod_update_scheduling_broker_test.go); a historical control's daemon boots on that bearer, and
+// its tree has no broker stand-in, so the script copies that file into no control's tree.
+var schedulingBroker func(t *testing.T, path string) func(http.Handler) http.Handler
+
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {
 	t.Helper()
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN"} {
@@ -125,6 +132,10 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	if err := os.WriteFile(path, []byte(strings.Replace(string(written), bindLine, "\nbind: 0.0.0.0\n", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	board := func(h http.Handler) http.Handler { return h }
+	if schedulingBroker != nil {
+		board = schedulingBroker(t, path)
+	}
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -154,8 +165,10 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	if err := os.WriteFile(cfg.OperatorTokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if cfg.DispatchTokenFile != "" {
+		if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r.project, err = claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -164,7 +177,7 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	r.board = newLiveDispatch(t, cfg.Project)
 	// This board's shared default repository is not cloned: translate its wire value to the
 	// same small public repository all the kind proof's actual pods provision.
-	boardServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	boardServer := httptest.NewServer(board(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		recorder := httptest.NewRecorder()
 		r.board.ServeHTTP(recorder, req)
 		for key, values := range recorder.Header() {
@@ -172,7 +185,7 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		}
 		w.WriteHeader(recorder.Code)
 		_, _ = w.Write(bytes.ReplaceAll(recorder.Body.Bytes(), []byte(liveRepo), []byte(schedulingRepository.String())))
-	}))
+	})))
 	t.Cleanup(boardServer.Close)
 	cfg.DispatchURL = boardServer.URL
 	r.control = r.serve(http.HandlerFunc(r.serveControl))

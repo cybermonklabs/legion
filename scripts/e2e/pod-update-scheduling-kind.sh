@@ -12,6 +12,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
@@ -47,6 +49,7 @@ begin() { check=$1; printf '== %s\n' "$check"; }
 cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$nats" "$pg" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
   rm -rf -- "$work"
   run_verdict "$status" \
@@ -85,8 +88,12 @@ mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
 # Only current fixture files are laid over the exact base and standing trees; no scheduling fix is copied.
-cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/base/packages/daemon/internal/daemon/"
-cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/standing/packages/daemon/internal/daemon/"
+# The broker file is the head tree's alone: those trees' daemons boot on the shared Dispatch bearer.
+for fixture in "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go; do
+  [ "${fixture##*/}" = pod_update_scheduling_broker_test.go ] && continue
+  cp "$fixture" "$work/base/packages/daemon/internal/daemon/"
+  cp "$fixture" "$work/standing/packages/daemon/internal/daemon/"
+done
 cp -a "$work/base/." "$work/partial/"
 # The hold-gate mutant is a copy of the checkout's working source, the scheduler fix included.
 # Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
@@ -183,6 +190,7 @@ kind_sandbox_create "$cluster" "$work"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
+kind_broker_start "$root" "$work" "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 docker run -d --name "$nats" --network kind --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
@@ -214,6 +222,7 @@ run_case() {
     -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" \
     -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
     --env-file "$work/driver.env" "$image" -c \
     'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \

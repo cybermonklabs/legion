@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof: `packages/dispatch/e2e/fake-broker.ts`, run in the proof's kind cluster over https under a CA the run makes.
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `first-message-pod-kind.sh` source it, after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `pod-update-scheduling-kind.sh` source it, after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
@@ -42,5 +42,6 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 `kind_broker_logs FILE` writes the broker's log to `FILE`;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds `fake-broker.log`.
 `kind_broker_registrations` prints how many registrations the broker wrote;
-each script fails the run when it is zero, since then the proof did not go through the broker.
+each of the first four scripts fails the run when it is zero, since then the proof did not go through the broker.
 `first-message-pod-kind.sh` makes that check its last step; the other three name it `broker-registrations`.
+`pod-update-scheduling-kind.sh` makes no such check: it needs the broker only so its head and hold-gate daemons boot, and its base and standing controls' daemons do not use it.

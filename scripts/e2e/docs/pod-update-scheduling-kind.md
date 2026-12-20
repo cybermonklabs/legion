@@ -53,6 +53,8 @@ The driver independently reads the API server to confirm each issue pod's UID an
 The small public repository `octocat/Hello-World` is cloned by actual workspace provisioning.
 Dispatch and the Envoy HTTP listener are stand-ins using the existing daemon fixtures.
 App credentials and the served leak check are stand-ins too.
+The head and hold-gate daemons refuse `dispatch_url` on the shared Dispatch bearer, so they run on `dispatch_token_broker` as every kind proof's daemon does: `runtime.kubernetes.agent_secrets` is the run's [`lib/kind-broker.sh`](lib/kind-broker.md#libkind-brokersh) broker, and the daemon trades its own Dispatch token at the driver's broker stand-in.
+`pod_update_scheduling_broker_test.go` makes that change, and the script lays it over no control's tree, since the base and standing daemons boot on the shared bearer.
 The daemon's GitHub reads go to a stand-in too: it names the repository and its default branch, answers the branch's head with `octocat/Hello-World`'s master commit, and answers 404 for the repository role file each launch reads at that commit, so each launch composes Legion's own role text.
 Agents are Bun programs in the real pods; they use the actual registration, ready, activity and ready-for-update routes and speak the shim's stdio RPC protocol.
 They call no model or external API.
