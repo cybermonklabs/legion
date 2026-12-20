@@ -1287,10 +1287,12 @@ def LineShape (t : Task) : Prop :=
 /-- On a plan that attests, each line has the shape `LineShape` states: a task that merges walks its steps, then its
 merge, the retro beside the merge, where its run's first phase starts, and no line holds a retro
 (`corerun/workflowcore/line.go:13-16, 38-41`, `linesOf`, at the Go WIP 84bd9d216b56; `record/run_retro.go:73-93,
-134-152`, `MarkRunStarted` with `besideMerge`). Go test: `TestOnAnAttestingPlanNoLineHoldsARetro`
-(`corerun/workflowcore/step_place_contract_test.go`, infra-6532/g1-se-go-wip at 0505b703745d, off-box Job
-daemon-go-hfjbj) loads eight plan shapes on attesting runs and checks, for every state that attests, that no line step
-is a retro and that a merge after the first place follows a step place (`isStepPlace`). -/
+134-152`, `MarkRunStarted` with `besideMerge`). Go tests (`corerun/workflowcore/step_place_contract_test.go`,
+infra-6532/g1-se-go-wip at 0505b703745d, green off-box in Job stepplace-green, its planted mutations red in Jobs
+stepplace-mutx and stepplace-muty): `TestOnAnAttestingPlanNoLineHoldsARetro`, the line builder, loads eight plan
+shapes on attesting runs and checks, for every state that attests, that no line step is a retro and that a merge after
+the first place follows a step place (`isStepPlace`); `TestALoadedAttestationWaitStandsAtAStepPlace` checks the
+loader's side, that each wait for attestation it loads from rows a writer writes stands at a step place. -/
 def AttestingLinesNoRetro (s : State) : Prop :=
   s.attests = true → ∀ t ∈ s.tasks, LineShape t
 
@@ -1444,7 +1446,7 @@ theorem passAttested_moved (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.leng
     exact this
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
-  generalize st.s.tasks.getD ti default = T at hv ⊢
+  generalize hT0 : st.s.tasks.getD ti default = T at hv ⊢
   obtain ⟨hid, hline, -, hat, hst, -, -, -, -⟩ := ProgressEntry.view_eq hv
   have hM : (M.2.s.tasks.getD ti default).id = T.id ∧ (M.2.s.tasks.getD ti default).line = T.line ∧
       (M.2.s.tasks.getD ti default).«at» = T.«at» ∧
@@ -1470,6 +1472,8 @@ theorem passAttested_moved (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.leng
       rw [ProgressEntry.getD_putTask_self hi]
       exact ⟨hid, hline, hat, Or.inl hst⟩
     · intro _
+      dsimp only
+      rw [hT0]
       exact ⟨rfl, rfl, rfl, Or.inl rfl⟩
 
 /-- **A move through the gate.** On a plan that attests, a move of a running or passed task at a step of a line of
