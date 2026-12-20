@@ -687,3 +687,56 @@ func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
 		t.Fatalf("%s at sequence %d took links %+v from its read, want %+v: the control cannot fail", reconcileRunning, read.Seq, got, want)
 	}
 }
+
+// reconcileUnrecorded is an issue the workflow does not record: a root handed to Legion that
+// Dispatch shows in backlog.
+const reconcileUnrecorded = "CAPTURE-963"
+
+// unrecordedRoot adds reconcileUnrecorded to the stand-in Dispatch's listing and records nothing
+// of it: a root handed to Legion, in backlog at sequence 1.
+func unrecordedRoot(t *testing.T, rig *issueReconcileRig) {
+	t.Helper()
+	rig.client.mu.Lock()
+	defer rig.client.mu.Unlock()
+	rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: reconcileUnrecorded, ResolvedRepo: "acme/widgets", Title: reconcileUnrecorded,
+		Status: "backlog", Rank: "D", HandedOver: true, LastSeq: 1})
+}
+
+// A person moves an unrecorded root handed to Legion to todo and back to backlog, and the intake
+// gives up both events. The give-up's read finds the issue unrecorded, and a replay of the todo's
+// give-up then applies and records nothing: before an admission event of an unrecorded issue
+// applies, the daemon reads Dispatch's row of the issue now and prepares that in its place
+// (prepareIssueOn), so the replay applies the backlog Dispatch shows, not the todo the event
+// carried. The control replays the todo with no backlog after it, which records the root, so the
+// check can fail.
+func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.T) {
+	t.Parallel()
+	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
+	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+
+	t.Run("the control, the todo's replay with no backlog after it", func(t *testing.T) {
+		control := newIssueReconcileRig(t)
+		unrecordedRoot(t, control)
+		given := control.giveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
+		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
+		control.replay(t, given)
+		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" {
+			t.Fatalf("%s after the control's replay of its todo = %+v, want it recorded at Dispatch's todo: the control cannot fail", reconcileUnrecorded, got)
+		}
+	})
+
+	rig := newIssueReconcileRig(t)
+	unrecordedRoot(t, rig)
+	given := rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
+	rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
+	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
+		t.Fatalf("%s after the give-up's read = %+v, want it unrecorded: Dispatch shows it in backlog", reconcileUnrecorded, got)
+	}
+
+	answer := rig.replay(t, given)
+	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
+		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
+			reconcileUnrecorded, answer, got)
+	}
+}
