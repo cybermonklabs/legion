@@ -287,15 +287,19 @@ go_test(
     ],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
-    # 2.15.1; its Postgres is still the job's (job_services), so it stays external. The groups 1 to
-    # 5 inherit its env and services; daemon_kept_property_test takes the one server.
+    # 2.15.1. Its Postgres is the target's postgres service, a server of its own with the job's
+    # settings (bazel/postgres/pg_server.sh), so no server a job runs reaches it and Bazel may
+    # reuse its result. The groups 1 to 5 inherit its env and services; daemon_kept_property_test
+    # takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
     # daemon_group1_test and daemon_group2_test inherit it.
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    job_services = ["postgres"],
     race = "on",  # keep
-    services = ["nats_jetstream_pool"],
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
@@ -587,7 +591,7 @@ go_test_part(
 # LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
 # leaves empty, so only this target's key differs between the two. It runs daemon_test's race
 # binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
-# so it takes the one-server nats_jetstream service, and daemon_test's job Postgres.
+# so it takes the one-server nats_jetstream service, and a Postgres of its own (postgres).
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
@@ -598,7 +602,10 @@ go_test_part(
     ],
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-    services = ["nats_jetstream"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
     shared = True,
     tags = [
         "exclusive",
@@ -611,11 +618,8 @@ go_test_part(
 # needs the host's Docker socket, so this part runs outside the sandbox (no-sandbox, which a service
 # owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
 # server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
-# (testdb.RequireUnderBazel). It reads no server a job runs: not daemon_test's job Postgres
-# (job_services, which needs a service of the target's own: bazel/go/services.bzl's
-# job_services_error), nor the job's NATS; a server of its own also lets a run without the job's
-# LEGION_TEST_PG_DSN run both rows. env_inherit drops daemon_test's LEGION_TEST_OMP, which neither
-# row runs.
+# (testdb.RequireUnderBazel). It takes no NATS service: not daemon_test's pool, nor the job's NATS.
+# env_inherit drops daemon_test's LEGION_TEST_OMP, which neither row runs.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -630,7 +634,6 @@ go_test_part(
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
     env_inherit = [],
-    job_services = [],
     services = ["postgres"],
     shared = True,
     tags = [
