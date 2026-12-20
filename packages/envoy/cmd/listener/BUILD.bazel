@@ -592,6 +592,7 @@ go_test(
         "role_lane_hold_rows_test.go",
         "role_lane_in_process_rows_test.go",
         "role_lane_keep_context_test.go",
+        "role_lane_late_return_test.go",
         "role_lane_pin_rows_test.go",
         "role_lane_project_rows_test.go",
         "role_lane_prompt_writer_test.go",

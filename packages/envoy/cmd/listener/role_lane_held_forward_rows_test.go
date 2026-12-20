@@ -486,6 +486,12 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 func TestAMessageWithdrawnFromAHolderTheRoleReturnsToReachesItOncePastTheMark(t *testing.T) {
 	t.Parallel()
 	t.Run("a forward past the mark stored after another move reaches the current holder", lateForwardPastAMarkReachesTheCurrentHolder)
+	t.Run("F1-RETURN a late frame withdrawn on the default kept lane is not relayed to the holder the role returns to", func(t *testing.T) {
+		lateFrameWithdrawnFromTheReturningHolderReachesItOnce(t, 0)
+	})
+	t.Run("F1-RETURN a late frame withdrawn on a timed kept lane is not relayed to the holder the role returns to", func(t *testing.T) {
+		lateFrameWithdrawnFromTheReturningHolderReachesItOnce(t, 30*time.Minute)
+	})
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_back_a", "ses_back_b", "back", "a message withdrawn from a holder the role returns to"
 	previous := rig.relayed(a, answerDone)
