@@ -251,6 +251,7 @@ func socketURL(user, password, database, socketDir, port string) (string, error)
 // pool's socket is in, a space and a `+` in its name included, to the pool's port and to the login
 // and database it was given, a password with a space and a `+` included.
 func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
+	t.Parallel()
 	const dir, password = "/tmp/a pool+dir/lg1", "p@ss word+"
 	address, err := poolURL("postgres", password, "db", dir)
 	if err != nil {
@@ -270,6 +271,7 @@ func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
 // refused by a message that names pgx's split of host=, and the split itself is still pgx's: it
 // reads the directory, percent-encoded, as more than one host.
 func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
+	t.Parallel()
 	const dir = "/tmp/a,b/lg1"
 	if _, err := poolURL("postgres", "pw", "db", dir); err == nil || !strings.Contains(err.Error(), "pgx splits a URL's host= at each comma") {
 		t.Fatalf("poolURL(%q) = %v; want a refusal naming pgx's split of host= at a comma", dir, err)
@@ -297,6 +299,7 @@ func poolUser(uid, gid int) (string, error) {
 // TestThePoolRefusesToRunAsRoot: the pool's user is the test's own, and root is refused by a
 // message that names PgBouncer's own refusal.
 func TestThePoolRefusesToRunAsRoot(t *testing.T) {
+	t.Parallel()
 	if user, err := poolUser(1001, 118); err != nil || user != "1001:118" {
 		t.Fatalf("poolUser(1001, 118) = %q, %v; want 1001:118", user, err)
 	}
@@ -512,6 +515,7 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 // opening and left-setting proofs use that same rule; the other database tests use
 // LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
+	t.Parallel()
 	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
 	// a database does. Where there is one and no docker, the test skips outside CI and fails on
 	// GitHub Actions (dockerFor).

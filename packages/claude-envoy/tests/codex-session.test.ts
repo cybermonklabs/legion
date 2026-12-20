@@ -686,9 +686,9 @@ describe("the Codex router of a person's messages", () => {
             return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
-      taken: (take) => {
+      taken: async (take) => {
         if (!options.recordTakes) return
-        void recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
       },
       reply: async (_delivery, result, acceptingSessionId) => {
         await options.beforeReply?.()

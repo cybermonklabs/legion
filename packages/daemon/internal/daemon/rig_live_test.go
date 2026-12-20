@@ -203,7 +203,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	omp := os.Getenv(liveOmpPathEnv)
 	natsBinary := os.Getenv(rigNATSBinEnv)
 	if natsBinary == "" {
-		t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it installed there beside %s", rigNATSBinEnv, rigGrantsEnv)
+		t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it built there beside %s", rigNATSBinEnv, rigGrantsEnv)
 	}
 	if _, err := exec.LookPath(natsBinary); err != nil {
 		t.Fatalf("%s names %s, which is no executable: %v", rigNATSBinEnv, natsBinary, err)

@@ -19,9 +19,9 @@
 #           free for a new document), a document a database holds marked deleted (its delete
 #           answers 204 and changes nothing; every route of the route table answers it 410 naming
 #           who marked it and no restore, its Live reads answer as before the mark, the issue's
-#           read, the keyword search, the search by meaning and a read at a past time after the
-#           mark leave it out, its reference reads and reference targets mark it, and once the mark
-#           is cleared, as a restore of an older build leaves it, both searches find it again), and
+#           read, the keyword search, the search at a past time and a read at a past time after
+#           the mark leave it out, its reference reads and reference targets mark it, and once the
+#           mark is cleared, as a restore of an older build leaves it, both searches find it again), and
 #           the restores (409 RESTORE_NOT_AVAILABLE through both routes and the command, for a live
 #           document and a marked one, writing nothing; 404 for a removed one).
 #   asks    c-asks: a document holding an open block ask and an untouched one an approval request
@@ -41,8 +41,9 @@
 # write of the run to that Dispatch under that credential. The server must serve the dev sign-in
 # (the person alice removes, reads, reviews and mints a read-only token with her cookie), the
 # harness's fake broker (a session the broker proves, through broker-session.ts) and, for the
-# meaning rows, an embedder: DISPATCH_E2E_EMBEDDER=1 starts the dev embedder (e2e/run-server.sh),
-# and a server with none fails those rows rather than skipping them.
+# search rows, an embedder: DISPATCH_E2E_EMBEDDER=1 starts the dev embedder (e2e/run-server.sh),
+# and a server with none fails those rows rather than skipping them, since its searches answer
+# degraded.
 # DOCUMENT_DELETE_ROWS, optional, names the rows of the section to run, space-separated, by the
 # names the `rows` lists at the end of this file give them; unset, every row runs.
 #
@@ -997,9 +998,8 @@ listed_at() {
 }
 
 # The words a search row's document holds, which no other document of the run holds: the keyword
-# search finds it by the first, and the meaning search at a past time (below) by the passage, whose
-# words the dev embedder hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them
-# reaches its window.
+# search finds it by the first, and the search at a past time (below) by the passage's words, since
+# a search at a past time finds a document by its words alone.
 search_text() {
   printf '# Field notes of %s\n\nThe %s survey counted marbled quoll burrows beside the saltbush %s ridge, where the fennel lanterns hum.\n' \
     "$row" "$1" "$1"
@@ -1017,11 +1017,12 @@ keyword_finds() {
   [[ "$(jq -r --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)' "$work/body")" == "$3" ]]
 }
 
-# The search by meaning is a search at a past time, at a cut taken after the row's last write: after
-# the upload's windows are embedded, after the mark, and after the mark is cleared. Meaning search of
-# the present reads no document window (packages/envoy/cmd/dispatch/README.md), so only a search at
-# a cut can find the document by meaning or leave it out. /api/v1 alone searches at a cut: /api/v2
-# declares no as_of, so its search is read at the present.
+# The search at a past time is read at a cut taken after the row's last write: after the upload's
+# windows are embedded, after the mark, and after the mark is cleared. It finds a document by its
+# words alone and names no block of it (docs/site/src/content/docs/dispatch/server/search.md, "A
+# search at a past time finds comments and documents by their words alone"), and its document
+# keyword leg reads the mark at the cut. /api/v1 alone searches at a cut: /api/v2 declares no
+# as_of, so its search is read at the present.
 
 # search_at QUERY CUT: the search for QUERY in the row's project at the cut CUT, at /api/v1. A
 # search at a cut that the keyword fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, and the
@@ -1037,22 +1038,23 @@ search_at() {
   done
 }
 
-# meaning_finds QUERY ID CUT: the search for QUERY in the row's project at the cut CUT finds a
-# block of the document ID by meaning: block_id is what the meaning list sets on a document's hit,
-# and the keyword list sets none.
-meaning_finds() {
+# cut_finds QUERY ID CUT: the search for QUERY in the row's project at the cut CUT finds the document
+# ID by its words, undegraded. A search at a past time finds a document by its words alone, so its
+# hit names no block (block_id null). The search names no kind, so it runs the meaning statement at
+# the cut, whose document keyword leg finds the document.
+cut_finds() {
   search_at "$1" "$3"
   [[ "$status" == 200 ]] || return 1
-  jq -e --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d and .block_id != null)' \
-    "$work/body" >/dev/null
+  jq -e --arg d "$2" '((.degraded // "") == "") and
+    any(.results[]; .kind == "document" and .id == $d and .block_id == null)' "$work/body" >/dev/null
 }
 
-# meaning_leaves_out QUERY ID CUT: the search for QUERY at /api/v1 at the cut CUT, and at /api/v2 at
+# cut_leaves_out QUERY ID CUT: the search for QUERY at /api/v1 at the cut CUT, and at /api/v2 at
 # the present, holds no hit of ID.
-meaning_leaves_out() {
+cut_leaves_out() {
   search_at "$1" "$3"
-  want_status 200 "$row" "search by meaning at a cut after the mark"
-  expect "$row" "the search by meaning at a cut after the mark leaves the marked document out" false \
+  want_status 200 "$row" "search at a cut after the mark"
+  expect "$row" "the search at a cut after the mark leaves the marked document out" false \
     --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d)'
   get "/api/v2/search-results?q=$(q "$1")&project=$project"
   want_status 200 "$row" "search /api/v2 at the present after the mark"
@@ -1067,8 +1069,8 @@ coverage_filled() {
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 
-# embedder: the server embeds; a server with no embedder fails the row here, since no window of
-# the document can be found by meaning there, and the row must not pass by skipping.
+# embedder: the server embeds; a server with no embedder fails the row here, since a search with no
+# embedder answers degraded, which cut_finds refuses, and the row must not pass by skipping.
 embedder() {
   wait_until "the server's search coverage is filled" 120 coverage_filled
   want_status 200 "$row" "read the search coverage"
@@ -1565,8 +1567,9 @@ row_keyword_search() {
     keyword_finds "$word" "$doc_id" false
 }
 
-# meaning-search: the meaning search, at a past time after the mark, leaves the marked document
-# out; the same search at a cut after the upload's windows were embedded finds it.
+# meaning-search: the search at a past time, which runs the meaning statement at its cut, leaves the
+# marked document out at a cut after the mark; at a cut after the upload's windows were embedded it
+# finds the document by its words, with no block, as every search at a past time finds a document.
 row_meaning_search() {
   tree
   embedder
@@ -1574,11 +1577,11 @@ row_meaning_search() {
   upload "issue:$key" field-notes.md "$(search_text "$word")"
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
   clock
-  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
+  wait_until "the search at the cut finds field-notes.md by its words" 30 cut_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   mark "$doc_id"
   clock
-  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
+  cut_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # as-of: a read at a past time before the mark answers the document as it stood, and one after the
@@ -1627,8 +1630,8 @@ row_reference_targets() {
 }
 
 # search-again: once a mark is cleared, as a restore of a build that marked deletes left it, the
-# keyword search and the search by meaning find the document again, as before the mark; the search
-# by meaning at a past time, a cut after the clear, as the one before the mark is at a cut after the
+# keyword search and the search at a past time find the document again, as before the mark: the
+# search at a past time at a cut after the clear, as the one before the mark is at a cut after the
 # upload's windows were embedded and the one after the mark at a cut after the mark.
 row_search_again() {
   tree
@@ -1638,17 +1641,17 @@ row_search_again() {
   wait_until "the keyword search finds field-notes.md" 60 keyword_finds "$word" "$doc_id" true
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
   clock
-  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
+  wait_until "the search at the cut finds field-notes.md by its words" 30 cut_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   mark "$doc_id"
   wait_until "the keyword search leaves the marked field-notes.md out" 5 keyword_finds "$word" "$doc_id" false
   clock
-  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
+  cut_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
   sleep 1
   unmark "$doc_id"
   wait_until "the keyword search at /api/v1 and /api/v2 finds field-notes.md again" 30 keyword_finds "$word" "$doc_id" true
   clock
-  wait_until "the search by meaning finds field-notes.md again" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
+  wait_until "the search at the cut finds field-notes.md again" 30 cut_finds "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # --- the rows of c-asks ----------------------------------------------------------------------------

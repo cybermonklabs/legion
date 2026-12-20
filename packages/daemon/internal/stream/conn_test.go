@@ -484,8 +484,10 @@ func TestTurnStartCarriesTheDeliveryIDOnlyWhenTheFrameDid(t *testing.T) {
 
 // Oh My Pi's prompt_result names the `prompt` command's own request id, the send's id, which names
 // its delivery (runtime.SendDelivery): that is how the event names the delivery an agent_end never
-// could, and the send whose frame the agent ran. A result for a request no prompt of this daemon's
-// sent names no delivery and is dropped, as every other line the daemon does not supervise on is.
+// could, and the send whose frame the agent ran; and it carries the launch its connection's hello
+// named, which tells a result of a dead process's prompt from one of the relaunched process's
+// under the same id. A result for a request no prompt of this daemon's sent names no delivery and
+// is dropped, as every other line the daemon does not supervise on is.
 func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
@@ -502,10 +504,10 @@ func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
 	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
 	want := []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted"},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed", Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted", Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Generation: testGeneration},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "no model", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
 	}
 	for _, want := range want {
 		if got := h.next(); got != want {
@@ -537,7 +539,7 @@ func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
-			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5"},
+			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -572,7 +574,7 @@ func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
 	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7},
+		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -598,7 +600,7 @@ func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
 	for _, want := range []Event{
 		TurnEnd{Claim: testClaim},
 		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
-			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
+			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
 	} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)

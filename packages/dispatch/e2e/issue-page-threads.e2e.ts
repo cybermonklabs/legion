@@ -19,6 +19,7 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
@@ -582,14 +583,37 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
     // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written.
+    // the read mark is written. The mark is written once the reader has dwelt on the record's
+    // newest entry (`DWELL_MS`, `useMarkThreadRead`), a page timer the page's own clock spends, so
+    // the clock is the page's from here; the jump repeats until the mark is answered, because the
+    // timer is armed only once the observer has reported the entry's foot.
+    await page.clock.install();
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
+      let answered = false;
+      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+        (response) => {
+          answered = true;
+          return response;
+        }
+      );
       await loadThreads(page, key, newest?.id);
+      await expect(openedRecord(page).locator("[data-thread-read]").first()).toBeAttached();
+      await expect
+        .poll(
+          async () => {
+            if (!answered) await page.clock.runFor(DWELL_MS);
+            return answered;
+          },
+          {
+            intervals: [50, 50, 100, 100, 250],
+            message: `the read mark of ${row.thread_id} was not written`,
+          }
+        )
+        .toBe(true);
       await marked;
     }
     await gotoIssue(page, presetPath(key, "conversation"));

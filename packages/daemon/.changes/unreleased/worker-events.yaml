@@ -17,6 +17,8 @@ body: |-
   prompt it cannot record is not sent. A release event is written in the teardown's transaction
   that records the release, or that settles it in the record's place where the record could not
   be written, so a stop that cuts that write short fails the teardown row, which is logged at
-  Error.
+  Error. The lane publishes a project's rows in order, so a worker event the listener refuses for
+  good (a denied topic or a refused message) ends its row rather than holding the project's later
+  worker events; such a failure is classified under its own operation, `envoy_worker_publish`.
 custom:
   Issue: worker-events

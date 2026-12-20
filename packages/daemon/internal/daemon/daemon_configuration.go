@@ -114,6 +114,17 @@ type overrides struct {
 	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
 	// refusal without waiting five minutes.
 	admissionReconcileBound time.Duration
+	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
+	// and of the restore of the held catch-ups once it holds a connection (plan.heldCatchUpsRestore);
+	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the
+	// restore. A test of those bounds sets it a few seconds, so a call that does not answer meets
+	// its bound in seconds rather than half a minute. Production never sets it.
+	bootCall time.Duration
+	// bootCallBegan is told, of each bounded call of the boot (plan.claimCall,
+	// plan.heldCatchUpsRestore), the call's name, the moment its context was made and that context's
+	// deadline, before the call runs: the seam a test of the boot's bounds reads each call's bound
+	// from, rather than inferring it from when a statement began. nil, in production, tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// appCalls are the bounds of the start's App calls (appCallBounds): their attempt, the retry
 	// between attempts that failed transiently, the rate-limit policy, and the clock every wait of
 	// theirs reads and waits on; nil is productionAppCalls. A test of the boot's App calls shortens
@@ -439,6 +450,7 @@ type plan struct {
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
@@ -534,9 +546,6 @@ type plan struct {
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
 	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
 	planGuidance string
-	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
-	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
-	dispatchToken string
 	// hookPrompts are the words boot read for each hook whose `prompt_file` names a file, by
 	// hook name (readBoot): the engine is given words and never a path (engineConfig).
 	hookPrompts map[string]string
@@ -580,6 +589,13 @@ type plan struct {
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
 	orphanSweep   time.Duration
+	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
+	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
+	// bootCallBound for a claim-step call (claimCallBound) and bootTimeout for the restore.
+	bootCall time.Duration
+	// bootCallBegan is told of each bounded call of the boot as its context is made
+	// (overrides.bootCallBegan, tellBootCall); nil tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
@@ -754,8 +770,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
-		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
+		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
@@ -771,7 +788,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
 	}
 	if err != nil {
 		return plan{}, err

@@ -3,8 +3,9 @@
 // without deleting data or lowering limits; Check compares every key of each store's and
 // consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
 // requests themselves (Requester) and read the raw configuration nats-server returns. Both take
-// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
-// Check reports a missing consumer as owed to its creator.
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer that
+// its creator names afresh (topology.Consumer.FreshlyNamed), and Check reports such a consumer the
+// hub lacks as owed to its creator.
 package topology
 
 import (
@@ -40,7 +41,8 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s (status %d, error code %d)", e.Description, e.Code, e.ErrCode)
 }
 
-// The error codes of nats-server v2.15.1's answers that Apply and Check read (server/errors.json).
+// The error codes of nats-server v2.15.1's answers that Apply, Check and CreateOnly read
+// (server/errors.json).
 const (
 	// errCodeStreamNotFound is JSStreamNotFoundErr, the answer for a stream the hub lacks.
 	errCodeStreamNotFound = 10059
@@ -49,6 +51,19 @@ const (
 	// errCodeConsumerDoesNotExist is JSConsumerDoesNotExist, the answer to an update of a consumer
 	// the hub lacks.
 	errCodeConsumerDoesNotExist = 10149
+	// errCodeStreamNameExists is JSStreamNameExistErr, the answer to a create of a stream the hub
+	// holds at other settings.
+	errCodeStreamNameExists = 10058
+	// errCodeConsumerExists is JSConsumerAlreadyExists, the answer to a create of a consumer the
+	// hub holds at other settings.
+	errCodeConsumerExists = 10148
+	// ErrCodeTemporarilyUnavailable is JSClusterNotAvailErr, "JetStream system temporarily
+	// unavailable": the answer a member gives while the store it is asked about has no leader, an
+	// answer that a later request can find changed.
+	ErrCodeTemporarilyUnavailable = 10008
+	// ErrCodeNoSuitablePeers is JSClusterNoPeersErrF, "no suitable peers for placement": the answer
+	// to a create of a store of more copies than the hub has servers up, as while one restarts.
+	ErrCodeNoSuitablePeers = 10005
 )
 
 // isAPIError reports whether err is an answer of the JetStream API with the error code code.
@@ -187,9 +202,10 @@ const (
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
 	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
 	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
-	// makes no declared consumer. It only updates an existing one in place, never recreating one
-	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
-	// counting it a difference.
+	// makes no declared consumer the table marks topology.Consumer.FreshlyNamed. It only updates an
+	// existing one in place, never recreating one that vanishes. Check owes such a consumer the hub
+	// lacks to Dispatch (Owed) rather than counting it a difference. A declared consumer not so
+	// marked keeps its declared name, and Apply and Check take it as in FixedNames.
 	FreshNames ConsumerNames = true
 )
 

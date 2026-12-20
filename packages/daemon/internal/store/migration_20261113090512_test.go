@@ -46,9 +46,9 @@ func TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward(
 		t.Fatalf("writing entry_moved_back before the migration = %v, want the column to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the phase entry's move back: %v", err)
-	}
+	// Through this migration alone: the release before's insert below names the round columns,
+	// which leave the record at 20261217084908.
+	migrateThrough(t, store, phaseEntryMovedBackVersion)
 
 	movedBack := func(role string) bool {
 		t.Helper()

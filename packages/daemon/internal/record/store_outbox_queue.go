@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
@@ -323,6 +322,15 @@ const phaseStartRow = `kind = 'supervise'
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
+// The workflow core's owed effect of the replaced row (SuperviseRequest.OwedEffect, with its
+// Obligation and ObligationGeneration) rides over onto a row that carries none of its own and
+// sends the same work: the same plan task, role, phase, generation and entry. Three writers write
+// such a row over the one owed while they send the same run's entry again (workflow's restart, the
+// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
+// by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
+// core owing a start whose delivery nothing would report, which the core reads as that step's live
+// start. A row of another entry keeps none, and a row with an effect of its own keeps its own.
+//
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
 // ready_merge (readyMergeConflict).
@@ -355,7 +363,16 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
 				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
-				else $2::jsonb end,
+				else $2::jsonb end
+			|| case when owed.payload ? 'owedEffect' and not (($2::jsonb) ? 'owedEffect') and owed.payload ? 'entry'
+					and owed.payload->'entry' = ($2::jsonb)->'entry'
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+					and owed.payload->'role' = ($2::jsonb)->'role'
+					and owed.payload->'phase' is not distinct from ($2::jsonb)->'phase'
+					and owed.payload->'planTask' is not distinct from ($2::jsonb)->'planTask'
+				then jsonb_strip_nulls(jsonb_build_object('owedEffect', owed.payload->'owedEffect', 'obligation', owed.payload->'obligation',
+					'obligationGeneration', owed.payload->'obligationGeneration'))
+				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
@@ -390,7 +407,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)

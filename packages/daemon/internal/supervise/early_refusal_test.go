@@ -53,8 +53,10 @@ func refuseUnawaited(t *testing.T, h *harness, gated *gatedConn, sent string, ou
 // prompt yet, so the refusal is kept for it (Machine.refusedEarly), and the outcome that keeps the
 // send as the held prompt reads it as that prompt's refusal (refused, readRefusedEarly): the task
 // goes back unread at once, as when the refusal comes after the outcome (the rows "after the
-// outcome"). A refusal the fence dropped for coming first would leave the task to the wait for the
-// held prompt's turn, which sends it again under the refused prompt's id. A refusal read while the
+// outcome"). The task keeps its one delivery id across the take-back (Delivery), so what tells the
+// take-back is the held prompt answered, the charge or the busy turn, and no wait for the held
+// prompt's turn left. A refusal the fence dropped for coming first would leave the task to that
+// wait, which sends it again only once the wait runs out. A refusal read while the
 // machine's compaction still runs finds the claim working, so it is the agent's busy answer
 // whatever its code (agentRefusalOutcome), and charged nothing, in either order. The row "marked"
 // sets the task's read mark to its own id by hand: no path is known to leave it so while a send is
@@ -126,8 +128,8 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 			}
 
 			c := h.claim()
-			if c.Pending == nil || c.Pending.ID == sent || !c.Pending.DeliveredAt.IsZero() {
-				t.Fatalf("after the refusal and the outcome the claim holds %+v, want the task taken back unread under a new id", c.Pending)
+			if c.Pending == nil || c.Pending.ID != sent || !c.Pending.DeliveredAt.IsZero() {
+				t.Fatalf("after the refusal and the outcome the claim holds %+v, want the task taken back unread under its own id %s", c.Pending, sent)
 			}
 			if _, held := h.m.heldPrompt(); held {
 				t.Fatalf("after the refusal and the outcome the held prompt still stands; want it answered by its refusal")
@@ -149,12 +151,12 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 					t.Fatalf("the prompts are %+v, want the task and, at the turn's end, the task again under %s", prompts, c.Pending.ID)
 				}
 			}
-			// No wait for the held prompt's turn is left: running it out sends nothing under the
-			// refused prompt's id, and takes the task back no second time.
+			// No wait for the held prompt's turn is left: running it out sends nothing and takes
+			// the task back no second time.
 			sends := len(gated.Prompts())
 			h.advance(2 * testRPC)
 			h.m.Wait()
-			wantNoSecondTakeBack(t, h, gated, sent, c, sends)
+			wantNoSecondTakeBack(t, h, gated, c, sends)
 		})
 	}
 }
@@ -205,9 +207,9 @@ func TestAReplayedRefusalOfAnAcknowledgedSendClearsTheMarkInEitherOrder(t *testi
 // machine (ackedInTurn), and Oh My Pi's refusal of that send, replayed by the shim on a later
 // connection, reaching the machine before the acknowledgement does. The turn was not the send's
 // own, and the task was not sent through the refusal's connection or a newer one, so the refusal
-// takes the confirmation back (takesBackConfirmed), and the task goes back unread under a new id,
-// in either order: ackedInTurn reads the kept refusal once the acknowledgement is decided, as acked
-// does.
+// takes the confirmation back (takesBackConfirmed), and the task goes back unread and unconfirmed
+// under its own id, in either order: ackedInTurn reads the kept refusal once the acknowledgement is
+// decided, as acked does.
 func TestAReplayedRefusalOfASendAcknowledgedInItsTurnTakesTheConfirmationBackInEitherOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -244,8 +246,8 @@ func TestAReplayedRefusalOfASendAcknowledgedInItsTurnTakesTheConfirmationBackInE
 				refuseUnawaited(t, h, gated, sent, runtime.OutcomeAgentBusy, 1)
 				h.m.Wait()
 			}
-			if c := h.claim(); c.Pending == nil || c.Pending.ID == sent || !c.Pending.ConfirmedAt.IsZero() {
-				t.Fatalf("after the acknowledgement and the refusal the claim holds %+v, want the task taken back unconfirmed under a new id", c.Pending)
+			if c := h.claim(); c.Pending == nil || c.Pending.ID != sent || !c.Pending.ConfirmedAt.IsZero() || !c.Pending.DeliveredAt.IsZero() {
+				t.Fatalf("after the acknowledgement and the refusal the claim holds %+v, want the task taken back unread and unconfirmed under its own id %s", c.Pending, sent)
 			}
 		})
 	}

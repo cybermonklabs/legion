@@ -44,6 +44,14 @@ type Reply struct {
 	// Delay is how long the stand-in waits before it answers, or until the request is
 	// abandoned.
 	Delay time.Duration
+	// Hold, when set, keeps the call open after any Delay until the test closes it, or until the
+	// request is abandoned, so a test decides when the model answers by an event of its own
+	// rather than by a delay sized to the code's speed.
+	Hold <-chan struct{}
+	// CutBeforeStop ends a streamed Anthropic reply right after its text, before
+	// content_block_stop, message_delta and message_stop, as a proxy ends one when its upstream
+	// breaks.
+	CutBeforeStop bool
 }
 
 // Rule answers the requests it matches with its Reply. A request is matched by the first rule,
@@ -164,13 +172,20 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if reply.Hold != nil {
+		select {
+		case <-reply.Hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	switch {
 	case !scripted:
 		writeError(w, protocol, http.StatusInternalServerError, unscripted)
 	case reply.Status != 0 && reply.Status != http.StatusOK:
 		writeError(w, protocol, reply.Status, reply.Text)
 	case protocol == Anthropic:
-		writeAnthropic(w, request, reply.Text)
+		writeAnthropic(w, request, reply.Text, reply.CutBeforeStop)
 	default:
 		writeChat(w, request, reply.Text, wire.StreamOptions != nil && wire.StreamOptions.IncludeUsage)
 	}
@@ -230,7 +245,7 @@ func writeError(w http.ResponseWriter, protocol string, status int, message stri
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func writeAnthropic(w http.ResponseWriter, request Request, text string) {
+func writeAnthropic(w http.ResponseWriter, request Request, text string, cutBeforeStop bool) {
 	usage := map[string]any{"input_tokens": tokens(request.Text), "output_tokens": tokens(text)}
 	if !request.Stream {
 		w.Header().Set("Content-Type", "application/json")
@@ -248,6 +263,9 @@ func writeAnthropic(w http.ResponseWriter, request Request, text string) {
 	}})
 	events.send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	events.send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": text}})
+	if cutBeforeStop {
+		return
+	}
 	events.send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	events.send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": usage})
 	events.send("message_stop", map[string]any{"type": "message_stop"})

@@ -278,12 +278,15 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 				sh.failf("the shadow could not apply a logged update's parked bytes: %v", err)
 			}
 		}
+		// Guarded bytes stay outside the shadow, as they do outside the replica. The
+		// landing's own Update supplies them only after its check accepts them.
 		markdown, _, _ := shadowRender(room.doc)
 		changed := markdown == nil || room.markdown == nil || *markdown != *room.markdown
 		room.markdown = markdown
 		room.updates = append(room.updates, &shadowUpdate{
 			update: logged.Update, origin: logged.Origin, changed: changed,
-			parkedOnly: len(logged.Parked) > 0 && bytes.Equal(logged.Update, emptyUpdateV1),
+			parkedOnly: (len(logged.Parked) > 0 || len(logged.Guarded) > 0) &&
+				(len(logged.Update) == 0 || bytes.Equal(logged.Update, emptyUpdateV1)),
 		})
 	}
 }
@@ -1341,15 +1344,12 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	sh.versions(t, write)
 }
 
-// E15. A peer sends the room the second of its two transactions first: its structs wait for the
-// first transaction's, which the room lacks, so the room parks them and the commit integrates
-// nothing. ygo calls no update observer for that commit, but notes and logs it with what it parked
-// (crdt.LoggedUpdate.Parked), and the room drains it right after the transaction
-// (onLoadDocument's after-transaction drain), so its read copy holds what the room holds parked
-// while it waits, and the peer's update hook stores those parked bytes (onPeerUpdate). When the
-// first transaction arrives both integrate what waited behind it: the room, its read copy, its
-// rendering and a render of the room all hold the text of both transactions, and the commit that
-// brought them is a content change.
+// E15. A page sends the second of its two transactions first. The room guards its structs, stores
+// them with a marker, and keeps them out of its rendering: the commit integrates nothing, and ygo
+// notes and logs it with what it guarded (crdt.LoggedUpdate.Guarded). The first transaction then
+// commits, followed by a separate judged landing of the guarded structs. Both content changes reach
+// the room's rendering in commit order, each as an inserted block, and the landing removes the
+// durable marker.
 func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -1368,32 +1368,49 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	peer := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 	before := peer.doc.StateVector()
 	peerAppendsBlock(t, peer, firstText)
+	first := crdt.EncodeStateAsUpdateV1(peer.doc, before)
 	between := peer.doc.StateVector()
 	peerAppendsBlock(t, peer, secondText)
-	first := crdt.EncodeStateAsUpdateV1(peer.doc, before)
 	second := crdt.EncodeStateAsUpdateV1(peer.doc, between)
 
 	m := sh.measure()
 	sendPeerUpdate(t, service, artifactID, live, second)
 	logged := drainOneLoggedUpdate(t, parked, "the peer's second transaction")
-	if logged.Parked == nil {
-		t.Fatal("the room logged nothing parked for an update whose structs wait for an earlier one of the same peer")
+	if logged.Guarded == nil || logged.Parked != nil {
+		t.Fatalf("the page's second transaction was not guarded: %+v", logged)
 	}
-	if waiting := live.PendingStats(); waiting.Items == 0 {
-		t.Fatal("the room parked nothing, so nothing here is tested")
+	if waiting := live.PendingStats(); waiting.Guarded == 0 {
+		t.Fatal("the room guarded nothing, so nothing here is tested")
 	}
 	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's second transaction")
 	if rendered := roomMarkdown(t, service, artifactID); strings.Contains(rendered, firstText) || strings.Contains(rendered, secondText) {
 		t.Error("the room renders a paragraph of the peer's while the transaction that holds its place is missing")
 	}
+	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := crdt.ContentIDsFromUpdateV1(logged.Guarded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !trustedIn(t, loaded.guarded, guarded) || guardedMarkerCount(t, service.store, artifactID) == 0 {
+		t.Fatal("the stored history lost the structs the page parked or their marker")
+	}
+	if changed := storedClassOf(t, service, artifactID, logged.Guarded); changed {
+		t.Error("the bytes the commit that only guarded kept were recorded as a content change")
+	}
 
 	sendPeerUpdate(t, service, artifactID, live, first)
-	integrated := drainOneLoggedUpdate(t, parked, "the peer's first transaction")
-	if integrated.Parked != nil {
-		t.Error("the commit that fills the gap parked something of its own, so nothing here is tested")
+	_, integrated := parked.Drain()
+	if len(integrated) != 2 {
+		t.Fatalf("the predecessor and guarded landing made %d commits, want two", len(integrated))
 	}
-	if waiting := live.PendingStats(); waiting.Items != 0 {
-		t.Fatalf("the room still holds %d structs parked once the first transaction arrived", waiting.Items)
+	if _, ok := integrated[1].Origin.(*crdt.GuardedLanding); !ok {
+		t.Fatalf("the second commit has origin %T, want a guarded landing", integrated[1].Origin)
+	}
+	if waiting := live.PendingStats(); waiting.Items+waiting.Guarded != 0 {
+		t.Fatalf("the room still holds structs parked once the first transaction arrived: %+v", waiting)
 	}
 	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's first transaction")
 	waitForLandedAppends(t, service, artifactID)
@@ -1405,18 +1422,17 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if markdown := renderingMarkdown(live, rendering); markdown == nil || *markdown != rendered {
 		t.Errorf("the room's rendering is %s and a render of the room %d bytes", describeRendering(markdown), len(rendered))
 	}
-	// The commit that integrated what the room parked rendered two blocks more, so it changed the
-	// room's markdown; the commit that only parked changed nothing of it. ygo hands the room's
-	// persistence no update for that commit, so what is stored of it is the bytes it parked, which
-	// the peer's update hook stored as no content change. The two blocks are one paragraph each,
-	// appended at the end, which the note splices in as inserted blocks.
-	if changed := storedClassOf(t, service, artifactID, integrated.Update); !changed {
-		t.Error("the commit that integrated what the room parked was not recorded as a content change")
+	// Each commit that integrated a page's paragraph - the first transaction, then the landing of
+	// the guarded second - appended a block at the end, so each changed the room's markdown.
+	for _, update := range integrated {
+		if changed := storedClassOf(t, service, artifactID, update.Update); !changed {
+			t.Error("a commit that integrated a page's paragraph was not recorded as a content change")
+		}
 	}
-	if changed := storedClassOf(t, service, artifactID, logged.Parked); changed {
-		t.Error("the bytes the commit that only parked kept were recorded as a content change")
+	if guardedMarkerCount(t, service.store, artifactID) != 0 {
+		t.Error("the landing left a guarded marker")
 	}
-	m.expect(t, renderPaths{noteUntouched: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{noteUntouched: 1, noteIncremental: 2})
 }
 
 // peerAppendsBlock writes markdown as a paragraph at the end of the peer's document, in one

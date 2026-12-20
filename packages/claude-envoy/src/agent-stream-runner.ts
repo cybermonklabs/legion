@@ -14,7 +14,11 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
+import {
+  claudeAgentStreamCommands,
+  createClaudeAgentStream,
+  isEngineAttachment,
+} from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
@@ -234,6 +238,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         streaming,
         dispatchId,
         transcript === undefined ? undefined : placement.anchor(message, source),
+        transcript !== undefined && source.kind === "append" && isEngineAttachment(source),
       ]
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)
@@ -355,8 +360,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace) =>
-        current() ? placement.place(uuid, time, takesPlace) : undefined,
+      place: (uuid, time, takesPlace, ownEvent) =>
+        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)

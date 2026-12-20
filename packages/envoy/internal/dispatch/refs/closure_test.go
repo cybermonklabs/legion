@@ -444,6 +444,269 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	}
 }
 
+// The out statement of the read (linksOutQuery) resolves a link to a block (documentBlockHeld):
+// it probes document_blocks for the block, and follows the block's moves (moved_to_reach) where no
+// row holds it. It does neither for a link whose target is no block. Over the one-hop fixture
+// (newOneHopFixture), whose issue's own content links to 25 documents, an issue of another
+// project, an ask, the issue itself and its spec, and to two blocks, the plan of the statement
+// Closure sends, read by EXPLAIN (ANALYZE, BUFFERS) under each plan-cache mode
+// (explaintest.PlanCacheModes), runs each scan of document_blocks through document_blocks_node_id
+// and each Function Scan of moved_to_reach at most as many times as the issue's content holds
+// links to blocks. That count is 4 for the two blocks: each is linked once in block_refs and once
+// by the mention its document's own refs row holds, which the statement drops by its anti-join
+// against block_links, so it is an upper bound. The count is of loops, not of time, so it holds
+// on any machine.
+//
+// The read once ran both for every link. The planner pulled documentBlockHeld's lateral up into
+// the left join, so the lateral's own test of to_kind became the join's Join Filter, which runs
+// after the probe and the call. On production's database (PostgreSQL 18.7), under the generic
+// plan, for the issue with the most 503s, the statement read 20,342 links and called
+// moved_to_reach 20,170 times; the Join Filter then kept 217 of the 20,342 rows. That was 549 ms
+// of the statement's 746 ms, and 862 ms of 1,136 ms for the next issue. With the in statement and
+// the node loaders, the two reads took 1.76 s and 2.18 s of database time before their round
+// trips, close to and past the route's 2 s bound (referencesClosureBound).
+//
+// Negative control: the statement with the `offset 0` taken out of documentBlockHeld
+// (documentBlockHeldBefore), under each mode, fails the check: each scan of
+// document_blocks_node_id and the Function Scan of moved_to_reach run once for each link the
+// statement reads.
+func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
+	t.Parallel()
+	fixture := newOneHopFixture(t)
+	ctx := context.Background()
+	recorder := &statementRecorder{Queryer: fixture.database.Pool}
+	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+		t.Fatalf("read the references of %s: %v", fixture.issue, err)
+	}
+	if len(recorder.statements) < 1 || recorder.statements[0].sql != ClosureTag+linksOutQuery() {
+		t.Fatalf("Closure sent %d statements, and not the out statement first", len(recorder.statements))
+	}
+	out := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+	// The links the issue's own content holds, and those of them to a block, counted by keyed reads
+	// of the three tables the out statement reads them from; the statement reads each at most once.
+	var links, blockLinks float64
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		with sources (kind, id) as (
+			select 'artifact', a.id::text from artifacts a where a.issue_key = $1
+			union all select 'comment', x.id::text from comments x where x.issue_key = $1
+			union all select 'message', x.id::text from messages x where x.issue_key = $1
+			union all select 'ask', x.id::text from asks x where x.issue_key = $1
+		), held (to_kind) as (
+			select r.to_kind from sources s join refs r on r.from_kind = s.kind and r.from_id = s.id
+			union all select r.to_kind from artifacts a join block_refs r on r.artifact_id = a.id where a.issue_key = $1
+			union all select r.to_kind from asks x join ask_block_refs r on r.ask_id = x.id where x.issue_key = $1
+		)
+		select count(*), count(*) filter (where to_kind = 'block') from held`, fixture.issue).Scan(&links, &blockLinks); err != nil {
+		t.Fatalf("count the links of %s's own content: %v", fixture.issue, err)
+	}
+	// A count the fixture cannot fail is no check: the links to no block must outnumber the bound.
+	if blockLinks == 0 || links < blockLinks+10 {
+		t.Fatalf("%s's own content holds %.0f links, %.0f of them to blocks; the test needs links to blocks and ten more to other nodes", fixture.issue, links, blockLinks)
+	}
+	// check holds the plan of the out statement to probing and following links to blocks alone.
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+		tb.Helper()
+		var probes, calls int
+		var faults, ran []string
+		for _, node := range nodes {
+			resolves := node.Relation == "document_blocks" && node.Index == "document_blocks_node_id"
+			follows := node.Type == "Function Scan" && node.FunctionName == "moved_to_reach"
+			if !resolves && !follows {
+				continue
+			}
+			if resolves {
+				probes++
+			} else {
+				calls++
+			}
+			described := fmt.Sprintf("%s ran %.0f times", node, node.Loops)
+			ran = append(ran, described)
+			if node.Loops > blockLinks {
+				faults = append(faults, "  "+described)
+			}
+		}
+		t.Logf("under %s, over %.0f links, %.0f of them to blocks: %s", mode, links, blockLinks, strings.Join(ran, "; "))
+		// The plan must hold both reads, or a renamed function or index would pass unread.
+		if probes == 0 || calls == 0 {
+			tb.Errorf("under %s, the out statement's plan holds %d scans of document_blocks_node_id and %d calls of moved_to_reach; want both", mode, probes, calls)
+		}
+		if len(faults) > 0 {
+			tb.Errorf("under %s, the out statement resolves links to no block as blocks: %s's content holds %.0f links, %.0f of them to blocks, and\n%s",
+				mode, fixture.issue, links, blockLinks, strings.Join(faults, "\n"))
+		}
+	}
+	control := explaintest.Statement{SQL: explaintest.Spliced(t, out.SQL, documentBlockHeldBefore), Args: out.Args}
+	for _, mode := range explaintest.PlanCacheModes {
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, fixture.database.Pool, out, mode, "json")))
+		plan := explaintest.ExplainBuffered(t, ctx, fixture.database.Pool, control, mode, "json")
+		explaintest.RequireControlFails(t, "the out statement without documentBlockHeld's offset 0 under "+mode, "the control",
+			"a probe of every link from a probe of links to blocks", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+	}
+}
+
+// documentBlockHeldBefore is documentBlockHeld's lateral as it stood before its `offset 0`, put
+// back into the out statement the read sends now: the lateral the planner pulls up into the left
+// join.
+var documentBlockHeldBefore = explaintest.Part{
+	Name: "documentBlockHeld's lateral without offset 0", Opens: "where r.to_kind = 'block'\n\t\t\t\toffset 0",
+	Closes: "\n\t\t\t) block_target on true", Text: "where r.to_kind = 'block'",
+}
+
+// The in statement of the read (linksInQuery) reads the current blocks of the issue's own
+// comments, messages and asks, which it counts among the issue's own targets, item by item, under
+// each plan-cache mode (explaintest.PlanCacheModes): each read of comment_blocks, message_blocks
+// and ask_blocks in its plan is an index scan or a bitmap heap scan keyed by the item's column
+// (comment_id, message_id, ask_id), and none is a Seq Scan. Over an issue of 2,000 comments of
+// three blocks, 300 messages of two and 300 asks of three parts, among ten times as many items of
+// other issues (seedOwnItemBlocks), the statement Closure sends is read by EXPLAIN (ANALYZE,
+// BUFFERS).
+//
+// For an issue whose items are a small share of each table, as every issue's are, a read item by
+// item is the cheaper one, but the planner does not always see it. On production's database
+// (PostgreSQL 18.7), under a custom plan, for the issue with the most 503s, it estimated the
+// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each (they
+// hold 7,158, 2.89 each). So it read all 3.8 million rows of comment_blocks by a Seq Scan for a
+// Hash Join: 967 ms of the in statement's 1,971 ms, against 15 ms item by item under the generic
+// plan. pgx prepares each statement on its connection, and Postgres plans the first five runs of
+// a prepared statement custom, so every new pooled connection's first reads of a large issue
+// passed the route's 2 s bound (referencesClosureBound).
+//
+// Negative control: the statement with each item kind's lateral put back to the plain join it
+// replaced (ownItemBlocksJoinBefore), under each mode over this fixture, fails the check: it reads
+// comment_blocks, message_blocks and ask_blocks each by a Seq Scan under a Hash Join.
+func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	issue := seedOwnItemBlocks(t, database.Pool)
+	recorder := &statementRecorder{Queryer: database.Pool}
+	if _, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{}); err != nil {
+		t.Fatalf("read the references of %s: %v", issue, err)
+	}
+	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
+		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
+	}
+	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
+	itemColumns := map[string]string{}
+	var before []explaintest.Part
+	for _, item := range itemKinds {
+		tables, err := item.tables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		itemColumns[tables.blocks] = tables.item
+		before = append(before, ownItemBlocksJoinBefore(item, tables))
+	}
+	// check holds every read of an item block table in the plan to a read keyed by the item.
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+		tb.Helper()
+		read := map[string]int{}
+		var faults []string
+		for _, node := range nodes {
+			column, held := itemColumns[node.Relation]
+			if !held {
+				continue
+			}
+			read[node.Relation]++
+			keyed := column + " = "
+			switch {
+			case node.Type == "Index Scan" || node.Type == "Index Only Scan":
+				if strings.Contains(node.IndexCond, keyed) {
+					continue
+				}
+			case node.Type == "Bitmap Heap Scan":
+				if strings.Contains(node.RecheckCond, keyed) {
+					continue
+				}
+			}
+			faults = append(faults, fmt.Sprintf("  %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
+				node.String(), node.Loops, node.Rows, node.IndexCond, node.RecheckCond))
+		}
+		t.Logf("under %s, the in statement reads the item block tables %v times", mode, read)
+		for table := range itemColumns {
+			if read[table] == 0 {
+				tb.Errorf("under %s, the in statement reads nothing of %s, so the test reads none of its reads", mode, table)
+			}
+		}
+		if len(faults) > 0 {
+			tb.Errorf("under %s, the in statement reads the blocks of the issue's items otherwise than item by item:\n%s", mode, strings.Join(faults, "\n"))
+		}
+	}
+	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
+	for _, mode := range explaintest.PlanCacheModes {
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")))
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+		explaintest.RequireControlFails(t, "the in statement with each item's blocks joined plainly under "+mode, "the control",
+			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+	}
+}
+
+// ownItemBlocksJoinBefore is the arm of linksInQuery's targets that reads the current blocks of
+// each own item of kind, as it stood before its lateral, put back into the in statement the read
+// sends now: the item's blocks table joined plainly, which the planner may read whole.
+func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part {
+	return explaintest.Part{
+		Name:   "the plain join of each own " + string(kind) + "'s blocks",
+		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
+		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
+		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
+	}
+}
+
+// seedOwnItemBlocks writes in bulk (loadFixture) the issue CORE-1 with 2,000 comments of three
+// blocks, 300 messages of two blocks and 300 asks of three parts, and ten times as many of each
+// in 100 issues of project OPS, and answers the issue's key: the issue holds one item in eleven of
+// each table, where a large issue holds far fewer of production's.
+func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	at := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	random := rand.New(rand.NewPCG(7284, 503))
+	rows := map[string][][]any{}
+	add := func(table string, values ...any) { rows[table] = append(rows[table], values) }
+	add("projects", "CORE", "CORE project", "alice")
+	add("projects", "OPS", "OPS project", "alice")
+	add("issues", "CORE-1", "CORE", 1, "The issue", edgesFixtureActor, "CORE00000001", nil)
+	for number := 1; number <= 100; number++ {
+		add("issues", "OPS-"+strconv.Itoa(number), "OPS", number, "Other issue "+strconv.Itoa(number), edgesFixtureActor, fmt.Sprintf("OPS%08d", number), nil)
+	}
+	items := []struct {
+		kind         ItemKind
+		count, parts int
+	}{{ItemComment, 2000, 3}, {ItemMessage, 300, 2}, {ItemAsk, 300, 3}}
+	for _, item := range items {
+		itemTables, err := item.kind.tables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index := range item.count * 11 {
+			owner := "CORE-1"
+			if index >= item.count {
+				owner = "OPS-" + strconv.Itoa(index%100+1)
+			}
+			id := seededUUID(random).String()
+			add(itemTables.items, id, owner, edgesFixtureActor, "Item "+strconv.Itoa(index))
+			for position := range item.parts {
+				part := "paragraph"
+				if item.kind == ItemAsk {
+					part = AskOptionPart
+					if position == 0 {
+						part = AskQuestionPart
+					}
+				}
+				add(itemTables.blocks, fixtureItemBlockRow(item.kind, id, "b"+strconv.Itoa(position+1), position, part, "words", at)...)
+			}
+		}
+	}
+	var tables []copyTable
+	for _, table := range oneHopTables {
+		if _, written := rows[table.name]; written {
+			tables = append(tables, table)
+		}
+	}
+	loadFixture(t, pool, tables, rows)
+	return "CORE-1"
+}
+
 // The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own
 // documents and items by a range of their node ids, one range for each document or item, through
 // each link table's index of the links into blocks by node id in byte order (blockRangeIndexes,

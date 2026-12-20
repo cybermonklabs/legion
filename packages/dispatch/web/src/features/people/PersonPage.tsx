@@ -114,7 +114,7 @@ export function PersonPage(): ReactNode {
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}
-                  wholeText
+                  wholeText={!row.title_piece}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

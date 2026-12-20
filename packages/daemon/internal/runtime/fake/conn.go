@@ -18,7 +18,8 @@ var (
 )
 
 // Prompt is one prompt frame the daemon sent, recorded whether the agent took it or refused it:
-// a refused send is still a send, and the budget that counts them has to see it.
+// a refused send is still a send, and the budget that counts them has to see it. SendID is the
+// send's own id (runtime.Send), the request id the frame went out under (Conn.Prompt).
 type Prompt struct {
 	DeliveryID string
 	SendID     string
@@ -98,6 +99,8 @@ func (c *Conn) registered(seq uint64) {
 	c.seq = seq
 }
 
+// Prompt records the prompt under the send's own id (runtime.Send), which the daemon chose: each
+// send of one delivery is told from the others by it, as the stream tells them.
 func (c *Conn) Prompt(_ context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

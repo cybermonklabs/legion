@@ -20,7 +20,7 @@
 #                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
 #                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
 #                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
-#                   (nats_version) installed with `go install` into a GOBIN of the run's own
+#                   (nats_version) built into a directory of the run's own
 #                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
 #                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener

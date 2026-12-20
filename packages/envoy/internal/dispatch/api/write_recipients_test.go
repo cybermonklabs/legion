@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -92,7 +93,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	people := store.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
+	people := peoplestore.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
 	for _, login := range []string{"alice", "bob"} {
 		if err := people.Record(t.Context(), login); err != nil {
 			t.Fatal(err)

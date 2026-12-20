@@ -146,6 +146,7 @@ export function MarkdownPreview({
       rawHtml: "text",
       references,
       taskComments,
+      wholeText,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference

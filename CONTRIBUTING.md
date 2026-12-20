@@ -9,31 +9,40 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
-  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
+  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`, once an approving review stands on it (below).
   A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it; the tag alone places the test, and no step holds the tag to the table.
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  Labels do not change what runs.
+  Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run tests nothing.
+
+- A pull request's test jobs run only on a head that asks to merge: one where an approving review stands, as GitHub reads the ruleset's required review, and the merge window does not hold the pull request.
+  Before that, each push runs `gate`, `targets` and `pr-title`, and the run posts no `ci-ok`: its job is named `ci-ok (not tested: needs an approving review at this head)` (or `ci-ok (not tested: a draft)`), and main's required `ci-ok` reads "Expected", which neither a merge nor the queue accepts.
+  An approval re-runs the head's run (`.github/workflows/ci-approved.yaml`), which then tests it; the repository keeps an approval through later pushes, so each later push, a merge of `main` among them, tests at once.
+  So check each push yourself with the commands of the jobs it reaches, and review a head on its diff and those checks: CI's tests report one run after the approval, and the merge queue still needs them green.
+  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
   For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
-- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+- Open a pull request as a draft, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
-  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s, so it is tagged `slow` and runs in merge groups and the daily run, not on a pull request.
-  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
-  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
+  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that tests runs it.
+  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, but for a pull request's run that tests nothing, and in the `targets` job on a release or other named dispatch.
   On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
-  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+- A pull request labelled `priority` is enqueued once it is approved and its head's required `ci-ok` check has passed, without GitHub's jump option (`jump: true` on `enqueuePullRequest`), and the merger then sends a message with its URL and head on the Envoy topic `notifications.role._.owner-proxy`, which asks the owner's proxy, the agent that acts for the repository's owner, to jump it to the front of the queue.
+  GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.
+  The message is a request, not a jump: the proxy decides by its own rule.
+  When no live session holds the role, the pull request stays enqueued without the jump and the merger does nothing more.
+  Only the proxy jumps a pull request, and only for P0 work, for an outage, or within a minute after a rebuild (a group ahead fails or its entry leaves, when the groups behind restart anyway), because each jump cancels and rebuilds every merge group behind it.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
   After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.

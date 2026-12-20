@@ -296,7 +296,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 		var err error
 		client, err = bus.Connect([]string{url}, bus.WithName(name))
 		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -546,28 +546,23 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
-// bucketConsumers is the filter subject of each consumer of the CI bucket's stream.
+// bucketConsumers is the filter subject of each consumer of the CI bucket's stream, each consumer
+// once: bus.ListConsumers lists it so, where nats.go's lister answers a consumer twice when another
+// closes while the server reads the page, as a watch's consumer does when a replaced connection
+// attaches the watch again.
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
-	js, err := jetstream.New(r.conn)
+	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
 	if err != nil {
-		r.t.Fatalf("jetstream: %v", err)
-	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
-	if err != nil {
-		r.t.Fatalf("read the CI bucket's stream: %v", err)
+		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	var filters []string
-	list := stream.ListConsumers(testnats.Context(r.t))
-	for info := range list.Info() {
+	for _, info := range infos {
 		filter := info.Config.FilterSubject
 		if filter == "" && len(info.Config.FilterSubjects) > 0 {
 			filter = strings.Join(info.Config.FilterSubjects, ",")
 		}
 		filters = append(filters, filter)
-	}
-	if err := list.Err(); err != nil {
-		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	return filters
 }
@@ -608,7 +603,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil)
+		NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)

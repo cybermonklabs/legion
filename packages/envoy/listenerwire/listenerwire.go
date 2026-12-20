@@ -133,6 +133,13 @@ type SenderRateLimited struct {
 	Burst             int    `json:"burst"`
 }
 
+// PublishDeniedPrefix starts APIError.Error on a 403 when the bus denies a
+// publish under the listener's own grant, not when the caller's bearer is refused.
+// The listener and daemon ship separately, so keep this exact prefix: an older
+// daemon stops on a grant denial only when the 403's error starts with this
+// text, and would otherwise retry the denial without end.
+const PublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
+
 // CodeMaybeStored is the code of a send's or a publish's 503 after which the stream may hold the
 // message: its publish went out and was never acknowledged, or its request ended while the stream
 // was still storing an earlier publish under the same message id, an earlier attempt of the same
@@ -261,21 +268,24 @@ type SendRequest struct {
 	Role string `json:"role,omitempty"`
 	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
 	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
-	// than Dispatch's own verified principal, including when no principal is configured. It
-	// then refuses an unmarked send with 400, then a bad duration with 400 naming both bounds.
-	// A marked send with no live holder can be handed off or kept (202); ConnectedOnly instead
-	// refuses it with 409 and keeps nothing. An empty value keeps the default.
+	// than Dispatch's own verified principal or a Legion daemon's own broker token, including
+	// when no principal is configured. It then refuses an unmarked send with 400 (so a daemon's
+	// send, which may carry no role, is refused there), then a bad duration with 400 naming both
+	// bounds. A marked send with no live holder can be handed off or kept (202); ConnectedOnly
+	// instead refuses it with 409 and keeps nothing. An empty value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
 // successful handoff, Keep false asks the listener to return 404 without keeping the message.
 // Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
-// keep with no SourceSession, no DispatchPost and no KeepFor returns 404 by default: no session
-// can receive a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1,
-// the listener can keep that publish and return 202.
-// DispatchPost and KeepFor can already be kept without a source session because Dispatch
-// receives the expiry notice.
+// keep with no SourceSession returns 404 by default, unless it is Dispatch's (a DispatchPost, or
+// a KeepFor under source dispatch from Dispatch's own verified principal): no session can receive
+// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
+// can keep that publish and return 202. Dispatch's copies can be kept without a source session
+// because Dispatch receives the expiry notice. A Legion daemon's KeepFor publish names its own
+// session (legion-daemon:<project>) as SourceSession, and its copy that no session takes ends as a
+// dead letter to that session.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
@@ -285,14 +295,17 @@ type PublishRequest struct {
 	// role publish can set it; absent, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
 	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
-	// 1 minute to 3 hours. The listener first refuses it with 403 from any caller other than
-	// Dispatch's own verified principal, including when no principal is configured. It then
-	// refuses a publish to a non-role topic with 400, then a bad duration with 400 naming both
-	// bounds. With a live holder, a successful publish answers 200 and the frame carries
-	// Envoy-Keep-For and Envoy-Keep-Key, even with ConnectedOnly. With no live holder,
-	// ConnectedOnly refuses the publish with 409 and keeps nothing. Otherwise, Keep false
-	// still refuses it with 404 and keeps nothing if no hand-off takes it. An empty value keeps
-	// the default.
+	// 1 minute to 3 hours, or to 1 hour, Envoy's keep, from a Legion daemon. The listener first
+	// refuses it with 403 from any caller other than Dispatch's own verified principal or a
+	// Legion daemon's own broker token, including when no principal is configured. It then
+	// refuses a publish to a non-role topic with 400, then a daemon's publish to a role of
+	// another project with 403, then a bad duration with 400 naming both bounds. With a live
+	// holder, a successful publish answers 200 and the frame carries Envoy-Keep-For and
+	// Envoy-Keep-Key, even with ConnectedOnly. With no live holder, ConnectedOnly refuses the
+	// publish with 409 and keeps nothing. Otherwise, Keep false still refuses it with 404 and
+	// keeps nothing if no hand-off takes it. A daemon's publish must name its own session as
+	// SourceSession, or it is refused 404 as any publish whose copy would tell no one. An empty
+	// value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
 	// DispatchPost names the Dispatch post this publish is a delivery of: Dispatch's publish of a
 	// person's message or mention for a role no session holds, kept for the role's first holder
@@ -772,8 +785,17 @@ type DeliveryAnswer struct {
 	// StreamID is the stream's identity: the one a relay frame carries and the plugin's resume
 	// point names.
 	StreamID string `json:"stream_id,omitempty"`
-	// Gap is true when this registration created the consumer at a start below the stream's first
-	// sequence: messages it would have delivered are gone.
+	// Gap is true when this registration created the consumer below the stream's first sequence
+	// (messages it would have delivered are gone), when the create clamped a start past the
+	// sequence after the stream's last to its first sequence, when the registration's resume
+	// point names StreamID with a seq above the stream's last sequence, or when that point names a
+	// non-empty stream_id other than StreamID. A resume point past the stream's end, or of another
+	// stream, is answered a gap wherever the consumer starts: created, lowered to the session's
+	// resume record, or found where it stands. The plugin tells its session each gap once: on a
+	// gap answered to a resume point of StreamID above ConsumerStart it lowers its point to
+	// ConsumerStart less one, so its next registration is not answered the same gap, and a gap
+	// answered to a point of another stream is the replacement it tells as a recreated stream
+	// (packages/envoy-client consumer-delivery.ts, answered).
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point

@@ -106,6 +106,10 @@ type ToolStep struct {
 //
 // TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
 // report that names the prompt's turn, 0 where none does.
+//
+// Generation is the launch the connection that read the result was registered for, as its Hello
+// names it, as Answered's is: a task keeps its delivery id across a death of its process, so the
+// supervisor drops a result of an earlier launch that waited in the queues behind the relaunch.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -120,6 +124,7 @@ type PromptResult struct {
 	Code         string
 	Outcome      runtime.Outcome
 	TurnSequence uint64
+	Generation   uint64
 }
 
 // LateRefusal is OMP answering `{success:false}` for a prompt no request still waits on that is
@@ -137,8 +142,11 @@ type PromptResult struct {
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
-	// SendID is the request id of the send the refusal answers (runtime.Send): the send this
-	// connection's acknowledged prompt went under, or the send an unawaited refusal names.
+	// SendID is the request id of the send the refusal answers (runtime.Send), as the refusal names
+	// it: the send this connection's acknowledged prompt went under, or the send an unawaited
+	// refusal names. Every prompt of a task carries its one delivery id, so only the send tells
+	// which send of the task is refused. A refusal the shim fans out to a later send of the same
+	// delivery names that later send (shimwire's Dedupe).
 	SendID  string
 	Error   string
 	Outcome runtime.Outcome

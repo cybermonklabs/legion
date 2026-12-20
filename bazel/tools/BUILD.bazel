@@ -266,6 +266,7 @@ linux_tool(
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
+        "tmux": [],
         "uv": ["uv"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [

@@ -2,8 +2,8 @@ kind: Changed
 body: >-
   A worker's refusal of a prompt whose wait ran out with no answer, on the connection that sent it,
   now reaches the daemon's supervisor as an answer to that send, as a refusal the shim replays on a
-  later connection already did: it is recorded under the send, and clears the task's read mark
-  where an acknowledgement under the same delivery set it. Before, the stream logged it as
+  later connection already did: it is recorded under the send, and clears only the read mark that
+  send's own acknowledgement set. Before, the stream logged it as
   "worker-stream: refusal for a prompt request this connection is not waiting on" and dropped it.
   The stream now logs both kinds under one line, "worker-stream: a refusal of an earlier
   connection's prompt, or of one whose wait ran out, names its delivery", whose `replayed` field

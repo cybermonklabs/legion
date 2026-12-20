@@ -18,6 +18,7 @@ import (
 // answers what the shim answered. A shim's refusal comes back as that refusal. A pane that runs
 // another process is asked nothing: the connection is the recorded process's.
 func TestStartAtBranchAsksThePanesShim(t *testing.T) {
+	t.Parallel()
 	conns := fake.NewConns()
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.Conns = conns })
 	f.run = func(_ context.Context, argv []string) (result, error) {

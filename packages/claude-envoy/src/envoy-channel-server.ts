@@ -219,6 +219,7 @@ import {
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
+  pendingWrites,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -404,7 +405,8 @@ export interface ChannelDelivery {
    * is posted), and `true` without a write for an event whose card the session already has.
    * A returned slash command gives the relay a separate promise for its Dispatch settlement.
    * `late` is a relay frame delivered before or stored before the current epoch
-   * (`ConsumerFrame.late`): a late BTW is suppressed.
+   * (`ConsumerFrame.late`): a late BTW is suppressed, and resolves `"passed over"`, so the relay
+   * settles its claim and no later copy of it runs.
    * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
   enqueue(
@@ -423,7 +425,7 @@ interface ChannelDeliveryFrame {
   readonly deliveryKey?: string | undefined
 }
 
-type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
 /**
  * The delivery path of a running session, which also shows Envoy's own notices on the same
@@ -1124,7 +1126,7 @@ export function createChannelDelivery(input: {
         )
         return tail.then(() => false)
       }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
+      if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -1547,11 +1549,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
-  const taken = (take: TakenMessage): void => {
-    void recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
-      sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
-    })
-  }
+  /** The take records the server starts itself, kept until they land. A stop waits for them
+   *  (`shutdown`), so a message taken just before it is on disk when the process goes. */
+  const landing = pendingWrites()
+  /** Every router this server built: the session's, and each one a `/clear` replaced, which can
+   *  still be finishing a delivery that started before the `/clear`. A stop waits for each. */
+  const routers = new Set<UserTurnRouting["router"]>()
+  const taken = (take: TakenMessage): Promise<void> =>
+    landing.track(
+      recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+        sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+      }),
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
@@ -1730,12 +1739,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined
-    if (options.router === undefined) return
+    const build = options.router
+    if (build === undefined) return
+    const route = (state: UserTurnState): UserTurnRouting => {
+      const router = build(state, reply, taken)
+      routers.add(router)
+      return { router, state }
+    }
     const closing = closingRelays.get(identity.id)?.turns
     if (closing !== undefined) {
       // A fast return can reopen this id before its original accept or refusal finishes.
       // Share its record until then, rather than restoring an older snapshot of the file.
-      routing = { router: options.router(closing, reply, taken), state: closing }
+      routing = route(closing)
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1751,8 +1766,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    const state = userTurnState(file, restored)
-    routing = { router: options.router(state, reply, taken), state }
+    routing = route(userTurnState(file, restored))
   }
 
   interface RelayHandoff {
@@ -1892,8 +1906,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (outcome === "withdrawn" || outcome === "refused") {
-      // A lost `done` can bring the frame back, but it never becomes a card or ledger entry.
+    if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+      // A lost `done` can bring the frame back, or a restart at the ack floor can send again one
+      // acked out of order, but it never becomes a card or ledger entry: the settled claim answers
+      // that copy `done`.
       claim.settle()
       frame.done()
       owner.delivery.persist()
@@ -3276,7 +3292,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // What was written meanwhile (a resume point, a ledger record, a message taken) lands
       // before the process goes.
       await stateWriter?.idle()
-      await routing?.state.idle()
+      for (const router of routers) await router.idle()
+      await landing.idle()
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes
@@ -3671,16 +3688,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
+        // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
+        // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
+        handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
@@ -3764,7 +3775,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // The token keeper stops before the session drains its connection: a renewal it ran on a
     // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    // An armed reminder timer holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)

@@ -108,6 +108,9 @@ func crossCachedHolder(t *testing.T, stopped, holder string, crossing bool) cros
 	if crossing {
 		clock.judged = start.Add(2 * time.Millisecond)
 	}
+	// The session registry's clock answers its reads in turn (crossingClock), so the interest
+	// registry keeps the harness's own clock rather than consume them; the row's claim is written
+	// by the interest registry itself (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock.now))
 	d := harness.publishDeps(t)
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")

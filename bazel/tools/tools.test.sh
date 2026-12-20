@@ -23,7 +23,9 @@
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it.
+#   Rust backend runs on it;
+# - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
+#   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -152,6 +154,25 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  tmux)
+    declared tmux >/dev/null
+    out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
+    [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
+    echo "tools.test.sh $tool: tmux -V printed: $out"
+    # A socket path holds at most 107 bytes, which $TEST_TMPDIR can pass: the server's goes under
+    # the sandbox's own /tmp.
+    sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
+    trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
+    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    for _ in $(seq 50); do
+      panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
+      [ "$panes" = "control sleep" ] && break
+      sleep 0.1
+    done
+    [ "$panes" = "control sleep" ] || fail "the server's panes are '$panes', not the one session running sleep"
+    echo "tools.test.sh $tool: a detached session runs its command: $panes"
+    ;;
   uv)
     names LEGION_TEST_UV uv
     prints "$release" uv --version

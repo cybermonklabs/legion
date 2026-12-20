@@ -118,8 +118,9 @@ func TestARefusalReadDuringItsSendIsRecordedUnderItsSend(t *testing.T) {
 }
 
 // A late refusal of an earlier send of the task, still outstanding after the wait for its turn ran
-// out and the task went again under a new delivery, is recorded under that earlier send: it reads
-// as not delivered, and the later send, which nothing refused, as delivered.
+// out and the task went again under its own id, is recorded under that earlier send: it reads as
+// not delivered, and the later send, which nothing refused, as delivered. A task keeps its one
+// delivery id across the take-back (Delivery), so only the send ids tell the two sends apart.
 func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedUnderItsSend(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -135,8 +136,9 @@ func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedUnderItsSend(t *testi
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
 	later := h.wantPrompts(2)[1]
-	if later.DeliveryID == first.DeliveryID || !slices.Contains(h.outstanding(), first.DeliveryID) {
-		t.Fatalf("outstanding after the resend = %v, want the earlier prompt %s beside the later %s", h.outstanding(), first.DeliveryID, later.DeliveryID)
+	if later.DeliveryID != first.DeliveryID || later.SendID == first.SendID || !slices.Contains(h.outstanding(), first.DeliveryID) {
+		t.Fatalf("after the resend: prompts %+v then %+v, outstanding %v; want a second send of the task under its id %s, the earlier prompt still outstanding",
+			first, later, h.outstanding(), first.DeliveryID)
 	}
 	h.must(sendRefusal(h, first, runtime.OutcomeAgentBusy, h.conn.Sequence()))
 	h.m.Wait()

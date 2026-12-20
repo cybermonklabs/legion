@@ -75,7 +75,7 @@ type AppContext struct {
 	// GitHubLink is AppContextOptions.GitHubLink: how a link start sends a browser to GitHub.
 	GitHubLink GitHubLink
 	// principals is People's durable browser principals where People keeps them
-	// (auth.PrincipalStore, as store.PgPeopleStore does), and nil otherwise: a verified sign-in then
+	// (auth.PrincipalStore, as peoplestore.PgPeopleStore does), and nil otherwise: a verified sign-in then
 	// binds no principal (writeSignIn).
 	principals auth.PrincipalStore
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
@@ -149,6 +149,7 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    api.CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -231,7 +232,7 @@ type AppContextOptions struct {
 	IssueCreateScope bool
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []string
+	ProjectRepositoryReaders []api.ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
@@ -358,6 +359,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
+		CIStamps:                 opts.CIStamps,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,

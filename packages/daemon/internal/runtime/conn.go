@@ -192,7 +192,8 @@ type Conn interface {
 	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
 	// agent that receives the same delivery twice answers it without starting a second turn. The
 	// send's own id is the stream request id of this send, which the agent's answer to it names,
-	// a refusal replayed on a later connection among them (Send).
+	// a refusal replayed on a later connection among them (Send): every prompt of a task carries
+	// the task's one delivery id, so the send's id is what tells one send's answers from another's.
 	Prompt(ctx context.Context, send Send, message string) error
 	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one

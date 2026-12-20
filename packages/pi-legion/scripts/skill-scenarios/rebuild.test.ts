@@ -21,6 +21,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { readCatchUpCard } from "./catch-up-capture";
@@ -6839,18 +6840,21 @@ test("rebuild refuses a case without world.scan whose text names a customer in p
  * test-x86_64 leg restores (its go-daemon cache) or from none. In an issue pod, with two jobs, it
  * took 9.6 s from a cache a test build of cmd/legion had warmed, and that test build, from an empty
  * cache, 3 minutes; 10 minutes is past both, as daemon-standin.test.ts's GO_BOUND is for the rig's
- * `go run`. */
+ * `go run`. Under //packages/pi-legion:bun_test no row runs it: the target names the legion Bazel
+ * builds from this checkout as LEGION_TEST_LEGION. */
 const LEGION_BUILD: Wait = { part: "the go build of cmd/legion", boundMs: 600_000 };
 const withGo = hostGate({ programs: ["go"] });
 
 // The stand-in above answers as the credentials form answers; these rows hold that to the form of
-// a legion built from this checkout, once for the file. Their names hold no "rebuild", so a run
-// that selects the stage's rows by that word builds no binary.
+// a legion built from this checkout, once for the file: the one LEGION_TEST_LEGION names
+// (`prebuiltProgram`), else one built here. Their names hold no "rebuild", so a run that selects
+// the stage's rows by that word builds no binary.
 withGo.describe("a legion built from this checkout", () => {
   const bin = temporaryDirectory("credentials-legion");
-  const legion = path.join(bin, "legion");
+  const prebuilt = prebuiltProgram("LEGION_TEST_LEGION");
+  const legion = prebuilt ?? path.join(bin, "legion");
   beforeAll(async () => {
-    if (withGo.missing) return;
+    if (withGo.missing || prebuilt !== undefined) return;
     const build = await spawnWithinAsync(
       LEGION_BUILD,
       ["go", "build", "-o", legion, "./cmd/legion"],
