@@ -2554,10 +2554,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting, starting := m.adopts(d, commits), d.StartAt.owed()
-	// One send of the issue at a time adopts a working copy or starts one at the branch
-	// (Deps.TakeAdoption): each walks a tree under one lock of the issue's clone. A send another
-	// claim's adoption holds is not started; the task waits, unsent and charged nothing, for that
-	// adoption's end, which wakes it (Deps.ReleaseAdoption), or for the next sweep.
+	// One send at a time adopts a working copy of one clone or starts one at the branch
+	// (Deps.TakeAdoption): each walks a tree under one lock of that clone, which is the issue's on a
+	// pod runtime and the repository's on the tmux runtime. A send another claim's adoption holds is
+	// not started; the task waits, unsent and charged nothing, for that adoption's end, which wakes
+	// it (Deps.ReleaseAdoption), or for the next sweep.
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Claim: token}
 	if repo := m.claim.WorkingRepository; repo != nil {
 		adoption.Repository = repo.StringOrEmpty()
@@ -2565,7 +2566,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	took := adopting || starting
 	if took {
 		if holder, taken := m.takeAdoption(adoption); !taken {
-			m.log.Info("supervise: another claim of this issue is adopting a working copy of its clone; the task waits for that adoption's end rather than adopt beside it",
+			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
 				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
 			return nil
 		}

@@ -1814,9 +1814,10 @@ A search that finds no line for a time before the first line does not show that 
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
-- `supervise: another claim of this issue is adopting a working copy of its clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption, of any working copy of the issue.
+- `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
   `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
-  Every working copy of an issue is a workspace of one clone, and jj holds one lock of that clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per issue at a time.
+  jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.
+  On a pod runtime the clone is the issue's own; on the tmux runtime every issue of a repository works one clone, so the claim named by `adopting` can be another issue's.
   The end of that adoption sends the task, or the next sweep does.
   The wait costs the task nothing.
 
