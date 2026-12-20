@@ -2207,6 +2207,16 @@ v2_explain_report() {
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
+  # Scratch (plan v95's measurement, never merged): the priority and advances value sets of the
+  # token and walk readers on both routes, explained, then each page statement's variants.
+  jq -c 'select(.form | test("^v2-(project-)?(walk-)?(priority|advances)(-none|-all|-levels|-3)?$"))' "$forms" >"$out/v95-forms.jsonl" ||
+    fail "could not select the v95 forms"
+  explain_forms last "v95 value sets" "$out/v95-forms.jsonl"
+  V95_PSQL="$pg_bin/psql -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $pg_port -U postgres -d dispatch" \
+    python3 "$lt/job/v95-variants.py" "$out/explain/todo.jsonl" "$out/v95" >"$out/v95.log" 2>&1 || fail "v95-variants.py failed (v95.log)"
+  tar -C "$out" -czf "$out/v95.tgz" v95
+  upload "$out/v95/results.jsonl" "$out/v95.tgz" "$out/v95.log"
+  finish 0
   gate_forms=$out/issue-list-gate-forms.jsonl
   mix_forms "$lt/$v2_gate_mix" "$gate_forms"
   v2_walk_reader_check
