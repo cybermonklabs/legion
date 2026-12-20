@@ -398,6 +398,13 @@ func covers(serves []string, name githubName) bool {
 	return false
 }
 
+// splitRepository reads text as OWNER/REPO: an owner and a repository, neither empty, and no
+// other "/"; false for any other text.
+func splitRepository(text string) (owner, repository string, ok bool) {
+	owner, repository, ok = githubname.SplitEntry(text)
+	return owner, repository, ok && owner != "" && repository != "" && !strings.Contains(repository, "/")
+}
+
 // namedAccounts is every account the request spells, in the chooser's order and each once: the
 // Cipher-Repository header's, the path's, the GraphQL body's (graphQLNames), and a REST search's
 // qualifiers. A header that is no OWNER/REPO is refused GITHUB_ACCOUNT_UNNAMED, since the request
@@ -405,8 +412,8 @@ func covers(serves []string, name githubName) bool {
 func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accountRefusal) {
 	var names githubNames
 	for _, value := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
-		owner, repository, ok := githubname.SplitEntry(strings.TrimSpace(value))
-		if !ok || owner == "" || repository == "" || strings.Contains(repository, "/") {
+		owner, repository, ok := splitRepository(strings.TrimSpace(value))
+		if !ok {
 			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader) + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
@@ -510,7 +517,7 @@ func searchNames(query string) []githubName {
 		}
 		switch fold.ASCII(key) {
 		case "repo":
-			if owner, repository, ok := githubname.SplitEntry(value); ok && owner != "" && repository != "" && !strings.Contains(repository, "/") {
+			if owner, repository, ok := splitRepository(value); ok {
 				names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceSearch})
 			}
 		case "org", "user":
@@ -557,7 +564,7 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		}
 	}
 	for _, key := range []string{"repo", "repository"} {
-		if owner, repository, ok := githubname.SplitEntry(text(variables[key])); ok && owner != "" && repository != "" && !strings.Contains(repository, "/") {
+		if owner, repository, ok := splitRepository(text(variables[key])); ok {
 			names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceGraphQL})
 		}
 	}
@@ -964,8 +971,7 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	if err := json.NewDecoder(read).Decode(&repository); err != nil {
 		return answer.StatusCode, "", errors.New("GitHub's answer for the repository could not be read")
 	}
-	owner, name, ok := githubname.SplitEntry(repository.FullName)
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+	if _, _, ok := splitRepository(repository.FullName); !ok {
 		return answer.StatusCode, "", errors.New("GitHub's answer for the repository names no OWNER/REPO")
 	}
 	return answer.StatusCode, repository.FullName, nil
