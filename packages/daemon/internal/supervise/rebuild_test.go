@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -740,6 +742,221 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				h.wantAskedBeforeSent(conn)
 			}
 		})
+	}
+}
+
+// takePrompt reaches ready and has the agent take the prompt of a phase task: its acknowledgement
+// marks the task read (Delivery.DeliveredAt) and no turn confirms it. It answers the branch of the
+// task's working copy, which the taken prompt holds against another claim's adoption from then until
+// the claim's row records that prompt's turn (ClaimView.TurnIn).
+func (h *harness) takePrompt() string {
+	h.t.Helper()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5})
+	h.settle(h.m)
+	p := h.pending()
+	if p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		h.t.Fatalf("the pending task is %+v, want it read and confirmed by no turn", p)
+	}
+	at := p.BranchOf(h.claim().Issue)
+	if !h.m.View().TurnIn(at) {
+		h.t.Fatalf("the prompt the agent took holds no copy, want %s held until its turn", at)
+	}
+	return at
+}
+
+// A rebuild after a refused claim write reads the claim's row again, and the row still holds the
+// prompt's read mark with no confirmation over the same process: the prompt's turn can still start
+// there, so the rebuilt claim holds the task's copy. Here the store refuses the write of the turn
+// start that would confirm the task.
+func TestARefusedWriteKeepsTheCopyOfATakenPromptHeld(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	at := h.takePrompt()
+	process := h.claim().Locator
+
+	mark := s.mark()
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	s.wantOneRefusalLast(t, mark, "")
+	view := h.m.View()
+	if view.State != StateReady || view.Locator == nil || process == nil || *view.Locator != *process {
+		t.Fatalf("the rebuilt claim is %s over process %+v, want ready over the row's process %+v", view.State, view.Locator, process)
+	}
+	if !view.TurnIn(at) {
+		t.Fatalf("the rebuilt claim holds %s = false, want it held by the taken prompt", at)
+	}
+}
+
+// The rebuilt machine asks the agent where the task stands at its next decision (askFirst). Its
+// answer says nothing of a prompt still in its pre-turn work, and only a record in the claim's row
+// lets the taken prompt's copy go, so the copy stays held through the question: here the task's
+// resend then waits behind another claim's turn in the same copy.
+func TestATakenPromptsCopyStaysHeldThroughTheRestartQuestion(t *testing.T) {
+	t.Parallel()
+	var otherInTurn atomic.Bool
+	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "implementer@example.invalid"}, nil
+		}
+		h.deps.IssueInTurn = func(AdoptionCopy) (claim.Token, bool) { return testerToken, otherInTurn.Load() }
+	})
+	conn := h.connectOrdered()
+	at := h.takePrompt()
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	s.refuseWhere(func(string, Claim) bool { return false })
+	conn.take()
+
+	otherInTurn.Store(true)
+	h.advance(testProbe)
+	h.must(IssueTurnEnded{Claim: h.token})
+	h.settle(h.m)
+	asked := conn.take()
+	if !slices.Contains(asked, "get_state") || slices.ContainsFunc(asked, func(a string) bool { return strings.HasPrefix(a, "prompt ") }) {
+		t.Fatalf("the agent was asked %v, want its state asked and no prompt sent while another claim's turn holds the copy", asked)
+	}
+	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+		t.Fatalf("after the question the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", view.SendInFlight, at, view.TurnIn(at))
+	}
+}
+
+// A daemon start builds the claim from its row, and the row still holds the prompt's read mark with
+// no confirmation over the process the restart left running: the prompt's turn can still start
+// there, so the restored claim holds the task's copy, and no wake of the issue lets another claim
+// adopt it.
+func TestARestartKeepsTheCopyOfATakenPromptHeld(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	at := h.takePrompt()
+
+	h.restart()
+	if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the restored task is %+v, want it read and confirmed by no turn", p)
+	}
+	if !h.m.View().TurnIn(at) {
+		t.Fatalf("the restored claim holds %s = false, want it held by the taken prompt", at)
+	}
+}
+
+// A restored claim's taken prompt holds its copy with no connection to the shim as well: the agent
+// can start the prompt's turn while the daemon cannot see it. The hold ends with the process: the
+// runtime's report that it is gone lets the copy go.
+func TestARestoredTakenPromptsHoldEndsWithItsProcess(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	at := h.takePrompt()
+
+	h.restart()
+	h.conns.Remove(h.token)
+	if !h.m.View().TurnIn(at) {
+		t.Fatalf("the restored claim with no connection holds %s = false, want it held by the taken prompt", at)
+	}
+	h.dies()
+	if view := h.m.View(); view.TurnIn(at) {
+		t.Fatalf("the claim is %s with its process gone = %v and holds %s, want it free once the runtime found the process gone", view.State, view.ProcessGone, at)
+	}
+}
+
+// A rebuild forgets what memory knew of the process's end (Machine.processGone), but the row can
+// record the end of the very process the prompt went to (Claim.ProcessEndedAt). That process starts
+// no turn, so the rebuilt claim holds no copy for its prompt.
+func TestARebuildOverARecordedProcessEndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	at := h.takePrompt()
+	row, found, err := h.store.ReadClaim(h.ctx, h.token)
+	if err != nil || !found || row.Locator == nil {
+		t.Fatalf("read the claim's row: found %v over process %+v, %v", found, row.Locator, err)
+	}
+	row.ProcessEnded = EndedProcess{Generation: row.Generation, Incarnation: row.Locator.Incarnation, At: h.clock.Now()}
+	if err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatalf("record the end of the claim's process on its row: %v", err)
+	}
+
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	view := h.m.View()
+	if view.ProcessEndedAt().IsZero() {
+		t.Fatalf("the rebuilt claim records no end of its process %+v, want the row's", view.Locator)
+	}
+	if view.TurnIn(at) {
+		t.Fatalf("the rebuilt claim holds %s over a process its row records ended, want it free", at)
+	}
+}
+
+// The start of a send is no record that the prompt the agent took has ended. Here the restarted
+// task's resend starts and its adoption of the working copy fails before any prompt is written:
+// the read mark stands, so the taken prompt still holds the copy.
+func TestAResendThatWritesNoPromptKeepsTheTakenPromptsCopyHeld(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "implementer@example.invalid"}, nil
+		}
+	})
+	conn := h.connectOrdered()
+	at := h.takePrompt()
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	s.refuseWhere(func(string, Claim) bool { return false })
+	conn.take()
+	adoptions := len(h.rt.CallsOf("AdoptWorkingCopy"))
+	h.rt.FailAdoptWorkingCopy(fmt.Errorf("worker-stream: adopt_working_copy: %w", runtime.ErrNoAnswer))
+
+	h.advance(testProbe)
+	h.must(IssueTurnEnded{Claim: h.token})
+	h.settle(h.m)
+	h.m.Wait()
+	if made := len(h.rt.CallsOf("AdoptWorkingCopy")); made <= adoptions {
+		t.Fatalf("adoptions = %d after the restart question, want a resend's adoption beyond the %d before", made, adoptions)
+	}
+	if asked := conn.take(); slices.ContainsFunc(asked, func(a string) bool { return strings.HasPrefix(a, "prompt ") }) {
+		t.Fatalf("the agent was asked %v, want no prompt written by a resend whose adoption failed", asked)
+	}
+	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+		t.Fatalf("after the resend failed the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", view.SendInFlight, at, view.TurnIn(at))
+	}
+}
+
+// A prompt whose send the compaction held, and whose acknowledgement never came, carries no read
+// mark: no record says the agent took it. So it holds no copy once its send is over and the
+// compaction's turn has ended, and a rebuild after a refused claim write finds nothing to hold
+// either, so nothing can keep the copy with no record to end it.
+func TestAPromptNoAcknowledgementMarkedHoldsNoCopyOnceItsSendIsOver(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
+		RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 5}, unansweredPrompt)
+	sendRunsOutUnderTheHandoff(t, h, gated, sent)
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	h.m.Wait()
+	p := h.pending()
+	at := p.BranchOf(h.claim().Issue)
+	if !p.DeliveredAt.IsZero() || h.state() != StateReady {
+		t.Fatalf("after the compaction the claim is %s with %+v pending, want ready with the task unread", h.state(), p)
+	}
+	if h.m.View().TurnIn(at) {
+		t.Fatalf("after the compaction the held prompt holds %s, want it free: no acknowledgement marked the task read", at)
+	}
+
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: testToken}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.View().TurnIn(at) {
+		t.Fatalf("the rebuilt claim holds %s for a prompt no acknowledgement marked, want it free", at)
 	}
 }
 

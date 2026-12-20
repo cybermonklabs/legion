@@ -711,6 +711,23 @@ func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supe
 // adoptions is how many working copies the runtime has been asked to adopt so far.
 func (r *issueRig) adoptions() int { return len(r.rt.CallsOf("AdoptWorkingCopy")) }
 
+// drain waits until token's machine m has handled every event posted to its inbox so far
+// (handled), and every send that handling started (Machine.Wait).
+func (r *issueRig) drain(token claim.Token, m *supervise.Machine) {
+	r.t.Helper()
+	r.handled(token)
+	m.Wait()
+}
+
+// handled waits until token's machine has handled every event posted to its inbox so far
+// (supervisor.drained), and not for a send in flight, which a gated prompt can hold.
+func (r *issueRig) handled(token claim.Token) {
+	r.t.Helper()
+	done := make(chan struct{})
+	r.sup.drained(token, done)
+	testwait.Receive(r.t, "the machine of "+string(token)+" to handle what was posted to it", done)
+}
+
 // gatedPrompt holds every prompt at the door until the test lets it through, so a test can ask
 // what the issue's other claims read while a send is in flight and no turn has started.
 type gatedPrompt struct {
@@ -931,6 +948,241 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 				return len(testerConn.Prompts()) == 1
 			})
 		})
+	}
+}
+
+// Oh My Pi's agent_start can reach the daemon before the answer to the prompt that caused it
+// (supervise's ackedInTurn). A turn that starts while a phase task's send is in flight may be in
+// any working copy of the issue, so it holds every phase task of the issue
+// (supervise.ClaimView.TurnIn). The prompt's acknowledgement then places that turn in its task's
+// copy (takeAck), which lets go of every other copy, and a held task of another task's copy goes
+// at that acknowledgement, not at the turn's end: the machine tells every decision that lets go of
+// a copy its claim held (supervise.Deps.HoldReleased), and the daemon wakes the issue's other
+// claims (wakeIssue). A held task of the turn's own copy waits for the turn's end. So does one held
+// by a send that the agent acknowledges before its turn starts: the prompt the agent took holds its
+// task's copy until the claim's row records its turn (supervise.ClaimView.TakenCopy), and that turn
+// holds it to its end. The daemon walk this guards is the tasks rig's
+// (TestThreeTasksOfOneRoleRunAtOneTime), whose panes begin each turn as its prompt arrives.
+func TestATaskOfAnotherCopyGoesAtTheAcknowledgementOfAPromptWhoseTurnStartedFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		branch    string
+		turnFirst bool
+		held      bool
+	}{
+		{name: "task b's copy, under a turn that began before its acknowledgement", branch: "legion/LEGION-209.b", turnFirst: true},
+		{name: "the issue's own copy, under a turn that began before its acknowledgement", turnFirst: true, held: true},
+		{name: "the issue's own copy, under a send acknowledged before its turn", held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+			requireHeld := func(why string) {
+				t.Helper()
+				rig.drain(tester, waiting)
+				if prompts := testerConn.Prompts(); len(prompts) != 0 {
+					t.Fatalf("the tester was prompted %+v %s, want its task held", prompts, why)
+				}
+			}
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the implementer's task: %v", err)
+			}
+			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
+			if tc.turnFirst {
+				// The agent_start reaches the machine through its inbox, as the stream posts it,
+				// while the send still waits for the prompt's answer.
+				rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
+				rig.handled(implementer)
+				if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
+					t.Fatalf("the implementer is %s with its send in flight = %v in copy %q, want it working with its send in flight in no known copy",
+						view.State, view.SendInFlight, view.AgentCopy)
+				}
+			}
+			adoptions := rig.adoptions()
+
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the task", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			requireHeld("while task a's send was in flight")
+			if got := rig.adoptions(); got != adoptions {
+				t.Fatalf("adoptions = %d while task a's send was in flight, want the %d made before", got, adoptions)
+			}
+
+			close(gated.release)
+			writing.Wait()
+			if view := writing.View(); view.SendInFlight || view.AgentCopy != "legion/LEGION-209" {
+				t.Fatalf("the implementer's send in flight = %v in copy %q after its acknowledgement, want no send and the issue's own copy",
+					view.SendInFlight, view.AgentCopy)
+			}
+			if !tc.held {
+				rig.drain(tester, waiting)
+				if prompts := testerConn.Prompts(); len(prompts) != 1 {
+					t.Fatalf("the tester was prompted %+v once the acknowledgement placed task a's turn in the issue's own copy, want its task once", prompts)
+				}
+				if sent := testerConn.Prompts()[0]; sent.Message != "test the task" {
+					t.Fatalf("the tester was sent %+v, want its own task", sent)
+				}
+				made := rig.rt.CallsOf("AdoptWorkingCopy")
+				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
+				}
+				return
+			}
+			requireHeld("once task a's prompt was acknowledged")
+			if !tc.turnFirst {
+				rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
+				rig.drain(implementer, writing)
+				requireHeld("while task a's turn was open")
+			}
+			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
+				return len(testerConn.Prompts()) == 1
+			})
+		})
+	}
+}
+
+// A prompt the agent has acknowledged and whose turn has not started still holds its task's working
+// copy: the agent is about to start that turn there, and an adoption of the copy meanwhile can move
+// its author or start a new change under the turn (supervise.ClaimView.TakenCopy). No wake of the
+// issue may let a third claim adopt it. Here the planner's prompt of task b's copy is acknowledged
+// and its turn has not started, while the implementer's acknowledgement places a turn that began
+// before it (supervise.Deps.HoldReleased) and that turn then ends (wakeIssue): two wakes, the
+// second of which the daemon gives without this change too. The tester's task of task b's copy
+// waits through both and through the planner's turn, and goes at that turn's end.
+func TestAnAcknowledgedPromptHoldsItsCopyThroughAnotherClaimsWakeUntilItsTurn(t *testing.T) {
+	t.Parallel()
+	const taskB = "legion/LEGION-209.b"
+	rig := newIssueRig(t)
+	implementing := newGatedPrompt()
+	implementer, writing := rig.ready(claim.RoleImplementer, implementing)
+	planning := newGatedPrompt()
+	planner, plans := rig.ready(claim.RolePlanner, planning)
+	testerConn := fake.NewConn()
+	tester, waiting := rig.ready(claim.RoleTester, testerConn)
+	requireHeld := func(why string) {
+		t.Helper()
+		rig.drain(tester, waiting)
+		if prompts := testerConn.Prompts(); len(prompts) != 0 {
+			t.Fatalf("the tester was prompted %+v %s, want its task held", prompts, why)
+		}
+	}
+
+	if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+		Phase: phase.Implementing, Generation: 1}); err != nil {
+		t.Fatalf("deliver the implementer's task: %v", err)
+	}
+	testwait.Receive(t, "the implementer's send to reach its prompt", implementing.entered)
+	if err := plans.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "plan task b", ID: "outbox:2",
+		Phase: phase.Planning, Generation: 1, Branch: taskB}); err != nil {
+		t.Fatalf("deliver the planner's task: %v", err)
+	}
+	testwait.Receive(t, "the planner's send to reach its prompt", planning.entered)
+	adoptions := rig.adoptions()
+	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test task b", ID: "outbox:3",
+		Phase: phase.Testing, Generation: 1, Branch: taskB}); err != nil {
+		t.Fatalf("deliver the tester's task: %v", err)
+	}
+	requireHeld("while the planner's send to task b's copy was in flight")
+
+	rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
+	rig.handled(implementer)
+	close(planning.release)
+	plans.Wait()
+	if view := plans.View(); view.State == supervise.StateWorking || view.SendInFlight {
+		t.Fatalf("the planner is %s with its send in flight = %v after its acknowledgement, want its turn not started and no send", view.State, view.SendInFlight)
+	}
+	close(implementing.release)
+	writing.Wait()
+	rig.drain(planner, plans)
+	requireHeld("once the implementer's acknowledgement woke the issue while the planner's acknowledged prompt had not started its turn")
+	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+	rig.drain(implementer, writing)
+	requireHeld("once the implementer's turn ended while the planner's acknowledged prompt had not started its turn")
+
+	rig.sup.post(planner, supervise.StreamTurnStart{Claim: planner})
+	rig.drain(planner, plans)
+	requireHeld("while the planner's turn was open")
+	rig.sup.post(planner, supervise.StreamTurnEnd{Claim: planner})
+	rig.drain(planner, plans)
+	rig.drain(tester, waiting)
+	if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task b" {
+		t.Fatalf("the tester was prompted %+v once the planner's turn ended, want its task once", prompts)
+	}
+	made := rig.rt.CallsOf("AdoptWorkingCopy")
+	if len(made) != adoptions+1 || made[adoptions].Branch != taskB || made[adoptions].Identity.Name != "legion-tester[bot]" {
+		t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, taskB)
+	}
+}
+
+// A prompt holds its task's working copy only while its process can still start that prompt's
+// turn (supervise.ClaimView.TakenCopy). Once the runtime reports the process gone, no turn of it
+// can start, so the copy is free, also while the claim stays over its dead process because its
+// relaunch is refused. Here the implementer's process dies between its prompt's acknowledgement
+// and its turn's start: the tester's task of that copy is held before, and goes at its next
+// decision after.
+func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	claims := &relaunchRefusingStore{outboxClaimStore: &outboxClaimStore{}}
+	rig.sup.deps.Store = claims
+	implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
+	testerConn := fake.NewConn()
+	tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+	if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+		Phase: phase.Implementing, Generation: 1}); err != nil {
+		t.Fatalf("deliver the implementer's task: %v", err)
+	}
+	writing.Wait()
+	launch := writing.Claim().Generation
+	if view := writing.View(); view.State == supervise.StateWorking || view.SendInFlight {
+		t.Fatalf("the implementer is %s with its send in flight = %v, want its prompt taken and its turn not started", view.State, view.SendInFlight)
+	}
+	adoptions := rig.adoptions()
+	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test task a", ID: "outbox:2",
+		Phase: phase.Testing, Generation: 1}); err != nil {
+		t.Fatalf("deliver the tester's task: %v", err)
+	}
+	waiting.Wait()
+	if prompts := testerConn.Prompts(); len(prompts) != 0 {
+		t.Fatalf("the tester was prompted %+v while the implementer's taken prompt had not started its turn, want its task held", prompts)
+	}
+
+	claims.refuseRelaunches()
+	loc := writing.Claim().Locator
+	if loc == nil {
+		t.Fatalf("%s records no process for the runtime to find gone", implementer)
+	}
+	err := writing.Handle(rig.ctx, supervise.RuntimeObservation{
+		Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: rig.sup.deps.Clock.Now()},
+	})
+	if err != nil && !errors.Is(err, errRelaunchRefused) {
+		t.Fatalf("the runtime's report that %s's process is gone: %v", implementer, err)
+	}
+	writing.Wait()
+	if view := writing.View(); !view.ProcessGone || view.Generation != launch {
+		t.Fatalf("the implementer is at launch %d with its process gone = %v, want launch %d over its dead process", view.Generation, view.ProcessGone, launch)
+	}
+
+	if err := waiting.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: tester}); err != nil {
+		t.Fatalf("wake the tester: %v", err)
+	}
+	waiting.Wait()
+	if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task a" {
+		t.Fatalf("the tester was prompted %+v once the implementer's process was found gone, want its task once", prompts)
+	}
+	made := rig.rt.CallsOf("AdoptWorkingCopy")
+	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
+		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
 	}
 }
 
