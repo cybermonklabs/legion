@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"testing"
@@ -147,11 +148,12 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
 				ended: "failed 0", at: 2, state: TaskDone},
 			control: wovOutcome{ended: "passed 0", at: 2, state: TaskDone}},
-		// G5: on a plan that attests, a fail while GitHub holds an approval is taken, not refused
-		// FAILED_TASKS_NEED_REJECTION, and records m's defect. The control is refused, as before.
+		// G5: on a plan that attests, a fail naming m while GitHub holds an approval is taken, not
+		// refused FAILED_TASKS_NEED_REJECTION, and records m's defect. The control, where GitHub still
+		// decides, is refused, as before.
 		{name: "a_fail_while_github_approves_is_taken_and_records_one_defect",
 			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true),
-			event: wovReview("m", "m1", VerdictFail),
+			event: wovReview("m", "m1", VerdictFail, "m"),
 			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
 				ended: "failed 0", at: 2, state: TaskPassed},
 			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 2, state: TaskRunning}},
@@ -232,4 +234,90 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wovAttested is each attestation the attester task keeps of its place place, as "task verdict".
+func wovAttested(s State, attester string, place int64) []string {
+	var got []string
+	for _, a := range s.Evidence {
+		if a.Attester == attester && a.Position == place {
+			got = append(got, a.Task+" "+a.Verdict)
+		}
+	}
+	return got
+}
+
+// A reviewer's pass of a task whose own work is on main attests that work as a pass: its report
+// alone decides the round, so no approval on GitHub turns its read into a pass (approveAttestation),
+// and the task's cover at its own finish (attesterCovered) holds on the report. The control, m's
+// work not on main, keeps the read the round's approval waits for.
+//
+// The fault it catches is a pass of work on main kept as a read, under which the task never finishes
+// though its reviewer passed it.
+func TestAReviewersPassOfWorkOnMainAttestsIt(t *testing.T) {
+	t.Parallel()
+	start := msImplementing(PullRequestOpen, []LineStep{msImplStep("i"), msReviewStep}, 2, Reviewer, "v", ReviewDecision{}, nil, true)
+	got, _ := Step(onMainFact(start, true, "m"), wovReview("m", "m1", VerdictPass))
+	if a := wovAttested(got, "m", 2); !slices.Equal(a, []string{"m pass"}) {
+		t.Errorf("with m's work on main its reviewer's pass kept %v, want [m pass]", a)
+	}
+	got, _ = Step(onMainFact(start, false, "m"), wovReview("m", "m1", VerdictPass))
+	if a := wovAttested(got, "m", 2); !slices.Equal(a, []string{"m read"}) {
+		t.Errorf("the control kept %v, want [m read]", a)
+	}
+}
+
+// A reviewer's verdict on a task whose own work is not on main gives that step nothing yet: the
+// round stays GitHub's (verdictOf; INFRA-3570 plan task p-mc-review-pass widens the read), so a
+// completion with the verdict fail or pass answers as one with none, in what it moves, refuses,
+// records, tells and attests. The cases are a review beside an approval, beside a request for
+// changes and with no decision, on a plan that attests and one that does not, and an integration
+// task's review of an input.
+//
+// The fault it catches is a reviewer's verdict read where the round is still GitHub's, under which a
+// fail beside an approval is refused or returns the work, and a pass beside a request for changes
+// moves on.
+func TestAReviewersVerdictOnWorkNotOnMainIsReadAsNone(t *testing.T) {
+	t.Parallel()
+	implReview := []LineStep{msImplStep("i"), msReviewStep}
+	for _, c := range []struct {
+		name  string
+		start State
+		task  string
+	}{
+		{name: "beside_an_approval", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true)},
+		{name: "beside_a_request_for_changes", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true)},
+		{name: "with_no_decision", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true)},
+		{name: "beside_an_approval_on_a_plan_that_does_not_attest", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, false)},
+		{name: "an_integration_review_beside_an_approval", start: wovIntegration(msDecision(DecisionApproved, "c1")), task: "c"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			task, commit := cmp.Or(c.task, "m"), "m1"
+			if task == "c" {
+				commit = "c1"
+			}
+			none, noneEffects := Step(c.start, wovReview(task, commit, ""))
+			want := wovRead(none, noneEffects, task)
+			for _, verdict := range []string{VerdictFail, VerdictPass} {
+				got, effects := Step(c.start, wovReview(task, commit, verdict))
+				if o := wovRead(got, effects, task); !wovEqual(o, want) {
+					t.Errorf("a reviewer's verdict %s answered %+v, want %+v as with none\neffects %+v", verdict, o, want, effects)
+				}
+				if a, w := wovAttested(got, task, placeOf(c.start, task)), wovAttested(none, task, placeOf(c.start, task)); !slices.Equal(a, w) {
+					t.Errorf("a reviewer's verdict %s kept the attestations %v, want %v as with none", verdict, a, w)
+				}
+			}
+		})
+	}
+}
+
+// placeOf is the place task stands at in s.
+func placeOf(s State, task string) int64 {
+	for _, t := range s.Tasks {
+		if t.ID == task {
+			return t.At
+		}
+	}
+	return 0
 }
