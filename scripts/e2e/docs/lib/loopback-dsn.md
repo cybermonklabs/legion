@@ -84,8 +84,10 @@ A refusal names the database, the host, and every keyword libpq does not read ba
 
 `loopback-dsn.py NAME WHAT --url DATABASE` prints the same connection as a `postgres://` URL, for a client that takes no keyword/value string: Bun's SQL client, to which Oh My Pi hands the contents of its `OMP_SESSION_SQL_DSN_FILE`.
 `envoy-session-delivery.sh --pi-sql-session` reaches it through `run_database_postgres_url_env`.
-It refuses what `--dbname` refuses, and three more: a keyword such a URL does not carry (it carries `host`, `port`, `user`, `password`, `dbname` and `sslmode`), a password with no user name, which a URL holds only after one, and a port that is no number.
-Every other value is percent-encoded, and libpq reads the URL back before the helper prints it, as it reads back the `--dbname` string.
+It refuses what `--dbname` refuses, and two more: a keyword such a URL does not carry (it carries `host`, `port`, `user`, `password`, `dbname` and `sslmode`), and a port that is no number.
+Every other value is percent-encoded.
+A password with no user name goes after an empty user name and its colon, before the `@`, which libpq and Bun's SQL client both read as no user name, as the DSN gives it.
+libpq reads the URL back before the helper prints it, as it reads back the `--dbname` string.
 
 The refusals are a character that does not print in the DSN (`str.isprintable()` is false for the C0 controls, DEL, the C1 controls, the bidirectional format characters and the surrogates), a host, `hostaddr` or `service` holding a character that does not print after libpq decodes it, a DSN libpq cannot parse, a DSN with no host, a host list of more than one (libpq connects to the next host when the first does not answer), a `hostaddr` parameter, a `service` parameter (whose entry in `~/.pg_service.conf` can set `hostaddr`, which sends the connection to another address), and a host that is none of the three loopback names.
 The `--dbname` mode refuses one more: any keyword whose value holds such a character, since it writes every value back.
@@ -99,7 +101,7 @@ There is no second, weaker check to fall back on.
 the DSN a run is given, `localhost` and `::1`, a `host=` parameter, a host name inside the user name, an empty `hostaddr=`, the two forms with a `?` inside the user name, a second `@` inside the authority, a `?` right before the `@`, a password of bytes that are no UTF-8 text, a `%68ost=` key, a Unix-socket directory, a newline before an `&host=`, a percent-encoded newline, a percent-encoded escape sequence and a percent-encoded C1 control in the host, two hosts, a `hostaddr`, a `service`, a remote host, a DSN with no host, a DSN libpq cannot parse, and an unset variable.
 It drives `run_database_url` over seven DSNs — a `?` in the user name, a host name in the user name, a DSN whose text ends in a `?`, the DSN a run is given, the two a WHATWG `URL` reads another host from, and one whose query sets `dbname` — and pins the string the rewrite answers with, which libpq has read back inside the helper.
 Two more cases pin a refusal of that mode: a password of bytes libpq reads as no UTF-8 text, and a percent-encoded newline in a password.
-It drives the `--url` mode, through `run_database_postgres_url_env`, over the DSN a run is given and a DSN whose user, password and database need percent-encoding on `::1`, and pins the URL; and it pins that mode's refusals of a password with no user, a keyword the URL does not carry and a port that is no number, none of which prints the password.
+It drives the `--url` mode, through `run_database_postgres_url_env`, over the DSN a run is given, a DSN whose user, password and database need percent-encoding on `::1`, and a keyword/value DSN with a password and no user, pins each URL and checks that Bun's SQL client reads every value back; and it pins that mode's refusals of a keyword the URL does not carry and of a port that is no number, neither of which prints the password.
 With `LEGION_TEST_PG_DSN` set, one more case makes a database of its own on that loopback server and runs `empty_public_schema` twice.
 It checks that a standalone sequence and a table-owned sequence are removed, the extensions stay, and the next migration can create the same sequence again.
 Without that service variable the case skips and names it; with it, missing `psql` or `python3` fails the case.

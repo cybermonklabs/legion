@@ -194,18 +194,21 @@
 # before reopening its live view. `kill -USR2 <pid>` restarts only Oh My Pi the same way: a
 # SIGKILL, then `omp --resume <session file>` under the same id, done at `Oh My Pi restart
 # complete:`. Both also work with `--serve --plugins-from <rev>`.
-# `touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's replacement stops its agent
-# instead: SIGTERM to omp alone, up to 30 s (a deployed pod's terminationGracePeriodSeconds) for
-# it to exit, then SIGKILL to what is left of its process group, as the kubelet sends once that
-# grace is over. The run then reads the transcript's last record, which on a clean exit is Oh My
-# Pi's session_exit record (#recordSessionExit, session/agent-session.ts at the pin, written once
-# the session holds an assistant reply or a call left pending), and resumes the session as the
-# kill path does. It is done at `Oh My Pi clean restart complete:`, which says how omp ended and
-# whether the transcript ends in session_exit, quoting that record or the record it ends in.
+# `touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's worker shim stops its agent
+# instead (terminate, packages/daemon/internal/shim/shim.go): SIGTERM to omp alone, up to the
+# shim's grace for it to exit, then SIGKILL to omp. The grace is shim.DefaultGrace, which the run
+# reads from this checkout's shim.go at setup, the grace `legion worker-shim` runs with
+# (workerShimGrace, cmd/legion/worker_shim.go). The run counts the records the transcript holds
+# before the SIGTERM, and once omp has ended looks after them for the session_exit record Oh My
+# Pi appends as it exits (#recordSessionExit, session/agent-session.ts at the pin, written once
+# the session holds an assistant reply or a call left pending), so an earlier stop's session_exit
+# never counts and this stop's counts whatever record follows it. It then resumes the session as
+# the kill path does, done at `Oh My Pi clean restart complete:`, which says how omp ended and
+# quotes the session_exit this stop wrote, or says it wrote none and names the last record since.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
 # script. Teardown stops every process and drops the run's database, and with --pi-sql-session
-# that session's database too, once it has written that session's rows into the evidence
-# directory (below). Do not give --serve with --disruptions, --expect-lost or
+# then keeps that session's tables in the evidence directory and drops its database too (below).
+# Do not give --serve with --disruptions, --expect-lost or
 # --resume-plugins-from.
 # For a local RUM proof, give --serve all four DISPATCH_RUM_* settings and the loopback
 # DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
@@ -301,12 +304,14 @@
 # naming it as piSql (its id, row key, home, fifo, logs, database and DSN file) beside pi and cc,
 # and again after each restart. `touch <evidence>/pi-sql-restart` SIGKILLs it and resumes it under
 # the same id, done at `Oh My Pi on SQL restart complete:`, and `touch
-# <evidence>/pi-sql-clean-restart` restarts it as pi-clean-restart restarts pi, reading the last
-# record from its row, done at `Oh My Pi on SQL clean restart complete:`. The session's rows go
-# with its database, so at teardown, once the session has stopped, the run writes what that
-# database still holds into sessions/pi-sql/ in the evidence directory, omp_session_files.jsonl
-# (each row with the session's whole stored text as `text`) and omp_session_leases.jsonl, before
-# it drops the database with Dispatch's and removes the DSN file.
+# <evidence>/pi-sql-clean-restart` restarts it as pi-clean-restart restarts pi, reading its
+# records from its row, done at `Oh My Pi on SQL clean restart complete:`. The session's rows go
+# with its database. So teardown, after it has stopped every process, removed the DSN file and
+# dropped Dispatch's database, writes every table the session's database lists in schema public,
+# where the store makes its tables, into sessions/pi-sql/stored/<table>.jsonl, one JSON line per
+# row as to_jsonb writes it, and sessions/pi-sql/stored/transcripts.jsonl, each omp_session_files
+# row's path and the session's whole stored text; then it drops the session's database, also when
+# a table could not be read, which it names on stderr.
 #
 # --codex-plugins-from <rev>[,<rev>...], which only --real-sessions takes, runs the one Codex
 # thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in
@@ -426,7 +431,7 @@
 # BUN_INSTALL_CACHE_DIR when set.
 # Everything started is stopped on exit by the pid it was started as, and the Codex session of
 # --real-sessions as codex-next stops it; the run's databases are dropped, --pi-sql-session's after
-# its rows are written into the evidence directory; the evidence directory is kept.
+# its tables are written into the evidence directory; the evidence directory is kept.
 # Manual only, never CI: it needs a model provider.
 #
 # Exit status: 0 every count as expected and the order held (or, with --expect-lost, every named
@@ -573,9 +578,9 @@ if [[ -n "$serve" && -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:+set}" &&
   refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_INTAKE_ORIGIN to keep telemetry on this machine"
 fi
 # conversation.json, for a browser driver: the conversation fixtures' stack writes it for its own
-# driver, live-conversation.ts, and --pi-sql-session's writes it too, for a person or a browser
-# drive kept outside this repository (c-live-standard's step 5, run by hand or as a served Job),
-# which finds the SQL-storage session there as piSql; nothing in this repository reads that key.
+# driver, live-conversation.ts, and --pi-sql-session's writes it too, so that a person or a browser
+# drive can open the live view of an Oh My Pi session kept in SQL storage, as a deployed agent's is,
+# and find that session there as piSql; nothing in this repository reads that key.
 writes_manifest=""
 [[ -z "$conversation_fixtures$pi_sql_session" ]] || writes_manifest=1
 
@@ -673,6 +678,17 @@ model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
 real_codex_model=${SESSION_DELIVERY_CODEX_MODEL:-gpt-5.5}
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
+# The seconds a pod's worker shim gives a SIGTERMed agent before it kills it, which a clean restart
+# gives omp: shim.DefaultGrace in this checkout's packages/daemon/internal/shim/shim.go, the
+# grace `legion worker-shim` runs with (workerShimGrace, cmd/legion/worker_shim.go).
+shim_grace_s=""
+if [[ -n "$serve" ]]; then
+  shim_grace_s=$(sed -n 's/^[[:space:]]*DefaultGrace = \([1-9][0-9]*\) \* time\.Second$/\1/p' \
+    "$repo_root/packages/daemon/internal/shim/shim.go")
+  [[ "$shim_grace_s" =~ ^[1-9][0-9]*$ ]] ||
+    refuse "could not read the worker shim's grace, DefaultGrace = <n> * time.Second, from packages/daemon/internal/shim/shim.go: a clean restart gives omp that grace"
+fi
+readonly shim_grace_s
 # The worker image's pin, which is the Claude Code a Legion pane runs, so the proof runs the same
 # one; SESSION_DELIVERY_CLAUDE_CODE names another.
 claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
@@ -822,20 +838,28 @@ pi_sql_psql() {
     psql_env LEGION_TEST_PG_DSN -X -q -At -v ON_ERROR_STOP=1 -c "\\c \"$pi_sql_database\"" -c "$1"
 }
 # keep_pi_sql_rows: what the SQL-storage session's database still holds once the session has
-# stopped, written into the evidence directory before cleanup drops the database, so a reading
-# keeps it: sessions/pi-sql/omp_session_files.jsonl, one JSON line per row, its content replaced by
-# the session's whole stored text (`text`, pi_sql_text), and sessions/pi-sql/omp_session_leases.jsonl,
-# one line per lease row.
+# stopped, written into sessions/pi-sql/stored/ before cleanup drops the database, so a reading
+# keeps it. The tables are the ones that database's catalog lists in schema public, where the store
+# makes every table of its own (PG_SCHEMA, session/sql-session-storage.ts at the pin), and the run
+# makes none there: <table>.jsonl holds one JSON line per row of each, as PostgreSQL's to_jsonb
+# writes it (a bytea as hex text). transcripts.jsonl holds one line per row of omp_session_files,
+# its path and its session's whole stored text (`text`, pi_sql_text). A table it cannot read is
+# named on stderr, and the database is dropped all the same.
 keep_pi_sql_rows() {
-  local table query
-  for table in omp_session_files omp_session_leases; do
-    query="select to_jsonb(t) from $table t order by t.session_id"
-    [[ "$table" == omp_session_leases ]] ||
-      query="select (to_jsonb(t) - 'content') || jsonb_build_object('text', $pi_sql_text) from omp_session_files t order by t.path"
-    pi_sql_psql "$query" >"$work/sessions/pi-sql/$table.jsonl" 2>>"$work/logs/pi-sql-rows.log" ||
-      printf '%s: could not keep the %s rows of database %s; see %s\n' "$me" "$table" "$pi_sql_database" \
-        "$work/logs/pi-sql-rows.log" >&2
+  local stored=$work/sessions/pi-sql/stored log=$work/logs/pi-sql-rows.log table tables
+  mkdir -p "$stored"
+  if ! tables=$(pi_sql_psql "select table_name from information_schema.tables
+    where table_schema = 'public' and table_type = 'BASE TABLE' order by 1" 2>>"$log"); then
+    printf '%s: could not list the tables of database %s; see %s\n' "$me" "$pi_sql_database" "$log" >&2
+    return
+  fi
+  for table in $tables; do
+    pi_sql_psql "select to_jsonb(t) from public.\"$table\" t order by 1" >"$stored/$table.jsonl" 2>>"$log" ||
+      printf '%s: could not keep table %s of database %s; see %s\n' "$me" "$table" "$pi_sql_database" "$log" >&2
   done
+  pi_sql_psql "select jsonb_build_object('path', t.path, 'text', $pi_sql_text) from public.omp_session_files t
+    order by t.path" >"$stored/transcripts.jsonl" 2>>"$log" ||
+    printf '%s: could not keep the transcripts of database %s; see %s\n' "$me" "$pi_sql_database" "$log" >&2
 }
 cleanup() {
   local status=$? label
@@ -2192,44 +2216,52 @@ pi_setting() {
   { (cd "${home[$1]}/cwd" && isolated_exec "" HOME="${home[$1]}/home" TMPDIR="${home[$1]}/tmp" -- \
     "$omp" config get "$2" --json) 2>/dev/null | jq -r '.value' 2>/dev/null; } || printf 'unread'
 }
-# clean_stop_omp LABEL: stops the Oh My Pi session LABEL as a pod's replacement stops its agent:
-# SIGTERM to omp alone, then up to 30 s, a deployed pod's terminationGracePeriodSeconds (the
-# sandbox runtime's golden manifests), for it to exit, then SIGKILL to what is left of its process
-# group, as the kubelet sends once that grace is over. Sets clean_stop to how omp ended.
+# clean_stop_omp LABEL: stops the Oh My Pi session LABEL as a pod's worker shim stops its agent
+# (terminate, packages/daemon/internal/shim/shim.go): SIGTERM to omp alone, then up to the shim's
+# grace, shim_grace_s, for it to exit, then SIGKILL to omp, as the shim sends once that grace is
+# over; then SIGKILL to what is left of omp's process group. Sets clean_stop to how omp ended.
 clean_stop_omp() {
   local label=$1 p=${pid[$1]} started=$SECONDS status=0
   kill -TERM "$p" 2>/dev/null || true
-  while running "$p" && ((SECONDS - started < 30)); do sleep 0.2; done
+  while running "$p" && ((SECONDS - started < shim_grace_s)); do sleep 0.2; done
   if running "$p"; then
-    clean_stop="did not exit within 30 s of its SIGTERM and was SIGKILLed"
+    clean_stop="did not exit within the worker shim's ${shim_grace_s} s grace after its SIGTERM and was SIGKILLed"
     kill -KILL "$p" 2>/dev/null || true
     wait "$p" 2>/dev/null || true
   else
     wait "$p" 2>/dev/null || status=$?
-    clean_stop="exited with status $status $((SECONDS - started)) s after its SIGTERM"
+    clean_stop="exited with status $status $((SECONDS - started)) s after its SIGTERM, within the worker shim's ${shim_grace_s} s grace"
   fi
   kill -KILL -- "-$p" 2>/dev/null || true
   unset "pid[$label]"
 }
-# exit_record LABEL: prints whether the Oh My Pi session LABEL's stored transcript (its file for
-# pi, its row's pi_sql_text for pi-sql) ends in the session_exit record Oh My Pi appends as it
-# exits (#recordSessionExit, session/agent-session.ts at the pin), quoting that record's data, or
-# else the record it ends in; returns 1 for the latter.
-exit_record() {
-  local last=""
+# stored_records LABEL: the Oh My Pi session LABEL's stored transcript, one record a line, blank
+# lines left out: its file for pi, its row's pi_sql_text for pi-sql.
+stored_records() {
   if [[ "$1" == pi-sql ]]; then
-    last=$(pi_sql_psql "select $pi_sql_text from omp_session_files t where t.path = '${transcript[pi-sql]//\'/\'\'}'" |
-      grep -v '^$' | tail -n 1) || true
+    pi_sql_psql "select $pi_sql_text from omp_session_files t where t.path = '${transcript[pi-sql]//\'/\'\'}'"
   else
-    last=$(grep -v '^$' "${transcript[$1]}" | tail -n 1) || true
-  fi
-  if jq -e '.type == "custom" and .customType == "session_exit"' >/dev/null 2>&1 <<<"$last"; then
-    printf 'its transcript ends in session_exit %s\n' "$(jq -c .data <<<"$last")"
+    cat -- "${transcript[$1]}"
+  fi | grep -v '^$'
+}
+# exit_record LABEL MARK: prints whether the Oh My Pi session LABEL's stored transcript holds,
+# after its first MARK records (what it held before the restart's SIGTERM), a session_exit record,
+# the one Oh My Pi appends as it exits (#recordSessionExit, session/agent-session.ts at the pin),
+# quoting the newest such record's data, or else how many records came after MARK and the last of
+# them; returns 1 for the latter. A session_exit an earlier stop wrote lies within MARK, and one
+# this stop wrote counts wherever a later record follows it.
+exit_record() {
+  local after found seen count
+  after=$(stored_records "$1" | tail -n "+$(($2 + 1))") || true
+  found=$(jq -cR 'fromjson? | select(.type == "custom" and .customType == "session_exit") | .data' <<<"$after" |
+    tail -n 1)
+  if [[ -n "$found" ]]; then
+    printf 'it wrote session_exit %s after the SIGTERM\n' "$found"
     return 0
   fi
-  local seen
-  seen=$(jq -ce '{type, customType}' <<<"$last" 2>/dev/null) || seen="none it can read"
-  printf 'its transcript does not end in session_exit: its last record is %s\n' "$seen"
+  count=$(grep -c . <<<"$after") || true
+  seen=$(tail -n 1 <<<"$after" | jq -ce '{type, customType}' 2>/dev/null) || seen="none it can read"
+  printf 'it wrote no session_exit after the SIGTERM: of the %s records stored since, the last is %s\n' "$count" "$seen"
   return 1
 }
 # restart_omp LABEL NAME [clean]: restarts the Oh My Pi session LABEL and resumes it from its
@@ -2237,12 +2269,13 @@ exit_record() {
 # process; NAME is how a failure calls the session. It SIGKILLs the session, or with `clean` stops
 # it as clean_stop_omp does and sets exit_seen to what exit_record read once omp had ended.
 restart_omp() {
-  local label=$1 previous
+  local label=$1 previous mark
   previous=$(instance_id "$label") ||
     fail "could not read the client instance ID for $2 session ${sid[$label]}"
   if [[ "${3:-}" == clean ]]; then
+    mark=$(stored_records "$label" | grep -c .) || true
     clean_stop_omp "$label"
-    exit_seen=$(exit_record "$label") || true
+    exit_seen=$(exit_record "$label" "${mark:-0}") || true
   else
     kill_label "$label" KILL
   fi
@@ -2335,7 +2368,7 @@ if [[ -n "$serve" ]]; then
   fi
   teardown_drops="drops the database"
   [[ -z "$pi_sql_session" ]] ||
-    teardown_drops="drops both databases, the SQL session's rows first written into $work/sessions/pi-sql"
+    teardown_drops="drops both databases, the SQL session's tables first written into $work/sessions/pi-sql/stored"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and %s\n' "$$" "$teardown_drops"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do

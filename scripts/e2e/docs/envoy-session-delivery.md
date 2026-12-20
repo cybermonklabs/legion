@@ -67,10 +67,12 @@ The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
 The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
-`touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's replacement stops its agent instead: SIGTERM to `omp` alone, up to 30 s for it to exit (a deployed pod's `terminationGracePeriodSeconds`), then SIGKILL to what is left of its process group, as the kubelet sends once that grace is over.
-The run then reads the transcript's last record and resumes the session as the kill path does.
-On a clean exit that record is Oh My Pi's `session_exit` (`#recordSessionExit` in the pinned release's `session/agent-session.ts`), which it writes once the session holds an assistant reply or a call left pending.
-It is done at `Oh My Pi clean restart complete:`, which says how `omp` ended, its exit status and seconds or that it outlived the grace, and whether the transcript ends in `session_exit`, quoting that record's data or the type of the record it ends in.
+`touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's worker shim stops its agent instead (`terminate` in `packages/daemon/internal/shim/shim.go`): SIGTERM to `omp` alone, up to the shim's grace for it to exit, then SIGKILL to `omp`.
+The grace is `shim.DefaultGrace`, which the run reads from this checkout's `shim.go` at setup, the grace `legion worker-shim` runs with (`workerShimGrace` in `packages/daemon/cmd/legion/worker_shim.go`).
+Before the SIGTERM the run counts the records the transcript holds; once `omp` has ended it looks after them for the `session_exit` record Oh My Pi appends as it exits (`#recordSessionExit` in the pinned release's `session/agent-session.ts`), which it writes once the session holds an assistant reply or a call left pending.
+So an earlier stop's `session_exit` never counts, and this stop's counts whatever record follows it.
+Then it resumes the session as the kill path does.
+It is done at `Oh My Pi clean restart complete:`, which says how `omp` ended, its exit status and seconds or that it outlived the grace, and quotes the data of the `session_exit` this stop wrote, or says it wrote none and names how many records came since and the type of the last.
 Under `--conversation-fixtures`, each restart, a clean one too, writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
 A Claude Code restart names the new bridge's inbox and never again a socket an earlier bridge left behind; an Oh My Pi restart leaves the bridge running and names its inbox unchanged.
 
@@ -100,17 +102,33 @@ It runs as the `--real-sessions` Oh My Pi runs, with the same plugin, argv, mode
 It keeps its session in SQL storage, as a deployed pod's Oh My Pi does: it gets `OMP_SESSION_STORAGE=sql` and `OMP_SESSION_SQL_DSN_FILE`, the two variables a pod's runtime sets (`packages/daemon/internal/runtime/sandbox/manifest.go`), and no other storage setting.
 That file, `sessions/pi-sql/config/session-dsn` with mode 0600, holds the `postgres://` URL of a database of the run's own, `<Dispatch's database>_omp_sessions`, made beside Dispatch's on the server `LEGION_TEST_PG_DSN` names.
 The URL comes from `run_database_postgres_url_env` in [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh), the `--url` mode of [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy), since Bun's SQL client takes no keyword/value string.
-`setup` refuses a DSN that URL cannot carry: one that sets a keyword other than the host, port, user, password, database and `sslmode`, a password with no user, or a port that is no number.
+`setup` refuses a DSN that URL cannot carry: one that sets a keyword other than the host, port, user, password, database and `sslmode`, or a port that is no number.
 Oh My Pi makes its tables there, and its CLI claims every session it writes (`claims: true` in the pinned release's `session-storage-config.ts`), so the session is rows of `omp_session_files` held by a lease row of `omp_session_leases`, and the session file `get_state` names is that row's key, not a file.
 A resume carries `OMP_SESSION_EXCLUSIVE=1`, as a pod's resume does, so it keeps the session's id or exits.
 The session gets the default session's setup prompt and registers at listener `shared` with the run's Dispatch on, as the other sessions do.
 The banner names it, and the run writes `conversation.json`, as `--conversation-fixtures` does, naming the session as `piSql`: its `id`, `transcript` (the row's key), `home`, `fifo`, `rpcLog`, `stderr`, `storage`, `database` and `dsnFile`, with its launch count as `launches.piSql`.
-No driver in this repository reads `piSql`: a person, or a browser drive of its own such as the step-5 drive of the live view's `c-live-standard` check, finds the session there.
+Nothing in this repository reads `piSql`: it is there so that a person or a browser drive can open the live view of an Oh My Pi session kept in SQL storage, as a deployed agent's is.
 `touch <evidence>/pi-sql-restart` SIGKILLs it and resumes it under the same id, done at `Oh My Pi on SQL restart complete:`, and writes the manifest again.
-`touch <evidence>/pi-sql-clean-restart` restarts it as `pi-clean-restart` restarts the default session, reading the last record from its row, done at `Oh My Pi on SQL clean restart complete:`, and writes the manifest again.
-The session's rows go with its database.
-So at teardown, once the session has stopped, the run writes what that database still holds into `sessions/pi-sql/` in the evidence directory: `omp_session_files.jsonl`, one JSON line per row with the session's whole stored text as `text` (the row's content, then its `omp_session_files_parts` in `start_offset` order), and `omp_session_leases.jsonl`, one line per lease row left.
-Then it drops the database with Dispatch's and removes the DSN file.
+`touch <evidence>/pi-sql-clean-restart` restarts it as `pi-clean-restart` restarts the default session, reading its records from its row, done at `Oh My Pi on SQL clean restart complete:`, and writes the manifest again.
+The session's rows go with its database, so teardown writes them into the evidence directory before it drops that database.
+In order: it stops every process the run started, removes Dispatch's identity token, its private directories under `/tmp` and the DSN file, and drops Dispatch's database.
+It then writes each table the session's database lists in schema `public`, where the store makes every table of its own (`PG_SCHEMA` in the pinned release's `session/sql-session-storage.ts`), into `sessions/pi-sql/stored/<table>.jsonl`, one JSON line per row as PostgreSQL's `to_jsonb` writes it.
+The list comes from the database, not from the script; at the pin it is these six, each holding what the release's own comments say:
+
+- `omp_session_files.jsonl`: one row per stored session file, keyed by `path` (the session file `get_state` names), with the text of its last whole write as `content`, its `byte_len`, `mtime_ms` and title;
+
+- `omp_session_files_parts.jsonl`: the text appended to each file since that write, by `path` and `start_offset`;
+
+- `omp_session_files_blobs.jsonl`: one row per blob a session references and cannot draw again, such as a picture's bytes, by `sha256`, with its `content` as hex text, its `byte_len`, `mime_type` and `created_ms`;
+
+- `omp_session_files_refs.jsonl`: one row per session `path` and blob `sha256` its transcript names;
+
+- `omp_session_files_ids.jsonl`: one row per stored file whose header names a session, its `path` and that `session_id`;
+
+- `omp_session_leases.jsonl`: the claims still held, one row per `session_id`, with the `holder`, `host`, `pid` and heartbeat; a session that stopped cleanly has released its own.
+
+Beside them it writes `sessions/pi-sql/stored/transcripts.jsonl`, one line per row of `omp_session_files`: its `path` and the session's whole stored text as `text`, the row's content then its parts in `start_offset` order.
+Last it drops the session's database, also when a table could not be read, which it names on stderr with the log `logs/pi-sql-rows.log`.
 
 `--codex-plugins-from <rev>[,<rev>...]`, which only `--real-sessions` takes, runs the one Codex thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in turn: the one built from each `<rev>` in order, then the plugins tree's.
 `touch <evidence>/codex-next` stops Codex and installs the next plugin, leaving Codex stopped so that the state directory can be changed between two plugins.
@@ -260,7 +278,7 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_CODEX_MODEL` | `gpt-5.5` | `--real-sessions` only: the Codex session's model |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
-| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, fixturebuckets, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts), with `sessions/pi-sql/` under `--pi-sql-session` (each launch's RPC output and stderr, and the rows its database held at teardown) |
+| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, fixturebuckets, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts), with `sessions/pi-sql/` under `--pi-sql-session` (each launch's RPC output and stderr, and in `stored/` the tables its database held at teardown) |
 | `SESSION_DELIVERY_NATSD_BIN` | built here | a prebuilt natsd, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/natsd`) |
 | `SESSION_DELIVERY_FIXTUREBUCKETS_BIN` | built here | a prebuilt `fixturebuckets`, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/fixturebuckets`); it provisions the run's NATS before either listener starts |
 | `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout (`packages/envoy`, `./cmd/dispatch`) |
@@ -294,7 +312,7 @@ The browser sends its batches to Dispatch; Dispatch sends the test batches to th
 If any RUM setting is present without a capture origin, `--serve` exits 2 before setup.
 The shell trace does not include the RUM values.
 `ANTHROPIC_BASE_URL` reaches the sessions alone, and `BUN_INSTALL_CACHE_DIR`, when the caller sets it, reaches `bunx`.
-On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database, and under `--pi-sql-session` the SQL session's database too, after it writes that session's rows into the evidence directory.
+On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database; under `--pi-sql-session` it then writes the SQL session's tables into the evidence directory and drops that session's database too.
 Exit status: 0 pass, or the negative control holds;
 1 a wrong count, an order break or a failed step (`FAIL <step>: …`); 2 refused (an input or tool is missing, or an input is wrong).
 Do not edit the script while a run is going: bash reads it as it runs.

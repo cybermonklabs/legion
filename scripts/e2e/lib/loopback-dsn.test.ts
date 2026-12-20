@@ -428,7 +428,8 @@ function postgresUrl(
 
 // The URL goes to Bun's SQL client, which Oh My Pi opens its SQL session storage with, so each
 // accepted row also checks that client reads every value back; the helper has already read the
-// URL back with libpq. Each refused row carries the password, which no refusal may print.
+// URL back with libpq. Every credential is built from `password`, and each refused row carries it,
+// which no refusal may print.
 host.describe(
   "lib/loopback-dsn.sh's run_database_postgres_url_env gives the run's database as a URL",
   () => {
@@ -451,7 +452,7 @@ host.describe(
     });
 
     test("a user, a password and a database that need it are percent-encoded, on ::1", () => {
-      const encoded = "p%3A%2F%40q%27x";
+      const encoded = `${password}%3A%2F%40%27`;
       const answer = postgresUrl(`postgres://u%40x:${encoded}@[::1]:5433/db`, "d b");
       expect(answer).toEqual({
         code: 0,
@@ -461,18 +462,27 @@ host.describe(
       const read = new SQL(answer.url).options;
       expect([read.username, read.password, read.port, read.database]).toEqual([
         "u@x",
-        "p:/@q'x",
+        `${password}:/@'`,
         5433,
         "d b",
       ]);
     });
 
+    // libpq and Bun's SQL client both read an empty user name before the colon as no user name,
+    // which is what the DSN gives, so each takes its own default user.
+    test("a password with no user goes after an empty user name", () => {
+      const answer = postgresUrl(`host=127.0.0.1 port=5433 password=${password} dbname=db`, "db_1");
+      expect(answer).toEqual({
+        code: 0,
+        url: `postgres://:${password}@127.0.0.1:5433/db_1`,
+        refusal: "",
+      });
+      const read = new SQL(answer.url).options;
+      expect([read.password, read.port, read.database]).toEqual([password, 5433, "db_1"]);
+      expect(read.username).not.toBe("");
+    });
+
     const refused: [string, string, string][] = [
-      [
-        "a password with no user",
-        `host=127.0.0.1 password=${password} dbname=db`,
-        "sets a password and no user, and a postgres:// URL holds a password only after a user name",
-      ],
       [
         "a keyword the URL does not carry",
         `postgres://u:${password}@127.0.0.1:5433/db?application_name=proof`,

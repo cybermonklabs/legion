@@ -41,9 +41,10 @@ database, the host, and every keyword libpq does not read back as the DSN sets i
 `--url DATABASE` prints the same connection as a `postgres://` URL, for a client that takes no
 keyword/value string: Bun's SQL client, to which Oh My Pi hands the contents of its
 OMP_SESSION_SQL_DSN_FILE. It refuses what `--dbname` refuses, a keyword such a URL does not carry
-(it carries host, port, user, password, dbname and sslmode), a password with no user name, which a
-URL holds only after one, and a port that is no number. Every other value is percent-encoded, and
-libpq reads the URL back before the helper prints it, as it reads back the `--dbname` string.
+(it carries host, port, user, password, dbname and sslmode), and a port that is no number. Every
+other value is percent-encoded; a password with no user name is written after an empty user name
+and its colon, before the `@`, which libpq and Bun's SQL client both read as no user name. libpq
+reads the URL back before the helper prints it, as it reads back the `--dbname` string.
 
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
@@ -230,18 +231,14 @@ def host_and_keywords(dsn, what):
 
 def postgres_url(host, want):
     """Return the postgres:// URL of the keywords want holds, on host, every value
-    percent-encoded, or raise the Refusal for a keyword such a URL does not carry or for a
-    password with no user name, which a URL holds only after one."""
+    percent-encoded, or raise the Refusal for a keyword such a URL does not carry or a port that
+    is no number. A password with no user name goes after an empty user name and its colon,
+    which libpq and Bun's SQL client both read as no user name."""
     others = sorted(set(want) - set(URL_KEYWORDS))
     if others:
         raise Refusal(
             f"sets {', '.join(others)}, which a postgres:// URL of the run's database does not"
             " carry"
-        )
-    if "password" in want and "user" not in want:
-        raise Refusal(
-            "sets a password and no user, and a postgres:// URL holds a password only after a"
-            " user name"
         )
     port = want.get("port", "0")
     if not (port.isascii() and port.isdigit()):
@@ -251,9 +248,9 @@ def postgres_url(host, want):
         return urllib.parse.quote(value, safe="")
 
     userinfo = ""
-    if "user" in want:
+    if "user" in want or "password" in want:
         secret = f":{encoded(want['password'])}" if "password" in want else ""
-        userinfo = f"{encoded(want['user'])}{secret}@"
+        userinfo = f"{encoded(want.get('user', ''))}{secret}@"
     authority = f"[{host}]" if ":" in host else host
     if "port" in want:
         authority += f":{port}"
