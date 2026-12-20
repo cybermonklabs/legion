@@ -430,10 +430,10 @@ start_listener() {
 make_session_bucket() {
   local sentinel
   sentinel="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" bun -e '
       import { connect } from "nats";
-      import { createSessionBucket } from "./scripts/e2e/lib/nats-stream.ts";
+      import { createSessionBucket } from "./e2e/lib/nats-stream.ts";
 
       const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
       const state = await createSessionBucket(connection, "ENVOY_NOTIFICATIONS", 30);
@@ -518,7 +518,7 @@ wait_for_health
 # so neither it nor listener log counts can prove these five steps.
 printf 'checking stored project and shared wakes\n'
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   E2E_NATS_URL="$nats_url" E2E_LISTENER_URL="$listener_url" \
     E2E_WAKE_STREAM_FILE="$wake_stream_file" E2E_WAKE_HTTP_FILE="$wake_http_file" \
     E2E_WAKE_START_METRICS_FILE="$wake_start_metrics_file" \
@@ -745,7 +745,7 @@ start_session_standin() {
   local offers_file=$6
   local ready
   (
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_FRAMES_FILE="$frames_file" \
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
@@ -833,7 +833,7 @@ start_session_standin "$session_id" "$session_frames_file" "$session_cursor_file
 session_pid=$standin_pid
 
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
     import { connect, StringCodec } from "nats";
@@ -1062,11 +1062,11 @@ wait_for_acks_settled() {
     exit 1
   fi
   settled="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
       E2E_CONSUMER_NAMES="$consumer_names" bun -e '
       import { connect, StringCodec } from "nats";
-      import { readCurrent } from "./scripts/e2e/lib/nats-stream.ts";
+      import { readCurrent } from "./e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
       const sessionID = process.env.E2E_SESSION_ID;
