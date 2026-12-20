@@ -2269,16 +2269,20 @@ type identifierCredentials struct {
 }
 
 type identifierRoleStack struct {
-	Role               string
-	Input              identifierRoleInput
-	Rig                *identifierSharedRig
-	DatabaseURL        string
-	Pool               *pgxpool.Pool
-	NATSServer         *testnats.Server
-	NATSURL            string
-	Listener           *nativeListenerProcess
-	Probes             *identifierExternalProbes
-	Process            *dispatchProcess
+	Role        string
+	Input       identifierRoleInput
+	Rig         *identifierSharedRig
+	DatabaseURL string
+	Pool        *pgxpool.Pool
+	NATSServer  *testnats.Server
+	NATSURL     string
+	Listener    *nativeListenerProcess
+	Probes      *identifierExternalProbes
+	Process     *dispatchProcess
+	// servingOutput, on a stack with no Process of its own (the recovery exercise's database
+	// stack), is each line holding text that the Dispatch process serving its database has logged
+	// (servingLines).
+	servingOutput      func(text string) (string, error)
 	BinarySHA          string
 	Health             dispatchHealthzSnapshot
 	ClockAlignment     *identifierProcessAlignment
@@ -9206,34 +9210,55 @@ var identifierRefusalFieldNames = map[string]string{
 // identifierHeadRefusal is the whole answer the head gives a request it refuses for a lone CR
 // before any write, on the route Route names. Header holds every header but Content-Length and
 // Date, which identifierHeadRefusalDiffs checks by rule. LinkErr is why no /api/v1 Link is derived
-// for the request, whose Link then fails the check, naming it.
+// for the request, whose Link then fails the check, naming it; BodyErr is why no body is derived,
+// whose body then fails the check, naming it.
 type identifierHeadRefusal struct {
 	Route   string
 	Status  int
 	Body    []byte
 	Header  http.Header
 	LinkErr error
+	BodyErr error
 }
+
+// identifierChangedRoute is the one route whose own layer adds "changed":[] as the last member of
+// each refusal that carries no changed (api's addChangedToRefusals, which routeHandler mounts on
+// statusChangeRoute alone).
+var identifierChangedRoute = sync.OnceValues(func() (string, error) {
+	return identifierAPIStringConstant("statusChangeRoute")
+})
 
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
 // route pattern, for the lone CR in field: the field's refusal (newLoneCRFieldError) in the body
 // every refusal writes (errorBody, api/server.go:2857-2889, which json.Encoder ends with a line
-// feed), under the headers the route's chain sets on it: the JSON type, the Vary on Accept-Encoding
-// that compression adds before the Vary on Dispatch-Trees (api/server.go:1255, 1415), nosniff
-// (api/response_compression.go:56), and the version's: /api/v2's service-desc Link
-// (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1576) and the Link of the
-// successor routes declares for the route (identifierV1RefusalLink).
+// feed), with "changed":[] as its last member on the one route whose own layer adds it to each
+// refusal (identifierChangedRoute), under the headers the route's chain sets on it: the JSON type,
+// the Vary on Accept-Encoding that compression adds before the Vary on Dispatch-Trees
+// (api/server.go:1255, 1415), nosniff (api/response_compression.go:56), and the version's:
+// /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
+// (routes/router.go:1576) and the Link of the successor routes declares for the route
+// (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
 	if !renamed {
 		name = inventoryFieldWord(field)
 	}
+	message := name + identifierHeadRefusalWords
+	changedRoute, routeErr := identifierChangedRoute()
 	var body bytes.Buffer
-	_ = json.NewEncoder(&body).Encode(struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}{code, name + identifierHeadRefusalWords})
-	want := identifierHeadRefusal{Route: method + " " + pattern, Status: status, Body: body.Bytes(), Header: http.Header{
+	if routeErr == nil && method+" "+pattern == changedRoute {
+		_ = json.NewEncoder(&body).Encode(struct {
+			Code    string   `json:"code"`
+			Error   string   `json:"error"`
+			Changed []string `json:"changed"`
+		}{code, message, []string{}})
+	} else {
+		_ = json.NewEncoder(&body).Encode(struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}{code, message})
+	}
+	want := identifierHeadRefusal{Route: method + " " + pattern, Status: status, Body: body.Bytes(), BodyErr: routeErr, Header: http.Header{
 		"Content-Type":           {"application/json"},
 		"Link":                   {wtobLinkV2ServiceDesc},
 		"Vary":                   slices.Clone(wtobVaryLines),
@@ -9757,7 +9782,9 @@ func identifierHeadRefusalDiffs(want identifierHeadRefusal, method string, ans h
 	if strings.EqualFold(method, http.MethodHead) {
 		wantBody = nil
 	}
-	if !bytes.Equal(ans.body, wantBody) {
+	if want.BodyErr != nil {
+		diffs = append(diffs, fmt.Sprintf("body (%d bytes, sha256=%s) on %s is not derived: %v", len(ans.body), sha256HexString(string(ans.body)), want.Route, want.BodyErr))
+	} else if !bytes.Equal(ans.body, wantBody) {
 		diffs = append(diffs, fmt.Sprintf("body (%d bytes, sha256=%s) is not the field's refusal %q", len(ans.body), sha256HexString(string(ans.body)), wantBody))
 	}
 	names := map[string]bool{"Content-Length": true, "Date": true}
@@ -9832,6 +9859,7 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		"answer.go":   src("http.MethodPost", "/api/v1/asks/{id}/answer", `Successor: successorIs(http.MethodPut, "/asks/{id}/state"),`),
 		"edits.go":    src("http.MethodPost", "/api/v1/issues/{key}/artifacts/{slug}/edits", `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/edits"),`),
 		"restores.go": src("http.MethodPost", "/api/v1/issues/{key}/artifacts/{slug}/restores", `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/restores"),`),
+		"status.go":   src("http.MethodPost", "/api/v1/issues/{key}/status-change", `Successor: successorIs(http.MethodPatch, "/issues/{key}"),`),
 	}, identifierNoConstant, func(route string) bool { return route == "PUT /api/v1/comments/{id}/followers/{session_id}" })
 	if err != nil {
 		t.Fatal(err)
@@ -9905,6 +9933,13 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 				{"another-routes-unfilled-link", `</api/v2>; rel="successor-version"; title="POST /api/v2/artifacts/{id}/versions"`},
 			},
 		},
+		{
+			name: "v1-status-change-layers-changed", method: http.MethodPost, pattern: "/api/v1/issues/{key}/status-change", path: "/api/v1/issues/K-1/status-change",
+			code: "ACTOR_KIND", field: "actor.id",
+			body:    `{"code":"ACTOR_KIND","error":"actor.id holds a lone carriage return; remove the lone carriage return","changed":[]}` + "\n",
+			link:    `</api/v2/issues/K-1>; rel="successor-version"`,
+			mutants: []linkMutant{{"generic-link", `</api/v2>; rel="successor-version"`}},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -9945,6 +9980,7 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 				{"another-field", "is not the field's refusal", setBody(strings.Replace(c.body, `"error":"`, `"error":"session `, 1))},
 				{"another-code", "is not the field's refusal", setBody(strings.Replace(c.body, c.code, "INVALID_INPUT", 1))},
 				{"no-trailing-line-feed", "is not the field's refusal", setBody(strings.TrimSuffix(c.body, "\n"))},
+				{"changed-member-flipped", "is not the field's refusal", setBody(identifierFlipChanged(c.body))},
 				{"key-named-back", "header Idempotency-Key", func(a *httpAnswer) { a.header.Set("Idempotency-Key", "k-1") }},
 				{"no-nosniff", "header X-Content-Type-Options", func(a *httpAnswer) { a.header.Del("X-Content-Type-Options") }},
 				{"vary-in-one-line", "header Vary", func(a *httpAnswer) { a.header.Set("Vary", "Accept-Encoding, Dispatch-Trees") }},
@@ -10039,6 +10075,15 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 			t.Errorf("%s: the failure must name %s and H's Link %q: %q", c.name, c.want.Route, c.failureNamesLink, failure)
 		}
 	}
+}
+
+// identifierFlipChanged is body, one refusal object and its line feed, with "changed":[] taken out
+// where it is the last member and added as the last member where it is absent.
+func identifierFlipChanged(body string) string {
+	if flipped := strings.Replace(body, `,"changed":[]}`, "}", 1); flipped != body {
+		return flipped
+	}
+	return strings.TrimSuffix(body, "}\n") + `,"changed":[]}` + "\n"
 }
 
 // identifierRouteFileSource is a route file of package api declaring method, an expression, on

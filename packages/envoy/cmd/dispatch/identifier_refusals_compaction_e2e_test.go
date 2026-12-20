@@ -149,15 +149,28 @@ func (b *identifierSettleBudget) spent(now, deadline time.Time, kinds map[string
 	return !alone && now.After(deadline.Add(b.compactionAlone))
 }
 
+// servingLines is each line holding text that the Dispatch process serving the stack's database
+// has logged: its own Process's, or, on a stack that runs none, what its servingOutput reads.
+func (s *identifierRoleStack) servingLines(text string) (string, error) {
+	switch {
+	case s.Process != nil:
+		return s.Process.Output.Lines(text), nil
+	case s.servingOutput != nil:
+		return s.servingOutput(text)
+	}
+	return "", fmt.Errorf("the stack has no serving Dispatch process")
+}
+
 // servingSince is when the stack's serving Dispatch process registered, as its own log says
 // ("dispatch: registered this server process", cmd/dispatch/registry.go:82 at W 6cece6d2, :83 at B
 // 9021eea7 and H). It serves no request before then (joinRegistry, registry.go), so a document
 // row created since is that process's write, and one created before an earlier process's.
 func (s *identifierRoleStack) servingSince() (time.Time, error) {
-	if s.Process == nil {
-		return time.Time{}, fmt.Errorf("the stack has no serving Dispatch process")
+	registered, err := s.servingLines("dispatch: registered this server process")
+	if err != nil {
+		return time.Time{}, err
 	}
-	for line := range strings.Lines(s.Process.Output.Lines("dispatch: registered this server process")) {
+	for line := range strings.Lines(registered) {
 		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
 		if parts == nil || parts[2] != "dispatch: registered this server process" {
 			continue
@@ -215,7 +228,11 @@ func (s *identifierRoleStack) compactionReading(ctx context.Context, serving tim
 	if !owes {
 		return docs, nil
 	}
-	warned := identifierUnfoldableRooms(s.Process.Output.Lines(identifierUnfoldableMessage))
+	unfoldable, err := s.servingLines(identifierUnfoldableMessage)
+	if err != nil {
+		return nil, err
+	}
+	warned := identifierUnfoldableRooms(unfoldable)
 	for artifact, doc := range docs {
 		if at, ok := warned[artifact]; ok && doc.Written && !at.Before(doc.LastWritten) {
 			doc.Unfoldable = true
