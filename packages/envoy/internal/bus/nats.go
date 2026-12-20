@@ -79,6 +79,7 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
@@ -418,6 +419,14 @@ func WithWriteDeadline(d time.Duration) DialOption {
 // client's.
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+// WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
+// its configured NATS servers. It is the typed counterpart of the environment
+// opt-in for Dial only; URL and credential checks remain unchanged. Never derive
+// this decision from request input. Without it, Dial keeps the environment policy.
+func WithRemoteNATSAuthorization(authorized bool) DialOption {
+	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
 }
 
 // WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key
@@ -1109,8 +1118,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(urls, environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(urls, environment); err != nil {
+			return nil, err
+		}
 	}
 	credential, err := credential(environment)
 	if err != nil {

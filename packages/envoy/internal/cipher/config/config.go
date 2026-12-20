@@ -1105,13 +1105,14 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
-	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
-	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
-	// reader, whose grant reads every stream's and consumer's names and infos and no message
-	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
-	// for each account its Legion pods run under; proof-frontier reads only the Dispatch consumers
-	// for its listed projects (natsgrant.ProofFrontier). List at most one
+	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
+	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
+	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
+	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
+	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
