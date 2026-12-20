@@ -30,6 +30,7 @@ go_test(
         "refuse_test.go",
         "scoped_symbols_test.go",
         "settle_test.go",
+        "split_beside_test.go",
         "split_test.go",
         "typescript_test.go",
     ],
