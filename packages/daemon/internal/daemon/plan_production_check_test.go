@@ -729,8 +729,10 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 
 // A look and a testing step can use the same tester claim, but only one task owns its failure.
 // After a delivered assessment pends, failing the later phase must leave that phase's work where it
-// stands (a failed claim holds nothing since the workflow core's worker_lost), not charge the
-// retired look. A due assessment wake must not retry the failed phase worker.
+// stands, not charge the retired look. Since the workflow core's worker_lost (INFRA-3570 S6) a
+// failed claim holds nothing: the core owes the testing step's entry again, so the claim is started
+// again for that step, holding its interrupted testing-phase task. A due assessment wake must then
+// neither take that task nor start the claim again for the look.
 func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	t.Parallel()
 	r, checks, tester, opening, id := productionRecoveryRig(t)
@@ -762,7 +764,8 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 	tester.closeConn()
 	tester.waitState(supervise.StateFailed)
-	checks.awaitProcessed(terminalSource, fmt.Sprintf("supervise:%s:%d:failed", tester.token, r.d.claim(tester.token).Generation))
+	failed := r.d.claim(tester.token).Generation
+	checks.awaitProcessed(terminalSource, fmt.Sprintf("supervise:%s:%d:failed", tester.token, failed))
 	stands := checks.issueRow(r.key)
 	if stands.Phase != phase.Testing || stands.Hold != nil || stands.NextChange != stands.Generation {
 		t.Fatalf("same-role phase failure moved the wrong work: %+v", stands)
@@ -770,13 +773,20 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
 		t.Fatalf("same-role phase failure was charged to the retired assessment: before %+v, after %+v", before, after)
 	}
+	// The core owes the testing step's entry again (worker_lost), so the claim is started again for
+	// that step before any look: wait for that start, so the wake below is measured against it.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the testing step's owed entry to start the failed tester again", func() bool {
+		return r.d.claim(tester.token).Generation > failed
+	})
 	// A death takes the confirmed task back under a fresh delivery ID before failing the claim
-	// (supervise.takeBackInterrupted). Keep that durable held task as the wake's no-retry baseline.
+	// (supervise.takeBackInterrupted), and the step's start finds the claim holding it (not delivered
+	// again). Keep that durable held task and the launches so far as the wake's baseline.
 	phaseWork := r.d.claim(tester.token).Pending
 	if phaseWork == nil || phaseWork.Phase != takenWork.Phase || phaseWork.Task != takenWork.Task ||
 		!phaseWork.QueuedAt.Equal(takenWork.QueuedAt) || phaseWork.ConfirmedAt != nil || !phaseWork.Interrupted {
-		t.Fatalf("the failed tester lost its interrupted testing-phase task: took %+v, held %+v", takenWork, phaseWork)
+		t.Fatalf("the tester started again for its step lost its interrupted testing-phase task: took %+v, held %+v", takenWork, phaseWork)
 	}
+	restarted := r.d.claim(tester.token).Generation
 	launches := len(r.launchesOfRole(claim.RoleTester))
 	if _, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
 		where issue = $1 and kind = 'check_wake'`, r.key); err != nil {
@@ -795,9 +805,10 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 		}
 		return attempted || len(r.launchesOfRole(claim.RoleTester)) > launches
 	})
-	if c := r.d.claim(tester.token); c.State != string(supervise.StateFailed) || c.Pending == nil ||
+	if c := r.d.claim(tester.token); c.Generation != restarted || len(r.launchesOfRole(claim.RoleTester)) != launches || c.Pending == nil ||
 		c.Pending.Phase != phase.Testing || c.Pending.ID != phaseWork.ID || !reflect.DeepEqual(c.Pending, phaseWork) {
-		t.Fatalf("an assessment wake retried the failed phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
+		t.Fatalf("an assessment wake retried the phase worker or took its task: claim %+v (generation %d, launches %d, want %d and %d), pending %+v, want %+v",
+			c, c.Generation, len(r.launchesOfRole(claim.RoleTester)), restarted, launches, c.Pending, phaseWork)
 	}
 	if now := checks.issueRow(r.key); now.Phase != phase.Testing || now.Hold != nil || now.Generation != stands.Generation ||
 		now.NextChange != stands.NextChange {
