@@ -19,8 +19,18 @@
 #      the entries of one commit in id order.
 #   2. Then the entries <rev> holds and B does not. Where <rev>'s first-parent line past B holds
 #      no merge commit, as a merge group's line does, they come in the order that line adds
-#      them: main takes a merge group's squash commits as the group built them. Otherwise, as on
-#      a branch that forward-merges main, they come in id order.
+#      them: main takes a merge group's squash commits as the group built them. Where a merge of
+#      that line has a parent B does not hold, that parent is a pull request's head the merge
+#      brings in: a merge bot staging merges one pull request a merge, and an integration branch
+#      can merge many in one merge (`jj new main A B C`). The bot lands each pull request on main
+#      as one squash commit, in the order the staging merged them, so the line is then read one
+#      change at a time, in its order: for such a merge, each such parent in the merge's order of
+#      parents, with the entries its head holds that neither the merge's first parent nor another
+#      such parent of the merge that the head holds (a pull request it is stacked on) holds, and
+#      then the entries the merge adds against its first parent; for each other commit of the
+#      line, the entries it adds against its first parent. The entries of one change come in id
+#      order. Otherwise, where each merge of the line merges commits B holds, as on a branch that
+#      forward-merges main, they come in id order.
 # Production runs builds of main alone, and of two builds of main the older is an ancestor of
 # the newer, so the older build's entries are the first ones of the newer's list and keep their
 # numbers in it. An unstamped build numbers its entries by id instead, and no production build is
@@ -140,14 +150,61 @@ entries "$base" >"$work/at-base"
 comm -12 "$work/at-base" "$work/at-rev" >"$work/first"
 comm -13 "$work/at-base" "$work/at-rev" >"$work/then"
 
+# holds <ancestor> <descendant>: 0 where the descendant's history holds the ancestor, 1 where it
+# does not; any other answer of git ends the script, naming both.
+holds() {
+  local status=0
+  git merge-base --is-ancestor "$1" "$2" || status=$?
+  [[ $status -le 1 ]] || die "git merge-base --is-ancestor $1 $2 failed (status ${status})"
+  return "$status"
+}
+
+# ids_of <commit>...: the ids of the entries any of the commits holds, in id order, each once.
+ids_of() {
+  local commit
+  for commit; do
+    git ls-tree --name-only "$commit" "$api/" | sed -En "s#${entry}#\\1#p"
+  done | sort -u
+}
+
+# The line past B, oldest first, read one change at a time into sequence (rule 2 above): each
+# commit against its first parent, a run of them read by one added; and before a merge, each
+# parent of it that B does not hold, a pull request's head, with the entries it holds that neither
+# the merge's first parent nor another such parent the head holds also holds, in id order. merges
+# says the line holds a merge, and brings that a merge of it has such a parent.
+git rev-list --first-parent --reverse --parents "$head" "^$base" >"$work/line"
+merges=false brings=false
+: >"$work/pending"
+: >"$work/sequence"
+while read -r -a commit; do
+  pulls=()
+  for parent in "${commit[@]:2}"; do
+    merges=true
+    holds "$parent" "$base" || pulls+=("$parent")
+  done
+  for pull in "${pulls[@]}"; do
+    brings=true
+    added <"$work/pending" >>"$work/sequence"
+    : >"$work/pending"
+    before=("${commit[1]}")
+    for other in "${pulls[@]}"; do
+      [[ $other == "$pull" ]] || ! holds "$other" "$pull" || before+=("$other")
+    done
+    ids_of "$pull" >"$work/pull"
+    ids_of "${before[@]}" >"$work/before"
+    comm -23 "$work/pull" "$work/before" >>"$work/sequence"
+  done
+  printf '%s\n' "${commit[*]:0:2}" >>"$work/pending"
+done <"$work/line"
+added <"$work/pending" >>"$work/sequence"
+
 {
   git rev-list --first-parent --reverse --parents "$base" | awk '{ print (NF > 1 ? $1 " " $2 : $1) }' |
     added | rank "$work/first"
-  git rev-list --first-parent --reverse --parents "$head" "^$base" >"$work/line"
-  if awk 'NF > 2 { found = 1 } END { exit !found }' "$work/line"; then
+  if [[ $merges == true && $brings == false ]]; then
     rank "$work/then" </dev/null
   else
-    added <"$work/line" | rank "$work/then"
+    rank "$work/then" <"$work/sequence"
   fi
 } >"$work/order"
 
