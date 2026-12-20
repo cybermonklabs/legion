@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  Two completions the daemon answered 500 FACT_APPLY_FAILED, with nothing recorded and on every
+  retry, are taken. A reviewer's late report, whose request for changes already returned inputs of
+  its task, failed where those inputs passed again before it came: the same report joins the task
+  again, which clears the reviewer's row, and the daemon read the report it sends to each returned
+  input's worker back from that cleared row. A failed step with no implementation step before it
+  runs again itself, and entering its place clears its row; the daemon read the report its new start
+  carries back from that row. The report a step carries now holds its handoff record, and the daemon
+  tells the report it carries instead of reading a row the same step cleared. A retry of such a late
+  report now says that the earlier completion stands and this call recorded nothing, where it said
+  that nothing was recorded.
+time: 2026-12-20T11:42:24Z
+custom:
+    Issue: INFRA-6532

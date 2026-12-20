@@ -1374,7 +1374,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
     settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
