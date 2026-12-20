@@ -46,6 +46,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -366,6 +367,9 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
+	// user is the caller the CONNECT's proxy credential named (proxyCredential), which every
+	// call on the connection logs. It decides nothing.
+	user proxyUser
 	// grant is what that password proved when the connection was opened. Nothing is decided
 	// from it - each request is decided from the grant it read for itself - and what it is
 	// here for is the line a request logs before that read answers. On the copy one request
@@ -582,7 +586,7 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, call{host: requestHost(r)}, http.StatusBadRequest, codeNotAProxyRequest, "not a proxy request: this port takes CONNECT and absolute-URL proxy requests alone")
 		return
 	}
-	placeholder, why := proxyPassword(r)
+	user, placeholder, why := proxyCredential(r)
 	if why != "" {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
@@ -612,31 +616,64 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	// plain-HTTP request's transport dials under it too.
 	r = r.WithContext(withCaller(r.Context(), grant))
 	if r.Method == http.MethodConnect {
-		s.serveConnect(reads, w, r, placeholder, grant)
+		s.serveConnect(reads, w, r, placeholder, user, grant)
 		return
 	}
 	s.servePlain(reads, w, r, grant)
 }
 
-// proxyPassword is the placeholder a proxy request authenticates with: the password of its
-// Proxy-Authorization Basic credential. The user name is not read - a command puts anything
-// there, and several of the measured clients put the secret's own name - and the second answer
-// is why there is no password, which the caller answers 407.
-func proxyPassword(r *http.Request) (string, string) {
+// proxyCredential is what a proxy request's Proxy-Authorization Basic credential says: its
+// password, the placeholder the request authenticates with, and the caller its user names
+// (proxyUserOf). The third answer is why there is no password, which the caller answers 407. The
+// user never refuses a request: a command puts anything there, and several of the measured
+// clients put the secret's own name.
+func proxyCredential(r *http.Request) (proxyUser, string, string) {
 	credential := r.Header.Get("Proxy-Authorization")
 	if credential == "" {
-		return "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
+		return proxyUser{}, "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
 	}
 	scheme, payload, ok := strings.Cut(credential, " ")
 	if !ok || !strings.EqualFold(scheme, "basic") {
-		return "", "the Proxy-Authorization credential is not Basic"
+		return proxyUser{}, "", "the Proxy-Authorization credential is not Basic"
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.Trim(payload, " \t"))
 	if err != nil {
-		return "", "the Basic credential is not base64"
+		return proxyUser{}, "", "the Basic credential is not base64"
 	}
-	_, password, _ := strings.Cut(string(decoded), ":")
-	return password, ""
+	user, password, _ := strings.Cut(string(decoded), ":")
+	return proxyUserOf(user), password, ""
+}
+
+// proxyUser is the caller a proxy credential's user names, as `agent-secrets gh` writes it for
+// each gh call (cipheraddr.AirlockProxyUserFor): the session it runs for, the machine it runs on
+// and the invocation, a word of its own per call. Each is "" where the user names none, which is
+// every user but that form. It is self-asserted and decides nothing: it is what the call's line
+// names, so an hour of calls is counted by session, machine and invocation, which the grant cannot
+// name, since every session of a box spends its enrollment's grant.
+type proxyUser struct {
+	session, machine, invocation string
+}
+
+// proxyUserOf is the caller user names (cipheraddr.AirlockProxyCaller), and none for a user of
+// any other form.
+func proxyUserOf(user string) proxyUser {
+	session, machine, invocation, ok := cipheraddr.AirlockProxyCaller(user)
+	if !ok {
+		return proxyUser{}
+	}
+	return proxyUser{session: session, machine: machine, invocation: invocation}
+}
+
+// fields is the caller's fields of a line: session, machine and invocation, each where it is
+// named.
+func (u proxyUser) fields() []any {
+	var fields []any
+	for _, field := range [...]struct{ name, value string }{{"session", u.session}, {"machine", u.machine}, {"invocation", u.invocation}} {
+		if field.value != "" {
+			fields = append(fields, field.name, field.value)
+		}
+	}
+	return fields
 }
 
 // requestHost is the host a request of the outer server asks for, as a refusal's line names it

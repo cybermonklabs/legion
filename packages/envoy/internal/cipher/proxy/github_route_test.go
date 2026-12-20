@@ -35,7 +35,7 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme", "/repos/{owner}"},
 		{http.MethodGet, "/", "/"},
 	} {
-		if got := githubRoute(row.method, row.path, nil); got != row.want {
+		if got := githubRoute(row.method, row.path, githubGraphQL{}); got != row.want {
 			t.Errorf("githubRoute(%s, %s) = %q; want %q", row.method, row.path, got, row.want)
 		}
 	}
@@ -55,14 +55,16 @@ func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 		{`{"query":"# a comment {notAField}\nmutation M($id:ID!){ enqueuePullRequest(input:{pullRequestId:$id}){ clientMutationId } }"}`, "graphql mutation enqueuePullRequest"},
 		{`{"query":"query { alias: search(query:\"repo:acme/a\", type: ISSUE, first: 1) { issueCount } }"}`, "graphql query search"},
 		{`{"query":"subscription{ ping }"}`, "graphql subscription ping"},
+		{`{"query":"fragment F on PullRequest { title } query Q($n:Int!) @cached(ttl: 5) { pr: node(id: \"PR_1\") { ...F } }"}`, "graphql query node"},
+		{`{"query":"query { ...Fields }"}`, "graphql query"},
 		{`not json`, "graphql"},
 		{``, "graphql"},
 	} {
-		if got := githubRoute(http.MethodPost, "/graphql", []byte(row.body)); got != row.want {
+		if got := githubRoute(http.MethodPost, "/graphql", parseGitHubGraphQL([]byte(row.body))); got != row.want {
 			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
 		}
 	}
-	if got := githubRoute(http.MethodPost, "/graphql", nil); got != "graphql" {
+	if got := githubRoute(http.MethodPost, "/graphql", githubGraphQL{}); got != "graphql" {
 		t.Errorf("githubRoute(POST, /graphql, no body read) = %q; want graphql", got)
 	}
 }

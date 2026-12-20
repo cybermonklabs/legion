@@ -1,0 +1,187 @@
+// packages/envoy/internal/cipher/proxy/github_route.go
+// The route a GitHub call's line names (githubRoute): the shape of the call with every part that
+// names one object made a placeholder, so a reader counts an hour of calls by what they ask
+// GitHub for (each run's jobs polled, each pull request read) and no route holds an owner, a
+// number, a commit or a file's path.
+package proxy
+
+import (
+	"net/http"
+	"strings"
+)
+
+// githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.
+const githubGraphQLPath = "/graphql"
+
+// githubRoute is the route of one call to GitHub's API host. A POST to /graphql is named by its
+// document (graphqlRoute), from graphql, the request as the proxy read and parsed it once
+// (readGitHubGraphQL), the zero value where it was not read, and the route is then "graphql"
+// alone. Every other call is its path as a template (restRoute). The query is never read: it can
+// carry anything a command put in it.
+func githubRoute(method, path string, graphql githubGraphQL) string {
+	if method == http.MethodPost && path == githubGraphQLPath {
+		return graphqlRoute(graphql)
+	}
+	return restRoute(path)
+}
+
+// restRoute is a REST path with every part that names one object made a placeholder: the owner
+// and the repository after /repos/ ({owner}/{repo}), the owner after /orgs/ and /users/
+// ({owner}), each segment of digits alone ({id}: a run, a job, a pull request, an issue, a
+// repository's id), each 40-hex commit ({sha}), and the whole rest of a path after contents,
+// compare and branches, and after git/refs ({path}), which is a file's path or a ref of its own
+// and may hold slashes. Every other segment is one of GitHub's own words and stays as written.
+func restRoute(path string) string {
+	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	out := make([]string, 0, len(segments))
+	for i := 0; i < len(segments); i++ {
+		segment := segments[i]
+		switch {
+		case i == 1 && (segments[0] == "repos" || segments[0] == "orgs" || segments[0] == "users"):
+			out = append(out, "{owner}")
+		case i == 2 && segments[0] == "repos":
+			out = append(out, "{repo}")
+		case i > 0 && rest(segments, i):
+			out = append(out, "{path}")
+			i = len(segments)
+		case segment != "" && allDigits(segment):
+			out = append(out, "{id}")
+		case isCommitSHA(segment):
+			out = append(out, "{sha}")
+		default:
+			out = append(out, segment)
+		}
+	}
+	return "/" + strings.Join(out, "/")
+}
+
+// rest reports whether segments[i] starts the part of a path that is a file's path or a ref: the
+// segment after contents, compare or branches, or after git/refs.
+func rest(segments []string, i int) bool {
+	switch segments[i-1] {
+	case "contents", "compare", "branches":
+		return true
+	case "refs":
+		return i >= 2 && segments[i-2] == "git"
+	}
+	return false
+}
+
+// isCommitSHA reports whether s is a 40-hex commit id, in either case.
+func isCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i] | 0x20
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// graphqlRoute is "graphql <operation> <field>": the type of the document's operation, query where
+// it opens with a bare selection set, and the first field that operation selects (the field after
+// an alias, not the alias), read from the document's tokens (graphQLTokens), which hold no comment
+// and read each string as one token, so no field is read from inside either. The operation's name,
+// its variable definitions and its directives are passed over, and so is every fragment
+// definition before it. A request that was not read, or a document this reader cannot follow to a
+// field, is "graphql" alone or "graphql <operation>", never a guess.
+func graphqlRoute(graphql githubGraphQL) string {
+	if !graphql.read {
+		return "graphql"
+	}
+	tokens := graphql.tokens
+	for i := 0; i < len(tokens); {
+		token := tokens[i]
+		switch {
+		case token.kind == 'p' && token.text == "{":
+			return graphqlNamed("query", graphqlFirstField(tokens[i+1:]))
+		case token.kind == 'n' && token.text == "fragment":
+			// fragment Name on Type @directives { ... }: passed over whole.
+			open, found := graphqlSkipTo(tokens, i+1, "{")
+			if !found {
+				return "graphql"
+			}
+			end, closed := graphqlSkipBalanced(tokens, open+1, "{", "}")
+			if !closed {
+				return "graphql"
+			}
+			i = end
+		case token.kind == 'n' && (token.text == "query" || token.text == "mutation" || token.text == "subscription"):
+			open, found := graphqlSkipTo(tokens, i+1, "{")
+			if !found {
+				return "graphql " + token.text
+			}
+			return graphqlNamed(token.text, graphqlFirstField(tokens[open+1:]))
+		default:
+			return "graphql"
+		}
+	}
+	return "graphql"
+}
+
+// graphqlNamed is the route of operation with its first field, "" where none was read.
+func graphqlNamed(operation, field string) string {
+	if field == "" {
+		return "graphql " + operation
+	}
+	return "graphql " + operation + " " + field
+}
+
+// graphqlSkipTo is the index of the first open punctuator at or after from, passing over each
+// parenthesized list (variable definitions, a directive's arguments) whole, and false where there
+// is none.
+func graphqlSkipTo(tokens []graphQLToken, from int, open string) (int, bool) {
+	for i := from; i < len(tokens); i++ {
+		switch {
+		case tokens[i].kind != 'p':
+		case tokens[i].text == open:
+			return i, true
+		case tokens[i].text == "(":
+			end, closed := graphqlSkipBalanced(tokens, i+1, "(", ")")
+			if !closed {
+				return 0, false
+			}
+			i = end - 1
+		}
+	}
+	return 0, false
+}
+
+// graphqlSkipBalanced is the index just past the close that ends an open already read before
+// from, counting each nested open, and false where the document ends first.
+func graphqlSkipBalanced(tokens []graphQLToken, from int, open, close string) (int, bool) {
+	depth := 1
+	for i := from; i < len(tokens); i++ {
+		if tokens[i].kind != 'p' {
+			continue
+		}
+		switch tokens[i].text {
+		case open:
+			depth++
+		case close:
+			if depth--; depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// graphqlFirstField is the first field of the selection set whose "{" was read just before
+// tokens: the name after an alias where the first name is one ("alias: field"), and "" where the
+// set opens with a fragment spread or holds no name.
+func graphqlFirstField(tokens []graphQLToken) string {
+	if len(tokens) == 0 || tokens[0].kind != 'n' {
+		return ""
+	}
+	if len(tokens) >= 3 && tokens[1].kind == 'p' && tokens[1].text == ":" {
+		if tokens[2].kind == 'n' {
+			return tokens[2].text
+		}
+		return ""
+	}
+	return tokens[0].text
+}

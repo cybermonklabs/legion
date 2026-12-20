@@ -28,8 +28,10 @@ import (
 // destination's bound host, when it is bound for the session, is refused when the destination
 // resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
 // grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
-// tunnel keep the request's own, since a tunnel runs for as long as its service answers.
-func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, grant requests.AirlockConnection) {
+// tunnel keep the request's own, since a tunnel runs for as long as its service answers. user is
+// the caller the CONNECT's proxy credential named, which the decrypted connection carries for its
+// calls' lines.
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyUser, grant requests.AirlockConnection) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -104,7 +106,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	if bound {
-		s.connectBound(w, hijacker, placeholder, grant, target, host, connectPort)
+		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
 		return
 	}
 	s.connectTunnel(w, r, hijacker, target, host, addrs, port)
@@ -148,7 +150,7 @@ func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant re
 // grant again with that password and builds its own candidates from what that read answers
 // (serveBound), so a grant that ends or a name that is withheld between two requests stops at
 // the second one.
-func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, grant requests.AirlockConnection, target, host string, port uint16) {
+func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyUser, grant requests.AirlockConnection, target, host string, port uint16) {
 	client, err := hijack(hijacker)
 	if err != nil {
 		return
@@ -182,7 +184,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, user: user, grant: grant, cut: cut})
 	s.track(connection)
 	if !s.innerLn.hand(connection) {
 		// The drain closed the listener between the hijack and here.

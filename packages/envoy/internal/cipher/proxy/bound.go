@@ -258,14 +258,52 @@ func (s *Server) DropName(name string) {
 	s.dropAccess(name)
 }
 
-// boundResult belongs to one forwarded call. The transport records the service's status
-// before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line. account is the GitHub chooser's answer for the call
-// (chooseGitHubAccount), zero for a call no chooser ran for, which the call's line names.
+// boundResult belongs to one forwarded call. The transport records the service's status, and the
+// rate-limit headers GitHub answers every API call with, before a conditional response can
+// replace them. The body reader finishes the cache result before serveBound writes the call's
+// line. account is the GitHub chooser's answer for the call (chooseGitHubAccount), zero for a call
+// no chooser ran for, which the call's line names.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
 	account        githubAccount
+	// rate is what the service's own answer said of the rate limit the call was counted under:
+	// GitHub's x-ratelimit-resource (core, graphql, search and the rest), x-ratelimit-remaining
+	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
+	// charge. Zero where the answer carried none.
+	rate githubRate
+}
+
+// githubRate is one answer's x-ratelimit-resource, -remaining and -used, the two counts set only
+// where the answer carried a whole number.
+type githubRate struct {
+	resource        string
+	remaining, used int64
+	counted         bool
+}
+
+// githubRateOf reads the rate-limit headers of one of GitHub's answers.
+func githubRateOf(header http.Header) githubRate {
+	rate := githubRate{resource: header.Get("X-Ratelimit-Resource")}
+	remaining, remainingErr := strconv.ParseInt(header.Get("X-Ratelimit-Remaining"), 10, 64)
+	used, usedErr := strconv.ParseInt(header.Get("X-Ratelimit-Used"), 10, 64)
+	if remainingErr == nil && usedErr == nil {
+		rate.remaining, rate.used, rate.counted = remaining, used, true
+	}
+	return rate
+}
+
+// fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining and
+// ratelimit_used, each where the answer gave it.
+func (rate githubRate) fields() []any {
+	var fields []any
+	if rate.resource != "" {
+		fields = append(fields, "ratelimit_resource", rate.resource)
+	}
+	if rate.counted {
+		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
+	}
+	return fields
 }
 
 type boundStatusTransport struct {
@@ -277,6 +315,7 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
+		t.result.rate = githubRateOf(answer.Header)
 	}
 	return answer, err
 }
@@ -925,6 +964,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
 		}
+		// A call to GitHub's API names its route (githubRoute) and the rate limit GitHub counted
+		// it under, so an hour of lines is counted by what each call asked and what it cost.
+		if info.host == s.gitHubAPIHost {
+			fields = append(fields, "route", githubRoute(r.Method, r.URL.Path, graphql))
+		}
+		fields = append(fields, result.rate.fields()...)
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
@@ -1374,11 +1419,14 @@ type call struct {
 	// (requests.EndedGrant, endedOf), which the refusal of that read names, and nil for every
 	// other call and for a password no row holds.
 	ended *requests.EndedGrant
+	// user is the caller the connection's proxy credential named (proxyUser): the session, the
+	// machine and the invocation each line of the call names where it names one.
+	user proxyUser
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen}
+	return call{grant: info.grant, host: info.host, chosen: chosen, user: info.user}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1458,8 +1506,18 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	} else if c.ended != nil {
 		session, runtime, placeholderGrant = c.ended.SessionID, c.ended.RuntimeID, c.ended.GrantID
 	}
+	// A session the caller's proxy user names is the session the call was made for, which the
+	// grant's own cannot say: every session of a box spends its enrollment's grant.
+	if c.user.session != "" {
+		session = c.user.session
+	}
 	if session != "" {
 		trailing = append(trailing, "session", session)
+	}
+	for _, field := range [...]struct{ name, value string }{{"machine", c.user.machine}, {"invocation", c.user.invocation}} {
+		if field.value != "" {
+			trailing = append(trailing, field.name, field.value)
+		}
 	}
 	if runtime != "" {
 		trailing = append(trailing, "runtime", runtime)
@@ -1526,6 +1584,9 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 	if reason != "" {
 		fields = append(fields, "reason", reason)
 	}
+	// Who the call was made for, where its proxy user names it: the session, the machine and the
+	// one gh invocation (proxyUser). The grant's enrollment names none of the three.
+	fields = append(fields, c.user.fields()...)
 	return answer.ClipFields(fields)
 }
 
