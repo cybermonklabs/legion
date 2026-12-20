@@ -14,8 +14,8 @@ body: |-
     of role `acceptance` alone: a person's sign-in, or a personal agent token or broker token that
     holds `person` and acts for that person. The run names that person as its maker, with the
     session the credential acted through, and the person writes only a run it made. Another
-    person, an issue with no assignee and a run another writer made are `403 STEP_WRITER`. The
-    issue's claim gives no right to write.
+    person, an issue with no assignee, a run another writer made and a run of another role are
+    `403 STEP_WRITER`. The issue's claim gives no right to write.
   - A plan's task takes `attesters`, each `{task, place}`, the steps of the plan that attest its
     work: `[]` where the plan requires none, and `null` where the write named none. A write at the
     plan's version fills attesters the plan holds none of.

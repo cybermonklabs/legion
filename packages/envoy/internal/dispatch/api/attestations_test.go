@@ -227,7 +227,7 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		code                string
 	}{
 		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, "STEP_WRITER"},
-		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusBadRequest, "STEP_INPUT"},
+		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, "STEP_WRITER"},
 		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, "STEP_WRITER"},
 		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, "STEP_WRITER"},
 	} {

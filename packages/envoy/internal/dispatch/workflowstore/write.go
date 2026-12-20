@@ -95,13 +95,14 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // ErrStepOtherWriter and writes nothing, so such a writer never sets a field of another writer's
 // run; actors are the same where their kind and id are (a person by the login, whatever session
 // it acted through). A write that names another role than RoleAcceptance or another kind than
-// StepKindStep, or reaches a node that holds one, is refused ErrStepInput.
+// StepKindStep, or reaches a node that holds one, is refused ErrStepOtherWriter too: such a run is
+// the daemon's record alone.
 func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
 	if write.Role != nil && *write.Role != "" && *write.Role != RoleAcceptance {
-		return Step{}, refusal(ErrStepInput, "role %q is not %s: this writer records an acceptance alone", *write.Role, RoleAcceptance)
+		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
 	}
 	if write.Kind != nil && *write.Kind != "" && *write.Kind != StepKindStep {
-		return Step{}, refusal(ErrStepInput, "kind %q is not %s: an acceptance is a run of a step a plan names", *write.Kind, StepKindStep)
+		return Step{}, fmt.Errorf("%w: kind %q is not %s: an acceptance is a run of a step a plan names, and a run of any other kind is the daemon's record", ErrStepOtherWriter, *write.Kind, StepKindStep)
 	}
 	return putStep(ctx, tx, write, actor, at, true)
 }
@@ -198,7 +199,7 @@ func heldAcceptance(id string, held map[string]json.RawMessage) error {
 		return fmt.Errorf("decode the kind of step %s: %w", id, err)
 	}
 	if role != "" && role != RoleAcceptance || kind != "" && kind != StepKindStep {
-		return refusal(ErrStepInput, "step %s is a run of role %q and kind %q: this writer writes only a run of role %s and kind %s", id, role, kind, RoleAcceptance, StepKindStep)
+		return fmt.Errorf("%w: step %s is a run of role %q and kind %q: this writer writes only a run of role %s and kind %s", ErrStepOtherWriter, id, role, kind, RoleAcceptance, StepKindStep)
 	}
 	return nil
 }

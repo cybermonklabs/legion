@@ -197,8 +197,8 @@ func TestAStepNamesTheActorThatMadeIt(t *testing.T) {
 
 // The assignee's acceptance is a run she makes and alone writes: her first write makes it, her
 // later write adds its end commit, and the read lists both with the pull request it names. Another
-// person's write of it, her write of a run the daemon made (an acceptance among them), and her
-// write of another role or kind are each refused and append nothing.
+// person's write of it, and her write of a run the daemon made (an acceptance among them), of
+// another role or of another kind, are each refused as another writer's record and append nothing.
 func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	hers, daemons, implemented := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -227,12 +227,12 @@ func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 		{"another person's write of her run", ended, bob, ErrStepOtherWriter},
 		{"her write of the daemon's acceptance", func() StepWrite { w := acceptanceOf(daemons); w.EndCommit = new(commitOf("f")); return w }(), alice, ErrStepOtherWriter},
 		{"her write of the daemon's implementer run", acceptanceOf(implemented), alice, ErrStepOtherWriter},
-		{"her write of a run of another role", func() StepWrite { w := acceptanceOf(uuid.NewString()); w.Role = new("reviewer"); return w }(), alice, ErrStepInput},
+		{"her write of a run of another role", func() StepWrite { w := acceptanceOf(uuid.NewString()); w.Role = new("reviewer"); return w }(), alice, ErrStepOtherWriter},
 		{"her write of a retro", func() StepWrite {
 			w := acceptanceOf(uuid.NewString())
 			w.Kind, w.Place = new(StepKindRetro), new(0)
 			return w
-		}(), alice, ErrStepInput},
+		}(), alice, ErrStepOtherWriter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := wholeLog(t, pool)

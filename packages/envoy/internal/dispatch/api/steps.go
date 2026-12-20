@@ -63,8 +63,8 @@ import (
 // legion-daemon session there. Such a writer makes its run under an id of its own and writes only a
 // run it made, so it never sets a field of the daemon's run (workflowstore.PutOwnAcceptance); the
 // claim of the issue confers nothing. Another person, an issue with no assignee, a run another
-// writer made and the rating and experiment routes are 403 STEP_WRITER, and a role other than
-// acceptance 400 STEP_INPUT.
+// writer made, a run of a role other than acceptance or a kind other than step, and the rating and
+// experiment routes are 403 STEP_WRITER.
 
 // The refusals of a step write, beside the package's own decode error and 404 ISSUE_NOT_FOUND,
 // are each the code contracts gives it, which the Legion daemon reads to end a row on:
@@ -394,7 +394,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		writeError(w, r, apicode.StepOtherIssue, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
-		writeError(w, r, apicode.StepWriter, err.Error())
+		writeError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+issueDaemonText("a step record", key))
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -454,8 +454,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
 	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
 	"acted through, and the person writes only a run it made, under an id of its own; the issue's claim confers " +
-	"nothing. Another person, an issue with no assignee, a run another writer made and any other route of the " +
-	"run are 403 STEP_WRITER, and another role or kind 400 STEP_INPUT. "
+	"nothing. Another person, an issue with no assignee, a run another writer made, a run of another role or " +
+	"kind and any other route of the run are 403 STEP_WRITER. "
 
 // requireStepWriter is the prelude of the step write and the commits write. A credential that
 // holds the person scope writes as the person it acts for (actingPerson), the session it acted
@@ -496,7 +496,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 			held = "the assignee " + *assignee
 		}
 		return errorf(apicode.StepWriter,
-			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person", key, held, actor.ID)
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person; otherwise %s",
+			key, held, actor.ID, issueDaemonText("a step record", key))
 	}
 	return nil
 }
