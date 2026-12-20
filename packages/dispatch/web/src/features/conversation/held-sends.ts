@@ -212,7 +212,8 @@ export type HeldSendOutcome =
  * caches it is named by its own request. An Inbox reply shares the completion with its host. */
 function refreshAfter(
   client: QueryClient,
-  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
+  { detail: { focus, mutationKey, request } }: Write<ComposerSend>,
+  answer: unknown
 ): Promise<void> | void {
   const { anchor, owner } = request;
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
@@ -230,11 +231,36 @@ function refreshAfter(
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
     if (request.replyTo !== null) {
-      keys.push(
+      const scoped: QueryKey =
         request.replyTo.parentKind === "message" && owner.kind === "issue"
           ? ["issue-message", owner.issueKey, request.replyTo.id]
-          : ["comment", request.replyTo.id]
-      );
+          : ["comment", request.replyTo.id];
+      const body =
+        scoped[0] === "comment" && answer !== null && typeof answer === "object"
+          ? (answer as { readonly body?: unknown }).body
+          : undefined;
+      if (typeof body === "string") {
+        // The answer shows the sent body first; the scoped read starts in a task after it shows.
+        client.setQueryData<{ readonly replies: readonly unknown[] | null }>(scoped, (read) =>
+          read === undefined ? read : { ...read, replies: [...(read.replies ?? []), answer] }
+        );
+        const shown = () =>
+          [
+            ...document.querySelectorAll(
+              "#inbox-pane [data-inbox-thread-turn], #inbox-pane [data-reply]"
+            ),
+          ].some((node) => node.textContent?.includes(body));
+        const read = () => void client.invalidateQueries({ queryKey: scoped });
+        if (shown()) window.setTimeout(read, 0);
+        else {
+          const observer = new MutationObserver(() => {
+            if (!shown()) return;
+            observer.disconnect();
+            window.setTimeout(read, 0);
+          });
+          observer.observe(document, { childList: true, subtree: true, characterData: true });
+        }
+      } else keys.push(scoped);
     }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
