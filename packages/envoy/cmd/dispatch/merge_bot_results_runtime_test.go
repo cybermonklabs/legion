@@ -98,35 +98,26 @@ const runtimeUndecidedLine = "dispatch: merge gate: Dispatch's CI record cannot 
 // second on its test intervals (mergebot.FastIntervals, mergebot.Bot.Step), and the server writes
 // runtimeUndecidedLine naming #3's head at each read of it, since the record there holds a gap: each
 // line is a judgement whose gate read could have listed check runs, and the wall-clock minute the
-// readings replace held about 60 of them.
+// readings replace held about 60 of them. The planted fault that takes that line away
+// (results-no-undecided-line) leaves no read to count: that run waits instead for a group that
+// leaves #3 out for its issue's results, which shows the gate read it, and goes on to the assertion
+// that names the fault.
 const runtimeGateReads = 10
 
-// runtimeWindowPasses is how many passes of the merge window after the first group end the wait
-// instead, for a planted fault of runtimeControls that takes runtimeUndecidedLine away
-// (results-no-undecided-line), so that run still reaches the assertion that names its fault. The
-// window passes at its wakes, minutes apart at most (mergewindow.PassInterval), so in a run that
-// writes the line its reads end the wait first.
-const runtimeWindowPasses = 3
-
-// runtimeReadsAfterFirstGroup counts, in output after the bot's first group's record line, the
-// lines of runtimeUndecidedLine that name head and the passes of the merge window (the leased pass
-// line of lease merge-window, duty.Exclusive): none of either where output holds no group's.
-func runtimeReadsAfterFirstGroup(output, head string) (reads, passes int) {
+// runtimeGateReadsAfterFirstGroup counts the lines of runtimeUndecidedLine that name head in output
+// after the bot's first group's record line, none where output holds no group's.
+func runtimeGateReadsAfterFirstGroup(output, head string) int {
 	_, after, found := strings.Cut(output, "dispatch: merge bot: recorded the group it would build")
 	if !found {
-		return 0, 0
+		return 0
 	}
+	reads := 0
 	for _, line := range groupCancelLines(after, runtimeUndecidedLine) {
 		if line["head"] == head {
 			reads++
 		}
 	}
-	for _, line := range groupCancelLines(after, "dispatch duty: leased pass ran") {
-		if line["lease"] == "merge-window" {
-			passes++
-		}
-	}
-	return reads, passes
+	return reads
 }
 
 // TestMergeBotResultsReadsRuntime is the whole process's proof of c-gate-surface: the merge bot's
@@ -215,8 +206,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	// The readings below are what Dispatch and the conflict worker did through those reads, so both
 	// must run through all of them: a process that exits early leaves readings that say nothing of
 	// the reads after.
-	testwait.Until(t, fmt.Sprintf("the gate's %d reads at #%d's head after the bot's first group, the window's %d passes, or an exit",
-		runtimeGateReads, gateGap, runtimeWindowPasses), func() (withOutput[string], bool) {
+	testwait.Until(t, fmt.Sprintf("the gate's %d reads at #%d's head after the bot's first group, or an exit", runtimeGateReads, gateGap), func() (withOutput[string], bool) {
 		select {
 		case <-h.process.Exited:
 			return readWith("Dispatch exited", h.process.Output), true
@@ -224,9 +214,15 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			return readWith("the conflict worker exited", h.process.Output), true
 		default:
 		}
-		reads, passes := runtimeReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
-		return readWith(fmt.Sprintf("%d of %d reads, %d of %d passes", reads, runtimeGateReads, passes, runtimeWindowPasses), h.process.Output),
-			reads >= runtimeGateReads || passes >= runtimeWindowPasses
+		reads := runtimeGateReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
+		if *mergeBotRuntimeControl != "results-no-undecided-line" {
+			return readWith(fmt.Sprintf("%d of %d reads", reads, runtimeGateReads), h.process.Output), reads >= runtimeGateReads
+		}
+		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
+		read := err == nil && found && slices.ContainsFunc(group.LeftOut, func(left mergebot.LeftOut) bool {
+			return left.Number == gateGap && left.Reason == mergebot.LeftOutIssueResultsNotPassed
+		})
+		return readWith(fmt.Sprintf("the last group %+v %t %v", group.LeftOut, found, err), h.process.Output), read
 	})
 	select {
 	case <-h.process.Exited:
@@ -235,7 +231,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		t.Fatalf("the conflict worker exited within %d reads at #%d's head after the first group; its output:\n%s", runtimeGateReads, gateGap, h.worker.Output.String())
 	default:
 	}
-	reads, passes := runtimeReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
+	reads := runtimeGateReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
 
 	listed := h.listingsAt([]string{head(gateOtherApp), head(gateCIApp), head(gateGap), head(gateNoRow), head(gateLaterAttempt)})
 	branchListed := h.listingsAt([]string{head(gateBranchGap), head(gateBranchNoRow)})
@@ -304,8 +300,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
 
-	t.Logf("%d reads at #%d's head and %d passes of the window after the first group, the last group %+v", reads, gateGap, passes,
-		judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	t.Logf("%d reads at #%d's head after the first group, the last group %+v", reads, gateGap, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"listings of ACME-1's heads %d, of ACME-2's %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, listed, branchListed)
