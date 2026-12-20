@@ -424,6 +424,67 @@ func TestChildAuthority(t *testing.T) {
 	}
 }
 
+// Closing a parent while two children run ends both: the parent's end asks each to close, which
+// stops the model call each waits on, and each child marks its end published although its ended
+// parent refuses the end as input. Nothing is owed afterwards, so no session is taken again.
+// Control: a driver that keeps retrying the end's append on ErrEnded never marks it published, and
+// the test fails.
+func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.system == "You work." {
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+		if len(req.results()) == 0 {
+			return calls(toolCall{"c1", "task", `{"agent":"worker","task":"wait"}`}, toolCall{"c2", "task", `{"agent":"worker","task":"wait"}`}), nil
+		}
+		return say("both started"), nil
+	}
+	d, _ := r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}})
+	r.send(parent, "d1", "start two")
+	r.await(parent, "turn 1 to end", turnEnded(1))
+	testwait.Eventually(t, "both children to call their model", func() bool {
+		n := 0
+		for _, req := range r.model.seen() {
+			if req.system == "You work." {
+				n++
+			}
+		}
+		return n == 2
+	})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+		event.CloseRequested{DeliveryID: "close-1", Reason: "the test closes it"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.await(parent, "the parent to end", kind(event.KindSessionEnded))
+	children, err := r.log.Children(testwait.Context(t), parent)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("the parent has children %v, %v; want 2", children, err)
+	}
+	for _, child := range children {
+		r.await(child, "child "+child.String()+" to mark its end published", kind(event.KindChildEndPublished))
+		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
+			t.Errorf("child %s ended %s, want closed", child, b.Code)
+		}
+	}
+	for _, ev := range r.events(parent) {
+		if ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd {
+			t.Errorf("the ended parent took a child's end at seq %d", ev.Seq)
+		}
+	}
+	testwait.Eventually(t, "the driver to let every session go", func() bool { return d.Held() == 0 })
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if n := d.Held(); n != 0 {
+			t.Fatalf("the driver took %d sessions again after every one ended: one still owes work", n)
+		}
+	}
+}
+
 // The notes tool writes a doc_revision fenced by the lease, and a soft compaction asked for by a
 // client carries the latest revision and a summary into the next window: a driver that resumes the
 // session from that checkpoint opens its next request with them, and with none of the covered

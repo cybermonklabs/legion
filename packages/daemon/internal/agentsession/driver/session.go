@@ -517,7 +517,7 @@ func (s *session) pruneSnaps(coversTo int64) {
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
-// runs it feeds nothing, and a cancel request it reads cancels the call.
+// runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
 	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
 	if err != nil {
@@ -525,7 +525,7 @@ func (s *session) catchUp() error {
 	}
 	if s.model != nil {
 		for _, ev := range evs {
-			if ev.Kind == event.KindCancelRequested {
+			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
 			}
 		}

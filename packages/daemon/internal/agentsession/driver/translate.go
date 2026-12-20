@@ -260,6 +260,7 @@ var turnCodes = []struct {
 	{event.CodeModelRefused, core.CodeModelRefused},
 	{event.CodeProviderError, core.CodeProviderError},
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
+	{event.CodeClosed, core.CodeClosed},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
