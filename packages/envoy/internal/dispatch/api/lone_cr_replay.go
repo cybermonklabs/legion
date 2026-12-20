@@ -17,10 +17,11 @@ import (
 )
 
 // storedRefusalTemplate is one row of the refusal templates that print an identifier, as the
-// warning build wrote it: the code and the mounted routes ("<method> <pattern>") that answer it,
-// and its text, whose slots holds one letter for each identifier capture of pattern. greedy is
-// pattern with each raw identifier slot as long as it can be, so that a message the two read
-// differently has slot boundaries that the text alone cannot fix.
+// warning build or the main this head is based on wrote it: the code and the mounted routes
+// ("<method> <pattern>") that answer it, and its text, whose slots holds one letter for each
+// identifier capture of pattern. greedy is pattern with each raw identifier slot as long as it can
+// be, so that a message the two read differently has slot boundaries that the text alone cannot
+// fix.
 type storedRefusalTemplate struct {
 	code    string
 	routes  *regexp.Regexp
@@ -95,6 +96,9 @@ const (
 	storedMarkRoutes     = `PATCH /api/v2/me/marks(?:/[^/]+/[^/]+)?`
 	storedRoleRoutes     = `PUT /api/v2/issues/[^/]+/role-holder(?:-session)?-set`
 	storedWriterRoutes   = `(?:POST|PUT|PATCH|DELETE) /api/v[12]/(?:issues|artifacts|asks|comments)(?:/.*)?`
+	storedStepRoutes     = `PUT /api/v[12]/issues/[^/]+/steps/[^/]+(?:/rating|/experiment|/commit-set)?`
+	storedAttestRoutes   = `PUT /api/v[12]/issues/[^/]+/attestations/[^/]+/[^/]+/[^/]+/[^/]+`
+	storedPlanRoutes     = `PUT /api/v[12]/issues/[^/]+/plans/[^/]+`
 )
 
 var storedRefusalTemplates = []storedRefusalTemplate{
@@ -133,6 +137,30 @@ var storedRefusalTemplates = []storedRefusalTemplate{
 	storedRefusal("INVALID_QUERY", storedMarkRoutes, "items names the agent mark on %S twice"),
 	storedRefusal("INVALID_STATE", storedMarkRoutes, "session id %Q is not one Dispatch can route"),
 	storedRefusal(contracts.StepInputCode, `PUT /api/v2/issues/[^/]+/steps/[^/]+(?:/rating)?`, "step input: session %Q is not an agent's text: %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: id %Q is not a uuid: a step record's id is the uuid the daemon derives for the run"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: task %Q is not a task id: %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: role %Q is not a role: %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: type %Q is not a type of work: %s, or empty"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: answers entry %d names %Q, which is not an agent's text: %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: report %Q is not a uuid: it is the id of the handoff the ending role's completion named"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: %w %Q is not a commit: %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: experiment %Q must match %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: variant %Q must match %s"),
+	storedRefusal(contracts.StepInputCode, storedStepRoutes, "step input: repo %Q is no repository of the pull request: repository %Q is %s"),
+	storedRefusal(contracts.StepWriterCode, storedStepRoutes, "the step is a record another writer made: role %Q is not acceptance: this writer records an acceptance alone, and a run of any other role is the daemon's record; otherwise %s"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "generation %Q is not a whole number: it is the plan's generation, from 1"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "place %Q is not a whole number: it is the place of the attesting step in its task, from 1"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "attestation input: %w %Q is not a task id: %s"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "attestation input: step %Q is not a uuid: it is the id of the attesting run's step record"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "attestation input: %w %Q is not a commit: %s"),
+	storedRefusal(contracts.StepInputCode, storedAttestRoutes, "attestation input: report %Q is not a uuid: it is the id of the handoff the attesting completion named"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: id %Q is not a uuid: a plan's id is the uuid the daemon derives for the issue's run"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: artifact_id %Q is not a uuid: it is the id of the document the owner gave"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: task %Q is not a task id: %s"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: steps of task %w hold %Q, whose role %Q is not a role: %s"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: steps of task %w hold %Q, whose key %Q is not a key: %s"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: needs of task %w hold %Q, which names no task of this plan: %s"),
+	storedRefusal(contracts.PlanInputCode, storedPlanRoutes, "plan input: attesters of task %w hold task %Q, which names no task of this plan: %s"),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "%S is no role of an issue. %s"),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "%S is no claim of %w. A claim is the Legion claim token of an agent of the issue."),
 	storedRefusal("INVALID_ROLE_HOLDER", storedRoleRoutes, "claim %S is named twice. A claim holds one role of an issue."),
