@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// The negative cases of c-github-stack. Each runs on its own two-layer stack, in this order.
+// The negative cases, each on a two-layer stack of its own, run in this order.
 const (
 	caseNoMergeMethod  = "no-merge-method"
 	caseLowerUnchecked = "lower-layer-unchecked"
@@ -60,8 +60,8 @@ type appIdentity struct {
 	Slug string `json:"slug"`
 }
 
-// mainRead is one read of main's head, timed when GitHub answered it.
-type mainRead struct {
+// headRead is one read of a head, main's or a pull request's, timed when GitHub answered it.
+type headRead struct {
 	At  time.Time `json:"at"`
 	SHA string    `json:"sha"`
 }
@@ -171,7 +171,7 @@ type stackGroup struct {
 	Stack       []stackPull  `json:"stack"`
 	Staging     *mergeCommit `json:"staging"`
 	// MainReads are main's reads: the tested main, then one before each post.
-	MainReads  []mainRead      `json:"main_reads"`
+	MainReads  []headRead      `json:"main_reads"`
 	Posts      []mergeBotPost  `json:"posts"`
 	PlainMerge *pullMerge      `json:"plain_merge"`
 	MergeAsync *mergeAsyncCall `json:"merge_async"`
@@ -186,7 +186,7 @@ type stackGroup struct {
 	// MovedHead is moved-layer's commit on the top layer after its test, and MovedHeadRead the read
 	// of the top layer that first answered it as its head.
 	MovedHead     string    `json:"moved_head,omitempty"`
-	MovedHeadRead *mainRead `json:"moved_head_read,omitempty"`
+	MovedHeadRead *headRead `json:"moved_head_read,omitempty"`
 	// StagingOnly is wrong-staging's file, which the staging holds and no pull request does.
 	StagingOnly string `json:"staging_only,omitempty"`
 }
@@ -200,8 +200,8 @@ type negativeCase struct {
 	// MovedHead is moved-head's commit on the top layer after its test.
 	MovedHead string `json:"moved_head,omitempty"`
 	// MovedHeadRead is the read of the top layer that first answered MovedHead as its head.
-	MovedHeadRead *mainRead       `json:"moved_head_read,omitempty"`
-	MainReads     []mainRead      `json:"main_reads"`
+	MovedHeadRead *headRead       `json:"moved_head_read,omitempty"`
+	MainReads     []headRead      `json:"main_reads"`
 	Posts         []mergeBotPost  `json:"posts"`
 	MergeAsync    *mergeAsyncCall `json:"merge_async"`
 	// Reviews are the approver's approvals of each layer at its tested head, and of the moved

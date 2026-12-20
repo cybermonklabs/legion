@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -19,10 +18,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// githubStackBound bounds the wait for a merge-async request to read merged or failed.
-const githubStackBound = 5 * time.Minute
+const mergeAsyncWait = 5 * time.Minute
 
-// The run's other bound and its poll interval; tests shorten them for a local stand-in.
 var (
 	// requiredChecksWait bounds the wait for each pull request's required checks, and for GitHub to
 	// answer a pushed head.
@@ -57,11 +54,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
 		return err
 	}
-	transport := c.http.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	c.http.Transport = &writeRecorder{base: transport, writes: &r.Writes}
+	c.http.Transport = &writeRecorder{base: cmp.Or(c.http.Transport, http.DefaultTransport), writes: &r.Writes}
 	// author and reviewer share the run's HTTP client, so the record holds their writes too.
 	author, reviewer := *c, *c
 	author.githubToken, reviewer.githubToken = authorToken, reviewToken
@@ -172,7 +165,7 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 		return err
 	}
 	g.TestedMain = base
-	g.MainReads = append(g.MainReads, mainRead{At: time.Now().UTC(), SHA: base})
+	g.MainReads = append(g.MainReads, headRead{At: time.Now().UTC(), SHA: base})
 	plainChange := stackBlob(prefix+"/plain.txt", "the measured group's plain pull request\n")
 	plain, _, err := author.openStackPull(ctx, repo, prefix+"/plain", base, baseTree, "main", "test: the measured group's plain pull request", plainChange)
 	if err != nil {
@@ -233,7 +226,7 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 	}
 	top := g.Stack[len(g.Stack)-1]
 	if o.fault == faultMovedLayer {
-		if err := c.moveTopLayer(ctx, author, repo, prefix, top, g); err != nil {
+		if g.MovedHead, g.MovedHeadRead, err = c.moveTopLayer(ctx, author, repo, prefix, g.Stack); err != nil {
 			failed, failErr := c.failStanding(ctx, repo, layerPosts)
 			g.FailurePosts = failed
 			return errors.Join(err, failErr)
@@ -257,16 +250,18 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 	return c.readGroupEnd(ctx, repo, g)
 }
 
-// moveTopLayer pushes one commit on the group's top layer after its test, with the author's client,
-// and reads the pull request until GitHub answers that commit as its head: a call pinned to the
-// tested head while GitHub still answers it would merge the tested head, and plant nothing.
-func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, prefix string, top stackPull, g *stackGroup) error {
-	var err error
-	if g.MovedHead, err = author.moveHead(ctx, repo, fmt.Sprintf("%s/layer-%d", prefix, len(g.Stack)), top.Head, prefix+"/moved.txt"); err != nil {
-		return err
+// moveTopLayer pushes one commit on a stack's top layer after its test, with the author's client,
+// and reads the pull request until GitHub answers that commit as its head. GitHub's read of a pull
+// request can lag a push by seconds, and a call pinned to the tested head while GitHub still
+// answers it would test the tested head, not the pin.
+func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, prefix string, stack []stackPull) (string, *headRead, error) {
+	top := stack[len(stack)-1]
+	moved, err := author.moveHead(ctx, repo, fmt.Sprintf("%s/layer-%d", prefix, len(stack)), top.Head, prefix+"/moved.txt")
+	if err != nil {
+		return moved, nil, err
 	}
-	g.MovedHeadRead, err = c.awaitPullHead(ctx, repo, top.Number, g.MovedHead)
-	return err
+	read, err := c.awaitPullHead(ctx, repo, top.Number, moved)
+	return moved, read, err
 }
 
 // runNegative runs one negative case on a fresh two-layer stack on main, opened with the author's
@@ -277,7 +272,7 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 		return err
 	}
 	n.TestedMain = base
-	n.MainReads = append(n.MainReads, mainRead{At: time.Now().UTC(), SHA: base})
+	n.MainReads = append(n.MainReads, headRead{At: time.Now().UTC(), SHA: base})
 	stack, number, _, err := author.openStack(ctx, repo, prefix, base, baseTree, 2)
 	n.Stack, n.StackNumber = stack, number
 	if err != nil {
@@ -295,15 +290,10 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 	lower, top := n.Stack[0], n.Stack[1]
 	heads := []string{lower.Head, top.Head}
 	if n.Name == caseMovedHead {
-		if n.MovedHead, err = author.moveHead(ctx, repo, prefix+"/layer-2", top.Head, prefix+"/moved.txt"); err != nil {
+		if n.MovedHead, n.MovedHeadRead, err = c.moveTopLayer(ctx, author, repo, prefix, n.Stack); err != nil {
 			return err
 		}
 		heads[1] = n.MovedHead
-		// GitHub's read of a pull request can lag a push by seconds. A call pinned to the tested head
-		// while GitHub still answers it would be refused for its missing merge-bot, not for the pin.
-		if n.MovedHeadRead, err = c.awaitPullHead(ctx, repo, top.Number, n.MovedHead); err != nil {
-			return err
-		}
 		if err := reviewer.approve(ctx, repo, top.Number, n.MovedHead, &n.Reviews); err != nil {
 			return err
 		}
@@ -351,23 +341,33 @@ func testedPulls(stack []stackPull) []pullRequest {
 // postAfterRead reads main and posts merge-bot success at head only when main is expected. GitHub
 // keeps a success valid after main moves, so the post follows the read; a main that moved stops
 // the run.
-func (c *apiClient) postAfterRead(ctx context.Context, repo, expected string, number int, head string, reads *[]mainRead) (mergeBotPost, error) {
+func (c *apiClient) postAfterRead(ctx context.Context, repo, expected string, number int, head string, reads *[]headRead) (mergeBotPost, error) {
 	sha, err := c.mainSHA(ctx, repo)
 	if err != nil {
 		return mergeBotPost{}, err
 	}
-	*reads = append(*reads, mainRead{At: time.Now().UTC(), SHA: sha})
+	*reads = append(*reads, headRead{At: time.Now().UTC(), SHA: sha})
 	if sha != expected {
 		return mergeBotPost{}, fmt.Errorf("main is %s, not %s, before merge-bot on #%d, so the run stops", sha, expected, number)
 	}
 	return c.postMergeBot(ctx, repo, number, head, "success")
 }
 
+// postMergeBot posts merge-bot at head with the bot's installation token, as the bot does: success
+// on a head it merges from the tested staging, failure where it stopped.
 func (c *apiClient) postMergeBot(ctx context.Context, repo string, number int, head, conclusion string) (mergeBotPost, error) {
 	post := mergeBotPost{Number: number, PostedAt: time.Now().UTC()}
-	var err error
-	post.Check, err = c.postMeasurementCheck(ctx, repo, head, "merge-bot", conclusion)
-	return post, err
+	at := time.Now().UTC()
+	var answer checkRun
+	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": "merge-bot", "head_sha": head, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "merge-bot tested tree", "summary": "The checker's result for a commit whose tree its passing staging run tested."}}, &answer)
+	if err != nil {
+		return post, err
+	}
+	if answer.CompletedAt.IsZero() {
+		answer.CompletedAt = at
+	}
+	post.Check = answer
+	return post, nil
 }
 
 // failStanding posts merge-bot failure at the head of each success in posts, so that no success
@@ -564,30 +564,19 @@ func stackBlob(path, content string) map[string]any {
 // credential: it answers the status and body of any answer below 500, and an error only for no
 // answer or a server error.
 func (c *apiClient) measuredWrite(ctx context.Context, method, path string, body any) (int, []byte, error) {
-	b, err := json.Marshal(body)
+	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.github+path, bytes.NewReader(b))
-	if err != nil {
-		return 0, nil, fmt.Errorf("GitHub request URL is invalid")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.githubToken)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, errWriteRedirect) {
-			return 0, nil, fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
-		}
-		return 0, nil, fmt.Errorf("GitHub %s %s: request failed", method, path)
+		return 0, nil, requestFailed(method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 500 {
 		return resp.StatusCode, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, path, resp.StatusCode)
 	}
-	b, err = io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
 		return resp.StatusCode, nil, fmt.Errorf("GitHub %s %s: response unreadable or exceeds %d bytes", method, path, inputLimit)
 	}
@@ -646,13 +635,13 @@ func (c *apiClient) approve(ctx context.Context, repo string, number int, head s
 
 // awaitPullHead reads pull request number, within requiredChecksWait, until GitHub answers head as
 // its head, and answers that read.
-func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, head string) (*mainRead, error) {
+func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, head string) (*headRead, error) {
 	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
 	defer cancel()
 	for {
 		pr, err := c.stackPull(bounded, repo, number)
 		if err == nil && pr.Head == head {
-			return &mainRead{At: time.Now().UTC(), SHA: pr.Head}, nil
+			return &headRead{At: time.Now().UTC(), SHA: pr.Head}, nil
 		}
 		if err != nil && bounded.Err() == nil {
 			return nil, err
@@ -701,13 +690,13 @@ type mergeAsyncAnswer struct {
 	} `json:"details"`
 }
 
-// awaitMergeAsync reads the request's result until it reads merged or failed, or githubStackBound
+// awaitMergeAsync reads the request's result until it reads merged or failed, or mergeAsyncWait
 // passes from the answer; a result still pending then is left for the check to read as UNKNOWN.
 func (c *apiClient) awaitMergeAsync(ctx context.Context, repo string, call *mergeAsyncCall) error {
 	if !call.accepted() || call.UUID == "" {
 		return nil
 	}
-	deadline := call.AnsweredAt.Add(githubStackBound)
+	deadline := call.AnsweredAt.Add(mergeAsyncWait)
 	for !call.ended() && time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -871,21 +860,6 @@ func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, requir
 
 func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
-}
-
-// postMeasurementCheck posts the run's check at sha with the bot's installation token, as the bot
-// does: merge-bot success on a head it merges from the tested staging, failure where it stopped.
-func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, conclusion string) (checkRun, error) {
-	at := time.Now().UTC()
-	var answer checkRun
-	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "merge-bot tested tree", "summary": "The checker's result for a commit whose tree its passing staging run tested."}}, &answer)
-	if err != nil {
-		return checkRun{}, err
-	}
-	if answer.CompletedAt.IsZero() {
-		answer.CompletedAt = at
-	}
-	return answer, nil
 }
 
 // runPassed classes a check run's conclusion by cievidence's one table.

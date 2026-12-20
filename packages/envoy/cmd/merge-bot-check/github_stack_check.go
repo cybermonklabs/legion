@@ -270,7 +270,7 @@ func botSuccess(run checkRun, sha string) bool {
 // checkPost needs App 5341240's merge-bot success at head, posted before the merge call at before,
 // right after a read of main that found want. A missing post or read is UNKNOWN; a post that is not
 // that success, a late post, or a read of another main fails.
-func checkPost(out *result, what string, posts []mergeBotPost, head string, before time.Time, reads []mainRead, want string) {
+func checkPost(out *result, what string, posts []mergeBotPost, head string, before time.Time, reads []headRead, want string) {
 	var good *mergeBotPost
 	seen := false
 	for i := range posts {
@@ -296,7 +296,7 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	case !good.PostedAt.Before(before):
 		out.fail("%s's merge-bot at %s was posted at %s, not before its merge call at %s", what, head, good.PostedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 	}
-	var last *mainRead
+	var last *headRead
 	for i := range reads {
 		if read := &reads[i]; !read.At.After(good.PostedAt) && (last == nil || read.At.After(last.At)) {
 			last = read

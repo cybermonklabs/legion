@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// The guard every check that writes to a scratch repository runs before its first write: the
-// repository is the one it names, not cybermonklabs/legion, with its default branch main, and no
-// write follows a redirect. Each such check uses it and keeps no copy of its own.
-
 // The production repository, by the name and the id GitHub answers for it.
 const (
 	productionRepo   = "cybermonklabs/legion"

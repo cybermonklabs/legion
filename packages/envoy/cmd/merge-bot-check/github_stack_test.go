@@ -404,8 +404,6 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a pull request opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "group", "plain", "author") }, nil, 1, []string{"plain pull request #43 was opened by legion-implementer[bot], App 5341240's own login"}},
 		{"a layer whose author is unread", func(r map[string]any) { stackSet(r, "", "group", "stack", 1, "author") }, nil, 3, []string{"layer #45's author is unread"}},
 		{"a negative layer opened by App 5341240", func(r map[string]any) { stackSet(r, standBot, "negatives", 0, "stack", 0, "author") }, nil, 1, []string{"no-merge-method: layer #37 was opened by legion-implementer[bot], App 5341240's own login"}},
-		// A case named xN replays the final review's probe of that name: a record that the rule it
-		// tests must not let PASS.
 		{"x1: moved-head refused for a missing approval", func(r map[string]any) { stackSet(r, approvalRefusal, "negatives", 2, "merge_async", "result_message") }, nil, 3, []string{"moved-head: GitHub refused it for another reason than the pin: " + approvalRefusal}},
 		{"x2: moved-head's call answered HTTP 422 Validation Failed", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"http_status": 422, "status": "", "uuid": "", "message": "Validation Failed", "answered_merge_method": "", "result": "", "result_message": ""}, "negatives", 2, "merge_async")
