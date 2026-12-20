@@ -347,7 +347,7 @@ theorem settleSignOffs_keeps_of
   SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2
     (signOffLoop_keeps_of hmove st h)
     fun _ hNl hMl =>
-      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (signOffLoop st)
+      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (Workflow.signOffLoop st)
         (fun x ti hK _ _ => calm_keeps (rejoin_calm x ti) hK)
         (fun x ti c n w _ hK hti _ _ _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
         hNl hMl (signOffLoop_keeps_of hmove st h)

@@ -258,30 +258,40 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
   unfold signOffLoop signOffWalk
   simp only [hl, hh', Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
     Id.run_bind, Id.run_pure]
-  have hsize : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
-  rw [hsize]
-  refine SettleKeeps.forIn_range_induct _ _ _ (SoFar st)
-    ⟨fun _ => st, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), rfl, rfl⟩ ?_
-  intro k b hk hb
-  have hbl : k < b.s.tasks.length := by
+  have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+  refine SignOffResettle.forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
+    (fun n (r : Stepping × List String) => SoFar st n r.1) (fun r => SoFar st st.s.tasks.length r.1)
+    ⟨fun _ => st, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), rfl, rfl⟩ ?_ (fun r hb => by
+      rw [hr] at hb; exact hb)
+  intro k hk r hb
+  have hk' : k < st.s.tasks.length := by rw [← hr]; exact hk
+  have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).getD k default = k := by
+    rw [SignOffResettle.getD_range' hk]
+    simp
+  rw [hel]
+  have hbl : k < r.1.s.tasks.length := by
     obtain ⟨-, -, -, -, hI, -⟩ := hb
-    rw [SettleFrame.length_of_ids hI]; exact hk
-  have hbN : (b.s.tasks.map (·.id)).Nodup := by
+    rw [SettleFrame.length_of_ids hI]; exact hk'
+  have hbN : (r.1.s.tasks.map (·.id)).Nodup := by
     obtain ⟨-, -, -, -, hI, -⟩ := hb
     rw [hI]; exact hN
-  by_cases hs : SignedOff b.s (b.s.tasks.getD k default)
-  · have hs' : signedOff b.s (b.s.tasks.getD k default) = true := (signedOff_iff _ _).mpr hs
+  try dsimp only
+  by_cases hs : SignedOff r.1.s (r.1.s.tasks.getD k default)
+  · have hs' : signedOff r.1.s (r.1.s.tasks.getD k default) = true := (signedOff_iff _ _).mpr hs
     obtain ⟨hR, hI, hA⟩ := signOffAt_one hbl hbN hs
-    refine ⟨signOffAt b k, ?_, hb.extend hR hI hA⟩
+    refine ⟨((signOffAt r.1 k, r.2 ++ [(r.1.s.tasks.getD k default).id]) : Stepping × List String), ?_,
+      hb.extend hR hI hA⟩
     simp only [hs', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     rfl
-  · have hs' : signedOff b.s (b.s.tasks.getD k default) = false := by
-      cases hc : signedOff b.s (b.s.tasks.getD k default)
+  · have hs' : signedOff r.1.s (r.1.s.tasks.getD k default) = false := by
+      cases hc : signedOff r.1.s (r.1.s.tasks.getD k default)
       · rfl
       · exact absurd ((signedOff_iff _ _).mp hc) hs
-    refine ⟨b, ?_, hb.extend ⟨fun h => absurd h hs, fun _ => rfl⟩ rfl rfl⟩
+    refine ⟨r, ?_, hb.extend ⟨fun h => absurd h hs, fun _ => rfl⟩ rfl rfl⟩
     simp only [hs', Bool.not_false, ↓reduceIte]
-    rfl
 
 /-- Where the tree lingers or a hold holds, the copy's pass changes nothing. -/
 theorem signOffs_idle (st : Stepping) (h : st.s.lingers = true ∨ AcceptanceHeld st.s) : settleSignOffs st = st := by
@@ -321,7 +331,21 @@ theorem signOffs_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     exact ⟨rfl, rfl⟩
   · simp only [not_or, Bool.not_eq_true] at h
     obtain ⟨-, -, -, -, hI, hA⟩ := signOffs_soFar st hN h.1 h.2
-    exact ⟨hI, hA⟩
+    refine SignOffResettle.settleSignOffs_induct
+      (fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ b.«at» = st.«at») st hN ⟨hI, hA⟩ ?_
+    intro _ hNl hMl
+    refine SignOffResettle.resettleMoved_induct
+      (fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ b.«at» = st.«at») (signOffLoop st) ?_ ?_ hNl hMl
+      ⟨hI, hA⟩
+    · intro b ti hb _ _
+      exact ⟨((SettleFrame.rejoin_frame b ti).1.1.2.2.1).trans hb.1,
+        ((SettleKeeps.Kept.rejoinAttester (SettleKeeps.Kept.refl b)).1).trans hb.2⟩
+    · intro b ti c nt w t hb hlt _ _ _ _ _ _ _
+      refine ⟨?_, ?_⟩
+      · rw [acceptedMove_s]
+        exact ((SettleFrame.moveOn_frame b ti c nt w hlt (by rw [hb.1]; exact hN)).1.1.2.2.1).trans hb.1
+      · rw [acceptedMove_at]
+        exact ((SettleKeeps.Kept.moveOn (SettleKeeps.Kept.refl b)).1).trans hb.2
 
 /-- The copy's sign-off pass meets the rule. -/
 theorem signOffsFor_copy : SignOffsFor settleSignOffs := fun st hN => signOffs_settled st hN
@@ -345,8 +369,8 @@ theorem signOffs_unique {st out out' : Stepping} (h1 : SignOffsSettled st out) (
   by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
   · rw [h1.1 hg, h2.1 hg]
   · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, hX0, hXn, hX⟩ := h1.2 hg.1 hg.2
-    obtain ⟨Y, hY0, hYn, hY⟩ := h2.2 hg.1 hg.2
+    obtain ⟨X, hX0, hXn, hXe, hXr⟩ := h1.2 hg.1 hg.2
+    obtain ⟨Y, hY0, hYn, hYe, hYr⟩ := h2.2 hg.1 hg.2
     have key : ∀ k, k ≤ st.s.tasks.length → X k = Y k := by
       intro k
       induction k with
@@ -354,11 +378,14 @@ theorem signOffs_unique {st out out' : Stepping} (h1 : SignOffsSettled st out) (
       | succ k ih =>
         intro hk
         have hXY := ih (by omega)
-        have h' := hY k (by omega)
+        have h' := hYn k (by omega)
         rw [← hXY] at h'
-        exact signOffOne_unique (hX k (by omega)) h'
-    rw [← hXn, ← hYn]
-    exact key _ (Nat.le_refl _)
+        exact signOffOne_unique (hXn k (by omega)) h'
+    have hXY := key _ (Nat.le_refl _)
+    by_cases hc : (X st.s.tasks.length).s.attests = false ∨ signOffMoved st = []
+    · rw [hXe hc, hYe (by rw [← hXY]; exact hc), hXY]
+    · simp only [not_or, Bool.not_eq_false] at hc
+      rw [hXr hc.1 hc.2, hYr (by rw [← hXY]; exact hc.1) hc.2, hXY]
 
 /-- Where the tasks' ids are distinct, an output in the rule's relation is the copy's sign-off pass. -/
 theorem signOffs_is_the_copy {st out : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (h : SignOffsSettled st out) :
@@ -408,6 +435,7 @@ held it**, and then at the place it stood at, with its line kept (`WaitsFrame.mo
 theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.length)
     (hN : (X.s.tasks.map (·.id)).Nodup) (h : SignOffOne k X Y)
     (hs : SignedOff X.s (X.s.tasks.getD k default))
+    (hrun : (Y.s.tasks.getD k default).state = TaskRunning)
     (hw : (Y.s.tasks.getD k default).wait = WaitAttestation) :
     (Y.s.tasks.getD k default).«at» = (X.s.tasks.getD k default).«at» ∧
       (Y.s.tasks.getD k default).line = (X.s.tasks.getD k default).line := by
@@ -417,8 +445,8 @@ theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.l
     have hmv : Y.s = (moveOn X k (Accepted X.s (X.s.tasks.getD k default)) default
         (AcceptanceEnd X.s (X.s.tasks.getD k default))).s :=
       (movesFrom_unique hM (moveOn_moves X k _ default _ (passAttested_attests X k) hk hN hp)).1
-    rw [hmv] at hw
-    exact absurd ((WaitsFrame.moveOn_wait hk hN hs.2.2.1 hw).1 hp) (by simp [hp])
+    rw [hmv] at hw hrun
+    exact absurd (WaitsFrame.moveOn_wait hk hN hs.2.2.1 hrun hw) (by simp [hp])
   · rw [(h.1 hs).2 hp]
     exact ⟨C5Reach.passAttested_at X k hk, C5Reach.passAttested_line X k hk⟩
 
@@ -500,12 +528,12 @@ longer at the acceptance whose sign-off moved it (at another place, or not runni
 attestation; either way a later pass reads that sign-off no more. -/
 theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl : st.s.lingers = false)
     (hh : ¬ AcceptanceHeld st.s) :
-    ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = out ∧
+    ∃ X : Nat → Stepping, X 0 = st ∧
       ∀ k < st.s.tasks.length, SignedOff (X k).s ((X k).s.tasks.getD k default) →
-        (out.s.tasks.getD k default).«at» ≠ ((X k).s.tasks.getD k default).«at» ∨
-          (out.s.tasks.getD k default).state ≠ TaskRunning ∨
-          (out.s.tasks.getD k default).wait = WaitAttestation := by
-  obtain ⟨X, h0, hn, hX⟩ := h.2 hl hh
+        ((X st.s.tasks.length).s.tasks.getD k default).«at» ≠ ((X k).s.tasks.getD k default).«at» ∨
+          ((X st.s.tasks.length).s.tasks.getD k default).state ≠ TaskRunning ∨
+          ((X st.s.tasks.length).s.tasks.getD k default).wait = WaitAttestation := by
+  obtain ⟨X, h0, hX, -, -⟩ := h.2 hl hh
   have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
     intro m
     induction m with
@@ -513,7 +541,7 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
     | succ m ih =>
       intro hm
       exact (signOffOne_frame (hX m (by omega))).2.trans (ih (by omega))
-  refine ⟨X, h0, hn, fun k hk hs => ?_⟩
+  refine ⟨X, h0, fun k hk hs => ?_⟩
   have hkeep : ∀ m, k + 1 ≤ m → m ≤ st.s.tasks.length →
       DoneOrSame ((X (k + 1)).s.tasks.getD k default) ((X m).s.tasks.getD k default) := by
     intro m
@@ -525,7 +553,6 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
       · rw [hm]; exact DoneOrSame.refl _
       · exact (ih (by omega) (by omega)).trans ((signOffOne_frame (hX m (by omega))).1 k (by omega))
   have hY := signOffOne_leaves (by rw [hlen k (by omega)]; exact hk) (hX k hk) hs
-  rw [← hn]
   rcases hkeep _ (by omega) (Nat.le_refl _) with he | ⟨-, he⟩
   · rw [he]; exact hY
   · rw [he]
@@ -535,11 +562,13 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
 
 /-- Where no task stands signed off, the rule leaves the stepping. -/
 theorem signOffs_none {st out : Stepping} (h : SignOffsSettled st out)
+    (hmoved : signOffMoved st = [])
     (hn : ∀ k < st.s.tasks.length, ¬ SignedOff st.s (st.s.tasks.getD k default)) : out = st := by
   by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
   · exact h.1 hg
   · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, h0, hX, hR⟩ := h.2 hg.1 hg.2
+    obtain ⟨X, h0, hR, hX, -⟩ := h.2 hg.1 hg.2
+    rw [hX (Or.inr hmoved)]
     have key : ∀ k, k ≤ st.s.tasks.length → X k = st := by
       intro k
       induction k with
@@ -549,7 +578,6 @@ theorem signOffs_none {st out : Stepping} (h : SignOffsSettled st out)
         have hXk := ih (by omega)
         have hs : ¬ SignedOff (X k).s ((X k).s.tasks.getD k default) := by rw [hXk]; exact hn k (by omega)
         rw [(hR k (by omega)).2 hs, hXk]
-    rw [← hX]
     exact key _ (Nat.le_refl _)
 
 /-! ## Fixtures -/

@@ -1027,10 +1027,10 @@ theorem KeepsDone.signOffLoop {a x : Stepping} (h : KeepsDone a x) : KeepsDone a
 that run (INFRA-6532 S4). -/
 theorem KeepsDone.settleSignOffs {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleSignOffs x) :=
   SignOffResettle.settleSignOffs_induct (KeepsDone a) x h.nodup (KeepsDone.signOffLoop h) fun _ hN hM =>
-    SignOffResettle.resettleMoved_induct (KeepsDone a) (signOffLoop x) (fun _ _ hK _ _ => KeepsDone.rejoinAttester hK)
+    SignOffResettle.resettleMoved_induct (KeepsDone a) (Workflow.signOffLoop x) (fun _ _ hK _ _ => KeepsDone.rejoinAttester hK)
       (fun _ _ _ _ _ _ hK _ _ hcur _ _ hr _ _ =>
         KeepsDone.acceptedMove (KeepsDone.moveOn hK fun hd =>
-          absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide)))
+          absurd (hr.symm.trans ((congrArg (fun u => u.state) hcur).symm.trans hd)) (by decide)))
       hN hM (KeepsDone.signOffLoop h)
 
 /-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
