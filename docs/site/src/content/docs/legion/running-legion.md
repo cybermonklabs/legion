@@ -265,8 +265,11 @@ webhook or a separate read:
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
   The merge of the pull request of the task that merges closes each other task's open pull
-  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
-  tells the architect nothing and reads no branch, since the work it holds merged.
+  request, with the comment `Merged in #<n>.`, written once: a close that runs again after an
+  answer that was lost reads the pull request's comments for the comment's hidden key before it
+  writes again.
+  A close of such a pull request after that merge tells the architect nothing and reads no
+  branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
