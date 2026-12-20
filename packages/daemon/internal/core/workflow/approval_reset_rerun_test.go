@@ -160,10 +160,12 @@ func TestAResetWithNoNewCommitKeepsTheRunInFlight(t *testing.T) {
 	}
 }
 
-// The control: a reset while the reruns' head is owed and not yet delivered, no new commit (a
-// second dismissal after a person approved during the reviewer's rerun). The head is owed once,
-// the reruns stay, and nothing ends.
-func TestAResetWithNoRerunInFlightOwesTheHeadOnce(t *testing.T) {
+// A reset with no new commit while the reruns' head is owed and not yet delivered (CHECK's trace
+// from S3OnMain, 2026-12-20 07:46Z: rerunDelivered read after supersedeReruns mooted the owe took
+// the owed start for a delivered one): a second dismissal after a person approved during the
+// reviewer's rerun. The reset withdraws the owed start and owes the head again: one start owed at 4,
+// the reruns stay, nothing ends. At 9dc5c44d nothing was owed at 4 and nothing ran there.
+func TestAResetWhileTheHeadIsOwedOwesItAgain(t *testing.T) {
 	t.Parallel()
 	start := abAtMerge(abYes("h2"))
 	s, effects := rrStep(t, start, abReview(start, abPerson(21, "dismissed", "h2")))
@@ -178,5 +180,39 @@ func TestAResetWithNoRerunInFlightOwesTheHeadOnce(t *testing.T) {
 	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || len(rrOwedAt(s, Reviewer, 4)) != 1 || rrEndsAt(effects, 4) || endsFailed(effects) {
 		t.Fatalf("after the second dismissal the reruns are %v, the reviewer's starts owed at place 4 are %+v, and the effects are %v; want reruns [4], one start owed, nothing ended",
 			a.Reruns, rrOwedAt(s, Reviewer, 4), effectKinds(effects))
+	}
+}
+
+// The same trace with the reruns' head held for its busy agent (its start an await_agent, no owe):
+// the reviewer's claim is busy on task m when the dismissal runs the reviewer again in place, so its
+// start is held; a person approves during that rerun; a second dismissal resets. The reset withdraws
+// the held start and holds the head again: a start of the reviewer waits for its agent at place 4.
+// At 9dc5c44d the held start was withdrawn and nothing waited or ran at 4.
+func TestAResetWhileTheHeadIsHeldHoldsItAgain(t *testing.T) {
+	t.Parallel()
+	start := with(abAtMerge(abYes("h2")), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+	})
+	heldAt := func(s State) int {
+		n := 0
+		for _, w := range s.AgentWaiters {
+			if w.Task == "a" && w.Place == 4 && w.Role == Reviewer {
+				n++
+			}
+		}
+		return n
+	}
+	s, effects := rrStep(t, start, abReview(start, abPerson(21, "dismissed", "h2")))
+	if heldAt(s) != 1 {
+		t.Fatalf("the dismissal held no reviewer's start at place 4 for its busy agent: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h2")))
+	if !s.PullRequest.Approval.Yes {
+		t.Fatalf("the person's approval during the reviewer's held rerun left the approval no; this case needs a reset")
+	}
+	s, effects = rrStep(t, s, abReview(s, abPerson(24, "dismissed", "h2")))
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || heldAt(s)+len(rrOwedAt(s, Reviewer, 4)) != 1 {
+		t.Fatalf("after the second dismissal the reruns are %v, %d reviewer's starts held and %d owed at place 4; want reruns [4] and one start: %v",
+			a.Reruns, heldAt(s), len(rrOwedAt(s, Reviewer, 4)), effectKinds(effects))
 	}
 }
