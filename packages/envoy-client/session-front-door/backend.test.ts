@@ -1,0 +1,358 @@
+import { describe, expect, test } from "bun:test";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { dpopKeyOf, newDpopKey } from "@legion/cipher-client/dpop";
+import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins.ts";
+import { frontDoor } from "./front-door-fixture.ts";
+
+const { servers, stubBroker, podEnvironment } = natsBrokerStandIns("front-door-backend");
+
+type Title = { title?: string; source?: "auto" | "user"; updatedAt: string };
+type Entry = { path: string; size: number; mtimeMs: number };
+type Window = { start: number; maxBytes: number | undefined };
+type FullRead = { text: string; title: Title | undefined; mtimeMs?: number };
+type WindowRead = { bytes: Uint8Array; size: number; title: Title | undefined };
+type Scope = { dirs: readonly string[]; paths: readonly string[] };
+
+// The host constructs the real IndexedSessionStorage with this backend. These methods keep its
+// backend boundary visible while delegating every operation, rather than storing anything here.
+interface Backend {
+  readonly scopeReads?: "range" | "scan";
+  init(): Promise<void>;
+  loadIndex(scope?: Scope): Promise<Iterable<Entry>>;
+  readFull(path: string): Promise<FullRead | null>;
+  readSlices(path: string, prefixBytes: number, suffixBytes: number, keepBom?: boolean): Promise<[string, string, Title | undefined]>;
+  readFrom?(path: string, offset: number, maxBytes: number | undefined, titled: Window): Promise<WindowRead | null>;
+  readRange?(path: string, start: number, bytes: number): Promise<Uint8Array | null>;
+  writeFull(path: string, content: string, mtimeMs: number, title?: Title, expectedSize?: number | null): Promise<void>;
+  append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void>;
+  appendBatch?(path: string, lines: readonly string[], mtimeMs: number, expectedSize?: number): Promise<void>;
+  updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void>;
+  truncate(path: string, mtimeMs: number): Promise<void>;
+  remove(paths: string[], dir?: string): Promise<void>;
+  move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void>;
+  findPathsById?(id: string): Promise<Entry[] | undefined>;
+  findPathsByIdPrefix?(prefix: string): Promise<Entry[] | undefined>;
+}
+
+class FakeIndexedSessionStorage {
+  initialized = false;
+  constructor(readonly backend: Backend) {}
+  async initialize() {
+    await this.backend.init();
+    if (this.backend.scopeReads === undefined) await this.backend.loadIndex();
+    this.initialized = true;
+  }
+  writeFull(path: string, content: string, mtimeMs: number, title?: Title, expectedSize?: number | null) {
+    return this.backend.writeFull(path, content, mtimeMs, title, expectedSize);
+  }
+  readFull(path: string) { return this.backend.readFull(path); }
+  loadIndex(scope?: Scope) { return this.backend.loadIndex(scope); }
+  readSlices(path: string, prefix: number, suffix: number, keepBom?: boolean) {
+    return this.backend.readSlices(path, prefix, suffix, keepBom);
+  }
+  readFrom(path: string, offset: number, maxBytes: number | undefined, titled: Window) {
+    if (!this.backend.readFrom) throw new Error("backend has no readFrom");
+    return this.backend.readFrom(path, offset, maxBytes, titled);
+  }
+  append(path: string, line: string, mtimeMs: number, expectedSize?: number) {
+    return this.backend.append(path, line, mtimeMs, expectedSize);
+  }
+  appendBatch(path: string, lines: readonly string[], mtimeMs: number, expectedSize?: number) {
+    if (!this.backend.appendBatch) throw new Error("backend has no appendBatch");
+    return this.backend.appendBatch(path, lines, mtimeMs, expectedSize);
+  }
+  updateSessionTitle(path: string, title: Title, mtimeMs: number) {
+    return this.backend.updateSessionTitle(path, title, mtimeMs);
+  }
+  truncate(path: string, mtimeMs: number) { return this.backend.truncate(path, mtimeMs); }
+  remove(paths: string[], dir?: string) { return this.backend.remove(paths, dir); }
+  move(src: string, dst: string, mtimeMs: number, noReplace?: boolean) {
+    return this.backend.move(src, dst, mtimeMs, noReplace);
+  }
+  findPathsById(id: string) {
+    if (!this.backend.findPathsById) throw new Error("backend has no id lookup");
+    return this.backend.findPathsById(id);
+  }
+  findPathsByIdPrefix(prefix: string) {
+    if (!this.backend.findPathsByIdPrefix) throw new Error("backend has no id prefix lookup");
+    return this.backend.findPathsByIdPrefix(prefix);
+  }
+}
+
+class SessionWriteConflictError extends Error {
+  constructor(readonly path: string, readonly expectedSize: number | null, readonly actualSize: number | null) {
+    super(`write conflict: ${path}`);
+  }
+}
+
+function enoent(path: string) {
+  return Object.assign(new Error(`missing: ${path}`), { code: "ENOENT", path, fromHost: true });
+}
+function eexist(path: string) {
+  return Object.assign(new Error(`exists: ${path}`), { code: "EEXIST", path, fromHost: true });
+}
+
+type Body = Record<string, unknown>;
+type Call = { op: string; body: Body };
+type Route = (op: string, body: Body, request: Request) => Response | Promise<Response>;
+
+async function client(route: Route) {
+  const broker = stubBroker(3600);
+  const calls: Call[] = [];
+  const door = frontDoor(broker, servers, async (request) => {
+    const op = new URL(request.url).pathname;
+    const body = await request.json() as Body;
+    calls.push({ op, body });
+    return route(op, body, request);
+  });
+  // On the base commit this import fails, but the fixture's controls below still run.
+  const { default: createStorage } = await import("./provider.ts");
+  const storage = await createStorage({
+    env: { ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: door.url },
+    IndexedSessionStorage: FakeIndexedSessionStorage,
+    SessionWriteConflictError,
+    enoent,
+    eexist,
+  }) as FakeIndexedSessionStorage;
+  expect(storage).toBeInstanceOf(FakeIndexedSessionStorage);
+  expect(storage.initialized).toBe(true);
+  return { broker, calls, storage };
+}
+
+function only(calls: Call[], op: string) {
+  return calls.filter((call) => call.op === `/v1/${op}`).map((call) => call.body);
+}
+
+const title: Title = { title: "A session", source: "user", updatedAt: "2026-01-02T03:04:05Z" };
+
+describe("front-door backend", () => {
+  test("initializes, writes, reads, and indexes a UTF-8 session with title metadata", async () => {
+    let stored: Body | undefined;
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/write") { stored = body; return Response.json({}); }
+      if (op === "/v1/read") {
+        if (!stored || body.path !== stored.path) return Response.json({ found: false });
+        return Response.json({
+          found: true, content: stored.content, size: 7, mtimeMs: stored.mtimeMs,
+          title: title.title, titleSource: title.source, titleUpdatedAt: title.updatedAt,
+        });
+      }
+      if (op === "/v1/index") return Response.json({ entries: stored ? [{ path: stored.path, size: 7, mtimeMs: stored.mtimeMs }] : [] });
+      throw new Error(`unexpected operation ${op}`);
+    });
+    await storage.writeFull("/sessions/one.jsonl", "café!\n", 1234, title, null);
+    expect(only(calls, "write")).toEqual([{
+      path: "/sessions/one.jsonl", content: "café!\n", mtimeMs: 1234, title, expectedSize: null,
+    }]);
+    const read = await storage.readFull("/sessions/one.jsonl");
+    expect(read).toMatchObject({ text: "café!\n", title });
+    if (read?.mtimeMs !== undefined) expect(read.mtimeMs).toBe(1234);
+    expect(await storage.readFull("/sessions/missing.jsonl")).toBeNull();
+    const scope = { dirs: ["/sessions/"], paths: ["/elsewhere/a.jsonl"] };
+    expect([...await storage.loadIndex(scope)]).toEqual([{ path: "/sessions/one.jsonl", size: 7, mtimeMs: 1234 }]);
+    expect(only(calls, "index").at(-1)).toEqual({ scope });
+    expect(only(calls, "read")).toEqual([{ path: "/sessions/one.jsonl" }, { path: "/sessions/missing.jsonl" }]);
+  });
+
+  test("decodes byte slices, preserves a requested BOM, and reads both kinds of window", async () => {
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/slices") {
+        if (body.path === "/missing") return Response.json({ found: false });
+        return Response.json({
+          found: true, size: 9, head: Buffer.from("\ufeffhi").toString("base64"),
+          tail: Buffer.from("é!").toString("base64"), title: title.title,
+          titleSource: title.source, titleUpdatedAt: title.updatedAt,
+        });
+      }
+      if (op === "/v1/from") {
+        if (body.path === "/missing") return Response.json({ found: false });
+        const text = body.offset === -4 ? "tail" : "é";
+        return Response.json({ found: true, size: 9, text: Buffer.from(text).toString("base64"),
+          ...(body.offset === -4 ? {} : { title: title.title, titleSource: title.source, titleUpdatedAt: title.updatedAt }) });
+      }
+      throw new Error(`unexpected operation ${op}`);
+    });
+    expect(await storage.readSlices("/s", 5, 3)).toEqual(["hi", "é!", title]);
+    expect(await storage.readSlices("/s", 5, 3, true)).toEqual(["\ufeffhi", "é!", title]);
+    await expect(storage.readSlices("/missing", 1, 1)).rejects.toMatchObject({ code: "ENOENT", path: "/missing", fromHost: true });
+    expect(only(calls, "slices")).toEqual([
+      { path: "/s", prefixBytes: 5, suffixBytes: 3 },
+      { path: "/s", prefixBytes: 5, suffixBytes: 3 },
+      { path: "/missing", prefixBytes: 1, suffixBytes: 1 },
+    ]);
+    const negative = await storage.readFrom("/s", -4, 4, { start: 0, maxBytes: 4 });
+    expect(negative && { ...negative, bytes: [...negative.bytes] }).toEqual({ bytes: [116, 97, 105, 108], size: 9, title: undefined });
+    const titled = await storage.readFrom("/s", 2, 2, { start: 2048, maxBytes: 2 });
+    expect(titled && { ...titled, bytes: [...titled.bytes] }).toEqual({ bytes: [195, 169], size: 9, title });
+    expect(await storage.readFrom("/missing", 0, undefined, { start: 0, maxBytes: undefined })).toBeNull();
+    expect(only(calls, "from")).toEqual([
+      { path: "/s", offset: -4, maxBytes: 4, titled: { start: 0, maxBytes: 4 } },
+      { path: "/s", offset: 2, maxBytes: 2, titled: { start: 2048, maxBytes: 2 } },
+      { path: "/missing", offset: 0, titled: { start: 0 } },
+    ]);
+    if (storage.backend.readRange) {
+      const bytes = await storage.backend.readRange("/s", 2, 2);
+      expect(bytes && [...bytes]).toEqual([195, 169]);
+      const request = only(calls, "from").at(-1);
+      expect(request).toMatchObject({ path: "/s", offset: 2, maxBytes: 2, titled: { start: 2, maxBytes: 2 } });
+    }
+  });
+
+  test("appends a batch atomically, updates title metadata, and forwards moves and removals", async () => {
+    let content = "one\n";
+    let metadata: Title | undefined;
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/append") { content += (body.lines as string[]).join(""); return Response.json({}); }
+      if (op === "/v1/title") { metadata = body.title as Title; return Response.json({}); }
+      if (op === "/v1/read") return Response.json({ found: true, content, size: Buffer.byteLength(content), mtimeMs: 900,
+        ...(metadata ? { title: metadata.title, titleSource: metadata.source, titleUpdatedAt: metadata.updatedAt } : {}) });
+      if (["/v1/move", "/v1/remove", "/v1/truncate"].includes(op)) return Response.json({});
+      throw new Error(`unexpected operation ${op}`);
+    });
+    await storage.appendBatch("/s", ["two\n", "three\n"], 800, 4);
+    await storage.append("/s", "four\n", 850, 14);
+    await storage.updateSessionTitle("/s", title, 900);
+    expect(await storage.readFull("/s")).toMatchObject({ text: "one\ntwo\nthree\nfour\n", title });
+    expect(only(calls, "append")).toEqual([
+      { path: "/s", lines: ["two\n", "three\n"], mtimeMs: 800, expectedSize: 4 },
+      { path: "/s", lines: ["four\n"], mtimeMs: 850, expectedSize: 14 },
+    ]);
+    expect(only(calls, "title")).toEqual([{ path: "/s", title, mtimeMs: 900 }]);
+    const clear = { title: "", updatedAt: "2026-01-02T03:05:00Z" };
+    await storage.updateSessionTitle("/s", clear, 901);
+    expect(await storage.readFull("/s")).toMatchObject({ text: "one\ntwo\nthree\nfour\n", title: clear });
+    expect(only(calls, "title")).toEqual([
+      { path: "/s", title, mtimeMs: 900 },
+      { path: "/s", title: clear, mtimeMs: 901 },
+    ]);
+    await storage.move("/s", "/d", 901, true);
+    await storage.truncate("/d", 902);
+    await storage.remove(["/d"], "/old/");
+    expect(only(calls, "move")).toEqual([{ src: "/s", dst: "/d", mtimeMs: 901, noReplace: true }]);
+    expect(only(calls, "truncate")).toEqual([{ path: "/d", mtimeMs: 902 }]);
+    expect(only(calls, "remove")).toEqual([{ paths: ["/d"], dir: "/old/" }]);
+  });
+
+  test("id lookups fold ASCII only and decline invalid ids and noncanonical prefixes", async () => {
+    const row = { path: "/sessions/one.jsonl", size: 21, mtimeMs: 1000 };
+    const { calls, storage } = await client((op, body) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/find-by-id") return Response.json({ entries: body.id === "abÉ" ? [row] : [] });
+      if (op === "/v1/find-by-id-prefix") return Response.json({ entries: body.prefix === "abcd1234-" ? [row] : [] });
+      throw new Error(`unexpected operation ${op}`);
+    });
+    expect(await storage.findPathsById("ABÉ")).toEqual([row]);
+    expect(only(calls, "find-by-id")).toEqual([{ id: "abÉ" }]);
+    for (const invalid of ["", "a\0b", "\ud800", "a".repeat(256)]) {
+      expect(await storage.findPathsById(invalid)).toEqual([]);
+    }
+    expect(only(calls, "find-by-id")).toEqual([{ id: "abÉ" }]);
+    expect(await storage.findPathsByIdPrefix("abcd1234-")).toEqual([row]);
+    for (const invalid of ["", "ABCD", "abcd-", "abcd1234a", "g", "f".repeat(37)]) {
+      expect(await storage.findPathsByIdPrefix(invalid)).toBeUndefined();
+    }
+    expect(only(calls, "find-by-id-prefix")).toEqual([{ prefix: "abcd1234-" }]);
+  });
+
+  test("maps missing, existing destination, and write conflicts to host errors", async () => {
+    const { calls, storage } = await client((op) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/title") return Response.json({ code: "ENOENT", message: "missing", path: "/lost" }, { status: 404 });
+      if (op === "/v1/move") return Response.json({ code: "EEXIST", message: "exists", path: "/taken" }, { status: 409 });
+      if (op === "/v1/write") return Response.json({ code: "CONFLICT", message: "changed" }, { status: 409 });
+      throw new Error(`unexpected operation ${op}`);
+    });
+    await expect(storage.updateSessionTitle("/lost", title, 4)).rejects.toMatchObject({ code: "ENOENT", path: "/lost", fromHost: true });
+    await expect(storage.move("/src", "/taken", 5, true)).rejects.toMatchObject({ code: "EEXIST", path: "/taken", fromHost: true });
+    await expect(storage.writeFull("/src", "changed", 6, undefined, 10)).rejects.toBeInstanceOf(SessionWriteConflictError);
+    expect(only(calls, "write")).toEqual([{ path: "/src", content: "changed", mtimeMs: 6, expectedSize: 10 }]);
+  });
+
+  test("does not retry a conflicted append batch as individual writes", async () => {
+    const { calls, storage } = await client((op) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/append") return Response.json({ code: "CONFLICT", message: "changed" }, { status: 409 });
+      if (op === "/v1/read") return Response.json({ found: true, content: "old\n", size: 4, mtimeMs: 1 });
+      throw new Error(`unexpected operation ${op}`);
+    });
+    await expect(storage.appendBatch("/s", ["one\n", "two\n"], 2, 4)).rejects.toBeInstanceOf(SessionWriteConflictError);
+    expect(await storage.readFull("/s")).toMatchObject({ text: "old\n", title: undefined });
+    expect(only(calls, "append")).toEqual([{ path: "/s", lines: ["one\n", "two\n"], mtimeMs: 2, expectedSize: 4 }]);
+  });
+
+  test("drops a revoked token after TOKEN_NOT_ACTIVE and trades again on the next call", async () => {
+    const presentations: string[] = [];
+    const { broker, storage } = await client((op, _body, request) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/read") {
+        presentations.push(request.headers.get("Authorization") ?? "");
+        return Response.json({ found: true, content: "ok", size: 2, mtimeMs: 1 });
+      }
+      throw new Error(`unexpected operation ${op}`);
+    });
+    expect(await storage.readFull("/s")).toMatchObject({ text: "ok", title: undefined });
+    const revoked = presentations[0]!.slice("DPoP ".length);
+    expect(broker.state.minted.some((item) => item.value === revoked)).toBe(true);
+    broker.state.revoked.add(revoked);
+    await expect(storage.readFull("/s")).rejects.toThrow();
+    expect(await storage.readFull("/s")).toMatchObject({ text: "ok", title: undefined });
+    expect(presentations).toHaveLength(2);
+    expect(presentations[0]).toBe(`DPoP ${revoked}`);
+    expect(presentations[1]).not.toBe(presentations[0]);
+  });
+});
+
+describe("front-door proof fixture controls", () => {
+  test("accepts a valid proof and refuses bad target, token hash, method, key, signature, age and replay", async () => {
+    const broker = stubBroker(3600);
+    const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const key = dpopKeyOf(pair.privateKey, "fixture control");
+    const exchangeUrl = `${broker.url}/v1/oauth/token`;
+    const trade = await fetch(exchangeUrl, {
+      method: "POST",
+      headers: { DPoP: await key.proof({ method: "POST", url: exchangeUrl }) },
+      body: new URLSearchParams({ session: "ses_front_door_control" }),
+    });
+    expect(trade.status).toBe(200);
+    const { access_token: token } = await trade.json() as { access_token: string };
+    const door = frontDoor(broker, servers, async (request) => Response.json({ body: await request.text() }));
+    const url = `${door.url}/v1/read`;
+    const send = (proof: string) => fetch(url, { method: "POST", headers: { Authorization: `DPoP ${token}`, DPoP: proof }, body: "unconsumed" });
+    const other = await newDpopKey();
+    const valid = await key.proof({ method: "POST", url, accessToken: token });
+    const damaged = valid.split(".");
+    damaged[2] = `${damaged[2]![0] === "A" ? "B" : "A"}${damaged[2]!.slice(1)}`;
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const header = encode({ typ: "dpop+jwt", alg: "ES256", jwk: key.publicJwk });
+    const claims = encode({ jti: randomUUID(), htm: "POST", htu: url, iat: Math.floor(Date.now() / 1000) - 120,
+      ath: createHash("sha256").update(token).digest("base64url") });
+    const data = `${header}.${claims}`;
+    const stale = `${data}.${sign("sha256", Buffer.from(data), { key: pair.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+    const wrong = [
+      await key.proof({ method: "POST", url: `http://elsewhere.example/v1/read`, accessToken: token }),
+      await key.proof({ method: "POST", url, accessToken: "another-token" }),
+      await key.proof({ method: "POST", url }),
+      await key.proof({ method: "GET", url, accessToken: token }),
+      await other.proof({ method: "POST", url, accessToken: token }),
+      damaged.join("."),
+      stale,
+    ];
+    for (const proof of wrong) {
+      const response = await send(proof);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ code: "PROOF_INVALID" });
+    }
+    const accepted = await send(valid);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ body: "unconsumed" });
+    const replay = await send(valid);
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toMatchObject({ code: "PROOF_INVALID" });
+    broker.state.revoked.add(token);
+    const revoked = await send(await key.proof({ method: "POST", url, accessToken: token }));
+    expect(revoked.status).toBe(401);
+    expect(await revoked.json()).toMatchObject({ code: "TOKEN_NOT_ACTIVE" });
+  });
+});
