@@ -381,7 +381,8 @@ type routerArm struct {
 	w      *world
 	router *router.Router
 	rconn  connection
-	// routed is the last source of ENVOY_NOTIFICATIONS the router has routed.
+	// routed is the last source of ENVOY_NOTIFICATIONS the router has routed, clamped by heal to a
+	// restore's last kept sequence, past which the router routes the sources that reuse them.
 	routed uint64
 	clocks map[int]*clocktest.Fake
 	acq    map[int]*router.OwnerAcquisition
@@ -682,7 +683,15 @@ func (a *routerArm) hold() {
 	}
 }
 
+// heal reconnects the held connections. While they were held nothing wrote ENVOY_NOTIFICATIONS
+// but a restore, so its last sequence now is the restore's last kept one, to which the router
+// maps its own position (router.Router.CopyStep).
 func (a *routerArm) heal() {
+	info, err := a.w.operator.Stream(testnats.Context(a.w.t), bus.Stream)
+	if err != nil {
+		a.w.t.Fatalf("read %s before the held connections reconnect: %v", bus.Stream, err)
+	}
+	a.routed = min(a.routed, info.CachedInfo().State.LastSeq)
 	for _, c := range append([]connection{a.rconn}, values(a.conns)...) {
 		before := c.conn.Stats().Reconnects
 		c.proxy.Restore()
