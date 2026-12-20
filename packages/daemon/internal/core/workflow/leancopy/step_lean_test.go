@@ -3778,7 +3778,7 @@ func stepCases() []stepCase {
 			// claim: the run that claim names is m's, of another task, so the report is read on no run and refused,
 			// leaving m's merge row and step alone. A Go that reads the role's newest run takes m's merge row.
 			name:   "place_zero_report_shared_claim_refused",
-			start:  placeZeroOwnRun("merger", "merger"),
+			start:  placeZeroOwnRun("merger", "merger", true),
 			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("merger"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				placeZeroMergeUntouched(t, states[0], effects[0])
@@ -3791,8 +3791,45 @@ func stepCases() []stepCase {
 			// The same report under a claim of t's own run, m's run claimed by none: it completes t's own row at
 			// place 0 and names t's step, and leaves m's alone.
 			name:   "place_zero_report_own_claim_takes_own_row",
-			start:  placeZeroOwnRun("c", ""),
+			start:  placeZeroOwnRun("c", "", true),
 			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				taken := false
+				for _, row := range states[0].Rows {
+					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
+				}
+				if !taken {
+					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
+				}
+			},
+		},
+		{
+			// The merger's one claim names t's own entry (1): reportedRun reads the claim's run at that entry, t's,
+			// so the report is read on t's own run and completes t's own row at place 0, leaving m's merge row and
+			// step alone, though the role's newest run is m's of entry 2. A Go that reads the role's newest run
+			// takes m's merge row.
+			name:   "place_zero_report_shared_claim_names_own_entry",
+			start:  placeZeroOwnRun("merger", "merger", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMergerAt("merger", 1))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				taken := false
+				for _, row := range states[0].Rows {
+					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
+				}
+				if !taken {
+					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
+				}
+			},
+		},
+		{
+			// The control: t's merger run is the role's newest (m's merge run has not started), under the merger's
+			// one claim at no entry. The read before the fix took it too, and it still completes t's own row and
+			// leaves m's alone.
+			name:   "place_zero_report_own_run_is_newest",
+			start:  placeZeroOwnRun("merger", "merger", false),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("merger"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				placeZeroMergeUntouched(t, states[0], effects[0])
 				taken := false
@@ -4901,12 +4938,20 @@ func lateReviewReport() workflow.Report {
 
 // placeZeroOwnRun is Faults/PlaceZeroOwnRun.lean's state: a version took t's merge off its line while t was stopped,
 // so t runs again at its implementer step and holds its merger run of entry 1 under tClaim at place 0, recorded at
-// merging; m stands at its merge, whose merger run of entry 2 under mClaim is open with no row.
-func placeZeroOwnRun(tClaim, mClaim string) workflow.State {
+// merging; m stands at its merge, whose merger run of entry 2 under mClaim is open with no row where withM, and
+// unstarted (so t's run is the merger's newest) where not.
+func placeZeroOwnRun(tClaim, mClaim string, withM bool) workflow.State {
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
 		Type: workflow.TypeImplementation}
 	implM := impl
 	implM.Claim = "i2"
+	runs := []workflow.Run{
+		{Task: "t", Place: 0, Role: workflow.Merger, Claim: tClaim, Entry: 1, Given: true, Phase: workflow.Merging},
+		{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+	}
+	if withM {
+		runs = append(runs, workflow.Run{Task: "m", Place: 2, Role: workflow.Merger, Claim: mClaim, Entry: 2, Given: true, Phase: workflow.Merging})
+	}
 	return workflow.State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
 		Tasks: []workflow.Task{
@@ -4914,11 +4959,7 @@ func placeZeroOwnRun(tClaim, mClaim string) workflow.State {
 			{ID: "m", Line: []workflow.LineStep{implM, {Phase: workflow.Merging, Role: workflow.Merger, Claim: mClaim}}, At: 2,
 				State: workflow.TaskRunning},
 		},
-		Runs: []workflow.Run{
-			{Task: "t", Place: 0, Role: workflow.Merger, Claim: tClaim, Entry: 1, Given: true, Phase: workflow.Merging},
-			{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
-			{Task: "m", Place: 2, Role: workflow.Merger, Claim: mClaim, Entry: 2, Given: true, Phase: workflow.Merging},
-		},
+		Runs: runs,
 	}
 }
 
@@ -4927,6 +4968,13 @@ func placeZeroOwnRun(tClaim, mClaim string) workflow.State {
 func placeZeroLateMerger(claim string) workflow.Report {
 	return workflow.Report{Key: "late-merger", Claim: claim, Role: workflow.Merger, Task: "t", Generation: 3, Serving: 3,
 		Commit: "t1", Summary: "merged", Record: "rec-t", Version: 1, Session: "s-t"}
+}
+
+// placeZeroLateMergerAt is placeZeroLateMerger naming entry, the report's served entry.
+func placeZeroLateMergerAt(claim string, entry int64) workflow.Report {
+	r := placeZeroLateMerger(claim)
+	r.Entry = entry
+	return r
 }
 
 // placeZeroMergeUntouched fails t where the step wrote m's merge row or named m's step.
