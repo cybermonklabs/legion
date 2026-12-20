@@ -94,7 +94,7 @@ const handoverPendingLine = "listener held a handover: the replaced session has 
 
 // handoverMailFound and handoverMailUnfinished are the values of handoverPendingLine's mail_check
 // field: the pass's mail check found a message a pass would copy, or ran out of its time
-// (handoverMailCheckWindow) before it answered. The R2 runbook texts quote them, so neither
+// (handoverMailCheckWindow) before it answered. The runbook texts quote them, so neither
 // changes on its own.
 const (
 	handoverMailFound      = "found mail"

@@ -31,7 +31,7 @@ const (
 	// minutes, and inside the gone horizon (session.GoneHorizon), so it is not live and every
 	// listener still holds its session entry.
 	replacedStoppedFor = 25 * time.Minute
-	// mailFound and mailCheckUnfinished are the mail_check values of heldHandoverLine, as the R2
+	// mailFound and mailCheckUnfinished are the mail_check values of heldHandoverLine, as the
 	// runbook texts quote them: the pass's check found a message a pass would copy, or ran out of
 	// time before it answered.
 	mailFound           = "found mail"
