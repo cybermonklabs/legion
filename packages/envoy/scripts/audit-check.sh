@@ -286,9 +286,10 @@ release_inventory() { # <repository> <release commit> <head catalog file> <head 
 		inventory_unknown "$out" "$release" 'the release names no full commit id'
 		return
 	fi
-	# CI's checkout is shallow: a release commit it lacks is fetched through the repository's route.
+	# A release commit the checkout lacks is fetched from origin with no depth, since a fetch with a
+	# depth would cut the history of a whole clone (CI's is whole: .github/scripts/fetch-main-history.sh).
 	if ! git -C "$repo" rev-parse --verify -q "$release^{commit}" >/dev/null; then
-		if ! (cd "$repo" && .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$release") >&2 ||
+		if ! git -C "$repo" fetch --quiet --no-tags origin "$release" >&2 ||
 			! git -C "$repo" rev-parse --verify -q "$release^{commit}" >/dev/null; then
 			inventory_unknown "$out" "$release" "git can neither read nor fetch release commit $release"
 			return
