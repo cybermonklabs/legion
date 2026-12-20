@@ -19,7 +19,10 @@ body: >-
   branch ends the merger's run, and a new one with no merger running starts the merger on it. After
   such a run ends, the readers of a merge (the merge sweep at boot, the close of an issue that waits
   on its merge, what is left to land, a phase's end, the idle claims) read the merging task's own
-  pull request, not the ended run's.
+  pull request, not the ended run's. A task that implements nothing and passes with no commit now
+  finishes with nothing to join: a dependent's join takes the other inputs' heads, or the base when
+  none has one, and the task needs no read of a head it does not have, at its finish or at its
+  merge gate.
 time: 2026-12-20T11:45:02Z
 custom:
     Issue: merger-no-pull-refused

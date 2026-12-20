@@ -3618,8 +3618,12 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     · rename_i hc
       have hf : (taskIndex s.tasks e.pullRequest.task).2 = true :=
         Classical.byContradiction fun hx => hc (by simp [hx])
-      have hmg : e.pullRequest.pullRequest.state = PullRequestMerged :=
-        Classical.byContradiction fun hx => hc (by simp [hx])
+      have hmt : mergedToMain e.pullRequest.pullRequest = true :=
+        Classical.byContradiction fun hx => hc (by rw [Bool.eq_false_iff.mpr hx]; simp)
+      have hmg : e.pullRequest.pullRequest.state = PullRequestMerged := by
+        unfold mergedToMain at hmt
+        simp only [Bool.and_eq_true, beq_iff_eq] at hmt
+        exact hmt.1
       have hfin : mergeFinishes s (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true :=
         Classical.byContradiction fun hx => hc (by rw [Bool.eq_false_iff.mpr hx]; simp)
       obtain ⟨-, hmem, hid⟩ := C5Frames.taskIndex_found hf

@@ -8094,6 +8094,11 @@
       "test": "TestLean_Faults_MergeFinishStalls_linked_finishes"
     },
     {
+      "name": "Workflow.Faults.MergeFinishStalls.off_branch_finishes_nothing",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_off_branch_finishes_nothing"
+    },
+    {
       "name": "Workflow.Faults.MergeFinishStalls.all_merged_on_main",
       "module": "Cores.Workflow.Faults.MergeFinishStalls",
       "test": "TestLean_Faults_MergeFinishStalls_all_merged_on_main"

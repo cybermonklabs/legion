@@ -425,8 +425,8 @@ structure State where
   linked : List PullRequest
   closeHeld : Bool
   /-- Go's `LinkedClosed`: a pull request the issue links, its link not refused, whose row is the issue's, other than
-  the event task's own, is closed without merging, so a merge with nothing of its own to merge does not finish
-  (`mergeFinishes`). -/
+  the event task's own, ended without merging as the issue's: closed without merging, or merged into another issue's
+  branch (`mergedIntoIssueBase`). A merge with nothing of its own to merge then does not finish (`mergeFinishes`). -/
   linkedClosed : Bool
   entries : List RoleEntry
   agentWaiters : List AgentWaiter := []

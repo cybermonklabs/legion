@@ -187,8 +187,8 @@ theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : Mai
       rw [← hgj]
       exact hps
     by_cases hl : s.linked = []
-    · exact Or.inr (Or.inr ⟨hno, hl⟩)
-    · exact Or.inr (Or.inl ⟨hno, hl, hL.merged hcl hlc⟩)
+    · exact Or.inr (Or.inr ⟨hno, hlc, hl⟩)
+    · exact Or.inr (Or.inl ⟨hno, hlc, hl, hL.merged hcl hlc⟩)
 
 /-- The output's state meets the loader's contract on tasks that merge. -/
 theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s out) : MergeContract out.1 := by

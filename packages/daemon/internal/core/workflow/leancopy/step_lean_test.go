@@ -4319,6 +4319,24 @@ func stepCases() []stepCase {
 			check: wantMergeUnfinished,
 		},
 		{
+			// MergeFinishStalls.off_branch_finishes_nothing, the core's sequence "a linked pull request's merge into
+			// another issue's branch at the merge of a task with nothing else left to merge finishes nothing": m stands at
+			// its merge, its merger's report taken, the issue linking nothing; #5 merges into another issue's branch,
+			// which is no merge of the issue: the event changes nothing and tells nothing.
+			name: "linked_merge_into_other_branch_finishes_nothing",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Rows = []workflow.Row{mergeNothingRow()}
+			}),
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "m",
+				PullRequest: offBranch(linkedPull(workflow.PullRequestMerged))})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantMergeUnfinished(t, states, effects)
+				if len(effects[0]) != 0 {
+					t.Errorf("a linked merge into another issue's branch answered %+v; want nothing", effects[0])
+				}
+			},
+		},
+		{
 			// Faults/EmptyPassJoin.finish_empty_done: p passed its planning at no commit; the settle makes it done, and
 			// d's join is ready with no head of p.
 			name:   "empty_pass_finishes",
@@ -4331,13 +4349,17 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The control of empty_pass_finishes: p passed at hp, a head no read covers; the settle leaves it passed.
+			// The control of empty_pass_finishes: p passed at hp, so the finish reads its own head, and the settle does not
+			// make it done. The current generation holds no run of p at its place, so its head cannot be read
+			// (unreadable), and p implements nothing: the settle's last pass rejoins it (rejoinsUnread, settle.go:61-65;
+			// rejoinAttester, attest.go:1153), running at its place and waiting for its join.
 			name:   "head_pass_waits",
 			start:  emptyPassPlan("hp"),
 			events: []workflow.Event{workflow.NewSettle(5)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if p := states[0].Tasks[0]; p.State != workflow.TaskPassed {
-					t.Errorf("the settle left p, passed at hp, %s; want passed", p.State)
+				if p := states[0].Tasks[0]; p.State != workflow.TaskRunning || p.Wait != workflow.WaitJoin {
+					t.Errorf("the settle left p, passed at hp with no run to read it, %s waiting for %q; want running, "+
+						"rejoined and waiting for its join", p.State, p.Wait)
 				}
 			},
 		},
@@ -4419,6 +4441,12 @@ func mergeNothingRow() workflow.Row {
 // linkedPull is o/r#5, the pull request the issue links, in state.
 func linkedPull(state string) workflow.PullRequest {
 	return workflow.PullRequest{State: state, Head: "h5", Repo: "o/r", Number: 5}
+}
+
+// offBranch is pr merged into another issue's branch, which is no merge of the issue.
+func offBranch(pr workflow.PullRequest) workflow.PullRequest {
+	pr.MergedIntoIssueBase = true
+	return pr
 }
 
 // wantMergeUnfinished fails where the step finished m's merge or moved m.

@@ -55,14 +55,18 @@ instance (t : Task) : Decidable (PastLast t) := by unfold PastLast; infer_instan
 /-! ## 7a -/
 
 /-- R12's "its work is on main" for a task `T` that merges, read at the step's input `s`, the state the step reads:
-its own pull request merged (`onMain`); or it has no pull request of its own and each pull request the issue links
-merged; or it has no pull request of its own and the issue links none. A linked pull request closed unmerged meets none
-of the three. -/
+its own pull request merged (`onMain`); or it has no pull request of its own, no pull request the issue links ended
+without merging as the issue's (`linkedClosed` false), and each pull request the issue links merged to main
+(`mergedToMain`: a merge into another issue's branch is no merge of the issue, LEGION 2026-12-20 19:24Z); or it has no
+pull request of its own, none linked ended so, and the issue links none. The loader leaves a link merged into another
+issue's branch out of `linked` and sets `linkedClosed`, so `linkedClosed` false is what keeps (iii) from an issue whose
+one link merged elsewhere. A linked pull request closed unmerged, or merged into another issue's branch, meets none of
+the three. -/
 def WorkOnMain (s : State) (T : Task) : Prop :=
   onMain T = true ∨
-    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linked ≠ [] ∧
-      (∀ p ∈ s.linked, p.state = PullRequestMerged) ∨
-    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linked = []
+    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linkedClosed = false ∧ s.linked ≠ [] ∧
+      (∀ p ∈ s.linked, mergedToMain p = true) ∨
+    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linkedClosed = false ∧ s.linked = []
 
 instance (s : State) (T : Task) : Decidable (WorkOnMain s T) := by unfold WorkOnMain; infer_instance
 
@@ -74,27 +78,34 @@ def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
 
 /-- The loader's contract on the pull requests the issue links, which 7a(2) reads (doc.go: `Linked`, `CloseHeld`,
 `LinkedClosed`): each is read open, merged or closed (`read`); one open holds the issue's close (`openHolds`, the
-engine's setHolds); and `LinkedClosed` is set where one is closed (`closed`). The loader keeps it:
-`TestPremiseTheLoaderReadsEachLinkByTheLinkContract` (`corerun/workflowcore/premise_link_contract_test.go`). -/
+engine's setHolds); and `LinkedClosed` is set where one ended without merging as the issue's: closed without merging,
+or merged into another issue's branch (`closed`; the loader leaves such a merge out of `linked` and sets
+`LinkedClosed`). The loader keeps it: `TestPremiseTheLoaderReadsEachLinkByTheLinkContract`
+(`corerun/workflowcore/premise_link_contract_test.go`). -/
 structure LinkContract (s : State) : Prop where
   read : ∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨ p.state = PullRequestClosed
   openHolds : ∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true
-  closed : ∀ p ∈ s.linked, p.state = PullRequestClosed → s.linkedClosed = true
+  closed : ∀ p ∈ s.linked, p.state = PullRequestClosed ∨ p.state = PullRequestMerged ∧ p.mergedIntoIssueBase = true →
+    s.linkedClosed = true
 
 instance (s : State) : Decidable (LinkContract s) :=
   decidable_of_iff ((∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨
       p.state = PullRequestClosed) ∧ (∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true) ∧
-      (∀ p ∈ s.linked, p.state = PullRequestClosed → s.linkedClosed = true))
+      (∀ p ∈ s.linked, p.state = PullRequestClosed ∨ p.state = PullRequestMerged ∧ p.mergedIntoIssueBase = true →
+        s.linkedClosed = true))
     ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun h => ⟨h.1, h.2, h.3⟩⟩
 
-/-- Where no link holds the close and none closed unmerged, each pull request the issue links merged. -/
+/-- Where no link holds the close and none ended without merging as the issue's, each pull request the issue links
+merged to main. -/
 theorem LinkContract.merged {s : State} (h : LinkContract s) (hc : s.closeHeld = false) (hl : s.linkedClosed = false) :
-    ∀ p ∈ s.linked, p.state = PullRequestMerged := by
+    ∀ p ∈ s.linked, mergedToMain p = true := by
   intro p hp
   rcases h.read p hp with ho | hm | hx
   · rw [h.openHolds p hp ho] at hc; exact absurd hc (by decide)
-  · exact hm
-  · rw [h.closed p hp hx] at hl; exact absurd hl (by decide)
+  · cases hb : p.mergedIntoIssueBase
+    · simp [mergedToMain, hm, hb]
+    · rw [h.closed p hp (Or.inr ⟨hm, hb⟩)] at hl; exact absurd hl (by decide)
+  · rw [h.closed p hp (Or.inl hx)] at hl; exact absurd hl (by decide)
 
 /-- The loader's contract on the tasks that merge, which 7a(2) reads, each part the plan's or the record's:
 

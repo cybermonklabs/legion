@@ -25,11 +25,12 @@ The copy now finishes that merge (`finishMerge`): the task is verifying and the 
   (`m`'s own pull request open), `linkHeld` (a link holds the close) and `linkClosed` (a linked pull request closed
   unmerged).
 - `linked_finishes`: the merge of the one pull request the issue links finishes `m`'s merge once the merger's report
-  was taken, named by that pull request.
+  was taken, named by that pull request. `off_branch_finishes_nothing`: its merge into another issue's branch, no merge
+  of the issue (LEGION 2026-12-20 19:24Z), finishes nothing; its merge to main, the control, finishes.
 - 7a(2) in LEGION's three cases (`DoneKept.WorkOnMain`, 2026-12-20 18:50Z): `none_linked_on_main` (no pull request of
-  its own and none linked), `all_merged_on_main` (each linked pull request merged), and the plant `finishesClosed`,
-  a finish though a linked pull request closed unmerged, which meets none of the three and which 7a(2) refutes
-  (`closed_refuted`).
+  its own and none linked), `all_merged_on_main` (each linked pull request merged to main), and the plant
+  `finishesClosed`, a finish though a linked pull request closed unmerged, which meets none of the three and which
+  7a(2) refutes (`closed_refuted`).
 -/
 
 namespace Workflow.Faults.MergeFinishStalls
@@ -127,6 +128,24 @@ theorem linked_finishes :
       ((step linkMerged linkMerge).1.tasks.getD 0 default).state = TaskVerifying ∧
       (step linkMerged linkMerge).2.any (fun f => f.kind == EffectFinishMerge && f.step.task == "m" &&
         f.merge.repo == "o/r" && f.merge.number == 5) = true := by
+  decide +kernel
+
+/-- `m` at its merge, its merger's report taken, the issue linking nothing: nothing else is left to merge. -/
+def noLinks : State := { linkMerged with linked := [] }
+
+/-- `o/r#5` merged into another issue's branch, which is no merge of the issue (LEGION 2026-12-20 19:24Z). -/
+def offMerge : Event :=
+  NewPullRequest 300
+    { task := "m", pullRequest := { link PullRequestMerged with mergedIntoIssueBase := true }, own := false,
+      tells := false }
+
+/-- **A linked merge into another issue's branch finishes nothing**: where nothing else is left to merge, the event
+leaves the state as it was and tells nothing; the control, the same pull request's merge to main, finishes `m`'s merge
+(Go's sequence "a linked pull request's merge into another issue's branch at the merge of a task with nothing else
+left to merge finishes nothing", `step_merger_test.go`). -/
+theorem off_branch_finishes_nothing :
+    mergeFinishes noLinks (noLinks.tasks.getD 0 default) = true ∧ step noLinks offMerge = (noLinks, []) ∧
+      ((step noLinks linkMerge).1.tasks.getD 0 default).state = TaskVerifying := by
   decide +kernel
 
 /-! ## 7a(2) in LEGION's three cases -/

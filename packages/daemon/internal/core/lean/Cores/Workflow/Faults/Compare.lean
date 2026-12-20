@@ -375,7 +375,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
 def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     let (ti, found) := taskIndex s.tasks p.task
-    if !found || p.pullRequest.state != PullRequestMerged || !mergeFinishes s (s.tasks.getD ti default) then
+    if !found || !mergedToMain p.pullRequest || !mergeFinishes s (s.tasks.getD ti default) then
       return (s, [])
     let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
       { repo := p.pullRequest.repo, number := p.pullRequest.number }

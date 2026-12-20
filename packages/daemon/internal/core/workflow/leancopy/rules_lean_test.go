@@ -2671,6 +2671,7 @@ var faultsMergeFinishStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow
 	"Workflow.Faults.MergeFinishStalls.refutes",
 	"Workflow.Faults.MergeFinishStalls.controls",
 	"Workflow.Faults.MergeFinishStalls.linked_finishes",
+	"Workflow.Faults.MergeFinishStalls.off_branch_finishes_nothing",
 	"Workflow.Faults.MergeFinishStalls.none_linked_on_main",
 	"Workflow.Faults.MergeFinishStalls.all_merged_on_main",
 	"Workflow.Faults.MergeFinishStalls.closed_fires",
@@ -2698,6 +2699,10 @@ func TestLean_Faults_MergeFinishStalls_controls(t *testing.T) {
 
 func TestLean_Faults_MergeFinishStalls_linked_finishes(t *testing.T) {
 	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.linked_finishes")
+}
+
+func TestLean_Faults_MergeFinishStalls_off_branch_finishes_nothing(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.off_branch_finishes_nothing")
 }
 
 func TestLean_Faults_MergeFinishStalls_none_linked_on_main(t *testing.T) {

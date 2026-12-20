@@ -665,10 +665,14 @@ def atMergePull (st : Stepping) (t : Task) (pr : PullRequest) : Stepping :=
     if pr.state == PullRequestOpen && t.state == TaskRunning && t.wait == "" then enter st t false default "" default
     else st
 
+/-- Go's `pullRequestEvent`. A pull request that is not the task's own, merged to main (`mergedToMain`: a merge into
+another issue's branch is no merge of the issue, LEGION 2026-12-20 19:24Z), finishes the merge of a task at its merge
+that has nothing else left to merge (`mergeFinishes`); the runner raises it for a merge of a pull request the issue
+links. -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     let (ti, found) := taskIndex s.tasks p.task
-    if !found || p.pullRequest.state != PullRequestMerged || !mergeFinishes s (s.tasks.getD ti default) then
+    if !found || !mergedToMain p.pullRequest || !mergeFinishes s (s.tasks.getD ti default) then
       return (s, [])
     let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
       { repo := p.pullRequest.repo, number := p.pullRequest.number }
