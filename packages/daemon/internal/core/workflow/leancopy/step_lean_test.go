@@ -3837,24 +3837,32 @@ func stepCases() []stepCase {
 		},
 		{
 			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
-			// the report is current. Its failure names only a, whose work is on main: it stands (INFRA-3570 spec v129
-			// R7), records a's defect holding the report, and refuses nothing. A Go that still refuses it answers
-			// one refusal FAILED_INPUTS_ON_MAIN (#10082's dd268761).
+			// the report is current. It names no failure, and a, the one input c attests, is on main, so GitHub
+			// does not decide c's step: the request for changes decides nothing and c's report does (INFRA-3570
+			// spec v135, "A review round"; LEGION 2026-12-20 18:41Z). It is taken, records no defect, refuses
+			// nothing and ends c's step (the core's late-report table, "current, a merged, naming nothing"). A Go
+			// that lets the request fail a records a's defect; one that lets GitHub decide opens a round.
 			name:   "current_report_of_merged_input_stands",
 			start:  lateReportOfMergedInput(true),
 			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				var defects []workflow.Defect
+				ended := false
 				for _, e := range effects[0] {
 					if e.Kind == workflow.EffectRefuse {
 						t.Fatalf("the current report was refused %s; want it taken", e.Refuse.Code)
 					}
+					if e.Kind == workflow.EffectRound {
+						t.Fatalf("the current report opened a round; want c's report to decide its step")
+					}
 					if e.Kind == workflow.EffectRecordDefect {
 						defects = append(defects, e.Defect)
 					}
+					ended = ended || e.Kind == workflow.EffectEndStep && e.Step.Task == "c"
 				}
-				if len(defects) != 1 || defects[0].Task != "a" || defects[0].Role != workflow.Reviewer || !strings.Contains(defects[0].Why, "task a") {
-					t.Fatalf("the current report recorded the defects %+v; want one naming a, the reviewer's, holding its report", defects)
+				if len(defects) != 0 || !ended {
+					t.Fatalf("the current report recorded the defects %+v and ended c's step: %v; want no defect and c's step ended",
+						defects, ended)
 				}
 			},
 		},
