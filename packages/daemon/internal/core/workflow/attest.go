@@ -1177,10 +1177,12 @@ func (st *stepping) settleAttestations() {
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
 		// after a pass, so it is neither a rejection nor a review the wait is held for. A reviewer's
 		// verdict counts only where the report decides (verdictOf), and a request for changes on GitHub
-		// only where GitHub decides the step for the work it would fail (githubDecides).
+		// decides nothing where the attester's own work is on main, since its report alone does; a
+		// request that fails an input whose work is on main still rejoins, to read the merged head
+		// (TestLateMergedFailureStillRejoins), so the guard is onMain(t), not onMainFailure.
 		merged := mergedFailure(st.s, t, row)
 		rejected := (verdictOf(t, row.Role, row.Verdict) == VerdictFail ||
-			row.Decision.State == DecisionChangesRequested && githubDecides(st.s, t, attestedInputs(st.s, t, t.At))) && !merged
+			row.Decision.State == DecisionChangesRequested && !onMain(t)) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
