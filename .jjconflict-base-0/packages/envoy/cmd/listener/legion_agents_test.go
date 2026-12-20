@@ -30,7 +30,7 @@ import (
 // one NATS account: the stores the /v1/legion/agents routes read.
 type legionListener struct {
 	deps *listenerDeps
-	mux  http.Handler
+	mux  *http.ServeMux
 }
 
 // newLegionAgentRegistry serves store, a registry whose bucket is open: the registry a test's
