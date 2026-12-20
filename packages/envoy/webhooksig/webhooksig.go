@@ -3,9 +3,8 @@
 // forwards to internal/verify, by which the listener's webhook routes (internal/webhook) check a
 // delivery, so a delivery signed here is checked by the listener's own verifier.
 //
-// It sits outside internal/ because Dispatch's code reaches Envoy only through public packages
-// (ARCHITECTURE.md, Invariants), and Dispatch's webhook corpus (loadtest/cmd/webhook-corpus)
-// signs its deliveries with these and checks them by them.
+// It sits outside internal/ so that Dispatch's webhook corpus (loadtest/cmd/webhook-corpus) signs
+// its deliveries with these, and checks them by them, without importing Envoy's internal/verify.
 package webhooksig
 
 import (
