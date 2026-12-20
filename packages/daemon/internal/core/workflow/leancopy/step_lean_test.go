@@ -4100,6 +4100,16 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// Row 7b, the copy's merged_gate_asks_no_read: m's own pull request merged to main, no read of h, and o
+			// runs, so the gate stays shut, and no read of h is asked.
+			name:   "merged_gate_asks_no_read",
+			start:  mergedShutGateHead(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate another task keeps shut", effects[0])
+			},
+		},
+		{
 			// Row 12, the copy's merged_input_told_to_nobody: t fails a and c, both done; a's own pull request merged
 			// to main and d, which needs a, runs: c goes back, and d is told nothing.
 			name:   "merged_input_told_to_nobody",
@@ -4654,6 +4664,16 @@ func lackingBothHead() workflow.State {
 	c := s.Tasks[1]
 	c.Needs, c.ReadCompared = []string{"a", "b"}, []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
 	s.Tasks = []workflow.Task{s.Tasks[0], b, c}
+	return s
+}
+
+// mergedShutGateHead is the copy's shutGate PullRequestMerged: m at its merge's gate with no read of h,
+// its own pull request merged to main and the issue's, while o, which implements, runs.
+func mergedShutGateHead() workflow.State {
+	s := gateMergedHead(false, true)
+	s.Tasks[1].JoinedInputs = nil
+	s.Tasks = append(s.Tasks, workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}})
 	return s
 }
 

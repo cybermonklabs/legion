@@ -82,7 +82,10 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var files []string
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// A reduceGithubEvent record holds the shipped GitHub reducer's fix-attempt count, which no
+		// daemon counts since a CI result stopped moving an issue, so the Go classifier replays none
+		// of them.
+		if !entry.IsDir() || entry.Name() == "reduceGithubEvent" {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(fixtureDirectory(t), entry.Name(), "*.json"))
