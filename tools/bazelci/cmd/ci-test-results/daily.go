@@ -387,9 +387,9 @@ func (iv *loadedInterval) catalogArtifact(a gh.Artifact) {
 	run := a.WorkflowRun.ID
 	iv.Catalog.add(catalogSource{ID: sourceID(kindRun, run), Kind: kindRun, Run: run})
 	if attempt, ok := reportAttempt(a.Name); ok {
-		iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: run, Attempt: attempt, Artifact: &a})
+		iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: run, Attempt: attempt, Artifact: new(observeArtifact(&a))})
 	} else if strings.HasPrefix(a.Name, legPrefix) {
-		iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: run, Artifact: &a})
+		iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: run, Artifact: new(observeArtifact(&a))})
 	}
 }
 
@@ -397,7 +397,7 @@ func (iv *loadedInterval) catalogArtifact(a gh.Artifact) {
 func (iv *loadedInterval) unread(s catalogSource, final bool, reason string) {
 	u := unreadSource{Source: s.ID, Run: s.Run, Attempt: s.Attempt, Final: final, Reason: reason}
 	if s.Artifact != nil {
-		u.Artifact = identityOf(*s.Artifact)
+		u.Artifact = identityOf(s.Artifact.artifact())
 	}
 	iv.Record.Unread = append(iv.Record.Unread, u)
 }
@@ -469,7 +469,7 @@ func (co *collector) process(ctx context.Context, iv *loadedInterval) []catalogS
 				continue
 			}
 			switch {
-			case kind == kindLeg && iv.holds(*s.Artifact):
+			case kind == kindLeg && iv.holds(s.Artifact.artifact()):
 			case stopped(s):
 			case kind == kindReport:
 				co.readReport(ctx, iv, s)
@@ -616,7 +616,7 @@ type reportPart struct {
 // that the API contradicts, is set aside and holds nothing, so its legs are read from their
 // originals. One that cannot be downloaded now is unread.
 func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) {
-	a := *s.Artifact
+	a := s.Artifact.artifact()
 	setAside := func(reason string) {
 		iv.Record.Superseded = append(iv.Record.Superseded, supersededReport{Artifact: identityOf(a), Reason: reason})
 	}
@@ -1007,10 +1007,10 @@ func assemble(until time.Time, repository string, commits []string, reports []pu
 			return err
 		}
 		a := gh.Artifact{ID: int64(i + 1), Name: reportPrefix + strconv.Itoa(report.Run.Attempt), CreatedAt: p.published}
-		a.WorkflowRun.ID, a.WorkflowRun.HeadSHA, a.WorkflowRun.HeadBranch = report.Run.ID, report.Run.HeadSHA, report.Run.HeadBranch
+		a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = report.Run.ID, report.Run.HeadSHA
 		id := identityOf(a)
 		iv := &intervals[k]
-		iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: report.Run.ID, Attempt: report.Run.Attempt, Artifact: &a})
+		iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: report.Run.ID, Attempt: report.Run.Attempt, Artifact: new(observeArtifact(&a))})
 		iv.Record.Reports = append(iv.Record.Reports, id)
 		iv.Record.Unread = append(iv.Record.Unread, report.Unread...)
 		for _, r := range rows {

@@ -66,14 +66,47 @@ type jobObservation struct {
 	Steps       []gh.Step `json:"steps,omitempty"`
 }
 
+// artifactObservation is an artifact as GitHub lists it, less its run's branch name.
+type artifactObservation struct {
+	ID          int64                  `json:"id"`
+	Name        string                 `json:"name"`
+	SizeInBytes int64                  `json:"size_in_bytes"`
+	Expired     bool                   `json:"expired"`
+	CreatedAt   time.Time              `json:"created_at"`
+	ExpiresAt   time.Time              `json:"expires_at"`
+	Digest      string                 `json:"digest"`
+	WorkflowRun artifactRunObservation `json:"workflow_run"`
+}
+
+type artifactRunObservation struct {
+	ID               int64  `json:"id"`
+	HeadSHA          string `json:"head_sha"`
+	RepositoryID     int64  `json:"repository_id"`
+	HeadRepositoryID int64  `json:"head_repository_id"`
+}
+
+func observeArtifact(a *gh.Artifact) artifactObservation {
+	w := a.WorkflowRun
+	return artifactObservation{a.ID, a.Name, a.SizeInBytes, a.Expired, a.CreatedAt, a.ExpiresAt, a.Digest,
+		artifactRunObservation{w.ID, w.HeadSHA, w.RepositoryID, w.HeadRepositoryID}}
+}
+
+// artifact rebuilds the listing fields that the collection's reads use.
+func (o *artifactObservation) artifact() gh.Artifact {
+	a := gh.Artifact{ID: o.ID, Name: o.Name, SizeInBytes: o.SizeInBytes, Expired: o.Expired, CreatedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt, Digest: o.Digest}
+	a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = o.WorkflowRun.ID, o.WorkflowRun.HeadSHA
+	a.WorkflowRun.RepositoryID, a.WorkflowRun.HeadRepositoryID = o.WorkflowRun.RepositoryID, o.WorkflowRun.HeadRepositoryID
+	return a
+}
+
 type sourceObservation struct {
-	Key      string          `json:"key"`
-	Status   string          `json:"status"`
-	Run      runObservation  `json:"run,omitzero"`
-	Attempt  runObservation  `json:"attempt,omitzero"`
-	Job      *jobObservation `json:"job,omitempty"`
-	Artifact *gh.Artifact    `json:"artifact,omitempty"`
-	Error    string          `json:"error,omitempty"`
+	Key      string               `json:"key"`
+	Status   string               `json:"status"`
+	Run      runObservation       `json:"run,omitzero"`
+	Attempt  runObservation       `json:"attempt,omitzero"`
+	Job      *jobObservation      `json:"job,omitempty"`
+	Artifact *artifactObservation `json:"artifact,omitempty"`
+	Error    string               `json:"error,omitempty"`
 }
 
 type runKey struct {
@@ -214,16 +247,16 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 			if err != nil {
 				return err
 			}
-			for _, candidate := range artifacts {
-				if candidate.ID == a.ID {
-					if observed.Artifact != nil {
+			var actual *gh.Artifact
+			for i := range artifacts {
+				if artifacts[i].ID == a.ID {
+					if actual != nil {
 						return fmt.Errorf("artifact id repeated in listing")
 					}
-					copy := candidate
-					observed.Artifact = &copy
+					actual = &artifacts[i]
+					observed.Artifact = new(observeArtifact(actual))
 				}
 			}
-			actual := observed.Artifact
 			if actual == nil || actual.Name != a.Name || actual.WorkflowRun.ID != s.RunID || actual.SizeInBytes != a.Bytes || actual.Expired || actual.WorkflowRun.HeadSHA != s.HeadSHA || actual.CreatedAt.Before(j.StartedAt) || actual.CreatedAt.After(j.CompletedAt) {
 				return fmt.Errorf("artifact id/name/run/size/time does not match the producing job's attempt")
 			}

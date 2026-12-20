@@ -45,8 +45,9 @@ type catalogSource struct {
 	Kind    string `json:"kind"`
 	Run     int64  `json:"run"`
 	Attempt int    `json:"attempt,omitempty"`
-	// Artifact is the report or leg artifact as GitHub listed it; a run source has none.
-	Artifact *gh.Artifact `json:"artifact,omitempty"`
+	// Artifact is the report or leg artifact as GitHub listed it, less its run's branch name; a run
+	// source has none.
+	Artifact *artifactObservation `json:"artifact,omitempty"`
 }
 
 func sourceID(kind string, id int64) string { return kind + ":" + strconv.FormatInt(id, 10) }
@@ -161,7 +162,7 @@ func (iv loadedInterval) processed() map[string]bool {
 	}
 	if iv.Catalog != nil {
 		for _, s := range iv.Catalog.Sources {
-			if excluded[s.Run] || (s.Kind == kindLeg && iv.holds(*s.Artifact)) {
+			if excluded[s.Run] || (s.Kind == kindLeg && iv.holds(s.Artifact.artifact())) {
 				done[s.ID] = true
 			}
 		}

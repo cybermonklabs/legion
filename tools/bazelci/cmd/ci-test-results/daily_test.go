@@ -314,7 +314,7 @@ func dailyFiles(t *testing.T, until time.Time, rows ...sourceRow) map[string][]b
 	iv.Catalog.Discovery = true
 	a := gh.Artifact{ID: 900, Name: "ci-results-1", CreatedAt: until.Add(-time.Hour)}
 	id := identityOf(a)
-	iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: 8, Attempt: 1, Artifact: &a})
+	iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: 8, Attempt: 1, Artifact: new(observeArtifact(&a))})
 	iv.Record.Reports = append(iv.Record.Reports, id)
 	for _, r := range rows {
 		r.Report = &id
@@ -1185,7 +1185,7 @@ func TestALegIsHeldOnlyByAReportTheIntervalRead(t *testing.T) {
 	iv := newInterval(repo, cutoff.Add(-24*time.Hour), cutoff)
 	iv.Catalog.Discovery = true
 	leg := gh.Artifact{ID: 11, Name: "bazel-bep-test-arm64-1", Digest: emptyDigest, CreatedAt: cutoff.Add(-time.Hour)}
-	iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, 11), Kind: kindLeg, Run: 1, Artifact: &leg})
+	iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, 11), Kind: kindLeg, Run: 1, Artifact: new(observeArtifact(&leg))})
 	iv.Record.Held = append(iv.Record.Held, heldSource{Report: 501, Artifact: identityOf(leg), Job: 5011})
 	dir := t.TempDir()
 	if err := writeInterval(dir, &iv); err != nil {
@@ -1198,6 +1198,37 @@ func TestALegIsHeldOnlyByAReportTheIntervalRead(t *testing.T) {
 	faults := strings.Join(loaded.faults(), "; ")
 	if loaded.holds(leg) || !strings.Contains(faults, "leg 11 is held by report 501, which it did not read") || !strings.Contains(faults, "leg:11 is neither read nor unread") {
 		t.Errorf("holds %v, faults %q; want leg 11 unheld, and a fault naming the report it did not read", loaded.holds(leg), faults)
+	}
+}
+
+// A pull request's run names its branch: the interval's rows keep it as the run's ref, and its
+// catalog, which keeps each report and leg artifact, does not.
+func TestTheCatalogNamesNoBranchOfTheRunsItFound(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/ACME-1.secret-branch"
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "pull_request", branch, offMain, "failure", cutoff.Add(-15*time.Hour))
+	report := f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
+	c, _, out := collectInto(t, context.Background(), client, nil)
+	iv := newest(c)
+	if len(iv.Rows) != 1 || iv.Rows[0].Run.HeadBranch != branch {
+		t.Fatalf("the interval's rows %+v, want run 1's one row with its ref %s", iv.Rows, branch)
+	}
+	catalog, err := os.ReadFile(filepath.Join(out, intervalsDir, stamp(cutoff), catalogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(catalog, []byte("ACME-1")) {
+		t.Errorf("catalog.json holds the run's branch:\n%s", catalog)
+	}
+	i := slices.IndexFunc(iv.Catalog.Sources, func(s catalogSource) bool { return s.ID == "report:501" })
+	if i < 0 {
+		t.Fatalf("the catalog %v, want report:501", sourceIDs(iv))
+	}
+	a := iv.Catalog.Sources[i].Artifact
+	if a.ID != 501 || a.Name != report.Name || a.SizeInBytes != report.SizeInBytes || a.Expired || !a.CreatedAt.Equal(report.CreatedAt) || !a.ExpiresAt.Equal(report.ExpiresAt) ||
+		a.Digest != report.Digest || a.WorkflowRun.ID != 1 || a.WorkflowRun.HeadSHA != offMain || a.WorkflowRun.RepositoryID != 7 || a.WorkflowRun.HeadRepositoryID != 7 {
+		t.Errorf("the catalog's report:501 %+v, want the artifact as the fake listed it, %+v", *a, report)
 	}
 }
 
