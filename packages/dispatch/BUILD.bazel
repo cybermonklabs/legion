@@ -1019,6 +1019,12 @@ _REAL_BROWSER_DATA = [
     "//scripts/e2e/lib:held-port.py",
 ]
 
+# The server settings the concurrent-edit witness's group targets run their stack with. Each
+# witness row waits for one schema-admission re-check, which each server runs every live window of
+# its registry, three heartbeats (cmd/dispatch/startup_preflight.go): a one-second heartbeat makes
+# the wait at most 3 s, where the default's window is 15 s (e2e/witness/recheck.ts).
+_WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
+
 # The group targets, two a group: e2e_full_shard_<n> and e2e_pull_request_shard_<n>. Each runs its
 # group with four Playwright workers (cpu:4; exclusive runs it alone in its leg), the full lane in
 # merge groups (merge-group-placement) and the pull-request lane on pull requests
@@ -1064,6 +1070,7 @@ _REAL_BROWSER_DATA = [
         ) + (
             ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
+        env = _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {},
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1350,6 +1357,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
+    env = _WITNESS_SERVER_ENV,
     env_inherit = _CI_IDENTITY + [
         "LANG",
         "LC_ALL",
