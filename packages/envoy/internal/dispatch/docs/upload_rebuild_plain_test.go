@@ -44,58 +44,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service.settle = time.Hour
 	ctx := context.Background()
 	const kept, commentID = "Kept paragraph.", "00000000-0000-4000-8000-000000000031"
-	version := func(letter rune, paragraphs int) string {
-		var markdown strings.Builder
-		markdown.WriteString(kept + "\n\n")
-		for range paragraphs {
-			markdown.WriteString(string(letter) + "\n\n")
-		}
-		return markdown.String()
-	}
-	// The history as whole uploads leave it: each version written over the last as an upload
-	// writes it, parsed over the tree before it so the kept paragraph keeps its block id
-	// (pmdoc.ParseForWrite) and written into the same document (pmdoc.Update), then stored as one
-	// update, as compaction folds such rows. Every version adds the same items, so the versions that
-	// fit are counted from the first two, and the margin left under the cap is room for the
-	// comment's mark and margin record.
-	const margin = 64
-	writer := crdt.New(crdt.WithClientID(7))
-	fragment := writer.GetXmlFragment(fragmentName)
-	var tree *pmdoc.Node
-	write := func(index int) {
-		t.Helper()
-		next, err := pmdoc.ParseForWrite(version(rune('a'+index%26), 4096), tree)
-		if err != nil {
-			t.Fatalf("parse version %d: %v", index+1, err)
-		}
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
-			t.Fatalf("write version %d: %v", index+1, err)
-		}
-		tree = next
-	}
-	items := func() uint64 {
-		t.Helper()
-		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, nil))
-		if !ok {
-			t.Fatal("the history names more than one client")
-		}
-		return count
-	}
-	write(0)
-	first := items()
-	write(1)
-	added := items() - first
-	versions := 2 + int((maxUpdateItems-margin-first)/added) - 1
-	for index := 2; index < versions; index++ {
-		write(index)
-	}
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	if count, _ := updateItems(stored); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
-		t.Fatalf("%d versions left %d items, %d each, want the history within %d items under the cap of %d", versions, count, added, margin, maxUpdateItems)
-	}
-	writer, tree = nil, nil
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
-	stored = nil
+	appendUpdates(t, NewPgVersioned(service.store), artifactID, historyBelowDecodeCap(t, kept))
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
@@ -123,7 +72,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 
 	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
 	// part of the margin the history left.
-	upload := version('z', 8192)
+	upload := kept + "\n\n" + strings.Repeat("z\n\n", 8192)
 	uploadIt := func() (WrittenText, error) {
 		precondition := liveDocumentToken(t, service, artifactID)
 		var written WrittenText
@@ -169,7 +118,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 
 	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
-	if count, ok := updateItems(crdt.EncodeStateAsUpdateV1(loaded.Doc, nil)); !ok || count*16 > maxUpdateItems {
+	if count, ok := UpdateItems(crdt.EncodeStateAsUpdateV1(loaded.Doc, nil)); !ok || count*16 > maxUpdateItems {
 		t.Fatalf("the rebuilt history holds %d items, want under a 16th of the cap of %d: the upload's own 8,193 paragraphs and the margin", count, maxUpdateItems)
 	}
 	after, err := treeOf(loaded.Doc)
@@ -190,10 +139,63 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
 	}
-	if _, listed := retired[7]; !listed {
-		t.Fatalf("the document's retired clients are %v, want the replaced history's client 7 among them", retired)
+	if _, listed := retired[capHistoryClient]; !listed {
+		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, capHistoryClient)
 	}
 	if stored := loadCommentAnchor(t, service, commentID); stored.Orphaned || stored.MarkID != commentID || stored.Quote != kept {
 		t.Fatalf("the comment's anchor is %+v after the rebuild, want its mark over %q", stored, kept)
 	}
+}
+
+// capHistoryClient is the one client that writes historyBelowDecodeCap's history, and the client a
+// rebuild of that history retires.
+const capHistoryClient = 7
+
+// historyBelowDecodeCap is the history whole versions leave a document, as uploads write them,
+// until one more version would pass the decode cap. Each version is lead, then 4,096 paragraphs of
+// one letter, parsed over the tree before it so lead's paragraphs keep their block ids
+// (pmdoc.ParseForWrite) and written into the same document (pmdoc.Update); the live state keeps
+// every item the versions before it deleted. It is one update of capHistoryClient, as compaction
+// folds such rows. Every version adds the same items, so the versions that fit are counted from the
+// first two, and the margin left under the cap is room for a comment's mark and margin record but
+// less than one more version.
+func historyBelowDecodeCap(t *testing.T, lead string) []byte {
+	t.Helper()
+	const margin = 64
+	writer := crdt.New(crdt.WithClientID(capHistoryClient))
+	fragment := writer.GetXmlFragment(fragmentName)
+	var tree *pmdoc.Node
+	write := func(index int) {
+		t.Helper()
+		markdown := lead + "\n\n" + strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096)
+		next, err := pmdoc.ParseForWrite(markdown, tree)
+		if err != nil {
+			t.Fatalf("parse version %d: %v", index+1, err)
+		}
+		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
+			t.Fatalf("write version %d: %v", index+1, err)
+		}
+		tree = next
+	}
+	items := func(update []byte) uint64 {
+		t.Helper()
+		count, ok := UpdateItems(update)
+		if !ok {
+			t.Fatal("the history names more than one client")
+		}
+		return count
+	}
+	write(0)
+	first := items(crdt.EncodeStateAsUpdateV1(writer, nil))
+	write(1)
+	added := items(crdt.EncodeStateAsUpdateV1(writer, nil)) - first
+	versions := 1 + int((maxUpdateItems-margin-first)/added)
+	for index := 2; index < versions; index++ {
+		write(index)
+	}
+	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
+	if count := items(stored); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
+		t.Fatalf("%d versions left %d items, %d each, want the history within one version of %d items", versions, count, added, maxUpdateItems-margin)
+	}
+	return stored
 }

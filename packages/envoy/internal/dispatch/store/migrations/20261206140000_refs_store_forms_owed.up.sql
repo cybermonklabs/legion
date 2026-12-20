@@ -1,3 +1,4 @@
+-- replaces: 20261206140000_refs_store_forms_owed.up.sql sha256:7c2d9a3206184465193f448c815d06a5012b908a0f69d55e2cd6eccd7ba8f229
 -- 20261206140000_refs_store_forms_owed.up.sql
 -- The queue of text owed an index with the reference forms this release adds for a node the store
 -- names by its own id: `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`,
@@ -24,6 +25,10 @@
 -- Its own migration: it creates a table and its index and takes no existing table's lock, and the
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: store-forms-ref-repair
+--
+-- The queue is new and no stored row is touched.
+-- replaces: 20261206140000_refs_store_forms_owed.up.sql sha256:a9d8b3bb9cb42b150cc2a9cd39158154e2441d7f856c6af245eddd335a1f7c83
+
 create table refs_store_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),
   id uuid not null,

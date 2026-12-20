@@ -129,8 +129,8 @@ export const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-/** The message of the line Dispatch writes for each request it served (cmd/dispatch's README,
- *  "Access log"). */
+/** The message of Dispatch's request log line (`Message` in
+ *  `packages/envoy/internal/dispatch/accesslog/accesslog.go`). */
 const ACCESS_LINE = 'msg="dispatch: request"';
 
 /** The probe spec: one statement and its two program checks, each of another job. */
@@ -287,6 +287,11 @@ export interface CIResultsStack {
   /** Ends every result grant of the check run `checkRunId` in the brokers' database at once, in
    *  one committed update, and answers how many it ended. */
   endResultGrants(checkRunId: number): Promise<number>;
+  /** The end the brokers' store records for each result grant of the check run `checkRunId`, in
+   *  milliseconds since the epoch. A broker serves a grant while that end is after its database's
+   *  `now()` (oauthstore's ResultGrants), the clock of the machine the stack runs on, and its sweep
+   *  deletes the row once the end has passed, so read it while the grant is live. */
+  resultGrantEnds(checkRunId: number): Promise<number[]>;
   /** The key thumbprint each results token the brokers' store holds for the check run
    *  `checkRunId` is bound to: one entry per access-token session whose run is that one. */
   resultTokenBindings(checkRunId: number): Promise<string[]>;
@@ -766,6 +771,11 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const ended =
           await store`update result_grants set expires_at = now() - interval '1 second' where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
         return ended.count;
+      },
+      async resultGrantEnds(checkRunId: number): Promise<number[]> {
+        const rows: { end_ms: number }[] =
+          await store`select (extract(epoch from expires_at) * 1000)::float8 as end_ms from result_grants where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
+        return rows.map((row) => row.end_ms);
       },
       async resultTokenBindings(checkRunId: number): Promise<string[]> {
         const rows: { jkt: string | null }[] =

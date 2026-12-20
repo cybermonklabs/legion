@@ -207,7 +207,7 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
             />
             {scope.label}
           </label>
-          <p className={`mt-0.5 max-w-xs text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
+          <p className={`mt-0.5 text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
         </div>
       ))}
     </div>

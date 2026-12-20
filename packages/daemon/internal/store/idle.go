@@ -28,8 +28,8 @@ type builtSQL string
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task, the review
-// round cap's among them (record.CapPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
+// (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in

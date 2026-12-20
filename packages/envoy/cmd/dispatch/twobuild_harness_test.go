@@ -4,26 +4,29 @@
 // that the builds migrated in production's order over rows the previous build wrote through its
 // own API between its migrations and this tree's (laneDatabase, seedThroughTheEarlierBuild in
 // twobuild_seed_test.go: the previous build boots on it, which is the SQL half of the rule in
-// cmd/dispatch/README.md) and one NATS server, with one signing key, and drives the surface the
-// other build's clients use: the CLI
+// internal/dispatch/store/README.md) and one NATS server, with one signing key, and drives the
+// surface the other build's clients use: the CLI
 // (twobuild_cli_test.go), the stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
 // build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
-// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), and the
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), the
 // block rows each build writes for a comment or a message whose body starts with U+FEFF
-// (twobuild_item_blocks_test.go). This file is the harness every twobuild_*_test.go starts its
-// builds with.
+// (twobuild_item_blocks_test.go), and the board moves between equal neighbours beside a release
+// that takes its project's rank lock first (twobuild_ranks_across_projects_test.go). This file is
+// the harness every twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.BuildStamped,
-// or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
-// bundled by build-dispatch-cli.sh, its corpus read from the working tree.
+// than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
+// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
+// side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
+// build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
+// corpus read from the working tree.
 //
 // The suite has its own build tag, twobuild, and its own CI targets,
 // dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
@@ -86,6 +89,19 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // packages/dispatch/e2e/__tests__/first-rollout.test.ts.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
+// rankFirstBuildVariable names the directory build-dispatch-build.sh wrote for the rank-first
+// build, rankFirstRelease, which the rows of twobuild_ranks_across_projects_test.go run as their
+// earlier build.
+const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
+
+// rankFirstRelease is the commit of the rank-first build, the release tagged
+// legion-envoy-v35.129.0: it takes its project's board rank lock before the issues' owner locks,
+// and registers no rank lock order (processes.RankLockOrder). The tag is lightweight and can be
+// moved, so the pin is the commit. RANK_FIRST_COMMIT in
+// packages/envoy/scripts/dispatch-build-pins.txt, which the target that runs those rows prepares
+// the build from, holds the same commit.
+const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
+
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
@@ -109,22 +125,35 @@ type previousBuild struct {
 	variable string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
+// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, openFirstRolloutBuild
+// DISPATCH_FIRST_ROLLOUT_BUILD and openRankFirstBuild DISPATCH_RANK_FIRST_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
-// openFirstRolloutBuild also fails the test when the build's COMMIT is another commit than
-// firstRolloutRelease, before any server starts.
+// openFirstRolloutBuild and openRankFirstBuild also fail the test when the build's COMMIT is
+// another commit than its pin, firstRolloutRelease or rankFirstRelease, before any server starts
+// (openPinnedBuild).
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
-	buildArguments := "--commit " + firstRolloutRelease
-	build := openBuild(t, firstRolloutBuildVariable, buildArguments)
-	if build.commit != firstRolloutRelease {
-		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
+	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
+}
+
+func openRankFirstBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+// openPinnedBuild reads the build variable names (openBuild), and fails the test when its COMMIT
+// is another commit than release: the commit of the build what, which the constant pin holds.
+func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
+	t.Helper()
+	buildArguments := "--commit " + release
+	build := openBuild(t, variable, buildArguments)
+	if build.commit != release {
+		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			variable, build.dir, build.commit, what, release, pin, buildArguments)
 	}
 	return build
 }
@@ -185,7 +214,8 @@ type twoBuilds struct {
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one.
+// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one, and
+// newRankFirstBuilds with the rank-first build.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
@@ -194,6 +224,11 @@ func newTwoBuilds(t *testing.T) *twoBuilds {
 func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
+}
+
+func newRankFirstBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	return newTwoBuildsOf(t, openRankFirstBuild(t))
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the

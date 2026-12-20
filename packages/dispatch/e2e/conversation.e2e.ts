@@ -279,6 +279,155 @@ test("a deep link to an old unanchored comment scrolls its Conversation turn int
   }
 });
 
+// The turn list is a column flexbox that the Conversation gives a definite height, which its cards'
+// own heights can overrun by a fraction of a pixel. A card that may shrink is then one the browser
+// measures for its smallest height at every layout that changes it: for the open thread, with a
+// reply being typed in its box, a layout of the whole thread at each keystroke. So, read in the
+// browser under the built stylesheet, no card of the list may shrink.
+test("no card of the Conversation's turn list may shrink, the open thread with its reply box among them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Cards that keep their height" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+  await createComment(issue.key, { body: "A comment of its own" }, agent);
+  await createMessage(issue.key, { body: "A message of its own" }, agent);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const open = turns.locator('li[aria-current="true"]');
+    await expect(open).toContainText("A reply in the open thread");
+    await expect(open.getByRole("textbox", { name: "Reply" })).toBeVisible();
+    const read = await turns.evaluate((list) => ({
+      cards: [...list.children].map((card) => ({
+        open: card.getAttribute("aria-current") === "true",
+        shrink: getComputedStyle(card).flexShrink,
+        turn: card.getAttribute("data-turn") ?? card.tagName,
+      })),
+      layout: [getComputedStyle(list).display, getComputedStyle(list).flexDirection],
+    }));
+    expect(read.layout).toEqual(["flex", "column"]);
+    expect(read.cards.filter((card) => card.open)).toHaveLength(1);
+    expectNoneOf(read.cards, {
+      amongAtLeast: 3,
+      are: (card) => card.shrink !== "0",
+      matched: "cards the list may shrink",
+      measured: "cards of the turn list, by their computed flex-shrink",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// The open thread's reply box is fitted again when its own width changes - the window narrowed and
+// widened, the turn list narrowed - and the fit changes the size of the box whose change its
+// observer is handling, which the browser can report on the window as an observer loop. Each
+// width ends with the box exactly as tall as its text - neither cut off nor with room to spare,
+// against the text's own height read on a mirror of the box - and no error reaches the window.
+test("the open thread's reply box is fitted again when its width changes, with no error on the window", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Reply box widths" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const box = turns.locator('li[aria-current="true"]').getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await box.fill("word ".repeat(80));
+    const frames = (count: number) =>
+      page.evaluate((n) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        let left = n;
+        const step = () => {
+          left -= 1;
+          if (left <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        return promise;
+      }, count);
+    await frames(5);
+    await page.evaluate(() => {
+      const errors: string[] = [];
+      (window as unknown as { widthErrors: string[] }).widthErrors = errors;
+      window.addEventListener("error", (event) => errors.push(event.message));
+    });
+    const read = async (step: string) => ({
+      step,
+      ...(await box.evaluate((node) => {
+        const field = node as HTMLTextAreaElement;
+        // The text's own height at the box's width: a mirror of the box (its attributes, so its
+        // rules), out of the flow, hidden, with no height or floor of its own, read and removed.
+        const mirror = field.cloneNode(false) as HTMLTextAreaElement;
+        mirror.removeAttribute("id");
+        mirror.value = field.value;
+        Object.assign(mirror.style, {
+          height: "0",
+          minHeight: "0",
+          overflowY: "hidden",
+          position: "absolute",
+          visibility: "hidden",
+          width: `${field.offsetWidth}px`,
+        });
+        field.after(mirror);
+        const style = getComputedStyle(field);
+        const borders =
+          Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth);
+        const text = Math.max(
+          Number.parseFloat(style.minHeight) || 0,
+          mirror.scrollHeight + borders
+        );
+        mirror.remove();
+        return {
+          height: field.offsetHeight,
+          overflow: field.scrollHeight - field.clientHeight,
+          text,
+          width: field.offsetWidth,
+        };
+      })),
+    });
+    const reads = [await read("at 1440")];
+    await page.setViewportSize({ height: 900, width: 1100 });
+    await frames(10);
+    reads.push(await read("window at 1100"));
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await frames(10);
+    reads.push(await read("window back at 1440"));
+    await turns.evaluate((list) => {
+      (list as HTMLElement).style.width = "60%";
+    });
+    await frames(10);
+    reads.push(await read("turn list at 60%"));
+
+    expect(new Set(reads.map((each) => each.width)).size, JSON.stringify(reads)).toBeGreaterThan(1);
+    expect(new Set(reads.map((each) => each.height)).size, JSON.stringify(reads)).toBeGreaterThan(
+      1
+    );
+    expectNoneOf(reads, {
+      amongAtLeast: 4,
+      are: (each) => each.height !== each.text || each.overflow !== 0,
+      matched: "widths at which the box is taller or shorter than its text",
+      measured: "widths of the reply box",
+    });
+    expect(
+      await page.evaluate(() => (window as unknown as { widthErrors: string[] }).widthErrors)
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn", async ({
   browser,
 }) => {

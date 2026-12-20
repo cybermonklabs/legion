@@ -1,4 +1,5 @@
 -- 20261105093503_user_threads_dismissed.up.sql
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:93256a0f9d46dde2547ec6da667b6f3b2d039381a29e60363dcdd53d20c232b2
 --
 -- INFRA-450: the Dismissed view reads a person's dismissed threads
 -- (`GET /api/v1/me/replies?state=dismissed`), newest dismissal first, 200 at a time from a cursor.
@@ -14,7 +15,7 @@
 -- carrying a dismissal mark; the predicate is the read's own filter, and because 20261105093501
 -- clears the mark when somebody else writes again, those rows are exactly the dismissed threads.
 -- The window is therefore one scan and sort of user_threads, with no row rewritten and none
--- refused, and the census answers 0. This unmarked migration runs in one transaction, so
+-- refused. This unmarked migration runs in one transaction, so
 -- create index concurrently cannot run here; it is a plain create index, as 0148's is.
 --
 -- Measured on this pod's test database: user_threads held 24 rows after the api suite's Inbox
@@ -23,5 +24,15 @@
 -- Every one of those rows carried a null mark, so the index was built empty; on a production table
 -- the window is one scan of however many rows it holds, of which only the dismissed ones are
 -- sorted into the index.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- `user_threads_dismissed` is on `(login, dismissed_at desc, thread_id desc) where dismissed_at is
+-- not null`. The sort includes every marked row, read or unread.
+--
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:0b4c9545470fa2fc1972bf3697e60c1f551845617d60b796f7d72bcf52882933
 create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc)
   where dismissed_at is not null;

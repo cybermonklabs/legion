@@ -13,7 +13,9 @@ import (
 // with its row as Check does, returns the differences, and leaves as it is: it sends no update and
 // no delete, so a store some operator changed keeps that change. It sends the info request of each,
 // and the create of each it found missing; a request the server refuses, or answers with an error,
-// ends it with that error and the changes it made so far.
+// ends it with that error and the changes it made so far. It takes no consumer-name mode, so a row
+// whose consumer its creator names afresh (topology.Consumer.FreshlyNamed) must not be given to it:
+// it would make that consumer under its declared name, which that creator never uses.
 //
 // A "not found" answer is not taken as final: a member that has not applied the store's create
 // gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that

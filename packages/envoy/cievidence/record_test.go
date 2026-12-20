@@ -50,10 +50,11 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 // is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "completedAt": "CompletedAt",
-		"htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary", "appSlug": "AppSlug",
+		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "startedAt": "StartedAt",
+		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
+		"appSlug": "AppSlug",
 	}
-	addedFields := []string{"AppID", "StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
+	addedFields := []string{"AppID", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
 
 	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
 	spec := typeSpec(file, "ciRun")

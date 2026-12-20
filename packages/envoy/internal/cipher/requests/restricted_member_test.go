@@ -628,7 +628,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"),
 					policytest.Secret("SHARED_OTHER", policy.OwnerShared, policy.TierAgent, "shared-other-v1"),
 					policytest.Secret("SHARED_FRESH", policy.OwnerShared, policy.TierAgent, "shared-fresh-v1"))
-				m.PodOperators = map[string]string{pod.of.account: pod.of.person}
+				m.Persons.PodOperators = map[string]string{pod.of.account: pod.of.person}
 				enr, key := pod.of.enroll(t, m.Store, "pod-"+t.Name())
 
 				// What the pod holds was given while the setting mapped its account to the person and
@@ -647,7 +647,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending with a record", pending, err)
 				}
 
-				change.apply(m.PodOperators, pod.of.account)
+				change.apply(m.Persons.PodOperators, pod.of.account)
 				// The case under test: the pod acts for no person now, and its row keeps the person
 				// it was enrolled for.
 				if row, err := m.enrollment(ctx, enr); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != pod.of.person {
