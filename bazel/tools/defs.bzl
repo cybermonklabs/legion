@@ -124,6 +124,10 @@ TOOLS = {
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
+    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
+    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
+    "watchman": struct(path = ["//bazel/tools:watchman"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
