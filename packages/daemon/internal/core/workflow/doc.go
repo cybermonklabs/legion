@@ -761,9 +761,12 @@
 // every linked pull request's decision. So a decision from before the rejoin neither passes nor
 // rejects the new join, but for a person's approval on a row that held only a kept completion: it
 // waited for a report on the join the rejoin replaces, and stays held for the new join's. A running
-// task not yet started is not rejoined: its first start reads its inputs. No path rejoins a task
-// one of whose rows at or before its place is marked recorded for its entry and JoinAttempt
-// (mayRejoinAttester), so the recorded failure's report stays. Any other task that waits
+// task not yet started is not rejoined: its first start reads its inputs. A task whose row at its
+// own place is marked recorded for its run's entry and its JoinAttempt is not rejoined for that
+// row's failure (mayRejoinAttester), which sends no task back; a join no longer current, and the
+// last pass's rejoin of a task no read of which can be asked, rejoin it whatever the row says, and
+// such a rejoin keeps the marked row whole, so the recorded failure's report stays.
+// Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main or its row's failure names only
