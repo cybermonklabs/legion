@@ -30,7 +30,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, store.Config())
+		err := makeStream(ctx, conn, createConfig{StreamConfig: store.Config(), AllowAtomicPublish: store.AllowAtomic})
 		switch {
 		case err == nil:
 			changes = append(changes, Change{Stream: name})

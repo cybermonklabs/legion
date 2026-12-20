@@ -31,17 +31,26 @@ func createOnlyRow() topology.Store {
 // A store the hub lacks is made with exactly its row's configuration, its stream and its declared
 // consumer, so Check then finds no difference.
 func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	row := createOnlyRow()
-	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row)
-	if err != nil || len(differences) != 0 || len(changes) != 2 {
-		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
-	}
-	if found, owed, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 || len(owed) != 0 {
-		t.Fatalf("Check finds %v and owes %v (%v) after CreateOnly, want nothing", found, owed, err)
+	for _, atomic := range []bool{false, true} {
+		name := "ordinary"
+		if atomic {
+			name = "atomic"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			row := createOnlyRow()
+			row.AllowAtomic = atomic
+			changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row)
+			if err != nil || len(differences) != 0 || len(changes) != 2 {
+				t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
+			}
+			if found, owed, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 || len(owed) != 0 {
+				t.Fatalf("Check finds %v and owes %v (%v) after CreateOnly, want nothing", found, owed, err)
+			}
+		})
 	}
 }
 
