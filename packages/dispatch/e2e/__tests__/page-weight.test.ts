@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Plugin } from "vite";
-
+import pageWeightConfig from "../../web/scripts/page-weight.vite.config";
 import {
   answer,
   compareReadings,
@@ -23,7 +23,6 @@ import {
   UNMAPPED,
   unknownReading,
 } from "../../web/scripts/page-weight-readings";
-import pageWeightConfig from "../../web/scripts/page-weight.vite.config";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const SCRIPT = fileURLToPath(new URL("../../web/scripts/page-weight.ts", import.meta.url));
@@ -579,7 +578,7 @@ test(
   "chains reads the module graph that page-weight.vite.config.ts writes",
   async () => {
     const generateBundle = pageWeightConfig.plugins?.find(
-      (option): option is Plugin =>
+      (option: unknown): option is Plugin =>
         typeof option === "object" &&
         option !== null &&
         "name" in option &&
