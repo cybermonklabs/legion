@@ -27,6 +27,10 @@ import (
 // can have none.
 const documentSearchIndex = "document_search_vector"
 
+// documentSearchChunkIndex is the GIN index migration 20261220224510 builds over the chunks of each
+// document's lexemes, where a document read from its complete state takes its candidates.
+const documentSearchChunkIndex = "document_search_chunks_lexemes"
+
 const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
 	// issue, a comment, an ask and a message, so every arm of the keyword union answers it.
@@ -318,14 +322,15 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 	}
 }
 
-// A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
-// read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
+// A1. Each statement of R1 reaches its document arm through document_search's GIN index and the
+// chunk GIN (migration 20261220224510), and a read of artifact_versions in its plan tests a tsquery
+// only over the candidates the chunk GIN gave: the state's version's own vector is the one the
+// match and the rank read, and its candidates are what the chunk GIN exists to give from a table no
+// index can serve. Naming the index is the assertion, not merely the absence of a sequential scan -
+// a scan can carry an index condition on a column its index does not lead with and still read the
+// whole index - so the scan's condition is held to the index's own first key column too. Sequential
+// scans are off for the plan: a fixture this small is read faster whole than through any index, so
+// this says the statement's shape permits the index scan, which is the claim under test.
 //
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
@@ -350,6 +355,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 					"set local enable_seqscan = off")
 			} else {
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+				firstKeys.RequireIndexKeyed(t, plan, documentSearchChunkIndex, statement.name, explaintest.CondRequired)
 			}
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
@@ -390,6 +396,7 @@ func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
+		{"version join over chunk candidates", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Outer","Node Type":"Bitmap Index Scan","Index Name":"document_search_chunks_lexemes","Index Cond":"lexemes @@ q"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := artifactVersionsTestingATSQuery(t, json.RawMessage(tc.plan)); len(got) != tc.want {
@@ -501,13 +508,14 @@ func requireDocumentArmsAnswerMains(t *testing.T, fixture documentSearchFixture)
 }
 
 // documentSearchPlanNode is what artifactVersionsTestingATSQuery reads of one plan node: the
-// relation it reads and every condition the plan can write a match operator into. explaintest
-// answers which index each scan reads and under which condition, which is the other half of the
-// plan assertions above; the question here is a different one - whether any read of one named
-// relation tests a tsquery - so it reads the conditions no index scan carries too.
+// relation and the index it reads and every condition the plan can write a match operator into.
+// explaintest answers which index each scan reads and under which condition, which is the other
+// half of the plan assertions above; the question here is a different one - whether any read of one
+// named relation tests a tsquery - so it reads the conditions no index scan carries too.
 type documentSearchPlanNode struct {
 	NodeType    string                   `json:"Node Type"`
 	Relation    string                   `json:"Relation Name"`
+	Index       string                   `json:"Index Name"`
 	IndexCond   string                   `json:"Index Cond"`
 	RecheckCond string                   `json:"Recheck Cond"`
 	Filter      string                   `json:"Filter"`
@@ -516,13 +524,15 @@ type documentSearchPlanNode struct {
 }
 
 // artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
-// subtree reading artifact_versions. The test is not always written on the scan: main's document
-// arm reads the latest version through the unique key and tests `v.search @@ q.tsq` as the join
-// filter of the lateral's Nested Loop, which names no relation of its own, so the condition is
-// matched against the relations below it rather than against the node's own. The page's lateral
-// still reads artifact_versions for the snippet's markdown, and tests no tsquery there, so the
-// assertion is about the match and not about the table. The meaning arms read no
-// artifact_versions at all (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
+// subtree reading artifact_versions and not the chunk GIN. The test is not always written on the
+// scan: main's document arm reads the latest version through the unique key and tests
+// `v.search @@ q.tsq` as the join filter of the lateral's Nested Loop, which names no relation of
+// its own, so the condition is matched against the relations below it rather than against the
+// node's own. A document read from its complete state is tested the same way on its version's
+// vector, over the candidates the chunk GIN below gave. The page's lateral still reads
+// artifact_versions for the snippet's markdown, and tests no tsquery there, so the assertion is
+// about the match and not about the table. The meaning arms read no artifact_versions at all
+// (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
 func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var root documentSearchPlanNode
@@ -533,7 +543,7 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 	var walk func(node documentSearchPlanNode)
 	walk = func(node documentSearchPlanNode) {
 		for _, condition := range []string{node.IndexCond, node.RecheckCond, node.Filter, node.JoinFilter} {
-			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") {
+			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") && !readsIndex(node, documentSearchChunkIndex) {
 				matched = append(matched, fmt.Sprintf("%s, `%s`", node.NodeType, condition))
 			}
 		}
@@ -552,6 +562,19 @@ func readsRelation(node documentSearchPlanNode, relation string) bool {
 	}
 	for _, child := range node.Plans {
 		if readsRelation(child, relation) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsIndex reports whether node or its input tree reads index.
+func readsIndex(node documentSearchPlanNode, index string) bool {
+	if node.Index == index {
+		return true
+	}
+	for _, child := range node.Plans {
+		if readsIndex(child, index) {
 			return true
 		}
 	}
