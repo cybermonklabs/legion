@@ -64,7 +64,7 @@ theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed
   rw [← hend, hX2, hX1]
   unfold rejoinedFrom
   simp only [hv, Bool.false_eq_true, ↓reduceIte]
-  dsimp only
+  try dsimp only
   rw [hown, hid]
   decide
 
