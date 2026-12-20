@@ -55,8 +55,11 @@
 # A later push adds the row, or moves its `digest:` and each pin that must run the new image,
 # onto what that build pushed. No gate moves a pin with its row: the browser image's
 # `container:` jobs of .github/workflows/ci.yaml and .github/workflows/dispatch-browser.yaml,
-# and the services, test constants and scripts that run pgvector-textsearch, move in that push
-# or stay where they are.
+# and the services and scripts that run pgvector-textsearch, move in that push or stay where
+# they are. A row whose image a loader of //bazel/images loads is different: its oci.pull in
+# MODULE.bazel, its tag in bazel/images/tags.bzl and the test constant its test holds that tag
+# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) move in the same push, because
+# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -103,8 +106,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-6f31c588
-    digest: sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+    tag: pgvector-textsearch-62290c15
+    digest: sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -313,11 +316,11 @@ images:
 
   # The browser image this repository builds from the row above: image-publish.yaml's
   # browser-image job calls .github/workflows/ci-image-build.yaml to build and push it.
-  # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned at
-  # this digest by ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
+  # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
+  # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-00afad01
-    digest: sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+    tag: browser-6d522045
+    digest: sha256:6d522045e278e5862c9729c523ee049fcea78351befe04fa0efc3c8e1006c244
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.

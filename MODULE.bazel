@@ -48,7 +48,7 @@ oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 # starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
-    digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6",
+    digest = "sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
