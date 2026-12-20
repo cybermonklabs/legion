@@ -58,7 +58,9 @@
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
 #      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
-#   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
+#   9. a job named for a check of workflow_paths.REQUIRED_CHECKS, which main's ruleset requires,
+#      or of workflow_paths.CHECK_POSTERS, which one workflow alone posts (private-names, which
+#      private-names.yaml posts on a pull request's head), read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
@@ -73,18 +75,15 @@
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
 #      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
 #      workflow) is evaluated wherever its job runs, and
-#      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group (workflow_paths.MERGE_GROUP_CHECK_IF, its first condition) is
-#      held to its `if:` as any other is but sets no condition for the other jobs of its file,
-#      since such a check holds no pull request out of the queue. A job that can carry such a
-#      check's name, plainly or as a literal of its name expression, is refused unless it is that
-#      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
-#      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
-#      it, whose check runs carry the caller job's name in front: any other job a pull request runs,
-#      if: or none, would post a passing check of that name. A name built another way (a format()
-#      call, a matrix value, `private-${{ 'names' }}`) is not read, and a pull request runs its own
-#      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
-#      review of a pull request's workflow files holds back a hostile one.
+#      a skipped one posts the expression's text, so it is held to nothing here. A job that can
+#      carry a CHECK_POSTERS check's name, plainly or as a literal of its name expression, is
+#      refused unless it is that check's job in the workflow CHECK_POSTERS maps it to, or its
+#      workflow runs only when another calls it, whose check runs carry the caller job's name in
+#      front: any other job, if: or none, would post a passing check of that name. A name built
+#      another way (a format() call, a matrix value, `private-${{ 'names' }}`) is not read, and a
+#      pull request runs its own copy of this rule, so the rule holds for a pull request that
+#      leaves it as main has it, and the review of a pull request's workflow files holds back a
+#      hostile one.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -115,17 +114,12 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each
-# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
+# Rules 12, 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
+# full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 and 19
-# are not used.
+# jobs call. The numbers 13, 15 to 17 and 19 are not used.
 #  12. where ci.yaml has no push trigger, a job or step of ci.yaml, or of a workflow only ci.yaml
 #      calls, gated on a push event, which then decides nothing;
-#  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
-#      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
-#      run, and such a job named other than merge_group_check_name gives, with another `if:` than
-#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or not needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -134,12 +128,12 @@
 #      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
 #      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
 #      input's default or a call's inputs make them;
-#  15 to 17 and 19. not used (19 held the CI-results workflows, which are gone);
+#  13, 15 to 17 and 19. not used (19 held the CI-results workflows, which are gone);
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 14 and 18 pass over a tree that holds one.
+# faults; rules 12, 14 and 18 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
@@ -154,7 +148,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12 to 14 and 18 are ci_workflow_rules.py; rule 7 also reads the command
+# is bun_test_steps.py and rules 12, 14 and 18 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
@@ -175,8 +169,8 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
-                            key_mark, mapping_get, one_line, repeated_keys, scalar)
+from workflow_paths import (CHECK_POSTERS, REQUIRED_CHECKS, KeyMarkLoader, events, key_mark, mapping_get, one_line,
+                            repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -208,7 +202,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 14 and 18's refusals are printed through
+    a key holding a newline would start one. Rules 12, 14 and 18's refusals are printed through
     it too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
@@ -397,6 +391,7 @@ NAME_OPEN = re.compile(r"\s*(?:\$\{\{)?\s*")
 NAME_ARM = re.compile(r"(?P<condition>.*?)\s*&&\s*'(?P<name>(?:[^']|'')*)'\s*\|\|\s*", re.S)
 NAME_LAST = re.compile(r"'(?P<name>(?:[^']|'')*)'\s*(?:\}\})?\s*")
 QUOTED_LITERAL = re.compile(r"'((?:[^']|'')*)'")
+HELD_CHECKS = (*REQUIRED_CHECKS, *CHECK_POSTERS)
 
 
 def condition_text(value: object) -> str:
@@ -440,31 +435,35 @@ def name_arms(name: str) -> list[tuple[str, str]] | None:
     return arms + [("", unquote(last.group("name")))] if arms else None
 
 
+def described(check: str) -> str:
+    """What a check of HELD_CHECKS is, as rule 9's refusals say it."""
+    if check in REQUIRED_CHECKS:
+        return "a check main's ruleset requires"
+    return f"a check only {CHECK_POSTERS[check]}'s job {check} posts"
+
+
 def check_check_posters(path: Path, jobs: dict) -> None:
-    """Rule 9's poster rule, which the header says: of the jobs that can carry a MERGE_GROUP_CHECKS
-    name, only that check's job in the workflow MERGE_GROUP_CHECKS maps it to, and ci.yaml's job of
-    the same id, may; any other job a pull request runs would post a passing check of that name. A
-    workflow that runs only when another calls it is not read: its check runs carry the caller
-    job's name in front."""
+    """Rule 9's poster rule, which the header says: of the jobs that can carry a CHECK_POSTERS
+    name, only that check's job in the workflow CHECK_POSTERS maps it to may; any other job would
+    post a passing check of that name. A workflow that runs only when another calls it is not read:
+    its check runs carry the caller job's name in front."""
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
-        for check in sorted(carried_names(job_name(job_id, job)) & set(MERGE_GROUP_CHECKS)):
-            posters = {(MERGE_GROUP_CHECKS[check], check), (str(WORKFLOWS / "ci.yaml"), check)}
-            if (path.as_posix(), str(job_id)) not in posters:
+        for check in sorted(carried_names(job_name(job_id, job)) & set(CHECK_POSTERS)):
+            if (path.as_posix(), str(job_id)) != (CHECK_POSTERS[check], check):
                 problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only "
-                              f"{MERGE_GROUP_CHECKS[check]}'s job {check} and .github/workflows/ci.yaml's job "
-                              f"{check} may post: a job of any other workflow a pull request runs would post "
-                              f"a passing check of that name, which main's ruleset requires." + limits(path))
+                              f"{CHECK_POSTERS[check]}'s job {check} may post: from any other job, a "
+                              f"passing check of that name would read as that job's pass." + limits(path))
 
 
 def check_one_condition(path: Path, jobs: dict) -> None:
     """Rule 9, which the header says in full. Every job is read: its name is its `name:`, or its job
-    id where it has none, as GitHub names it; a plain name that is a required check, or an
+    id where it has none, as GitHub names it; a plain name that is a check of HELD_CHECKS, or an
     expression any literal of which is one, selects the job. The first selected job's own `if:`
     is the condition every job of the file that waits for nothing must write, whether or not its
     name agrees with it, so a drift of the name is reported beside a drift of the others."""
-    held = holder = None
+    held = holder = held_check = None
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -472,21 +471,21 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         name = job_name(job_id, job)
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
         if "${{" not in name:
-            if name in REQUIRED_CHECKS and own:
-                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
-                              f"ruleset requires, as a plain word, and carries an `if:`, so where "
+            if name in HELD_CHECKS and own:
+                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, {described(name)}, "
+                              f"as a plain word, and carries an `if:`, so where "
                               f"that `if:` skips the job its check run {name} reads as a pass. Write "
                               f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
                               f"name>' }}}}`." + limits(path))
             continue
-        yields = carried_names(name) & set(REQUIRED_CHECKS)
+        yields = carried_names(name) & set(HELD_CHECKS)
         if not yields:
             continue
         arms = name_arms(name)
-        required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
+        required = {i for i, (_, named) in enumerate(arms or []) if named in HELD_CHECKS}
         if arms is None or required - {0, len(arms) - 1}:
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
-                          f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
+                          f"{'; '.join(f'{check}, {described(check)}' for check in sorted(yields))}, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
                           f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
                           f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
@@ -499,17 +498,14 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         runs = " || ".join([f"({wanted})", *(condition for condition, _ in others)]) if others else wanted
         if runs != own:
             named_else = "".join(f", and {other} where `{condition}` holds" for condition, other in others)
-            problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
-                          f"requires, where `{wanted}` holds{named_else}, and runs where "
+            problem(path, f"{path}: job '{job_id}' is named {check}, {described(check)}, "
+                          f"where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
                           f"GitHub evaluates the name only where the job runs, so its `if:` must be "
                           f"`{runs}`, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
-        # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
-        # request out of the queue, so it sets no condition for the other jobs of its file: the
-        # merge group is held by every required check.
-        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
-            held, holder = own, str(job_id)
+        if holder is None:
+            held, holder, held_check = own, str(job_id), check
     if holder is None:
         return
     for job_id, job in jobs.items():
@@ -518,8 +514,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         own = condition_text(job.get("if", ""))
         if own != held:
             problem(path, f"{path}: job '{job_id}' waits for no job and writes "
-                          f"`{own or 'no if:'}` where job '{holder}', which a required check is named "
-                          f"for, writes `{held or 'no if:'}` in its `if:`. The jobs of this file that "
+                          f"`{own or 'no if:'}` where job '{holder}', named for the check "
+                          f"{held_check}, writes `{held or 'no if:'}` in its `if:`. The jobs of this file that "
                           f"the event alone decides must write one condition, or one of them runs "
                           f"where the job named for the check does not." + limits(path))
 
@@ -872,7 +868,7 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 14 and 18, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# Rules 12, 14 and 18, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
 # documents only when every workflow parsed and constructed cleanly, with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
@@ -927,8 +923,7 @@ print(
     f"rule 11 read none"
 )
 print(
-    f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
-    f"each check another workflow posts on a pull request, and restore only what a "
+    f"{ROUTER} and the workflows it calls gate no job or step on a push, and restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores; "
     + "; ".join(rule_report)
 )

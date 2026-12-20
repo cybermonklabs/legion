@@ -17,11 +17,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names is no recovery evidence: a failure of it is the members' own
-		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 			// A known job timeout is failed test work even when fail-fast
 			// cancelled its siblings. It cannot be erased by a restart.
@@ -64,9 +59,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
 			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
 			works = append(works, job.Name)

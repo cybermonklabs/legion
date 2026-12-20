@@ -277,9 +277,10 @@ The bot lists the push runs at the staged commit and binds the lowest one on the
 branch; a run of another branch is not the push's run, and the bot starts and cancels no workflow
 run, so it needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge
 reads the run's completed jobs, `ci-ok` once at the staging head, and whether GitHub ended the run
-in success. A run GitHub ended failed is red even without its verdict, so a failed
-`private-names` job, which ends the run failed, turns the staging red; so does a timed-out job or
-a test that failed where the run's groups run. A push whose run no listing shows within
+in success. A run GitHub ended failed is red even without its verdict, and a failed job turns the
+staging red even beside a green `ci-ok`. A timed-out job, or a test that failed where the run's
+groups run, is red even when a cancellation left the gates without a result. A push whose run no
+listing shows within
 **10 database-time minutes** of its send takes the `start` restart below.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.

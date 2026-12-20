@@ -77,26 +77,8 @@ func TestRequiredChecksCoverEveryGroupRouteStep(t *testing.T) {
 	}
 	// gate is pull-request only and daily-report runs on the schedule alone, so the group route
 	// admits neither; every other job is in the table.
-	if want := []string{"targets", "pr-title", "private-names", "test-arm64", "test-x86_64", "test-browser", "ci-ok"}; !slices.Equal(keys, want) {
+	if want := []string{"targets", "pr-title", "test-arm64", "test-x86_64", "test-browser", "ci-ok"}; !slices.Equal(keys, want) {
 		t.Fatalf("group-route jobs %v, want %v", keys, want)
-	}
-}
-
-// The whole-repository private-names job is held NotNeeded with R8's reason until its deletion
-// lands on main.
-func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
-	found := 0
-	for _, check := range RequiredChecks {
-		if check.Job != "private-names" {
-			continue
-		}
-		found++
-		if check.Runner != nil || !strings.Contains(check.NotNeeded, "R8") {
-			t.Errorf("private-names step %q: want NotNeeded with R8's reason, got %+v", check.Step, check)
-		}
-	}
-	if found == 0 {
-		t.Fatal("no private-names entry: the job is in ci.yaml until R8's deletion lands, and needs its NotNeeded entries")
 	}
 }
 

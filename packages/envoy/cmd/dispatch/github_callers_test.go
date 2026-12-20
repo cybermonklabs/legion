@@ -938,10 +938,9 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/501", "status": "completed",
 					"conclusion": "failure", "completed_at": created, "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
-					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"})
+					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}})
 		}
-		encode(w, map[string]any{"total_count": 3, "jobs": jobs})
+		encode(w, map[string]any{"total_count": 2, "jobs": jobs})
 	})
 	return g
 }

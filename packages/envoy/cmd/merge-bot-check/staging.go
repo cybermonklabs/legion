@@ -145,7 +145,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		}
 		present[j.Name] = j
 		switch j.Name {
-		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
+		case "pr-title", "ci-ok (dispatch)", "ci-ok (staging)":
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}

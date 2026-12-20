@@ -660,24 +660,24 @@ func realPrivateNamesScript(t *testing.T) string {
 	return script
 }
 
-// TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
-// issue key, a Dispatch link and a session id is published with them, and one whose report prints
-// a private internal host is refused by the repository's own check-private-names.sh, the control
-// that the summary is scanned at all.
-func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
+// TestAReadingPublishesItsCompanysNamesAndRefusesTheDeploymentsKey: a reading whose report prints
+// an issue key, a Dispatch link and a session id is published with them, and one whose report
+// prints an issue key of the private deployment repository is refused by the repository's own
+// check-private-names.sh, the control that the summary is scanned at all.
+func TestAReadingPublishesItsCompanysNamesAndRefusesTheDeploymentsKey(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
 	real := realPrivateNamesScript(t)
 	check, err := os.ReadFile(real)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The planted host is built from parts, so the repository's own text names no such host.
-	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
+	// The planted key is built from parts, so this file holds no such key whole.
+	planted := "a job for " + strings.Join([]string{"AGENT", "C-7"}, "")
 	for _, c := range []struct {
 		name, line, refusal string
 	}{
 		{"the company's own names", "see dispatch://ACME-8297/spec for KEY-7, session 00000000-0000-4000-8000-000000000000", ""},
-		{"a private internal host", planted, "check-private-names.sh refuses the reading's summary"},
+		{"an issue key of the deployment repository", planted, "check-private-names.sh refuses the reading's summary"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()

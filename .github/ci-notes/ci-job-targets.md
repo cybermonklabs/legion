@@ -25,9 +25,9 @@ A pull request's run whose [gate](#the-pull-request-gate) tests nothing runs non
 
 ## The job layout
 
-The workflow has nine job definitions.
+The workflow has eight job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report` and `ci-ok`.
+The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 
@@ -64,7 +64,7 @@ A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot rep
 An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
 The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
 ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
-The run follows the group route's rules, but for a re-run: `private-names` runs on its first attempt alone, ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
+The run follows the group route's rules, but for a re-run: ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -321,7 +321,6 @@ On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing; GitHub posts a job its `if:` skipped under the literal text of its `name:` expression, so a run of another label's event than `merge-window:held`, which skips every job, posts no check named `ci-ok` or `pr-title`.
 On a pull request `ci-ok` posts under the name the gate gives it: a run that tested nothing posts a plain `ci-ok` only to fail it, and its own name otherwise, such as `ci-ok (not tested: needs an approving review at this head)` ([the gate](#the-pull-request-gate)).
-The private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request), and the aggregate verdict judges its job wherever it ran; on the merge bot's staging push it runs as `private-names`, on the first attempt alone. ci-ok needs it, and fails the staging push unless it ran and succeeded ([the verdict](#the-selection-and-the-verdict)).
 
 ## Reading a scheduled run's coverage
 
@@ -346,14 +345,13 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`; `private-names` is judged as every other job, wherever it ran, and the merge bot's staging push also requires that it ran (below).
+The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`.
 It runs on every route that starts every job, and on no dispatch that names a job or a release.
-A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry ("Re-run failed jobs", `gh run rerun <run-id> --failed`): its re-run attempt runs `pr-title`, `private-names` and `ci-ok` as attempt 1 does, but for ci-ok's step that accepts failures the group did not cause, which judges attempt 1 alone ([below](#a-failure-the-group-did-not-cause)), and keeps the jobs attempt 1 passed on the same tree, since a group's head does not move. A re-run helps only a group the queue still holds: a failed group stays while a later group that holds it can still pass, and is removed otherwise (CONTRIBUTING.md), and a group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)). Only the merge bot's staging run refuses its re-run attempts, since the bot reads attempt 1 alone.
+A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry ("Re-run failed jobs", `gh run rerun <run-id> --failed`): its re-run attempt runs `pr-title` and `ci-ok` as attempt 1 does, but for ci-ok's step that accepts failures the group did not cause, which judges attempt 1 alone ([below](#a-failure-the-group-did-not-cause)), and keeps the jobs attempt 1 passed on the same tree, since a group's head does not move. A re-run helps only a group the queue still holds: a failed group stays while a later group that holds it can still pass, and is removed otherwise (CONTRIBUTING.md), and a group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)). Only the merge bot's staging run refuses its re-run attempts, since the bot reads attempt 1 alone.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
-The `ci-ok` job needs every other ci.yaml job, `private-names` and `daily-report` included: `private-names`, since main's ruleset requires `ci-ok` and not the scan's own check run, and so that on a merge group and on the merge bot's staging push `ci-ok` posts only once the scan has ended; `daily-report`, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job, `daily-report` included, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
-On the merge bot's staging push, a push of `refs/heads/automation/merge-bot/`, it also fails unless `private-names` ran and succeeded, since the bot reads `ci-ok` alone.
 The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.
 Main's queue builds one entry at a time and waits up to 180 minutes for `ci-ok`, so a merge group cancelled by hand must still post `ci-ok`'s failure, within minutes; nothing waits behind a merge-group run in its group, so this costs one short job.
 The queue's own replacements and removals are force-cancelled by `.github/scripts/cancel-started-act.sh`, which ends `always()` jobs too, and the queue reads no check of those runs.

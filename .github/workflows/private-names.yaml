@@ -1,18 +1,18 @@
 name: Private names
 
-# A pull request's head and its text name no private deployment repository, company, internal host
-# or term of the deployment's own list. The list, PRIVATE_NAME_TERMS, is a secret, which only a job
-# no pull request can change may read, so this is the one job that holds it: pull_request_target
-# runs main's copy of this file whatever the pull request changes, both scripts come from main's
-# commit, and the head is checked out beside them and read as data alone. The types are those on
-# which the head or the text can change.
+# A pull request's text (title, body, branch name, commits, comments and reviews) names no private
+# deployment repository, company or term of the deployment's own list. The list, PRIVATE_NAME_TERMS,
+# is a secret, which only a job no pull request can change may read, so this is the one job that
+# holds it: pull_request_target runs main's copy of this file whatever the pull request changes,
+# both scripts come from main's commit, and no file of the pull request is checked out. The types
+# are those on which the commits or the text can change.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
     branches: [main]
 
-# No run cancels one in progress: a cancelled check run of a required name is no pass. The pull
-# request's number is the whole key.
+# No run cancels one in progress: a cancelled check run of private-names is no verdict, and it
+# stays on the head until the next event replaces it. The pull request's number is the whole key.
 concurrency:
   group: private-names-${{ github.event.pull_request.number }}
   cancel-in-progress: false
@@ -21,9 +21,8 @@ concurrency:
 permissions: {}
 
 jobs:
-  # A fork's pull request is skipped: actions/checkout refuses a fork's head under
-  # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
-  # time. A skipped run posts the name expression's text, not private-names.
+  # A fork's pull request is skipped: the verdict would let a fork's author probe the list one guess
+  # at a time. A skipped run posts the name expression's text, not private-names.
   private-names:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
@@ -41,7 +40,8 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    # No step runs a file of the head, installs a dependency or uses an action but actions/checkout.
+    # No step checks out the pull request's head, runs a file of the pull request, installs a
+    # dependency or uses an action but actions/checkout.
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,22 +49,7 @@ jobs:
           path: trusted
           persist-credentials: false
 
-      - name: Check out the pull request's head, which is read and never run
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: candidate
-          persist-credentials: false
-
-      - name: Check no file of the head names the private deployment repository, company, internal host, or a term of the deployment's own list
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
-        run: |
-          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
-
       - name: Check the title, body, branch name, commits, comments and reviews
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}

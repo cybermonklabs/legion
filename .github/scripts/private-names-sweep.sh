@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Starts .github/workflows/private-names.yaml on every open pull request into main that no Legion
-# daemon tracks, or that is approved, and whose head carries no `private-names` check run, so none
-# is held out of the merge queue once main's ruleset requires that check. Only a pull_request_target
-# event posts the check on a head (opened, synchronize, reopened, ready_for_review, edited), so a
-# pull request that saw none of those since the workflow merged has no `private-names` row, and a
-# required check with no row never passes.
+# daemon tracks, or that is approved, and whose head carries no `private-names` check run, so each
+# such head gets the scan of its text against the deployment's own list that the advisory
+# `private-names` check reports. Only a pull_request_target event posts the check on a head
+# (opened, synchronize, reopened, ready_for_review, edited), so a pull request that saw none of
+# those since the workflow merged has no `private-names` result yet.
 #
 # The start is a body edit, the cheapest event the workflow takes: an `edited` event runs that
 # workflow and pr-title.yaml, not
@@ -53,7 +53,7 @@
 # sweep goes on, and it exits 1 at the end. The last line counts what it listed and what it did with
 # each, so a listing of none says 0.
 #
-# Run it with --dry-run before main's ruleset requires `private-names`, and without it right after.
+# Run it with --dry-run to list the pull requests it would edit, then without it.
 # Its tests are private-names-sweep.test.sh.
 set -euo pipefail
 

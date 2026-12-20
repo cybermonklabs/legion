@@ -9,6 +9,9 @@ import (
 // while the ruleset does, and reads it as the verdict of its own push runs.
 const CIOKCheck = "ci-ok"
 
+// PrivateNamesCheck is the name of the advisory check run .github/workflows/private-names.yaml posts
+// at a pull request's head once it has read the pull request's text; merge-bot-check's
+// private-names audit reads it at each head a recorded group left out for it.
 const PrivateNamesCheck = "private-names"
 
 // LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset

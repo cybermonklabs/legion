@@ -8,17 +8,13 @@ description: >-
   the Claude tarball's dist/ and legion/, or each other tarball's whole package/ tree, below a
   directory of its own for that package under the runner's temporary directory, and runs
   .github/scripts/check-private-names.sh with that directory as its scan root
-  (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root.
-  The vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js,
-  so Claude and Codex sit at packages/claude-envoy below that root: Codex's dist/envoy-channel.js
-  is the same bundle. Each Pi plugin sits at its own repository path, which the check's two
-  audited upstream exceptions name. In packages/pi-envoy/dist/envoy.js, the NATS client's
-  property passes the host rule once, only while it stands in the 62 bytes the client compiles
-  to. Six files of the compound-engineering package below
+  (PRIVATE_NAME_SCAN_ROOT), so the check reports each path from its scan root as the repository
+  path that file was packed from: Claude and Codex at packages/claude-envoy, each Pi plugin at its
+  own. Six files of the compound-engineering package below
   packages/pi-legion/node_modules/compound-engineering keep their listed matches of the
-  company's capitalized word only while each file's whole bytes are the audited ones. The check's
-  header (rules 2 and 3) says the rest; neither exception depends on the package input, and
-  neither excuses a term of the list.
+  company's capitalized word only while each file's whole bytes are the audited ones: the check's
+  audited upstream exception names that path. The check's header (rule 2) says the rest; the
+  exception does not depend on the package input, and does not excuse a term of the list.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -116,11 +112,11 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
-    # Claude and Codex keep the path the vendored client's exception names; each Pi plugin keeps
-    # its own, which the audited upstream exceptions name. With a path argument the check reads
-    # no git repository there, and find lists every file below it, dot directories included. By
-    # the script's path behind $GITHUB_WORKSPACE, the one form check-release-credentials.sh
-    # classes as no dependency code.
+    # From the tree's root, the scan root, so each path the check reports is the file's repository
+    # path: Claude and Codex at packages/claude-envoy, each Pi plugin at its own, which the audited
+    # upstream exception names. With a path argument the check reads no git repository there, and
+    # find lists every file below it, dot directories included. By the script's path behind
+    # $GITHUB_WORKSPACE, the one form check-release-credentials.sh classes as no dependency code.
     - name: Check the packed files name nothing private
       shell: bash
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree

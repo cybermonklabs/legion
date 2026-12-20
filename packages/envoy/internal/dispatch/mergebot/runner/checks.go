@@ -45,10 +45,6 @@ const (
 	heldReason = "Not needed: the bot cancels its own staging's runner run (Cancel), so no runner " +
 		"run outlives the queue's hold."
 	rerunReason = "Not needed: a runner run has one attempt, and the bot reads only it."
-	// R8 (spec v88) deletes the whole-repository private-names job.
-	privateNamesReason = "Not needed: R8 (INFRA-6469 spec v88) deletes the whole-repository " +
-		"private-names job, so the runner owes nothing for it; this entry stays until that " +
-		"deletion lands on main."
 	prTitleReason = "Not needed: pr-title's if: refuses the merge bot's staging push, so the " +
 		"GitHub group run the runner replaces never runs it; the queue's merge_group run keeps it."
 	dispatchOnlyReason = "Not needed: its if: admits only a workflow_dispatch of a force-march " +
@@ -148,10 +144,6 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
-
-		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
-		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),
-		notNeeded("private-names", "private-names", "Check no file names the private deployment repository, company or internal host", privateNamesReason, true),
 	}
 
 	checks = append(checks, legSetup("test-arm64")...)

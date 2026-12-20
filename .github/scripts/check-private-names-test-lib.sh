@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Sourced by the two harnesses of the private-name check: check-private-names.test.sh (the rules
-# the script spells, its modes and a pull request's text) and check-private-names-terms.test.sh
-# (the deployment's own term list, PRIVATE_NAME_TERMS): what both read and neither alone does. It
-# creates the run's temporary directory, tees the harness's own output to a log that
-# finish_self_log scans with the guard at the end, sources test-lib.sh, and holds the name pieces,
-# the placeholder terms, the fixture repository and the stand-in GitHub API the cases share.
+# the script spells, the paths it is named and a pull request's text) and
+# check-private-names-terms.test.sh (the deployment's own term list, PRIVATE_NAME_TERMS): what both
+# read and neither alone does. It creates the run's temporary directory, tees the harness's own
+# output to a log that finish_self_log scans with the guard at the end, sources test-lib.sh, and
+# holds the name pieces, the placeholder terms, the fixture tree and the stand-in GitHub API the
+# cases share.
 #
-# Each case builds a miniature git repository under that directory and symlinks the real script
-# into it, so the script under test is the file CI runs: it resolves its root from its own path,
-# which the symlink puts at the fixture root. The names it hunts are assembled from pieces below,
-# so neither this file nor a harness holds one and the check scans them like any other file.
+# Each case builds a miniature tree under that directory and symlinks the real script into it, so
+# the script under test is the file CI runs: it resolves its root from its own path, which the
+# symlink puts at the fixture root, and each case names the files or directories it scans. The
+# names it hunts are assembled from pieces below, so neither this file nor a harness holds one
+# whole, and a leak guard that runs the check's port (.github/private-names.toml) over a push of
+# them passes them.
 #
 # Not executable: a harness sources it after its own `set -euo pipefail` and `set +x`.
 # shellcheck disable=SC2034 # the pieces, terms and paths below are the harnesses' to read
@@ -50,10 +53,6 @@ key="AGENT""C"
 company="traj""ectory"
 company_proper="T""rajectory"
 labs="labs"
-internal="internal"
-private_host_suffix="private.example"
-example_host_suffix="example"
-vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="realtailnet"
 
@@ -92,8 +91,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/docs"
   ln -s "$check_script" "$root/.github/scripts/check-private-names.sh"
   printf '# Notes\n\nNothing private here.\n' > "$root/docs/notes.md"
-  git -C "$root" init -q
-  git -C "$root" add docs/notes.md
   echo "$root"
 }
 

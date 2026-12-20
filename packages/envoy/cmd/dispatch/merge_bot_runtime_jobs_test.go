@@ -33,12 +33,12 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	}
 	for _, run := range []runtimeRun{{ID: 101, Event: "push", Push: 1}, {ID: 102, Event: "push", Push: 2}} {
 		got := named(run)
-		for _, name := range []string{"ci-ok", "private-names", "test-browser (2)"} {
+		for _, name := range []string{"ci-ok", "test-browser (2)"} {
 			if !got[name] {
 				t.Errorf("push run %d's jobs lack %q", run.ID, name)
 			}
 		}
-		for _, name := range []string{"ci-ok (dispatch)", "private-names (dispatch)", "pr-title", "envoy-go / envoy-go (leg 5)"} {
+		for _, name := range []string{"ci-ok (dispatch)", "pr-title", "envoy-go / envoy-go (leg 5)"} {
 			if got[name] {
 				t.Errorf("push run %d's jobs list %q, which ci.yaml does not run on the bot's push", run.ID, name)
 			}

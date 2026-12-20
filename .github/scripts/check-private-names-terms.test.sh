@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
+# Tests for the third rule of `check-private-names.sh`, the deployment's own term list
 # (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
 # refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
 # a path, a named target and another command's message masked so the log never prints a term or a
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
-# counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the packed Pi plugins' audited upstream
-# matches (six compound-engineering files in Pi Legion's tree, copied from the installed package,
-# and the NATS client's 62 compiled bytes in Pi Envoy's bundle) passing only as audited, while a
-# changed byte, a copy elsewhere, another match, a term, another rule and a path are refused; and
-# a pull request's text through check-pr-text.sh, a stranger's login never printed.
+# counted one by one; an unset list warning on a pull request's event and a review's and failing on
+# the merge queue's, a push's and a dispatched run's; a public-only run
+# (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every event and refusing a list it
+# was handed; named paths read from a root other than the script's own (PRIVATE_NAME_SCAN_ROOT);
+# the packed Pi Legion plugin's audited upstream matches (six compound-engineering files in its
+# tree, copied from the installed package) passing only as audited, while a changed byte, a copy
+# elsewhere, another match, a term, another rule and a path are refused; and a pull request's text
+# through check-pr-text.sh: with the list on private-names.yaml's event, a stranger's login never
+# printed; with the list unset on a pull request's event, private-names.yaml's and the merge
+# queue's; and public-only on the merge queue, as the pr-title job checks it.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -31,7 +32,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-l
 echo "case: a term of the deployment's own list is refused, in any case, and the log names only its place"
 root=$(fixture term)
 printf 'line one\nSee the %s runbook.\n' "${planted^^}" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "fails" "$(is "$status" 1)"
 check "annotates the file and line" \
   "$(contains "$out" "^::error file=docs/notes.md,line=2::docs/notes.md:2: names a term of the deployment's own list (PRIVATE_NAME_TERMS)\$")"
@@ -44,27 +45,27 @@ echo "case: a run with the list says how many terms it read, and never a term"
 # instead.
 terms_read='^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$'
 root=$(fixture term-count-line)
-run_check "$root"
+run_check "$root" docs
 check "a clean scan names the count of the three placeholder terms" "$(contains "$out" "$terms_read")"
 check "once" "$(is "$(grep -c 'terms read' <<< "$out")" 1)"
 printf 'the %s notes\n' "$planted" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "a scan with a hit names the count too" "$(contains "$out" "$terms_read")"
 check "prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
-run_check_as pull_request "$planted" "$root"
+run_check_as pull_request "$planted" "$root" docs
 check "one term reads as one term" "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 1 term read$')"
-run_check_as pull_request - "$root"
+run_check_as pull_request - "$root" docs
 check "an unset list prints the warning instead" \
   "$(contains "$out" '^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty')"
 check "and no count" "$(is "$(contains "$out" 'terms\? read')" false)"
 clean_pr
-run_pr_text
-check "the pull request's text check names the count once" \
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "private-names.yaml's text check names the count once" \
   "$(is "$(grep -c "$terms_read" <<< "$out")" 1)"
 
 echo "case: with no term in the tree, the list passes and says it ran"
 root=$(fixture term-absent)
-run_check "$root"
+run_check "$root" docs
 check "exits 0" "$(is "$status" 0)"
 check "names the list and its size" "$(contains "$out" 'or a term of PRIVATE_NAME_TERMS (3 terms)')"
 check "warns of nothing" "$(is "$(contains "$out" '::warning::')" false)"
@@ -72,29 +73,28 @@ check "warns of nothing" "$(is "$(contains "$out" '::warning::')" false)"
 echo "case: a term is a fixed string, whose regex characters match only themselves"
 root=$(fixture term-fixed)
 printf '%s\n' "${planted_dotted/./X}" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "a line the term read as a regex would match passes" "$(is "$status" 0)"
 printf '%s\n' "${planted_dotted^}" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "the term itself, in another case, fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
 
 echo "case: blank lines, a carriage return and the blanks around a term are dropped"
 root=$(fixture term-blanks)
 padded=$(printf '\n  %s  \r\n\n\t\n' "$planted")
-run_check_as pull_request "$padded" "$root"
+run_check_as pull_request "$padded" "$root" docs
 check "a clean tree passes, so no empty pattern matched every line" "$(is "$status" 0)"
 check "counts the one term" "$(contains "$out" '(1 terms)')"
 printf 'the %s notes\n' "$planted" > "$root/docs/notes.md"
-run_check_as pull_request "$padded" "$root"
+run_check_as pull_request "$padded" "$root" docs
 check "the trimmed term still fails" "$(is "$status" 1)"
 
 echo "case: a path holding a term is refused, and the log masks it"
 root=$(fixture term-path)
 mkdir -p "$root/docs/runbooks"
 printf 'clean text\n' > "$root/docs/runbooks/$planted-steps.md"
-git -C "$root" add docs/runbooks
-run_check "$root"
+run_check "$root" docs
 check "a file name holding a term fails" "$(is "$status" 1)"
 check "names the directory it is in" \
   "$(contains "$out" "^::error::docs/runbooks/<name>: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path\$")"
@@ -103,8 +103,7 @@ check "does not print the term" "$(is "$(names_planted "$out")" false)"
 root=$(fixture term-owner-path)
 mkdir -p "$root/docs/${planted_owner^^}"
 printf 'see %s\n' "$planted_owner" > "$root/docs/${planted_owner^^}/notes.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "a term that spans two directories fails" "$(is "$status" 1)"
 check "masks it where it stands in a line's annotation" \
   "$(contains "$out" "^::error file=docs/<name>/notes.md,line=1::docs/<name>/notes.md:1: names a term")"
@@ -121,8 +120,7 @@ mkdir -p "$root/docs/a" "$root/docs/b" "$root/docs/c"
 printf 'clean text\n' > "$root/docs/a/moſs.md"
 printf 'clean text\n' > "$root/docs/b/lıft.md"
 printf 'clean text\n' > "$root/docs/c/κοσμος.md"
-git -C "$root" add docs
-LC_ALL=C.UTF-8 run_check_as pull_request "$folding_terms" "$root"
+LC_ALL=C.UTF-8 run_check_as pull_request "$folding_terms" "$root" docs
 check "fails, so grep folded each name to its term" "$(is "$status" 1)"
 for dir in a b c; do
   check "masks the name in docs/$dir" \
@@ -132,44 +130,36 @@ check "counts the three" "$(contains "$out" '^check-private-names: 3 finding(s)'
 folded=$(LC_ALL=C.UTF-8 grep -i -F -e moss -e lift -e κοσμοσ <<< "$out" || true)
 check "prints no spelling grep folds to a term" "$(is "$folded" "")"
 
-echo "case: a Kelvin sign and a dotless i fold to a term the same way in both scan modes"
-# The repository scan and a named path's scan, and the masking of each, run one grep with one
-# pattern per term, so a spelling one of them folds to a term, the others fold too. A file named
-# with a Kelvin sign holds the term in ASCII, so its line is a hit whose path must be masked; a
-# file named with a dotless i is clean; a third file holds the dotless spelling in its text.
+echo "case: a Kelvin sign and a dotless i fold to a term the same way in a line, a path and their masks"
+# A file's text and its path, and the masking of each, run one grep with one pattern per term, so a
+# spelling one of them folds to a term, the others fold too. A file named with a Kelvin sign holds
+# the term in ASCII, so its line is a hit whose path must be masked; a file named with a dotless i
+# is clean; a third file holds the dotless spelling in its text.
 kelvin=$'\xe2\x84\xaa'
 dotless_i=$'\xc4\xb1'
 fold_terms=$(printf '%s\n' kelp lift)
-for mode in repository named; do
-  root=$(fixture "term-fold-$mode")
-  mkdir -p "$root/docs/fold"
-  printf 'kelp\n' > "$root/docs/fold/${kelvin}ELP.md"
-  printf 'clean text\n' > "$root/docs/fold/l${dotless_i}ft.md"
-  printf 'about l%sft\n' "$dotless_i" > "$root/docs/fold/plain.md"
-  git -C "$root" add docs
-  if [ "$mode" = repository ]; then
-    LC_ALL=C.UTF-8 run_check_as pull_request "$fold_terms" "$root"
-  else
-    LC_ALL=C.UTF-8 run_check_as pull_request "$fold_terms" "$root" docs
-  fi
-  check "$mode: fails" "$(is "$status" 1)"
-  check "$mode: masks the Kelvin-sign file's line" \
-    "$(contains "$out" '^::error file=docs/fold/<name>,line=1::docs/fold/<name>:1: names a term')"
-  check "$mode: masks both folded file names as paths" \
-    "$(is "$(grep -c -F -x "::error::docs/fold/<name>: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path" <<< "$out")" 2)"
-  check "$mode: finds the dotless spelling in a file's text" \
-    "$(contains "$out" '^::error file=docs/fold/plain.md,line=1::docs/fold/plain.md:1: names a term')"
-  check "$mode: counts the four findings" "$(contains "$out" '^check-private-names: 4 finding(s)')"
-  folded=$(LC_ALL=C.UTF-8 grep -i -F -e kelp -e lift -e "$kelvin" -e "l${dotless_i}ft" <<< "$out" || true)
-  check "$mode: prints no spelling of either term" "$(is "$folded" "")"
-done
+root=$(fixture term-fold)
+mkdir -p "$root/docs/fold"
+printf 'kelp\n' > "$root/docs/fold/${kelvin}ELP.md"
+printf 'clean text\n' > "$root/docs/fold/l${dotless_i}ft.md"
+printf 'about l%sft\n' "$dotless_i" > "$root/docs/fold/plain.md"
+LC_ALL=C.UTF-8 run_check_as pull_request "$fold_terms" "$root" docs
+check "fails" "$(is "$status" 1)"
+check "masks the Kelvin-sign file's line" \
+  "$(contains "$out" '^::error file=docs/fold/<name>,line=1::docs/fold/<name>:1: names a term')"
+check "masks both folded file names as paths" \
+  "$(is "$(grep -c -F -x "::error::docs/fold/<name>: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path" <<< "$out")" 2)"
+check "finds the dotless spelling in a file's text" \
+  "$(contains "$out" '^::error file=docs/fold/plain.md,line=1::docs/fold/plain.md:1: names a term')"
+check "counts the four findings" "$(contains "$out" '^check-private-names: 4 finding(s)')"
+folded=$(LC_ALL=C.UTF-8 grep -i -F -e kelp -e lift -e "$kelvin" -e "l${dotless_i}ft" <<< "$out" || true)
+check "prints no spelling of either term" "$(is "$folded" "")"
 
 echo "case: a file name holding a colon is reported and masked whole"
 root=$(fixture term-colon)
 printf 'clean text\n' > "$root/docs/prefix:${planted^^}.md"
 printf 'the %s notes\n' "$planted" > "$root/docs/a:b,c.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "fails" "$(is "$status" 1)"
 check "masks the whole name that holds the term" \
   "$(contains "$out" "^::error::docs/<name>: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path\$")"
@@ -184,8 +174,7 @@ root=$(fixture term-overlap)
 overlap_terms=$(printf '%s\n' sorrel/wicket wicket/tamarind)
 mkdir -p "$root/docs/sorrel/wicket/tamarind"
 printf 'clean text\n' > "$root/docs/sorrel/wicket/tamarind/notes.md"
-git -C "$root" add docs
-run_check_as pull_request "$overlap_terms" "$root"
+run_check_as pull_request "$overlap_terms" "$root" docs
 check "fails" "$(is "$status" 1)"
 check "masks every part either term touches as one <name>" \
   "$(contains "$out" "^::error::docs/<name>/notes.md: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path\$")"
@@ -198,8 +187,7 @@ mkdir -p "$root/docs/runbooks"
 printf 'clean text\n' > "$root/docs/runbooks/$planted-one.md"
 printf 'clean text\n' > "$root/docs/runbooks/$planted-two.md"
 printf '%s\n' "$planted" > "$root/docs/runbooks/plain.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "fails" "$(is "$status" 1)"
 check "counts two path findings and one line finding" "$(contains "$out" '^check-private-names: 3 finding(s)')"
 check "reports each named file" \
@@ -239,40 +227,22 @@ fi
 
 echo "case: a traced run prints no term"
 root=$(fixture term-traced)
-printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix" > "$root/docs/notes.md"
+printf 'the %s repository\n' "$repo" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"
 printf 'clean text\n' > "$root/docs/${planted^^}/notes.md"
-git -C "$root" add docs
 set +e
-out=$(cd "$root" && bash -x .github/scripts/check-private-names.sh 2>&1)
+out=$(cd "$root" && bash -x .github/scripts/check-private-names.sh docs 2>&1)
 status=$?
 set -e
 check "bash -x: fails on its hits" "$(is "$status" 1)"
 check "bash -x: the trace and the report together print no spelling of a term" \
   "$(is "$(names_planted "$out")" false)"
 set +e
-out=$(cd "$root" && env SHELLOPTS=xtrace .github/scripts/check-private-names.sh 2>&1)
+out=$(cd "$root" && env SHELLOPTS=xtrace .github/scripts/check-private-names.sh docs 2>&1)
 status=$?
 set -e
 check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, and the NATS client's property in
-# the bundle that vendors it, each an exception to the host rule.
-root=$(fixture term-allowed-hosts)
-allowed_example="flax.$internal.$example_host_suffix"
-allowed_property="this.$internal.drain"
-printf 'Point it at %s.\n' "$allowed_example" > "$root/docs/notes.md"
-mkdir -p "$root/$(dirname "$vendored_nats")"
-printf '        %s(sv);\n' "$allowed_property" > "$root/$vendored_nats"
-git -C "$root" add docs "$vendored_nats"
-run_check "$root"
-check "under the placeholder list, both pass" "$(is "$status" 0)"
-run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_property")" "$root"
-check "listed as terms, they fail" "$(is "$status" 1)"
-check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
-check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
 # That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
@@ -293,8 +263,7 @@ echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-
 # The action lays the tarball's two directories out at packages/claude-envoy below a directory of
 # its own, which is no git repository, and runs the checkout's script from that directory with
 # PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
-# case names them): so the vendored NATS client's exception, a path, holds for that client's
-# bundle there as in the repository, and for no other file.
+# case names them): so each path is reported as the repository's own.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
 # run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT
@@ -310,34 +279,23 @@ run_tree() {
   status=$?
   set -e
 }
-mkdir -p "$plugin_tree/$(dirname "$vendored_nats")" "$plugin_tree/packages/claude-envoy/legion/skills"
-printf 'export {};\n' > "$plugin_tree/$vendored_nats"
+mkdir -p "$plugin_tree/packages/claude-envoy/dist" "$plugin_tree/packages/claude-envoy/legion/skills"
+printf 'export {};\n' > "$plugin_tree/packages/claude-envoy/dist/envoy-channel.js"
 printf 'Nothing private here.\n' > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
 run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a clean packed plugin passes on a merge group" "$(is "$status" 0)"
-printf '        this.%s.push(sv);\n' "$internal" > "$plugin_tree/$vendored_nats"
-run_tree "$plugin_tree" "${plugin_paths[@]}"
-check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
-cp "$plugin_tree/$vendored_nats" "$plugin_tree/packages/claude-envoy/dist/other.js"
-run_tree "$plugin_tree" "${plugin_paths[@]}"
-check "the same line in another file of the tree fails" "$(is "$status" 1)"
-check "names that file and its line" \
-  "$(contains "$out" 'packages/claude-envoy/dist/other\.js:1: names a private internal host')"
-check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
-rm "$plugin_tree/packages/claude-envoy/dist/other.js"
 printf 'Ask the %s team.\n' "${planted^}" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
 run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a packed file naming a term fails" "$(is "$status" 1)"
-check "names the file and its line" \
-  "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"
+check "names the file and its line by its repository path" \
+  "$(contains "$out" '^::error file=packages/claude-envoy/legion/skills/notes.md,line=1::packages/claude-envoy/legion/skills/notes.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed Codex plugin's whole package, scanned as the private-names-packed-plugin action scans it"
 # The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
 # a directory of its own, which is no git repository, and runs the checkout's script from that
 # directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
-# package ships is read, its dot directory included, and the vendored NATS client's exception holds
-# for that client's bundle there, the Claude plugin's same file, and for no other file.
+# package ships is read, its dot directory included, and reported as the repository's own.
 codex_tree="$work/term-codex-tree"
 codex_root="$codex_tree/packages/claude-envoy"
 codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
@@ -349,16 +307,6 @@ done
 run_tree "$codex_tree" packages/claude-envoy
 check "a clean packed Codex plugin passes on a merge group" "$(is "$status" 0)"
 check "and reads each of its seven files" "$(contains "$out" '(7 files under packages/claude-envoy)$')"
-printf '        this.%s.push(sv);\n' "$internal" > "$codex_root/dist/envoy-channel.js"
-run_tree "$codex_tree" packages/claude-envoy
-check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
-cp "$codex_root/dist/envoy-channel.js" "$codex_root/dist/dispatch.js"
-run_tree "$codex_tree" packages/claude-envoy
-check "the same line in another file of the package fails" "$(is "$status" 1)"
-check "names that file and its line" \
-  "$(contains "$out" 'packages/claude-envoy/dist/dispatch\.js:1: names a private internal host')"
-check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
-rm "$codex_root/dist/dispatch.js"
 for file in "${codex_files[@]}"; do
   kept=$(< "$codex_root/$file")
   printf 'Ask the %s team.\n' "${planted^}" > "$codex_root/$file"
@@ -569,12 +517,6 @@ check "the deployment repository's name there fails" "$(is "$status" 1)"
 check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 check "under its own label" \
   "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names the private deployment repository')"
-printf 'var url = "https://listener.%s.%s";\n' "$internal" "$private_host_suffix" > "$legion_package/dist/index.js"
-run_tree "$legion_tree" packages/pi-legion
-check "an internal host there fails" "$(is "$status" 1)"
-check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "under the host rule's label" \
-  "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names a private internal host$')"
 restore_audited
 sed -i "159s/\$/ $company.$labs/" "$audited_root/$guide"
 run_tree "$legion_tree" packages/pi-legion
@@ -604,19 +546,13 @@ check "its path is masked in the report" "$(contains "$out" 'compound-engineerin
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 rm "$audited_root/docs/$planted-notes.md"
 
-echo "case: the packed Pi Envoy plugin's NATS fragment passes only as audited"
-# check-private-names.sh lets the NATS client's property pass the host rule in the Pi Envoy
-# bundle once, only while the property's line and the line on each side are the 62 bytes the
-# client compiles to, built here from pieces. The bundle around them carries a release version,
-# as pi_envoy_build stamps it before the bundle is built; the action lays the pi-envoy tarball's
-# whole package/ tree out at packages/pi-envoy and scans that path, as run_tree does.
+echo "case: the packed Pi Envoy plugin's bundle is scanned at its own path"
+# The action lays the pi-envoy tarball's whole package/ tree out at packages/pi-envoy and scans
+# that path, as run_tree does. The bundle carries a release version, as pi_envoy_build stamps it
+# before the bundle is built, and the NATS client it vendors, whose property only looks like a
+# host: no rule reads a host, so the bundle needs no exception of its own.
 nats_fragment="$work/nats-fragment"
-printf '      if (%s) {\n        this.%s.push(sv);\n      }\n' "$internal" "$internal" > "$nats_fragment"
-check "the fragment is 62 bytes" "$(is "$(($(wc -c < "$nats_fragment")))" 62)"
-check "with three line feeds and no carriage return" \
-  "$(is "$(($(tr -cd '\n' < "$nats_fragment" | wc -c)))/$(($(tr -cd '\r' < "$nats_fragment" | wc -c)))" 3/0)"
-check "and its audited SHA-256" \
-  "$(is "$(sha256_of "$nats_fragment")" 93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771)"
+printf '      if (internal) {\n        this.internal.push(sv);\n      }\n' > "$nats_fragment"
 envoy_tree="$work/term-pi-envoy-tree"
 envoy_package="$envoy_tree/packages/pi-envoy"
 pi_bundle_file="$envoy_package/dist/envoy.js"
@@ -637,66 +573,25 @@ pi_bundle() {
 }
 pi_bundle "$nats_fragment" 1.4.0 5
 run_tree "$envoy_tree" packages/pi-envoy
-check "the version-stamped bundle holding the fragment passes on a merge group" "$(is "$status" 0)"
-pi_bundle "$nats_fragment" 1.4.1-rc.2 40
-run_tree "$envoy_tree" packages/pi-envoy
-check "another version stamp, with the fragment on another line, still passes" "$(is "$status" 0)"
-
-sed 's/(sv)/(sw)/' "$nats_fragment" > "$work/nats-changed"
-pi_bundle "$work/nats-changed" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "a changed byte inside the fragment fails" "$(is "$status" 1)"
-check "names the property's line under the host rule's label" \
-  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
-sed 's/$/\r/' "$nats_fragment" > "$work/nats-crlf"
-pi_bundle "$work/nats-crlf" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "the fragment with carriage returns fails" "$(is "$status" 1)"
-printf '        this.%s.push(sv);\n' "$internal" > "$work/nats-line"
-pi_bundle "$work/nats-line" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "the property's line alone, which the Claude plugin's bundle lets pass, fails here" \
-  "$(is "$status" 1)"
-
+check "the version-stamped bundle holding the NATS client passes on a merge group" "$(is "$status" 0)"
 { cat "$nats_fragment"; printf 'var between = 1;\n'; cat "$nats_fragment"; } > "$work/nats-twice"
-pi_bundle "$work/nats-twice" 1.4.0 5
+pi_bundle "$work/nats-twice" 1.4.1-rc.2 40
 run_tree "$envoy_tree" packages/pi-envoy
-check "a second copy of the fragment fails" "$(is "$status" 1)"
-check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at the second copy's line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:13: names a private internal host$')"
-printf '      if (%s) {\n        this.%s.push(sv); this.%s.push(sv);\n      }\n' "$internal" "$internal" \
-  "$internal" > "$work/nats-doubled"
-pi_bundle "$work/nats-doubled" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "another match on the property's line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
+check "two copies of the client's property, on other lines, pass too" "$(is "$status" 0)"
 pi_bundle "$nats_fragment" 1.4.0 5
-cp "$pi_bundle_file" "$envoy_package/dist/other.js"
-run_tree "$envoy_tree" packages/pi-envoy
-check "the same bundle at another path fails" "$(is "$status" 1)"
-check "names that file at the property's line" \
-  "$(contains "$out" 'packages/pi-envoy/dist/other\.js:9: names a private internal host$')"
-check "and not the bundle" "$(is "$(contains "$out" 'dist/envoy\.js')" false)"
-rm "$envoy_package/dist/other.js"
 
-nats_text="this.$internal.push"
+nats_text="this.internal.push"
 run_tree_as "$nats_text" "$envoy_tree" packages/pi-envoy
-check "the fragment's permitted text, as a term, fails over the unchanged bundle" "$(is "$status" 1)"
+check "the client's property, as a term, fails over the unchanged bundle" "$(is "$status" 1)"
 check "names the property's line as a term" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a term')"
 check "prints no spelling of it" "$(is "$(names_text "$out" "$nats_text")" false)"
 pi_bundle "$nats_fragment" 1.4.0 5 "var team = '${planted^}';"
 run_tree "$envoy_tree" packages/pi-envoy
-check "a term planted outside the fragment fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "a term planted in the bundle fails" "$(is "$status" 1)"
+check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 check "at its line, as a term" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
-pi_bundle "$nats_fragment" 1.4.0 5 "var url = 'https://listener.$internal.$private_host_suffix';"
-run_tree "$envoy_tree" packages/pi-envoy
-check "an internal host outside the fragment fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at its line, under the host rule's label" \
-  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names a private internal host$')"
 pi_bundle "$nats_fragment" 1.4.0 5 "var owner = '$company.$labs';"
 run_tree "$envoy_tree" packages/pi-envoy
 check "the company's full name in the bundle fails" "$(is "$status" 1)"
@@ -704,15 +599,9 @@ check "at its line, under the company's label" "$(contains "$out" 'packages/pi-e
 pi_bundle "$nats_fragment" 1.4.0 5 "var source = '$repo';"
 run_tree "$envoy_tree" packages/pi-envoy
 check "the deployment repository's name in the bundle fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 check "at its line, under its own label" \
   "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names the private deployment repository')"
-printf '      if (%s) {\n        this.%s.push(sv); // https://listener.%s.%s\n      }\n' "$internal" \
-  "$internal" "$internal" "$private_host_suffix" > "$work/nats-mixed"
-pi_bundle "$work/nats-mixed" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "an internal host on the property's line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
 pi_bundle "$nats_fragment" 1.4.0 5
 mkdir -p "$envoy_package/dist/$noun"
 printf 'export {};\n' > "$envoy_package/dist/$noun/index.js"
@@ -751,56 +640,56 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
-run_check_as pull_request - "$root"
+run_check_as pull_request - "$root" docs
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
 check "pull_request, unset: names no broker command, since a job maps the list from its Environment" \
   "$(is "$(contains "$out" 'agent-secrets')" false)"
-run_check_as pull_request "" "$root"
+run_check_as pull_request "" "$root" docs
 check "an empty list exits 0 and warns the same way" \
   "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
-run_check_as pull_request "$(printf '\n \n\t')" "$root"
+run_check_as pull_request "$(printf '\n \n\t')" "$root" docs
 check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
-run_check_as - - "$root"
+run_check_as - - "$root" docs
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "outside Actions, the warning names the command that reads the list from a secrets broker" \
-  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
+  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh <path>\.\.\.$')"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
-run_check_as pull_request - "$root"
+run_check_as pull_request - "$root" docs
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
 check "and still warns" "$(contains "$out" "$unset_warning")"
 check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private deployment repository')"
 # A review on a fork's pull request runs with no secret, as the pull request's own events do, so a
 # review event warns the same way and keeps the committed rules' result.
 root=$(fixture terms-unset-review)
-run_check_as pull_request_review - "$root"
+run_check_as pull_request_review - "$root" docs
 check "pull_request_review, unset: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "pull_request_review, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
-run_check_as pull_request_review "" "$root"
+run_check_as pull_request_review "" "$root" docs
 check "pull_request_review, empty: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 printf 'line one\n%s\n' "$key-7" > "$root/docs/notes.md"
-run_check_as pull_request_review - "$root"
+run_check_as pull_request_review - "$root" docs
 check "pull_request_review, unset, a hit of the rules the script spells: fails" "$(is "$status" 1)"
 check "and still warns" "$(contains "$out" "$unset_warning")"
 check "names the hit's file and line" "$(contains "$out" 'docs/notes.md:2: names the private deployment repository')"
-run_check_as pull_request_review "" "$root"
+run_check_as pull_request_review "" "$root" docs
 check "pull_request_review, empty, the same hit: fails, at its line" \
   "$(is "$status:$(contains "$out" 'docs/notes.md:2: names the private deployment repository')" 1:true)"
 
 echo "case: an unset list on the merge queue, a push or a dispatched run fails before it scans"
 root=$(fixture terms-unset-queue)
 for event in merge_group push workflow_dispatch; do
-  run_check_as "$event" - "$root"
+  run_check_as "$event" - "$root" docs
   check "$event, unset: exits 2" "$(is "$status" 2)"
   check "$event, unset: says the list is missing" \
     "$(contains "$out" "^::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a $event run")"
 done
-run_check_as merge_group "" "$root"
+run_check_as merge_group "" "$root" docs
 check "merge_group, empty: exits 2" "$(is "$status" 2)"
-run_check_as merge_group "$planted_terms" "$root"
+run_check_as merge_group "$planted_terms" "$root" docs
 check "merge_group with the list exits 0, so the failure above is the missing list" "$(is "$status" 0)"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
-run_check_as merge_group - "$root"
+run_check_as merge_group - "$root" docs
 check "merge_group, unset, over a tree with a hit: still exits 2" "$(is "$status" 2)"
 check "and reports no finding, having scanned nothing" "$(is "$(contains "$out" 'finding(s)')" false)"
 
@@ -814,85 +703,93 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
-# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
-# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
-# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
-# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# ci.yaml's and pr-title.yaml's pr-title jobs, docs-site.yaml's build job and the Bazel tests
+# //packages/claude-envoy:pack (the packed plugin's check), in a test-arm64 leg, and
+# //docs/site:build (the built site's), in a test-x86_64 leg, hold no private-name terms and no
+# release credential (the test legs receive only the four R2 cache secrets, the others no
+# secret), so they run public-only and say so; private-names.yaml's job reads the list, with the
+# base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
-  run_public_only "$event" - "$root"
+  run_public_only "$event" - "$root" docs
   check "$event, public-only: exits 0" "$(is "$status" 0)"
   check "$event, public-only: says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
   check "$event, public-only: no warning or error about the missing list" \
     "$(is "$(contains "$out" 'PRIVATE_NAME_TERMS is unset or empty')" false)"
 done
-run_public_only merge_group "" "$root"
+run_public_only merge_group "" "$root" docs
 check "merge_group, public-only, an empty list: exits 0" "$(is "$status" 0)"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
-run_public_only merge_group - "$root"
+run_public_only merge_group - "$root" docs
 check "merge_group, public-only, a hit of the rules the script spells: fails" "$(is "$status" 1)"
 check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private deployment repository')"
 
 echo "case: a public-only run that holds the list fails before it scans, and prints no term"
 root=$(fixture terms-public-only-mapped)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
-run_public_only merge_group "$planted_terms" "$root"
+run_public_only merge_group "$planted_terms" "$root" docs
 check "a term list on a public-only run: exits 2" "$(is "$status" 2)"
 check "says a public-only run holds no list" \
   "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds')"
 check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 export PRIVATE_NAME_PUBLIC_ONLY=maybe
-run_check_as pull_request - "$root"
+run_check_as pull_request - "$root" docs
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY other than yes or no: exits 2" "$(is "$status" 2)"
 check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_PUBLIC_ONLY must be yes or no')"
 export PRIVATE_NAME_PUBLIC_ONLY=no
-run_check_as merge_group - "$root"
+run_check_as merge_group - "$root" docs
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
-echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
-# candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
-# files are read as data, and its own copy of the script, here one that passes everything, never
-# runs.
-# run_scan_root <terms> <script root> <scan root>: the script of <script root> over <scan root>.
+echo "case: PRIVATE_NAME_SCAN_ROOT is the root named paths are read and reported from"
+# The private-names-packed-plugin action runs the checkout's script from a tree it laid out below
+# a directory of its own, with PRIVATE_NAME_SCAN_ROOT naming that tree, so each path is reported
+# from that tree's root and the checkout's own files are not read.
+# run_scan_root <terms> <checkout> <scan root> <path>...: the script of <checkout>, run from
+# <scan root> with PRIVATE_NAME_SCAN_ROOT naming it, over the <path>s, on a push.
 run_scan_root() {
+  local terms=$1 checkout=$2 scan_root=$3
+  shift 3
   set +e
   out=$(
-    export GITHUB_EVENT_NAME=pull_request_target PRIVATE_NAME_TERMS=$1 PRIVATE_NAME_SCAN_ROOT=$3
-    cd "$work" && "$2/.github/scripts/check-private-names.sh" 2>&1
+    export GITHUB_EVENT_NAME=push PRIVATE_NAME_TERMS=$terms PRIVATE_NAME_SCAN_ROOT=$scan_root
+    cd "$scan_root" && "$checkout/.github/scripts/check-private-names.sh" "$@" 2>&1
   )
   status=$?
   set -e
 }
-trusted=$(fixture terms-scan-trusted)
-candidate=$(fixture terms-scan-candidate)
-rm "$candidate/.github/scripts/check-private-names.sh"
-printf '#!/bin/sh\nexit 0\n' > "$candidate/.github/scripts/check-private-names.sh"
-chmod +x "$candidate/.github/scripts/check-private-names.sh"
-printf 'Also clean.\n' > "$candidate/docs/extra.md"
-git -C "$candidate" add .github/scripts/check-private-names.sh docs/extra.md
-printf 'Ask the %s team.\n' "${planted^}" > "$candidate/docs/notes.md"
-run_scan_root "$planted_terms" "$trusted" "$candidate"
-check "a term in the scanned tree fails, under the trusted script" "$(is "$status" 1)"
-check "names the file by its path from the scanned tree's root" "$(contains "$out" 'docs/notes.md:1: names a term')"
-check "counts the scanned tree's files" "$(contains "$out" '3 files in the repository')"
+checkout=$(fixture terms-scan-checkout)
+laid_out=$(fixture terms-scan-laid-out)
+printf 'Also clean.\n' > "$laid_out/docs/extra.md"
+printf 'Ask the %s team.\n' "${planted^}" > "$laid_out/docs/notes.md"
+run_scan_root "$planted_terms" "$checkout" "$laid_out" docs
+check "a term in the laid-out tree fails, under the checkout's script" "$(is "$status" 1)"
+check "names the file by its path from the laid-out tree's root" \
+  "$(contains "$out" '^::error file=docs/notes.md,line=1::docs/notes.md:1: names a term')"
+check "counts the laid-out tree's files" "$(contains "$out" '(2 files under docs)')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-printf 'Nothing private here.\n' > "$candidate/docs/notes.md"
-printf 'Ask the %s team.\n' "${planted^}" > "$trusted/docs/notes.md"
-run_scan_root "$planted_terms" "$trusted" "$candidate"
-check "a term in the script's own tree is not read: exits 0" "$(is "$status" 0)"
-run_scan_root "$planted_terms" "$trusted" "$work/no-such-tree"
+printf 'Nothing private here.\n' > "$laid_out/docs/notes.md"
+printf 'Ask the %s team.\n' "${planted^}" > "$checkout/docs/notes.md"
+run_scan_root "$planted_terms" "$checkout" "$laid_out" docs
+check "a term in the checkout is not read: exits 0, the scan named from the laid-out tree's root" \
+  "$(is "$status|$(contains "$out" '^check-private-names: no file or path names .*(2 files under docs)$')" '0|true')"
+set +e
+out=$(cd "$work" && PRIVATE_NAME_SCAN_ROOT="$work/no-such-tree" "$checkout/.github/scripts/check-private-names.sh" docs 2>&1)
+status=$?
+set -e
 check "a scan root that is no directory: exits 2" "$(is "$status" 2)"
 check "says the scan root is no directory" "$(contains "$out" 'PRIVATE_NAME_SCAN_ROOT is no directory')"
+
+# private-names.yaml's job runs main's check-pr-text.sh with the list on pull_request_target, the
+# event every case below runs on unless it names another.
+export GITHUB_EVENT_NAME=pull_request_target
 
 echo "case: a pull request's clean text passes with the list set"
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a clean title, body, branch, commit and no comment pass" "$(is "$status" 0)"
+check "having read the list" "$(contains "$out" "$terms_read")"
 
 echo "case: a pull request's title naming a term"
 run_pr_text "fix(dispatch): keep the $planted order" "Refs LEGION-7" "fix: keep the order"
@@ -924,6 +821,7 @@ items 101 "Looks good." 102 "Owned by ${planted_owner^^}." > "$work/comments.1"
 run_pr_text
 check "an issue comment naming a term fails" "$(is "$status" 1)"
 check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
+check "and not the clean one beside it" "$(is "$(contains "$out" 'comment:101:')" false)"
 check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a stranger whose login holds a term is skipped without the login"
@@ -936,16 +834,26 @@ check "names the skipped comment by its author's association" \
   "$(contains "$out" '^skipped comment:407: its author (NONE) is not trusted$')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
-echo "case: a pull request's text with the list unset, on a pull request and on the merge queue"
+echo "case: a pull request's text with the list unset, on a pull request, on private-names.yaml's event and on the merge queue"
+# The clean text these runs read passed with the list set above, so each failure here is the
+# missing list.
 clean_pr
 GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_TERMS='' run_pr_text
 check "a pull request's run passes clean text" "$(is "$status" 0)"
 check "and warns that the list did not run" "$(contains "$out" "$unset_warning")"
+check "and names no count of terms" "$(is "$(contains "$out" 'terms\? read')" false)"
+clean_pr
+PRIVATE_NAME_TERMS='' run_pr_text
+check "private-names.yaml's run fails with exit 2" "$(is "$status" 2)"
+check "says the list is missing on its event" \
+  "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a pull_request_target run')"
 clean_pr
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "a merge group's run fails with exit 2, the pr-title job's failure" "$(is "$status" 2)"
 check "says the list is missing" \
   "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
+# ci.yaml's pr-title job runs a pull request's own workflow files, so it maps no list and sets
+# PRIVATE_NAME_PUBLIC_ONLY=yes, which check-pr-text.sh hands on to the check.
 clean_pr
 export PRIVATE_NAME_PUBLIC_ONLY=yes
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
@@ -953,17 +861,19 @@ unset PRIVATE_NAME_PUBLIC_ONLY
 check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
 check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
 
+export GITHUB_EVENT_NAME=pull_request
+
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it
 # was read.
 root=$(fixture terms-bom-nbsp)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
-run_check_as merge_group "$(printf '\xef\xbb\xbf%s\n%s\n' "$planted" "$planted_dotted")" "$root"
+run_check_as merge_group "$(printf '\xef\xbb\xbf%s\n%s\n' "$planted" "$planted_dotted")" "$root" docs
 check "a byte-order mark before the term: fails" "$(is "$status" 1)"
 check "names the line" "$(contains "$out" 'docs/notes.md:1: names a term')"
-run_check_as merge_group "$(printf '%s\xc2\xa0\n%s\n' "$planted" "$planted_dotted")" "$root"
+run_check_as merge_group "$(printf '%s\xc2\xa0\n%s\n' "$planted" "$planted_dotted")" "$root" docs
 check "a no-break space after the term: fails" "$(is "$status" 1)"
-run_check_as merge_group "$(printf '\xc2\xa0 %s \xc2\xa0\n%s\n' "$planted" "$planted_dotted")" "$root"
+run_check_as merge_group "$(printf '\xc2\xa0 %s \xc2\xa0\n%s\n' "$planted" "$planted_dotted")" "$root" docs
 check "no-break spaces and blanks on both sides: fails" "$(is "$status" 1)"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
@@ -976,13 +886,12 @@ root=$(fixture terms-argv)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"
 printf 'clean\n' > "$root/docs/${planted^^}/notes.md"
-git -C "$root" add docs
 argv_dir="$work/argv-grep"
 argv_log="$work/argv-grep.log"
 mkdir -p "$argv_dir"
 : > "$argv_log"
 argv_grep "$argv_dir/grep" "$argv_log"
-PATH="$argv_dir:$PATH" run_check_as merge_group "$planted_terms" "$root"
+PATH="$argv_dir:$PATH" run_check_as merge_group "$planted_terms" "$root" docs
 check "the run still finds the term, in the file and in the path: fails" "$(is "$status" 1)"
 check "the path's report is masked" "$(contains "$out" 'docs/<name>/notes.md: names a term')"
 check "the run's term search, its patterns from a file, reached the fake grep" \

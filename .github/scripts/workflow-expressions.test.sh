@@ -402,7 +402,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             for reader in readers:
                 self.assertLess(fetch_at, step_index(steps, reader, f"{job}: a history reader"), job)
         # No other job fetches history, and no step of a run runs that script under another name:
-        # ci-ok and private-names read the head's files alone.
+        # ci-ok reads the head's files alone.
         ran_by = [(job, step.get("name")) for job, document in CI_DOC["jobs"].items()
                   for step in document.get("steps", []) or []
                   if "fetch-main-history.sh" in str(step.get("run", ""))]
@@ -532,18 +532,17 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
 class StagingVerdictNames(unittest.TestCase):
     """The verdict jobs ci.yaml runs on the merge bot's staging push, by the names GitHub gives
-    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck) and
-    skips the run's private-names by the name it holds (PrivateNamesCheck); merge-bot-check's
-    staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's jobs.json lists them
-    as ci.yaml names them. None can read a job ci.yaml does not run on that push (pr-title skips
-    it)."""
+    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck);
+    merge-bot-check's staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's
+    jobs.json lists them as ci.yaml names them. None can read a job ci.yaml does not run on that
+    push (pr-title skips it)."""
 
     BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
     CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
     STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
     # The bot pushes each staging to its own branch.
     REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
-    VERDICTS = ("ci-ok", "pr-title", "private-names")
+    VERDICTS = ("ci-ok", "pr-title")
 
     @classmethod
     def named(cls, document):
@@ -558,14 +557,9 @@ class StagingVerdictNames(unittest.TestCase):
                 for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
 
     def bot(self):
-        """The names the bot's judge reads, by the job they name: CIOKCheck and PrivateNamesCheck."""
-        text = self.BOT.read_text()
-        gates = {}
-        for job, constant in (("ci-ok", "CIOKCheck"), ("private-names", "PrivateNamesCheck")):
-            found = re.search(rf'^const {constant}\s*=\s*"([^"]+)"', text, re.M)
-            if found:
-                gates[job] = found.group(1)
-        return gates
+        """The name the bot's judge reads, CIOKCheck, by the job it names."""
+        found = re.search(r'^const CIOKCheck\s*=\s*"([^"]+)"', self.BOT.read_text(), re.M)
+        return {"ci-ok": found.group(1)} if found else {}
 
     def checker(self):
         found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
@@ -576,7 +570,7 @@ class StagingVerdictNames(unittest.TestCase):
 
     def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
         named = self.named(CI_DOC)
-        self.assertEqual(set(named), {"ci-ok", "private-names"})
+        self.assertEqual(set(named), {"ci-ok"})
         self.assertEqual(self.bot(), named, "the bot's judge")
         self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
         self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
@@ -584,7 +578,7 @@ class StagingVerdictNames(unittest.TestCase):
 
     def test_a_verdict_job_ci_yaml_changes_is_caught(self):
         # A verdict renamed on the push.
-        renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
+        renamed = mutate_ci(("|| 'ci-ok' }}\"", "|| 'ci-ok (push)' }}\""))
         self.assertNotEqual(self.bot(), self.named(renamed))
         # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
         on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && "

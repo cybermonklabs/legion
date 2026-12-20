@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The merge bot no longer exempts a job named `private-names` when it judges its staging push
+  run or decides on a restart: ci.yaml runs no such job, so every completed job counts, as every
+  job other than that one already did. `merge-bot-check staging` no longer names
+  `private-names (dispatch)` or `private-names (staging)` as jobs foreign to that run.
+time: 2026-12-19T08:50:10Z
+custom:
+  Issue: private-names-check

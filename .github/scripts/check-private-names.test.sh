@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
-# identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
-# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
-# rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
-# and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
+# identifiers and the English word it must pass, what it skips, the paths it is named (a directory
+# such as the built site, a file, a relative path, or none), file names, and a pull request's
+# title, body, branch name, commits (each one's message), issue comments, reviews and review
+# comments; and `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title
+# fails, and beside a check of a text that reads stdin. The deployment's own term list, the
+# script's third rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures,
+# the name pieces and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
@@ -33,17 +33,27 @@ assert_each_refused() {
     else
       printf '%s\n' "${lines[index]}" > "$root/docs/notes.md"
     fi
-    run_check "$root"
+    run_check "$root" docs
     check "$prefix-$index fails" "$(is "$status" 1)"
     check "$prefix-$index is named at its file and line" \
       "$(contains "$out" "docs/notes.md:$line: $label")"
   done
 }
 
-echo "case: a clean repository"
+echo "case: a clean directory"
 root=$(fixture clean)
-run_check "$root"
+run_check "$root" docs
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: a run that names no path scans nothing and exits 2"
+root=$(fixture no-path)
+printf '%s\n' "$key-7" > "$root/docs/notes.md"
+run_check "$root"
+check "exits 2" "$(is "$status" 2)"
+check "prints the usage line alone, before the term count or a scan" \
+  "$(is "$out" 'check-private-names: name the files or directories to scan')"
+run_check "$root" docs
+check "the same tree, named, fails on its hit, so the run above scanned nothing" "$(is "$status" 1)"
 
 echo "case: every spelling of the deployment repository and its project key is refused"
 mentions=(
@@ -92,72 +102,15 @@ mentions=(
 )
 assert_each_refused company "names the company" mentions
 
-echo "case: a private internal host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
-hosts=(
-  "https://listener.$internal.$private_host_suffix"
-  "https://listener.${internal^^}.$private_host_suffix"
-  "https://listener.${internal^}.$private_host_suffix"
-  "https://listener.$internal.${example_host_suffix}corp.net"
-  "https://listener.$internal.$example_host_suffix.$private_host_suffix"
-  "https://a.$internal.$example_host_suffix and https://b.${internal^^}.$private_host_suffix"
-  "this.$internal.push(value)"
-  "https://LISTENER.${internal^^}.${private_host_suffix^^}"
-  "https://listener.$internal.${private_host_suffix^}"
-  "listener.$internal.$private_host_suffix"
-  "see _listener.$internal.${private_host_suffix}_ in italics"
-  "NATS_URLS=a.$internal.$example_host_suffix,b.$internal.$private_host_suffix"
-  "Listener.$internal.$private_host_suffix answers on 443."
-  "LISTENER.$internal.$private_host_suffix"
-  "fooBar.$internal.$private_host_suffix"
-  "Listener.${internal^^}.$private_host_suffix"
-  "Lean.$internal.otherName"
-  "Lean.$internal.cmdlineSnapshotsX.get opts"
-  "xLean.$internal.cmdlineSnapshots"
-  "Lean.$internal.cmdlineSnapshots.get.listener"
-)
-assert_each_refused host "names a private internal host" hosts
-
-echo "case: a reserved example host passes, the vendored NATS client's property in its own file, and" \
-  "Lean and OCaml names"
-root=$(fixture public-host)
-{
-  printf 'https://listener.%s.%s\n' "$internal" "$example_host_suffix"
-  printf 'nats://nats.%s.%s.com:4222\n' "$internal" "$example_host_suffix"
-  printf 'Point it at api.%s.%s.\n' "$internal" "$example_host_suffix"
-  printf 'listener.%s.%s at the start of a line\n' "$internal" "$example_host_suffix"
-  printf 'now https://ENVOY.%s.%s\n' "${internal^^}" "${example_host_suffix^^}"
-  printf 'Point it at wobble.%s:4000, https://wobble.%s/x or wobble.%s\n' "$internal" "$internal" "$internal"
-} > "$root/docs/notes.md"
-mkdir -p "$root/$(dirname "$vendored_nats")"
-printf '        this.%s.push(sv);\n' "$internal" > "$root/$vendored_nats"
-git -C "$root" add "$vendored_nats"
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-namespaces=(
-  "import Std.${internal^}.UV.System"
-  "  if Environ.${internal^}.is_above_prop env q then"
-  "  (Environ.${internal^}.View.view answer_env).Environ.${internal^}.View.env_modtypes"
-  "      Classes.${internal^}.add_instance ~locality inst"
-  "This module proves the one-step unfolding lemma \`repeatM.${internal^}.eq_of_monadTail\`,"
-  "  rw [repeatM.${internal^}.eq_of_monadTail]; unfold repeatM.body; rw [bind_assoc]"
-  "    rw [_root_.repeatM.${internal^}.eq_of_monadTail (f := f) a]"
-  "  let opts := Lean.$internal.cmdlineSnapshots.setIfNotSet opts incrSaveFileName?.isNone"
-)
-for index in "${!namespaces[@]}"; do
-  root=$(fixture "namespace-$index")
-  printf '%s\n' "${namespaces[index]}" > "$root/docs/notes.md"
-  run_check "$root"
-  check "namespace-$index passes" "$(is "$status" 0)"
-done
-
-echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
-root=$(fixture tailnet-host)
+echo "case: a host passes, a tailnet's or one below or ending in .internal, since no rule reads one"
+root=$(fixture hosts)
 {
   printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
   printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'https://listener.internal.corp.example/x and LISTENER.INTERNAL.CORP.EXAMPLE\n'
+  printf 'Point it at wobble.internal:4000 or https://wobble.internal/x\n'
 } > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: identifiers that merely start with those letters, and the English word, pass"
@@ -169,13 +122,13 @@ root=$(fixture lookalikes)
   printf 'The models may take a different %s in tool calling; %s, plotted. %sPlot.\n' \
     "$company" "$company" "$company_proper"
 } > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: the log names the file and line, never the text"
 root=$(fixture quiet)
 printf 'the %s repository\n' "$repo" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "fails" "$(is "$status" 1)"
 check "annotates the file and line for GitHub" \
   "$(contains "$out" '^::error file=docs/notes.md,line=1::docs/notes.md:1:')"
@@ -185,66 +138,36 @@ check "counts the findings" "$(contains "$out" '^check-private-names: 1 finding(
 echo "case: a line naming both is reported once"
 root=$(fixture both)
 printf '%s, by %s Labs\n' "$repo" "$company_proper" > "$root/docs/notes.md"
-run_check "$root"
+run_check "$root" docs
 check "fails" "$(is "$status" 1)"
 check "one finding counted" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-
-echo "case: a file git has not been told about still counts; an ignored one does not"
-root=$(fixture untracked)
-printf '%s\n' "$key-7" > "$root/docs/new.md"
-run_check "$root"
-check "an untracked file fails" "$(is "$status" 1)"
-check "names it" "$(contains "$out" 'docs/new.md:1:')"
-
-root=$(fixture ignored)
-printf 'dist/\n' > "$root/.gitignore"
-git -C "$root" add .gitignore
-mkdir -p "$root/dist"
-printf '%s\n' "$key-7" > "$root/dist/page.html"
-run_check "$root"
-check "an ignored file passes the repository scan" "$(is "$status" 0)"
-
-echo "case: a file git tracks under an ignored path still counts"
-root=$(fixture tracked-ignored)
-printf 'notes/\n' > "$root/.gitignore"
-git -C "$root" add .gitignore
-mkdir -p "$root/notes"
-printf '%s\n' "$key-7" > "$root/notes/report.md"
-git -C "$root" add -f notes/report.md
-run_check "$root"
-check "a tracked file under an ignored path fails" "$(is "$status" 1)"
-check "names it" "$(contains "$out" 'notes/report.md:1:')"
 
 echo "case: a name in a file's path is refused, and the log does not print it"
 root=$(fixture path-name)
 mkdir -p "$root/docs/notes"
 printf 'clean text\n' > "$root/docs/notes/$key-7-runbook.md"
-git -C "$root" add docs/notes
-run_check "$root"
-check "a tracked path naming the project key fails" "$(is "$status" 1)"
+run_check "$root" docs
+check "a path naming the project key fails" "$(is "$status" 1)"
 check "names the directory it is in" "$(contains "$out" 'docs/notes/<name>')"
 check "does not print the name" "$(is "$(contains "$out" "$key")" false)"
 
 root=$(fixture path-name-dir)
 mkdir -p "$root/docs/${company_proper}"
 printf 'clean text\n' > "$root/docs/${company_proper}/notes.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "a directory naming the company fails" "$(is "$status" 1)"
 check "does not print the directory's name" "$(is "$(contains "$out" "$company_proper")" false)"
 
 echo "case: a non-ASCII file name reaches the rules unquoted"
 root=$(fixture path-name-dash)
 printf 'clean text\n' > "$root/docs/$repo_en_dash.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "a file named with a typographic dash between the halves fails" "$(is "$status" 1)"
 check "masks it" "$(contains "$out" 'docs/<name>')"
 
 root=$(fixture path-unicode)
 printf '%s\n' "$key-7" > "$root/docs/café.md"
-git -C "$root" add docs
-run_check "$root"
+run_check "$root" docs
 check "a hit in a non-ASCII file fails" "$(is "$status" 1)"
 check "names the file as it is, unquoted" "$(contains "$out" '^::error file=docs/café.md,line=1::')"
 
@@ -254,12 +177,14 @@ mkdir -p "$root/packages/x"
 printf '"%s": "sha512-%s"\n' "$repo" "$key" > "$root/bun.lock"
 printf 'example.com/%s v1 h1:x\n' "$repo" > "$root/packages/x/go.sum"
 printf '%s\0binary\n' "$repo" > "$root/docs/image.bin"
-git -C "$root" add bun.lock packages/x/go.sum docs/image.bin
-run_check "$root"
+run_check "$root" bun.lock packages docs
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: named paths are scanned instead of the repository, ignored or not"
+echo "case: a named directory is scanned, though git ignores it, and nothing beside it"
 root=$(fixture paths)
+# The built site and the packed plugins sit in directories git ignores, so the fixture is a
+# repository that ignores dist/: a listing that asked git would find nothing under it.
+git -C "$root" init -q
 printf 'dist/\n' > "$root/.gitignore"
 mkdir -p "$root/dist/reference"
 printf '<p>clean</p>\n' > "$root/dist/index.html"
@@ -292,17 +217,8 @@ run_check "$root" dist
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" 'dist does not exist')"
 
-echo "case: a repository git cannot list, or a search grep cannot finish, exits 2"
-root=$(fixture ls-files-fails)
-# The stand-in lives outside the fixture: the search case below runs the script from inside the
-# same fixture, and Bazel's test wrapper puts `.` first on PATH, so a `git` there would answer it.
-failing_git "$work/ls-files-fails-bin" ls-files
-PATH="$work/ls-files-fails-bin:$PATH" run_check "$root"
-said=$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")
-check "a repository git ls-files cannot list exits 2" "$(is "$status" 2)"
-check "says its files are unknown" "$said"
-# A failed check prints what the script printed, so a CI log shows which refusal it met.
-[ "$status" = 2 ] && [ "$said" = true ] || printf '    the ls-files run printed:\n%s\n' "$out"
+echo "case: a search grep cannot finish exits 2"
+root=$(fixture search-broken)
 # A grep that fails as a broken search does (exit 2) whenever it is handed -H, which only the
 # search's own grep is.
 mkdir -p "$work/search-fails"
@@ -314,10 +230,11 @@ exec "$REAL_GREP" "$@"
 GREP
 } > "$work/search-fails/grep"
 chmod +x "$work/search-fails/grep"
-PATH="$work/search-fails:$PATH" run_check "$root"
+PATH="$work/search-fails:$PATH" run_check "$root" docs
 said=$(contains "$out" '^check-private-names: the search with xargs failed (exit 124)$')
 check "a search grep cannot finish exits 2" "$(is "$status" 2)"
 check "names the search that failed" "$said"
+# A failed check prints what the script printed, so a CI log shows which refusal it met.
 [ "$status" = 2 ] && [ "$said" = true ] || printf '    the search run printed:\n%s\n' "$out"
 
 echo "case: a relative path from a subdirectory is read from that subdirectory"
@@ -369,7 +286,7 @@ set -e
 check "from the subdirectory, fails" "$(is "$status" 1)"
 check "from the subdirectory, names the file the link leads to" "$(contains "$out" '^::error file=work/link/\.\./body\.md,line=2::')"
 
-echo "case: a relative name starting with '-' is read as a path"
+echo "case: a relative name starting with '-', or one find reads as an operator, is read as a path"
 root=$(fixture relative-dash)
 mkdir -p "$root/work"
 printf 'line one\n%s\n' "$key-7" > "$root/-dash.md"
@@ -383,6 +300,16 @@ status=$?
 set -e
 check "from the subdirectory, fails" "$(is "$status" 1)"
 check "from the subdirectory, names the file" "$(contains "$out" '^::error file=work/-dash\.md,line=2::')"
+# find reads "!" and "(" as operators wherever they stand, so a file of either name, named after
+# another path, would go unread; ")" and "," get the same "./". The hit in -dash.md beside them
+# counts a second finding in a run that reads more than it is named.
+for name in '!' '(' ')' ','; do
+  printf 'line one\n%s\n' "$key-7" > "$root/$name"
+  run_check "$root" docs/notes.md "$name"
+  check "named after another path, the file '$name' fails" "$(is "$status" 1)"
+  check "and is the one finding, so nothing beside it is read" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+  rm -- "$root/$name"
+done
 
 echo "case: an empty argument from a subdirectory is refused"
 root=$(fixture relative-empty)
@@ -724,78 +651,21 @@ check "does not call it a review comment" "$(is "$(contains "$out" 'review-comme
 check "does not print the key" "$(is "$(contains "$out" "$key")" false)"
 
 clean_pr
-items 301 "A nit." 302 "$(printf 'Nit.\n\nSee https://listener.%s.%s/x\n' "$internal" "$private_host_suffix")" > "$work/review-comments.1"
+items 301 "A nit." 302 "$(printf 'Nit.\n\nSee the %s repository.\n' "$repo")" > "$work/review-comments.1"
 run_pr_text
-check "a review comment naming a private host fails" "$(is "$status" 1)"
-check "names the review comment by its id and line" "$(contains "$out" 'review-comment:302:3: names a private internal host')"
-check "does not print the host" "$(is "$(contains "$out" "$private_host_suffix")" false)"
+check "a review comment naming the deployment repository fails" "$(is "$status" 1)"
+check "names the review comment by its id and line" \
+  "$(contains "$out" 'review-comment:302:3: names the private deployment repository')"
+check "does not print the name" "$(is "$(contains "$out" "$repo")" false)"
 check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
 
-echo "case: a pull request's own text refuses a host that ends in .internal, which the tree passes"
-# Each form of the ending in the body, one a line: a port, a path, a blank, a quote, a bracket, a
-# sentence's full stop, and the end of the line; and one in the title, a commit message, a comment,
-# a review and a review comment.
-bare="wobble.$internal"
-bare_forms=(
-  "Point it at $bare:4000 now."
-  "See https://$bare/x for it."
-  "Reach $bare over the VPN."
-  "The host is \"$bare\" today."
-  "(or $bare)"
-  "Reach it at $bare. Then go."
-  "It answers at $bare"
-)
-write_pr_text "fix(dispatch): reach $bare:4000" "$(printf '%s\n' "${bare_forms[@]}")" \
-  "fix: keep the order at https://$bare/x"
-items 801 "Seen at $bare:4000." > "$work/comments.1"
-items 802 "Blocking: $bare/x answers." > "$work/reviews.1"
-items 803 "Nit: ($bare)" > "$work/review-comments.1"
+echo "case: a pull request's own text passes a host, one that ends in .internal included"
+write_pr_text "fix(dispatch): reach wobble.internal:4000" \
+  "$(printf 'Point it at wobble.internal:4000 now.\nSee https://listener.internal.corp.example/x.\n')" \
+  "fix: keep the order at https://wobble.internal/x"
+items 801 "Seen at wobble.internal:4000." > "$work/comments.1"
 run_pr_text
-check "fails" "$(is "$status" 1)"
-for index in "${!bare_forms[@]}"; do
-  check "body form $index is named at its line" "$(contains "$out" "body:$((index + 1)): names a private internal host")"
-done
-check "names the title" "$(contains "$out" 'title:1: names a private internal host')"
-check "names the commit message" "$(contains "$out" 'commits:1: names a private internal host')"
-check "names the comment" "$(contains "$out" 'comment:801:1: names a private internal host')"
-check "names the review" "$(contains "$out" 'review:802:1: names a private internal host')"
-check "names the review comment" "$(contains "$out" 'review-comment:803:1: names a private internal host')"
-check "counts the twelve" "$(contains "$out" '^check-private-names: 12 finding(s)')"
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf 'http://metadata.google.%s/computeMetadata/v1/\nhost.docker.%s:8080\nwobble.%s.%s:4000\nwobble.%sx is one word\n' \
-    "$internal" "$internal" "$internal" "$example_host_suffix" "$internal")" "fix: keep the order"
-run_pr_text
-check "the two well-known names, the example host and a longer word pass" "$(is "$status" 0)"
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf 'x-metadata.google.%s/\na.host.docker.%s:8080\n' "$internal" "$internal")" "fix: keep the order"
-run_pr_text
-check "a longer name that holds one of them fails" "$(is "$status" 1)"
-check "names both lines" \
-  "$(is "$(contains "$out" 'body:1: names a private')$(contains "$out" 'body:2: names a private')" truetrue)"
-dollar='$'
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf '%s\n' "${dollar}{GCE_METADATA_HOST:-metadata.google.$internal}" "set nats.${internal}_url first" \
-    "import Std.${internal^}.UV.System" "it ends with Std.${internal^}." "see -metadata.google.$internal:80")" \
-  "fix: keep the order"
-run_pr_text
-check "a shell default and a lone hyphen before the metadata server, an identifier and two namespaces pass" \
-  "$(is "$status" 0)"
-bare_edges=(
-  "see _${bare}_ there"
-  "see -$bare:80 there"
-  "vm-1.c.$bare--then"
-  "see Std.${internal^} here"
-)
-write_pr_text "fix(dispatch): keep the inbox order" "$(printf '%s\n' "${bare_edges[@]}")" "fix: keep the order"
-run_pr_text
-check "the edge forms fail" "$(is "$status" 1)"
-for index in "${!bare_edges[@]}"; do
-  check "edge form $index is named at its line" "$(contains "$out" "body:$((index + 1)): names a private internal host")"
-done
-root=$(fixture bare-host-value)
-PRIVATE_NAME_BARE_HOSTS=maybe run_check "$root"
-check "a PRIVATE_NAME_BARE_HOSTS that is neither yes nor no exits 2" "$(is "$status" 2)"
-check "and says so" "$(contains "$out" '^check-private-names: PRIVATE_NAME_BARE_HOSTS must be yes or no')"
+check "passes" "$(is "$status" 0)"
 
 clean_pr
 printf 'A NUL here:\0 the %s repository\n' "$repo" > "$work/comment-body"

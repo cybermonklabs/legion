@@ -236,11 +236,10 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 
 // NativeVerdict reproduces ci-ok's conclusion of a GitHub group run from its evidence, as
 // ci-ok-judge.sh and ci-ok's other steps reach it: each needed job succeeded, or skipped itself
-// while targets succeeded, a failed test job admitted only where the untouched step said pass; on
-// the merge bot's staging push, private-names succeeded; ci-ok's own steps passed; and ci-ok itself
-// succeeded. A job's result is read from its steps, not from its recorded conclusion alone: a leg
-// whose owed check failed or left no result (the canary of a docker leg, its verdict step, the
-// graph checks) is failed.
+// while targets succeeded, a failed test job admitted only where the untouched step said pass;
+// ci-ok's own steps passed; and ci-ok itself succeeded. A job's result is read from its steps, not
+// from its recorded conclusion alone: a leg whose owed check failed or left no result (the canary
+// of a docker leg, its verdict step, the graph checks) is failed.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
 	results := map[string]cievidence.Conclusion{}
@@ -283,9 +282,6 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	}
 	targets := results["targets"]
 	for _, job := range n.CiOkNeeds {
-		if job == "private-names" {
-			continue
-		}
 		result, ok := results[job]
 		if !ok {
 			result = cievidence.ConclusionSkipped
@@ -294,9 +290,6 @@ func NativeVerdict(n NativeEvidence) Verdict {
 			continue
 		}
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: %s ended %s", job, result))
-	}
-	if n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/") && results["private-names"].Class() != cievidence.ClassPass {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: private-names ended %q on the merge bot's staging push", results["private-names"]))
 	}
 	if n.Attempt != 1 {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a group run", n.Attempt))

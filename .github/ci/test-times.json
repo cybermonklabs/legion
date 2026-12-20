@@ -201,10 +201,6 @@
       "uncached_seconds": 2.2,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:check_private_names": {
-      "uncached_seconds": 7.3,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:check_private_names_port_test": {
       "uncached_seconds": 31.1,
       "uncached_runs": ["49384048764"]

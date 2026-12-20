@@ -42,14 +42,12 @@ func restartStagingBot(r *stagingRig) {
 func pushJobs(conclusion string) []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 	}
 }
 
 func pushRedJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 	}
 }
@@ -120,7 +118,7 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 		jobs []mergebot.RunJob
 	}{
 		{"missing", nil},
-		{"dispatch_route_gates", []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
+		{"dispatch_route_ci_ok", []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
 		{"in_progress", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,25 +134,31 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
-func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
+// GitHub ends the run in success, so only the jobs listing can turn it red: the control's run
+// differs from the failing one by that one job's result alone.
+func TestStagingPushRunAFailedJobBesideAGreenCIOKTurnsTheStagingRed(t *testing.T) {
 	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.ended = map[int64]string{100: "failure"}
-	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-	}
-	r.step(t)
-	s := r.first(t)
-	if s.Verdict == mergebot.StagingPassed || s.Verdict == "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-		t.Fatalf("a run ended failed by its private-names was not red: %+v; %s", s, r.logs.String())
-	}
-	r2, d2 := pushStagingRig(t)
-	d2.ended = map[int64]string{100: "success"}
-	r2.g.jobs[100] = pushJobs("success")
-	r2.step(t)
-	if s := r2.first(t); s.Verdict != mergebot.StagingPassed {
-		t.Fatalf("control: a green push run did not pass: %+v", s)
+	for _, tc := range []struct {
+		name, conclusion string
+		failedSteps      int
+		pass             bool
+	}{
+		{"failed_job", "failure", 1, false},
+		{"control_passed_job", "success", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, d := pushStagingRig(t)
+			d.ended = map[int64]string{100: "success"}
+			r.g.jobs[100] = []mergebot.RunJob{
+				{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+				{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: tc.conclusion, Steps: 1, FailedSteps: tc.failedSteps},
+			}
+			r.step(t)
+			s := r.first(t)
+			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Verdict == "" || (s.Verdict == mergebot.StagingPassed) != tc.pass {
+				t.Fatalf("test-arm64 (1) %s beside a green ci-ok: staging=%+v; want pass=%t; %s", tc.conclusion, s, tc.pass, r.logs.String())
+			}
+		})
 	}
 }
 
@@ -172,7 +176,7 @@ func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 			r, d := pushStagingRig(t)
 			r.g.keepHeads = true
 			d.completed, d.conclusion = true, "success"
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || (s.Verdict == mergebot.StagingPassed) != tc.pass {

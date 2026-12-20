@@ -1,5 +1,5 @@
-"""The lint checks over the tree, the private-name check and the checks that compare a change with
-its base, each with its harnesses.
+"""The lint checks over the tree and the checks that compare a change with its base, each with its
+harnesses, and the harnesses of the private-name check.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
@@ -416,18 +416,6 @@ def tree_checks_targets():
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],
-    )
-
-    # Job test-arm64: "Check no file names the private deployment repository, company or internal
-    # host", over every file git tracks, with the rules the script spells alone
-    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
-    harness_test(
-        name = "check_private_names",
-        src = "check-private-names.sh",
-        checkout = True,
-        data = ["//:tree"],
-        env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-        tags = ["no-sandbox"],
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome

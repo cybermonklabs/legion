@@ -116,7 +116,7 @@
 # path from another directory names whatever file sits there once a working-directory or a `cd`
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
 # code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
-# and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
+# and dirname, mktemp, rm, grep, find, sort, xargs, env and sh, all
 # the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
 # or .github/actions/private-names-release-notes.
 # The classification is of a command a step runs, never of a word a comment or another command's

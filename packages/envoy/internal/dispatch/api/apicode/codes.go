@@ -353,11 +353,8 @@ var (
 	// InsertDoesNotFit refuses an insert or move whose destination cannot hold its content
 	// at the chosen anchor. docs.ErrInsertDoesNotFit defines the parent rule and alternative anchor.
 	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
-	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
-	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
-	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError   = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InternalError    = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
 	// InvalidAnchor requires a document artifact and exactly one nonempty quote or mark_id.
 	// Only the quote form may carry occurrence.
 	InvalidAnchor   = both("INVALID_ANCHOR", http.StatusBadRequest)
