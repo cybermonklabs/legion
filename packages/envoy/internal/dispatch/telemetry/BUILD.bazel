@@ -90,7 +90,7 @@ filegroup(
 # keep
 go_test_part(
     name = "telemetry_containers_test",
-    timeout = "long",
+    timeout = "long",  # its store tests took about 7 minutes in a row in CI run 50456071127 (the comment above)
     of = "telemetry_test",
     args = [
         "-test.run",

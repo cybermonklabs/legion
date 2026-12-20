@@ -937,6 +937,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "eternal",  # main's timeout kept: its 1,800 s deadline gave it eternal on main, and no window 2 run has measured it
     of = "listener_test",
     args = [
         "-test.run",
