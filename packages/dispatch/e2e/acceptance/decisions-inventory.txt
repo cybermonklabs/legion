@@ -463,6 +463,7 @@ docs/rollbacks/sections/rolling-back-below-the-release-that-guards-the-controlle
 docs/rollbacks/sections/rolling-back-below-the-release-that-sets-each-sessions-github-rest-budget.md	no
 docs/rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md	no
 docs/rollbacks/sections/rolling-back-the-broker-release-that-holds-a-pods-grants-to-the-daemon-that-enrolled-it.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-asks-a-carry-read.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-binds-an-admission-slot-to-a-review-approval.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-continues-the-roles-of-a-pod-the-cluster-ended.md	no
