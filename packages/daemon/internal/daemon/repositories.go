@@ -2496,8 +2496,9 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // whose close or merge GitHub still sends, and no record names that repository once the move is
 // the last: the set a running daemon hears only grows (hearRepository), so it kept hearing it, and
 // a boot heard only what the records and links name, so it stopped. A row keeps GitHub's spelling
-// of its repository. One whose repository is no <owner>/<name> is passed by with a log line, and
-// stops nothing.
+// of its repository; where two rows spell one repository in different case, one with a capital
+// replaces an all-lowercase one, as linkRepositories rules. One whose repository is no
+// <owner>/<name> is passed by with a log line, and stops nothing.
 func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
 	repos, err := w.records.OpenPullRequestRepositories(ctx, tx, w.dispatchProject)
 	if err != nil {
@@ -2510,7 +2511,10 @@ func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pg
 			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "repo", name, "error", err)
 			continue
 		}
-		named[strings.ToLower(repo.String())] = repo
+		key := strings.ToLower(repo.String())
+		if held, seen := named[key]; !seen || held.String() == key {
+			named[key] = repo
+		}
 	}
 	return named, nil
 }
