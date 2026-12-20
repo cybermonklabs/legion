@@ -112,6 +112,7 @@ go_test(
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
         "external_ref_test.go",
+        "fence_cases_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
         "grammar_reindex_xid_window_test.go",
@@ -160,6 +161,8 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
@@ -182,6 +185,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
