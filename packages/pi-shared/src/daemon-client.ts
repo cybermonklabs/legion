@@ -248,7 +248,8 @@ export interface LegionDaemonClient {
    * A retry recovers a unique exact review, or waits two minutes before another create when an
    * unknown attempt has no visible match. This is a best-effort policy, not strict at-most-once. */
   readonly reviewSubmit: (
-    input: z.input<typeof LegionReviewSubmitRequest>
+    input: z.input<typeof LegionReviewSubmitRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
@@ -791,6 +792,7 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
   switch (code) {
     case "ConnectionRefused":
+    case "FailedToOpenSocket":
     case "ECONNREFUSED":
     case "ENOTFOUND":
     case "EAI_AGAIN":
@@ -1295,12 +1297,13 @@ export function createLegionDaemonClient(
         input,
         options?.signal
       ),
-    reviewSubmit: (input) =>
+    reviewSubmit: (input, options) =>
       post(
         "/legion/v1/reviews/submit",
         LegionReviewSubmitRequest,
         LegionReviewSubmitResponse,
-        input
+        input,
+        options?.signal
       ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),

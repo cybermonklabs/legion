@@ -292,14 +292,22 @@ func TestR1LostReadyHealthyIdleLive(t *testing.T) {
 	if err != nil || !found || stored.ServingRun() == 0 {
 		t.Fatalf("read the fourth claim's served initial task: found=%v err=%v claim=%+v", found, err, stored)
 	}
-	handoff := x.board.handoff(stored.Issue, "implement", stored.Session)
+	// The completion is the route's fact (routeFact): the task, the run it serves, whether the claim
+	// is the role's own, and the report of the handoff record it names, under a record id of the
+	// test's own, as the route writes one and names it.
+	handoff := "healthy-idle-" + randomSuffix(t)
 	completedAt := time.Now()
-	apply := <-appliers
-	result, err := apply(context.Background(), "api", "healthy-idle-completion-"+randomSuffix(t), intake.HandoffComplete{
+	fact, err := routeFact(context.Background(), x.st.Pool(), intake.HandoffComplete{
 		Issue: stored.Issue, Role: stored.Role, Claim: x.target,
 		Generation: stored.ServingRun(), Entry: stored.ServingEntry(stored.Role),
 		Summary: "The initial reply is complete.", HandoffRecord: handoff, HandoffVersion: 1,
+		Session: stored.Session,
 	})
+	if err != nil {
+		t.Fatalf("build the fourth claim's completion as the route does: %v", err)
+	}
+	apply := <-appliers
+	result, err := apply(context.Background(), "api", "healthy-idle-completion-"+randomSuffix(t), fact)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete the fourth claim's initial task through the workflow: result=%+v err=%v", result, err)
 	}

@@ -481,8 +481,9 @@ func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extende
 		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
 	}
 	if microVM != nil {
-		// testMicroVM's 256 MiB.
+		// testMicroVM's 256 MiB, and the guest's segmentation offload off.
 		want[kataDefaultMemoryAnnotation] = "256"
+		want[kataKernelParamsAnnotation] = "virtio_net.gso=0"
 	}
 	return want
 }
@@ -2948,10 +2949,12 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB, and its guest NIC's segmentation
+	// offload is off.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256",
+		kataKernelParamsAnnotation: "virtio_net.gso=0"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
 	}
@@ -3044,6 +3047,14 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				// Every microVM pod, and no other, turns its guest NIC's segmentation offload off.
+				params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]
+				switch {
+				case pod.memory == "" && asked:
+					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
+				case pod.memory != "" && params != "virtio_net.gso=0":
+					t.Errorf("%s asks Kata for the guest kernel parameters %q (carried %t), want virtio_net.gso=0", what, params, asked)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3283,8 +3294,10 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
-					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
+				for _, key := range []string{kataDefaultMemoryAnnotation, kataKernelParamsAnnotation} {
+					if value, ok := pod.template.Metadata.Annotations[key]; ok {
+						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
+					}
 				}
 				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 					if slices.Contains(c.Command, "--microvm") {

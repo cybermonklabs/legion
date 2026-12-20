@@ -1086,15 +1086,18 @@ export async function executePhaseOp(
       // retried whole while the daemon restarts, a fresh grant with each attempt.
       return retryWhileDaemonRestarts(
         "submit_review",
-        async () =>
-          daemon.reviewSubmit({
-            grantId: await mintClaimGrant(daemon, claim),
-            event: args.event,
-            ...(head === undefined ? {} : { head }),
-            body: args.body ?? "",
-            ...(comments === undefined ? {} : { comments }),
-            ...(pullRequest === undefined ? {} : { pullRequest }),
-          }),
+        async (signal) =>
+          daemon.reviewSubmit(
+            {
+              grantId: await mintClaimGrant(daemon, claim, signal),
+              event: args.event,
+              ...(head === undefined ? {} : { head }),
+              body: args.body ?? "",
+              ...(comments === undefined ? {} : { comments }),
+              ...(pullRequest === undefined ? {} : { pullRequest }),
+            },
+            { signal }
+          ),
         runtime.restart
       );
     }

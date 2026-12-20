@@ -1048,6 +1048,59 @@ test("submit_review refuses each argument the route would refuse, by its name, b
   expect(routes).toEqual([]);
 });
 
+// A host stop ends a submit_review attempt wherever it waits: on its grant or on the review's own
+// post. The attempt's requests carry its signal, so the request held when the host stops is
+// aborted, and a grant held through the stop never goes on to post the review.
+test.each(["/legion/v1/grants", "/legion/v1/reviews/submit"] as const)(
+  "R1 submit_review held at %s receives host stop and posts no review afterward",
+  async (held) => {
+    const reviewer: ClaimCapability = {
+      ...implementer,
+      role: "reviewer",
+      claimToken: "legion-legion-legion-208-reviewer",
+    };
+    const { ops } = runtime(reviewer);
+    const stop = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const routes: string[] = [];
+    let heldSignal: AbortSignal | undefined;
+    const fetchImpl = (async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      routes.push(route);
+      if (route === held) {
+        const signal = init?.signal ?? undefined;
+        heldSignal = signal;
+        const answer = Promise.withResolvers<Response>();
+        signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true });
+        entered.resolve();
+        return answer.promise;
+      }
+      return Response.json(
+        route === "/legion/v1/grants" ? daemonFixture("grant.json") : REVIEW_ANSWER
+      );
+    }) as typeof fetch;
+    const pending = executePhaseOp(
+      {
+        ...ops,
+        daemon: createLegionDaemonClient("http://daemon.test", {
+          pluginContract: CONTRACT,
+          fetch: fetchImpl,
+        }),
+        restart: { signal: stop.signal },
+      },
+      { op: "submit_review", event: "approve" }
+    ).catch((error: unknown) => error);
+    await entered.promise;
+    stop.abort(new Error("host stopped"));
+    expect(await pending).toBeInstanceOf(Error);
+    expect(heldSignal?.aborted).toBe(true);
+    await turn();
+    expect(routes.filter((route) => route === "/legion/v1/reviews/submit")).toEqual(
+      held === "/legion/v1/reviews/submit" ? [held] : []
+    );
+  }
+);
+
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
 // retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
 // PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names. The

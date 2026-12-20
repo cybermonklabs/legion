@@ -15,6 +15,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -574,6 +575,7 @@ test(
   async () => {
     // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
     // and fails as `fetch` does if its caller aborts it.
+    useRowGuard(ACTIVITY_REPORT_BOUND_MS + 10_000)
     const signals: (AbortSignal | undefined)[] = []
     let release: ((answer: Response) => void) | undefined
     const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
@@ -699,6 +701,7 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
 test(
   "a Stop finishes inside its bound when the daemon answers no route",
   async () => {
+    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
     const owed = answersNever()
     const activity = answersNever()
     const { endpoint, inbox, lines, close } = await harness({
@@ -1428,6 +1431,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   // first recreated the workspace, the second did not, and the third recreated it again. The
   // launcher decides `LEGION_WORKSPACE_RECREATED` afresh for every launch, so the third is a new
   // recreation the worker has not been told of.
+  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,
@@ -1459,7 +1463,6 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-  // Three launches, each of which may wait out `waitFor`'s own 5 s deadline.
 }, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
