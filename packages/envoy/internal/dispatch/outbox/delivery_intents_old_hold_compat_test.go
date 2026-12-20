@@ -42,12 +42,13 @@ import (
 // key after the old send and requires the same one-copy oracle to reject the resulting two copies.
 // The unclaimed-write control exercises the old selection inside a rolled-back transaction.
 func TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		wrongNewKey bool
 	}{
-		{name: "same key stores one copy"},
 		{name: "control different key stores two copies", wrongNewKey: true},
+		{name: "same key stores one copy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oldHoldCompatibility(t, tc.wrongNewKey)
