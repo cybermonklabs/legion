@@ -170,13 +170,15 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
 			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
 	}
 }
 

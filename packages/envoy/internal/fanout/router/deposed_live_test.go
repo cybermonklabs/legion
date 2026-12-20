@@ -4,6 +4,7 @@ package router_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
@@ -595,4 +598,139 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 			w.awaitAll(t, armB, "replica B to take the router and the partition over")
 		})
 	}
+}
+
+type routerGapRig struct {
+	*world
+	sid    string
+	f, m1  uint64
+	bConn  *natsgo.Conn
+	bProxy *testnats.Proxy
+}
+
+func startRouterGapRig(t *testing.T) *routerGapRig {
+	t.Helper()
+	w := startWorld(t, 1, fanouttest.Options{})
+	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
+	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
+	w.startOwners(t, 0, w.config("owners", unbounded))
+	cfg := w.config("router-a", unbounded)
+	cfg.CheckpointEvery = time.Hour
+	_, routerA := w.startRouter(t, 1, cfg)
+	w.register(t, r.sid, ctxN(1), alpha)
+	w.awaitMarker(t, r.sid, ctxN(1))
+	r.f = w.topic(t, gamma)
+	r.m1 = w.directMail(t, r.sid)
+	w.awaitCopies(t, "router A's route of m1", r.sid, ctxN(1), r.m1)
+	routerA.crash(t)
+	return r
+}
+
+func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
+	r := startRouterGapRig(t)
+	m2 := r.directMail(t, r.sid)
+	at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
+	var logs logtest.Recorder
+	cfg := r.config("router-b", unbounded)
+	cfg.Logger = slog.New(&logs)
+	b, err := router.ActivateRouter(testnats.Context(t), r.bConn, cfg)
+	if err != nil {
+		t.Fatalf("router B's takeover: %v", err)
+	}
+	t.Cleanup(b.Close)
+	start(t, "router B", r.bConn, b.Drain, b.Run)
+
+	fanouttest.AwaitRereads(t, "router B's reads of the gap at f", at, cfg.RetryEvery, func() bool {
+		return len(r.copiedSources(t, r.sid, ctxN(1))) > 1
+	})
+	if copied := r.copiedSources(t, r.sid, ctxN(1)); !slices.Equal(copied, []uint64{r.m1}) {
+		t.Fatalf("while router B's reads of the gap answer no message, the mailbox holds copies of %v, want m1's alone (%d): B routed a source past the gap", copied, r.m1)
+	}
+	if stream, seq, ok := fanouttest.DamageAlert(logs.Records()); ok {
+		t.Fatalf("router B alerted on %s at %d before a read store.DamageRecheck after its first miss", stream, seq)
+	}
+	at.Release()
+	r.awaitCopies(t, "once router B's reads answer", r.sid, ctxN(1), r.m1, m2)
+}
+
+func TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain(t *testing.T) {
+	r := startRouterGapRig(t)
+	arm, _, _ := r.damageB(t)
+	fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
+	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
+}
+
+func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time.Duration), at *testnats.ReplacedAnswers) {
+	t.Helper()
+	r.directMail(t, r.sid)
+	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
+	held := clocktest.Held()
+	var logs logtest.Recorder
+	cfg := r.config("replica-b", unbounded)
+	cfg.Logger = slog.New(&logs)
+	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
+	arm, err := router.New(r.bConn, cfg)
+	if err != nil {
+		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
+	}
+	t.Cleanup(func() { _ = arm.Drain(context.Background()) })
+	start(t, "the arm of "+cfg.Holder, r.bConn, arm.Drain, arm.Run)
+
+	fanouttest.RequireReplaced(t, "router B's first read of f", at)
+	if !fanouttest.AwaitRereads(t, "router B's reads of f", at, cfg.RetryEvery, func() bool { return !arm.Routing() }) {
+		t.Fatalf("router B stopped with %v before a read store.DamageRecheck after its first miss of f", fanouttest.LoggedError(logs.Records(), store.ErrDamaged))
+	}
+	if stream, seq, ok := fanouttest.DamageAlert(logs.Records()); ok {
+		t.Fatalf("router B alerted on %s at %d before a read store.DamageRecheck after its first miss", stream, seq)
+	}
+	r.requireCopies(t, "while router B's reads of f miss it", r.sid, ctxN(1), r.m1)
+	held.Advance(store.DamageRecheck)
+	testwait.Until(t, "router B to stop at f", func() (bool, bool) {
+		routing := arm.Routing()
+		return routing, !routing
+	})
+	if stream, seq, ok := fanouttest.DamageAlert(logs.Records()); !ok || stream != bus.Stream || seq != r.f {
+		t.Fatalf("router B's alert names %s at %d (alerted: %t), want %s at %d", stream, seq, ok, bus.Stream, r.f)
+	}
+	var damaged *store.DamagedError
+	if stop := fanouttest.LoggedError(logs.Records(), store.ErrDamaged); !errors.As(stop, &damaged) || damaged.Stream != bus.Stream || damaged.Seq != r.f {
+		t.Fatalf("router B stopped with %v, want its stop at the damaged record of %s at %d", stop, bus.Stream, r.f)
+	}
+	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
+	return arm, held.Advance, at
+}
+
+func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers)
+	}{
+		{"the record reads whole", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
+		{"the deleted list names the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+			if err := r.notifications(t).DeleteMsg(testnats.Context(t), r.f); err != nil {
+				t.Fatalf("delete f at %d: %v", r.f, err)
+			}
+		}},
+		{"the stream's first sequence passes the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+			if err := r.notifications(t).Purge(testnats.Context(t), jetstream.WithPurgeSequence(r.f+1)); err != nil {
+				t.Fatalf("take the stream's front past f, at %d: %v", r.f, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRouterGapRig(t)
+			arm, advance, at := r.damageB(t)
+			fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
+			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, func() { row.end(t, r, at) })
+		})
+	}
+}
+
+func (r *routerGapRig) notifications(t *testing.T) jetstream.Stream {
+	t.Helper()
+	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.Stream, err)
+	}
+	return stream
 }

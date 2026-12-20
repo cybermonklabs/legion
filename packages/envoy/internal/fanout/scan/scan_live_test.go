@@ -133,6 +133,7 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 	}
 	for _, box := range boxes {
 		w.requireCopies(t, "across the takeover", box.sid, box.ctx, box.want...)
+		fanouttest.RequireMailboxPredecessors(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, box.sid, box.ctx)))
 		if got := w.markers(t, box.sid, box.ctx); !slices.Equal(got, []string{native.MarkerRegistration}) {
 			t.Fatalf("the mailbox of %s in %s holds the markers %v across the takeover, want its one registration marker", box.sid, box.ctx, got)
 		}

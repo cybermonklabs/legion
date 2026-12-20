@@ -74,9 +74,14 @@ type Partition struct {
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the core has not decided yet; seen is the last sequence
-	// among them or decided.
+	// among them or decided, or that a read of skipped sources decided.
 	incoming []protocol.Source
 	seen     uint64
+	// behind are the delivered sources past the next one the partition has not taken whose skipped
+	// sources a read has not decided yet, in stream order, and readAt when the owner reads them
+	// again (takeBehind).
+	behind []protocol.Source
+	readAt time.Time
 	// deliveries are the durable's deliveries since the last CommitStep, each held by the owner
 	// there until a committed checkpoint covers it.
 	deliveries []delivery
@@ -252,7 +257,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}),
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client}, cfg.ContextEpoch)
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, cfg.ContextEpoch)
 	go func() {
 		<-running.Done()
 		p.runs.Wait()
@@ -482,10 +487,10 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 // (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until the
 // rebuild ends (kept); the owner's core starts again after the rebuild's start, as at an
 // activation, its unsettled sources are decided again by the rebuild, and the sources it took past
-// the boundary that the restored stream still holds wait for their turn after it; and the rebuild
-// starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It reports
-// whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no source
-// until it has ended.
+// the boundary that the restored stream still holds wait for their turn after it, as those it keeps
+// behind a gap wait behind it (survivors); and the rebuild starts, storing the gap markers the
+// recovery owes (store.CopyWriter.StartRebuild). It reports whether it began a rebuild, which
+// RebuildStep goes on with; CopyStep and Turn decide no source until it has ended.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
@@ -518,13 +523,8 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		waiting = append(waiting, p.held.src)
 	}
 	waiting = append(waiting, p.incoming...)
-	p.held, p.queue, p.incoming = nil, nil, nil
-	for _, src := range waiting {
-		if seq, ok := rec.Chain.Map(src.StreamID, src.Seq); ok && seq == src.Seq && seq > rec.Through {
-			src.StreamID = rec.Chain.Identity
-			p.incoming = append(p.incoming, src)
-		}
-	}
+	p.held, p.queue = nil, nil
+	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
 	if p.core, err = protocol.New(protocol.Config{
@@ -546,6 +546,19 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// survivors are the sources of sources that the stream recovered from, rec, still holds past its
+// boundary, under its identity.
+func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source {
+	var out []protocol.Source
+	for _, src := range sources {
+		if seq, ok := rec.Chain.Map(src.StreamID, src.Seq); ok && seq == src.Seq && seq > rec.Through {
+			src.StreamID = rec.Chain.Identity
+			out = append(out, src)
+		}
+	}
+	return out
 }
 
 // recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins, each step whose
@@ -611,6 +624,7 @@ func (p *Partition) Counts() Counts {
 	}
 	if p.cw != nil {
 		c.ForeignDuplicates, c.MsgIDRefused = p.cw.ForeignDuplicates(), p.cw.MsgIDRefused()
+		c.UnconfirmedDuplicates = p.cw.UnconfirmedDuplicates()
 	}
 	return c
 }
@@ -1019,14 +1033,22 @@ func (p *Partition) decided() uint64 {
 	return p.settled
 }
 
-// receive pulls up to batch deliveries of the partition's durable, waiting at most wait. Every
-// delivery is kept for the next CommitStep to hold. A delivery of a source the partition has
-// taken already is a delivery again, and adds nothing else; a delivery past the next source the
-// partition has not taken comes after sources a former owner's deliveries hold, which the owner
-// reads from the stream directly (store.Owner.ReadSkipped) and takes before it. It waits at most
-// wait for the first delivery, and takes the rest the durable has ready at once: a pull that ends
-// with no delivery is no error.
+// receive takes the partition's next sources. Where sources wait behind a gap whose read decided
+// nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again
+// (takeBehind). Otherwise it pulls up to batch deliveries of the partition's durable, waiting at
+// most wait for the first and taking the rest the durable has ready at once, and takes each
+// (take); a pull whose delivery leaves sources behind a gap takes no more. A pull that ends with
+// no delivery is no error.
 func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) error {
+	if len(p.behind) > 0 {
+		if err := p.clock.Sleep(ctx, min(p.readAt.Sub(p.clock.Now()), wait)); err != nil {
+			return err
+		}
+		if p.clock.Now().Before(p.readAt) {
+			return nil
+		}
+		return p.takeBehind(ctx)
+	}
 	first, err := p.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {
 	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
@@ -1038,8 +1060,7 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 		p.log.Warn("a pull of the partition's durable failed; the owner pulls again", "error", err)
 		return p.clock.Sleep(ctx, p.retryEvery())
 	}
-	taking, err := p.take(ctx, first, true)
-	if err != nil || batch <= 1 {
+	if err := p.take(ctx, first); err != nil || batch <= 1 || len(p.behind) > 0 {
 		return err
 	}
 	rest, err := p.durable.FetchNoWait(batch - 1)
@@ -1051,7 +1072,7 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 		return nil
 	}
 	for msg := range rest.Messages() {
-		if taking, err = p.take(ctx, msg, taking); err != nil {
+		if err := p.take(ctx, msg); err != nil {
 			return err
 		}
 	}
@@ -1064,37 +1085,63 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 	return nil
 }
 
-// take keeps msg, a delivery of the partition's durable, for the next CommitStep to hold, and,
-// while taking, takes its source and any a former owner's deliveries hold before it. It answers
-// whether it still takes sources: a read of skipped sources that fails takes none of this pull's
-// later ones, which a later delivery's read takes again.
-func (p *Partition) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+// take keeps msg, a delivery of the partition's durable, for the next CommitStep to hold, and takes
+// its source after those a former owner's deliveries hold before it (takeBehind). A delivery of a
+// source the partition has taken already, or keeps behind a gap, is a delivery again, and adds
+// nothing else.
+func (p *Partition) take(ctx context.Context, msg jetstream.Msg) error {
 	meta, err := msg.Metadata()
 	if err != nil {
 		p.log.Warn("a delivery of the partition's durable carried no metadata", "subject", msg.Subject(), "error", err)
-		return taking, nil
+		return nil
 	}
 	seq := meta.Sequence.Stream
 	p.deliveries = append(p.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
-	if !taking || seq <= p.seen {
-		return taking, nil
+	if n := len(p.behind); seq <= p.seen || n > 0 && seq <= p.behind[n-1].Seq {
+		return nil
 	}
-	if seq > p.seen+1 {
-		skipped, err := p.owner.ReadSkipped(ctx, ">", p.seen, seq)
-		if err != nil {
-			if stop := p.stopped(ctx); stop != nil {
-				return false, stop
+	if len(p.behind) == 0 && seq == p.seen+1 {
+		p.incoming = append(p.incoming, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+		p.seen = seq
+		return nil
+	}
+	p.behind = append(p.behind, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	if len(p.behind) > 1 {
+		return nil
+	}
+	return p.takeBehind(ctx)
+}
+
+// takeBehind takes each source behind, in order, each after the sources it skipped past the last
+// sequence the partition took, which the owner reads from the stream directly
+// (store.Owner.ReadSkipped). A read that decides nothing, or fails, takes the sources it read
+// before the first sequence it could not decide, and leaves that source and those after it
+// behind, to be read again a retry interval later (receive): the partition takes no later source
+// meanwhile.
+func (p *Partition) takeBehind(ctx context.Context) error {
+	for len(p.behind) > 0 {
+		src := p.behind[0]
+		if src.Seq > p.seen+1 {
+			skipped, through, err := p.owner.ReadSkipped(ctx, ">", p.seen, src.Seq)
+			for _, raw := range skipped {
+				p.incoming = append(p.incoming, p.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
 			}
-			p.log.Warn("the owner could not read the sources a delivery skipped; it reads them at a later delivery", "after", p.seen, "before", seq, "error", err)
-			return false, nil
+			p.seen = through
+			if err != nil {
+				if stop := p.stopped(ctx); stop != nil {
+					return stop
+				}
+				p.log.Warn("the owner could not read the sources a delivery skipped; it reads them again a retry interval later", "after", p.seen, "before", src.Seq, "error", err)
+				p.readAt = p.clock.Now().Add(p.retryEvery())
+				return nil
+			}
 		}
-		for _, raw := range skipped {
-			p.incoming = append(p.incoming, p.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
-		}
+		p.incoming = append(p.incoming, src)
+		p.seen = src.Seq
+		p.behind = p.behind[1:]
 	}
-	p.incoming = append(p.incoming, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
-	p.seen = seq
-	return true, nil
+	p.behind = nil
+	return nil
 }
 
 // sourceOf is a stored message of ENVOY_NOTIFICATIONS as the core takes it.

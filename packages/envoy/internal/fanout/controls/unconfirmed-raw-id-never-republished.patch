@@ -1,0 +1,14 @@
+Control unconfirmed-raw-id-never-republished of fanout-v-engine, case (dl17): an unconfirmed
+raw-id duplicate keeps returning undecided without recording the nonce that permits a fresh store.
+It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -401,5 +401,5 @@
+ 	nonce, recorded := w.owner.nonceFor(mw.id)
+ 	seq, err := w.storeUnder(ctx, mw, nonce)
+-	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
++	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded || !recorded {
+ 		return seq, err
+ 	}

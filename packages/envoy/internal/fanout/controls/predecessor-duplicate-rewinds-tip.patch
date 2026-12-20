@@ -1,0 +1,12 @@
+Control predecessor-duplicate-rewinds-tip of fanout-v-engine, case (dl17): a confirmed duplicate
+of a previous owner's copy replaces the current term marker as the mailbox's predecessor.
+It must fail TestEachMailboxWriteNamesItsPredecessorAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEachMailboxWriteNamesItsPredecessorAcrossATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -485,3 +485,3 @@
+-		if ack.Sequence >= tip.seq {
++		if true {
+ 			w.tips[mw.mailbox] = mailboxTip{seq: ack.Sequence, unixMs: predecessorMillis(msg.Time)}
+ 		}

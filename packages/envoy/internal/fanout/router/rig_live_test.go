@@ -423,11 +423,11 @@ func (w *world) copiedSources(t *testing.T, sid, ctx string) []uint64 {
 	return out
 }
 
-// markers is the kind of each marker in sid's mailbox in ctx, in the mailbox's order.
+// Content-free term markers are checked separately from the application's markers.
 func (w *world) markers(t *testing.T, sid, ctx string) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx)) {
+	for _, msg := range fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx))) {
 		if kind := natsgo.Header(msg.Header).Get(native.HeaderMarker); kind != "" {
 			out = append(out, kind)
 		}

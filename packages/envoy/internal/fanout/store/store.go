@@ -175,7 +175,10 @@ var (
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
 	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
-	// it were absent.
+	// it were absent. Its alert is only a candidate for INFRA-7052's stream-damage entry, which
+	// confirms it under a writer hold before any restore: fan-out starts no restore of its own, and
+	// a replica whose owner stopped so contends for that partition again only once a read of the
+	// record each DamageRelease finds the damage ended (DamageCleared).
 	ErrDamaged = errors.New("store: a stored record cannot be loaded")
 	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
@@ -192,8 +195,9 @@ var (
 var ErrUndecided = errors.New("store: the read decides nothing yet")
 
 // DamagedError names a record that the stream stores and no read returns: a delivery past it
-// proves it committed, a read of it by its own sequence answers no message, and the stream's
-// deleted list, read at its leader in an answer that reaches past it, does not list it.
+// proves it committed, and two reads of it by its own sequence at least DamageRecheck apart answer
+// no message while the stream's deleted list, read at its leader in an answer that reaches past
+// it, does not list it.
 type DamagedError struct {
 	Stream string
 	Seq    uint64

@@ -244,14 +244,11 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 	return link
 }
 
-// mailboxLog is every message mailbox holds, oldest first, each by what it is: "copy
-// <source stream id>:<source seq>" for a copy, by the source position it names, "registration" for
-// a registration marker, "gap <kind>" for a gap marker and "rebuild_complete", read at
-// ENVOY_MAILBOXES' leader.
+// Content-free term markers are checked separately from the application's recovery log.
 func (r *restoreRig) mailboxLog(t *testing.T, mailbox string) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+	for _, msg := range r.mailboxItems(t, mailbox) {
 		header := natsgo.Header(msg.Header)
 		switch marker := header.Get(native.HeaderMarker); marker {
 		case "":
@@ -575,7 +572,7 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 	const restored, recovery = "notifications-restored", "restore-both-1"
 	r.restore(t, bus.Stream, notificationsSnap, restored, recovery)
 	r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
-	if got := r.messagesOn(t, native.MailboxStream, mailbox); len(got) != 1 {
+	if got := r.mailboxItems(t, mailbox); len(got) != 1 {
 		t.Fatalf("the restored %s holds %d messages, want the registration marker alone", mailbox, len(got))
 	}
 
@@ -656,10 +653,18 @@ func TestALiveOwnerRebuildsInPlaceToTheSourceItReachedAfterARestore(t *testing.T
 				above = append(above, &msg)
 			}
 		}
-		if len(above) == 0 || natsgo.Header(above[0].Header).Get(native.HeaderGapKind) != native.GapKindStreamReplaced {
-			t.Fatalf("the first message of %s above the restored tail %d is not the stream_replaced marker", mailbox, link.RestoredThrough)
+		if len(above) < 2 {
+			t.Fatalf("the restored mailbox %s holds %d new messages, want its term marker before its gap marker", mailbox, len(above))
 		}
-		requireHeader(t, "the stream_replaced marker", above[0], native.HeaderMailboxStreamID, restored)
+		pred, ok := native.ParseMailboxPredecessor(natsgo.Header(above[0].Header).Get(native.HeaderMailboxPredecessor))
+		if !ok || pred.Seq == 0 || pred.Seq > link.RestoredThrough {
+			t.Fatalf("the restored term marker names %+v, want a predecessor in the restored history through %d", pred, link.RestoredThrough)
+		}
+		requireTermMarker(t, *above[0], mailbox, pred.Seq)
+		if natsgo.Header(above[1].Header).Get(native.HeaderGapKind) != native.GapKindStreamReplaced {
+			t.Fatalf("the message after %s's restored term marker is not the stream_replaced marker", mailbox)
+		}
+		requireHeader(t, "the stream_replaced marker", above[1], native.HeaderMailboxStreamID, restored)
 		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: restored, GapFirstSeq: link.RestoredThrough + 1})
 	}
 }
@@ -740,8 +745,10 @@ func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testin
 	r.commit(t, a, aw, s1)
 	atCheckpoint := aArm.State()
 	snap := r.snapshot(t, native.MailboxStream)
+	stateSnap := r.snapshot(t, stateStream)
 	r.acquire(t, 1, config(0, holderB))
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	r.restore(t, stateStream, stateSnap, "fanout-state-restored", "restore-state-1")
 	holdWriter(t, aConn, aProxy)
 	if found, err := aw.Restored(testnats.Context(t)); err != nil || !found {
 		t.Fatalf("A's writer reports a restore since its last read: %t, %v; want one", found, err)

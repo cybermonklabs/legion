@@ -19,21 +19,23 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Arm is one replica's read-once arm: it contends for the router while no live router holds it,
-// and for each partition no live owner holds, and runs each it acquires until it stops or the arm
-// is stopped.
+// Arm runs the replica's acquired router and partitions. A local damage hold prevents the replica
+// from acquiring the router until its damaged record reads whole, is deleted or leaves the
+// stream. The damage alert requests operator investigation; the arm starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
 	log  *slog.Logger
 
 	mu sync.Mutex
-	// router is the router the arm runs now, nil for none; owned is each partition it runs now;
+	// router is the router the arm runs now, nil for none; damaged holds the router after one it
+	// ran stopped at a record it cannot load, nil for none; owned is each partition it runs now;
 	// ended counts what the routers and owners it ran before counted.
-	router *Router
-	owned  map[uint32]*Owner
-	ended  Counts
-	runs   sync.WaitGroup
+	router  *Router
+	damaged *store.DamageHold
+	owned   map[uint32]*Owner
+	ended   Counts
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -81,17 +83,12 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run contends, at once and each ContendEvery after, for the router and for partitions, and runs
-// each it acquires in a goroutine of its own, until ctx ends; then it waits for each loop to end,
-// leaving what it runs for Drain, and returns. A round reads every liveness key at once: where the
-// router's key holds no value no live router holds it, and where a partition's holds none no live
-// owner holds it. The arm acquires the router and every such partition at once, each acquisition in
-// a goroutine of its own, so each takeover's round trips run beside the others' rather than after
-// them, and the round ends once each acquisition has. A round starts at most one acquisition for
-// the router and one for each partition. No wait comes before an acquisition's opening reads,
-// which read its key again with the key's index (store.AcquireIfFree,
-// scan.Acquisition.CheckLiveness): replicas that start together meet at the owner key's
-// compare-and-set, which one of them wins.
+// Run starts at most one acquisition per eligible slot each round, concurrently and without an
+// initial delay. The round's liveness snapshot only selects candidates; each acquisition checks
+// liveness again with its opening reads before attempting the owner-key compare-and-set. A local
+// router damage hold is reconsidered before candidate selection, and holds no partition back.
+// Cancellation waits for every started acquisition and owner loop, leaving acquired slots for
+// Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("router: the arm runs already")
@@ -118,8 +115,8 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	a.release(ctx)
 	live, routed, ok := a.readLiveness(ctx, liveness)
 	if !ok {
 		return
@@ -132,7 +129,7 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 			start()
 		}()
 	}
-	if !routed && !a.Routing() {
+	if !routed && a.mayRoute() {
 		attempt(func() { a.startRouter(ctx) })
 	}
 	if len(a.Owned()) < int(a.cfg.Partitions) {
@@ -148,8 +145,38 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 	attempts.Wait()
 }
 
+// mayRoute reports whether the arm may take the router: it runs none, and holds none for damage.
+func (a *Arm) mayRoute() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.router == nil && a.damaged == nil
+}
+
+// release reads again the record a router it ran stopped at, where that read is due
+// (store.DamageHold.Release), and lets the arm contend for the router again once the damage has
+// ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	hold := a.damaged
+	a.mu.Unlock()
+	if hold == nil {
+		return
+	}
+	released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+	switch {
+	case err != nil:
+		a.log.Warn("the read of the damaged router's record failed; the replica reads it again later", "holder", a.cfg.Holder, "error", err)
+	case released:
+		a.log.Info("the damaged router's record reads whole, is deleted or has left the stream; the replica contends for the router again", "holder", a.cfg.Holder)
+		a.mu.Lock()
+		a.damaged = nil
+		a.mu.Unlock()
+	}
+}
+
 // startRouter acquires the router and runs it until it stops or ctx ends; a router that stops
-// while the arm runs is closed, and the arm contends for the router again.
+// while the arm runs is closed, and the arm contends for the router again, once the damage ends
+// where it stopped at damage.
 func (a *Arm) startRouter(ctx context.Context) {
 	r, err := activateRouter(ctx, a.conn, a.cfg, true)
 	if err != nil {
@@ -170,10 +197,18 @@ func (a *Arm) startRouter(ctx context.Context) {
 			// The arm is stopping: the router stays, for Drain.
 			return
 		}
-		a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		if damaged {
+			a.log.Warn("the router stopped at a record its stream cannot load; the replica contends for it again only once the damage ends", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		} else {
+			a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		}
 		r.Close()
 		a.mu.Lock()
 		a.router = nil
+		if damaged {
+			a.damaged = hold
+		}
 		a.ended.add(r.Counts())
 		a.mu.Unlock()
 	}()
@@ -209,11 +244,8 @@ func (a *Arm) startOwner(ctx context.Context, partition uint32) {
 	}()
 }
 
-// readLiveness is the holder of each partition whose liveness key holds a value, and whether the
-// router's does, each key read at once in a goroutine of its own; false where a key cannot be
-// read, so the arm acquires nothing it cannot see is free. A key the bucket answers not found for,
-// as it answers a deleted key, one gone with its age and a stored one a read did not load alike,
-// the acquisition reads again.
+// readLiveness returns the round's candidate-selection snapshot. A missing value is not an
+// absence proof; the acquisition checks liveness again before writing the owner key.
 func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (map[uint32]string, bool, bool) {
 	type read struct {
 		holder   string

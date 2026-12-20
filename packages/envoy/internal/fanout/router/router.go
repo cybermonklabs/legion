@@ -185,10 +185,10 @@ type Counts struct {
 	Routes uint64
 	// RouterTerms is each term of the router this replica took.
 	RouterTerms uint64
-	// Receipts, RefusedReceipts and DeliveredAgain are the owners' positions readers' counts, and
-	// ForeignDuplicates and MsgIDRefused their copy writers' (scan.Counts).
-	Receipts, RefusedReceipts, DeliveredAgain uint64
-	ForeignDuplicates, MsgIDRefused           uint64
+	// Receipt counts come from the owners' positions readers; duplicate and refused-id counts
+	// come from their copy writers (scan.Counts).
+	Receipts, RefusedReceipts, DeliveredAgain              uint64
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
 	// RefusedSenderNotices is the addressed owners' live decoder-refusal count (scan.Counts).
 	RefusedSenderNotices uint64
 }
@@ -199,6 +199,7 @@ func (c *Counts) addOwner(o scan.Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
@@ -211,6 +212,7 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
 }

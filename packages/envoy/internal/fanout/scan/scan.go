@@ -68,6 +68,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -235,8 +236,8 @@ type Counts struct {
 	// Receipts, RefusedReceipts and DeliveredAgain are the positions readers' counts
 	// (store.PositionReader).
 	Receipts, RefusedReceipts, DeliveredAgain uint64
-	// ForeignDuplicates and MsgIDRefused are the copy writers' counts (store.CopyWriter).
-	ForeignDuplicates, MsgIDRefused uint64
+	// CopyWriter distinguishes proven foreign identities from unconfirmed duplicate replies.
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
 	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
 	// not recovery replay; each owner's activation starts at zero.
 	RefusedSenderNotices uint64
@@ -248,12 +249,14 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
 
-// Arm is one replica's scan arm: it contends for each partition no live owner holds and runs each
-// partition it acquires until the partition's owner stops or the arm is stopped.
+// Arm runs the replica's acquired partitions. A local damage hold prevents the replica from
+// acquiring the same partition until its damaged record reads whole, is deleted or leaves the
+// stream. The damage alert requests operator investigation; the arm starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
@@ -261,10 +264,11 @@ type Arm struct {
 
 	mu sync.Mutex
 	// owned is each partition the arm runs now; ended counts what the partitions it ran before
-	// counted.
-	owned map[uint32]*Partition
-	ended Counts
-	runs  sync.WaitGroup
+	// counted; damaged holds each partition whose owner stopped at a record it cannot load.
+	owned   map[uint32]*Partition
+	ended   Counts
+	damaged map[uint32]*store.DamageHold
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -275,7 +279,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 
 // Owned is each partition the arm runs now, in ascending order.
@@ -302,16 +306,12 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run contends for partitions, at once and each ContendEvery after, and runs each it acquires in a
-// goroutine of its own, until ctx ends; then it waits for each partition's loop to end, leaving
-// each partition it owns for Drain, and returns. A round reads every partition's liveness key at
-// once, unless the arm runs every partition: a partition whose key holds no value has no live
-// owner, and the arm acquires every such partition at once, each acquisition in a goroutine of its
-// own, so each takeover's round trips run beside the others' rather than after them, and the round
-// ends once each acquisition has. A round starts at most one acquisition for each partition. No
-// wait comes before an acquisition's opening reads, which read the partition's key again with the
-// key's index (Acquisition.CheckLiveness): replicas that start together meet at the owner key's
-// compare-and-set, which one of them wins.
+// Run starts at most one acquisition per eligible partition each round, concurrently and
+// without an initial delay. The round's liveness snapshot only selects candidates; each
+// acquisition checks liveness again with its opening reads before attempting the owner-key
+// compare-and-set. Local damage holds are reconsidered before candidate selection.
+// Cancellation waits for every started acquisition and owner loop, leaving acquired partitions
+// for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("scan: the arm runs already")
@@ -338,8 +338,8 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
 	}
@@ -364,8 +364,8 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 	attempts.Wait()
 }
 
-// startPartition acquires partition and runs its owner until it stops or ctx ends; an owner that
-// stops while the arm runs is closed, and the arm contends for the partition again.
+// startPartition leaves a canceled owner for Drain, but closes a stopped owner before making its
+// slot eligible again. A damage hold must replace ownership under the same lock.
 func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
 	if err != nil {
@@ -386,21 +386,51 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 			// The arm is stopping: the partition stays owned, for Drain.
 			return
 		}
-		a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
-			"partition", partition, "holder", a.cfg.Holder, "error", err)
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		if damaged {
+			a.log.Warn("a partition's owner stopped at a record its stream cannot load; the replica contends for the partition again only once the damage ends",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		} else {
+			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		}
 		p.Close()
 		a.mu.Lock()
 		delete(a.owned, partition)
 		a.ended.add(p.Counts())
+		if damaged {
+			a.damaged[partition] = hold
+		}
 		a.mu.Unlock()
 	}()
 }
 
-// readLiveness is the holder of each partition whose liveness key holds a value, each key read at
-// once in a goroutine of its own, and false where a key cannot be read, so the arm acquires nothing
-// it cannot see is free. A key the bucket answers not found for, as it answers a deleted key, one
-// gone with its age and a stored one a read did not load alike, the acquisition reads again
-// (Acquisition.CheckLiveness).
+// release reads again each damaged record whose read is due (store.DamageHold.Release), and lets
+// the arm contend again for each partition whose damage has ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	if len(a.damaged) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	holds := maps.Clone(a.damaged)
+	a.mu.Unlock()
+	for partition, hold := range holds {
+		released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+		switch {
+		case err != nil:
+			a.log.Warn("the read of a damaged partition's record failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
+		case released:
+			a.log.Info("a damaged partition's record reads whole, is deleted or has left the stream; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
+			a.mu.Lock()
+			delete(a.damaged, partition)
+			a.mu.Unlock()
+		}
+	}
+}
+
+// readLiveness returns the round's candidate-selection snapshot. A missing value is not an
+// absence proof; the acquisition checks liveness again before writing the owner key.
 func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (map[uint32]string, bool) {
 	type read struct {
 		holder   string
@@ -436,13 +466,14 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 	return live, true
 }
 
-// free reports whether partition has no live owner in live, nor is one the arm runs.
+// free excludes locally damaged partitions even after their liveness keys have aged out.
 func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned
+	_, held := a.damaged[partition]
+	return !mine && !owned && !held
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

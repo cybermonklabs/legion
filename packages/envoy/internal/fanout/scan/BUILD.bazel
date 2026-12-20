@@ -28,11 +28,14 @@ go_test(
     name = "scan_test",
     srcs = [
         "absence_live_test.go",
+        "deposed_live_test.go",
         "heads_live_test.go",
+        "move_live_test.go",
         "readers_live_test.go",
         "replica_loss_live_test.go",
         "rig_live_test.go",
         "scan_live_test.go",
+        "sender_notice_live_test.go",
     ],
     deadline = 600,  # keep
     tagged = "natslive",  # keep
@@ -44,6 +47,7 @@ go_test(
         ":scan",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
@@ -52,6 +56,7 @@ go_test(
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/nativeaccounts",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
