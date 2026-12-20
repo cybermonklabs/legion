@@ -16,14 +16,15 @@ test("a session's answers read that names no after is typed as the whole list", 
     items: [],
     cursor: "41.1797740716079676",
   };
-  // @ts-expect-error an answer after a cursor, which carries changed, is no whole list.
-  const changes: SessionAnswersRead = {
+  const changes = {
     session_id: "session-a",
     cursor: "42.1797740716079677",
     changed: [],
     removed: [],
   };
+  // @ts-expect-error an answer after a cursor, which carries changed and no items, is no whole list.
+  const read: SessionAnswersRead = changes;
   expect(whole.items ?? []).toEqual([]);
   expect(whole.total).toBe(1);
-  expect("changed" in changes).toBe(true);
+  expect("changed" in read).toBe(true);
 });
