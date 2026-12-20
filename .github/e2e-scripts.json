@@ -19,8 +19,7 @@
     "(each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
-    "proof starts.",
-    "why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first"
+    "proof starts."
   ],
   "hosted": [
     {
@@ -166,6 +165,17 @@
       "why_hosted": "The runner gives it Docker for the two CPU-quota nginx sidecars, Go to build cipherd, Dispatch, the sign-in issuer and both daemon drivers, and a loopback PostgreSQL service for its fixture databases. It reaches GitHub only for main's history, the base commit and the nginx copy on ghcr.io. With a distinct actual base, the five timeline arms retain their 45-minute driver bounds and stall/cancel retain 15 minutes each: 255 minutes total. The 300-minute enclosing job allows another 45 minutes for setup, compilation and evidence handling, not longer observations. It runs only by dispatch because a nightly at main has no distinct actual-base comparison.",
       "jj": false,
       "dispatch_only": true
+    },
+    {
+      "script": "pod-airlock.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["git", "postgresql-client"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "POD_AIRLOCK_EVIDENCE",
+      "timeout_minutes": 30,
+      "why_hosted": "The proof needs sudo, which a hosted runner gives and a Legion pod does not: it lets an unprivileged user bind port 443 (net.ipv4.ip_unprivileged_port_start), where every stand a kind binds listens; it adds 127.0.0.7 github.com api.github.com uploads.github.com to /etc/hosts, so a direct call and the brokers both reach the stand-in GitHub and nothing leaves the runner; and it adds the stands' authority to the system store. Its exit trap restores all three. It builds the broker's local stack with Go, runs it against the job's loopback PostgreSQL service, and downloads only gh 2.98.0 from cli/cli's release, held to its sha256, before GitHub's names point at the stand. A cold run spends about ten minutes on the stack's Go builds and three on the checks.",
+      "jj": false
     },
     {
       "script": "issue-create-receiver.sh",
@@ -1001,7 +1011,7 @@
     },
     {
       "script": "dispatch-witness-classes.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits, and with a harness that waits for the counted schema-admission re-check the source and build B must serve that count (GET /api/v1/artifacts/_test/schema-rechecks, from #10276 on), which an older build answers 404"
     },
     {
       "script": "daemon-go-job.sh",
@@ -1017,7 +1027,11 @@
     },
     {
       "script": "dispatch-historical-search-two-builds.sh",
-      "needs": "a clean committed head and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route; keep embeddings_cosine intact."
+      "needs": "a clean committed head from before the retirement of embeddings_cosine (the script refuses a head whose store/retired_indexes.go lists it; the reader release's merge 91611d77 is one) and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route."
+    },
+    {
+      "script": "dispatch-cosine-retirement-two-releases.sh",
+      "needs": "a clean committed head that retires embeddings_cosine, the reader release before it (RETIREMENT_TWO_RELEASES_READER_COMMIT) and an earlier historical-reader --base-commit, all three in the checkout, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector that the login owns: the proof resets its schema, runs three builds against it, holds a maintenance lock for over five minutes and sets two planner settings on it. Run through the external builds route."
     },
     {
       "script": "dispatch-doc-links.sh",

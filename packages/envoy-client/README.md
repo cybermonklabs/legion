@@ -123,7 +123,9 @@ naming this session on a card whose `to:` names it, a `created_at` less than a s
 time Envoy issued the card, whose `at` is that time cut to the second, and a comment's
 `thread_root_id` and `answers` equal to its `reply_to`), and Dispatch's own outbox and client
 bookkeeping (`deliveries`, `thread_logins`, `references_changed*`, `mentions_decide_routes`,
-`suppress*`, an issue's board `rank`). A field whose value is the fact even when empty stays as
+`suppress*`, an issue's board `rank`). A `check.state_changed` that names one check leaves out
+`checks`, the head's whole set of checks, which the Legion daemon keeps each head's set from; the
+set form, which names no check, keeps it. A field whose value is the fact even when empty stays as
 written: each field an update's `changed` names, a present `suggestion`, and a present `forced`.
 A session actor's `origin` keeps only its `session_title`, and an event on no issue and no
 document, as a direct message is, prints no `owner`. A payload whose shape disagrees with its
@@ -2176,10 +2178,9 @@ an ask it followed, and no file. With no host the output is never cut, so
 no long output is written to a file, and a result that shows pictures writes none of them: in place
 of their `- picture:` lines, one line says how many are not written to a file, and the result's
 `Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
-credential is resolved goes to the ledger of the session the environment names: a usage error the
-flags or the missing credential make. A refusal made after it goes to none, the same in a call and
-in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
-Dispatch's refusals.
+credential is resolved goes to the ledger of the session the environment names. A refusal made
+after it goes to none, the same in a call and in its dry run: the call's own check of its
+arguments, its dry run's question to Dispatch, and Dispatch's refusals.
 Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
