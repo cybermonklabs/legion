@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -54,6 +56,9 @@ type runtimeComparisonProjection struct {
 	Side      identifierTreeSide
 	Canonical map[string]string
 	Recorded  map[string]int
+	// Summaries is each head's last merge-window summary, as the run posted it.
+	Summaries map[string]string
+	proxyHost string
 }
 
 // runtimeSetTables are the projected tables whose rows are distinct contents: a pass, read or
@@ -131,8 +136,8 @@ func projectRuntimeRuns(t *testing.T, runs [2][2]runtimeComparisonRun) [2][2]run
 }
 
 // compareRuntimePairs compares B's first run with H's first and B's second with H's second. Outside
-// a control it also compares each tree's two runs, so content one tree's runs do not agree on is
-// reported for the architect rather than passed.
+// a control it also compares each tree's two runs: content one tree's runs do not agree on fails as
+// variation within a tree, which no binding explains.
 func compareRuntimePairs(t *testing.T, runs [2][2]runtimeComparisonRun, control bool) [2]identifierComparisonResult {
 	t.Helper()
 	projected := projectRuntimeRuns(t, runs)
@@ -163,8 +168,8 @@ func compareRuntimePairs(t *testing.T, runs [2][2]runtimeComparisonRun, control 
 }
 
 // reportRuntimeVariation names each projected content a run holds that another of the four lacks:
-// one present in one of a tree's runs and absent from its other varies, and goes to the architect;
-// one each tree's two runs agree on that B and H do not is a difference of the builds.
+// one present in one of a tree's runs and absent from its other fails as variation within a tree;
+// one each tree's two runs agree on that B and H do not fails as a difference of the builds.
 func reportRuntimeVariation(t *testing.T, runs [2][2]runtimeComparisonRun) {
 	t.Helper()
 	projected := projectRuntimeRuns(t, runs)
@@ -241,16 +246,23 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 		Side:      identifierTreeSide{Dump: run.Dump, ExtraTables: map[string][]r4TableRow{}},
 		Canonical: map[string]string{},
 		Recorded:  map[string]int{},
+		Summaries: map[string]string{},
 	}
+	// A merge-window summary names a head by its first seven characters, as git abbreviates it.
 	for _, role := range slices.Sorted(maps.Keys(run.Manifest.Commits)) {
-		if commit := run.Manifest.Commits[role]; out.Canonical[commit] == "" {
+		commit := run.Manifest.Commits[role]
+		if out.Canonical[commit] == "" {
 			out.Canonical[commit] = "<commit:" + role + ">"
+		}
+		if short := commit[:min(7, len(commit))]; out.Canonical[short] == "" {
+			out.Canonical[short] = "<abbreviated-commit:" + role + ">"
 		}
 	}
 	proxy, err := url.Parse(run.Manifest.ProxyURL)
 	if err != nil || proxy.Host == "" || run.Manifest.BrokerCA == "" {
 		return out, fmt.Errorf("the run names no broker proxy %q or no broker certificate (%v)", run.Manifest.ProxyURL, err)
 	}
+	out.proxyHost = proxy.Host
 	for role, value := range map[string]string{"staging": run.Manifest.Staging, "group": run.Manifest.Group, "build-commit": run.Manifest.BuildCommit,
 		"github-url": run.Manifest.GitHubURL, "worker-url": run.Manifest.WorkerURL, "origin-url": run.Manifest.OriginURL, "broker-proxy-host": proxy.Host} {
 		if value == "" {
@@ -283,6 +295,12 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 	if err := out.projectRequests(run.Worker, true, run.Manifest.BrokerCA); err != nil {
 		return out, err
 	}
+	if err := out.bindCopies(); err != nil {
+		return out, err
+	}
+	if err := out.bindHorizon(); err != nil {
+		return out, err
+	}
 	for _, table := range []string{"merge_bot_judgements", "merge_window_post_attempts"} {
 		out.Recorded[table] = len(run.Dump.Tables[table].Rows)
 	}
@@ -290,6 +308,35 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 		slices.SortFunc(out.Side.ExtraTables[name], func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
 	}
 	return out, nil
+}
+
+// bindHorizon writes the event horizon's safe id, the highest event id at or below which every
+// event is final (events/horizon.go:8), as the events it covers, each by its runtimeSourceRoles
+// name: which of two pull requests' events takes the lower id is the run's timing, not its content.
+func (p *runtimeComparisonProjection) bindHorizon() error {
+	roles, err := runtimeSourceRoles(p.Side.Dump)
+	if err != nil {
+		return err
+	}
+	var unread error
+	if err := p.editRows("event_horizon", func(row map[string]any) {
+		safe, err := strconv.ParseInt(fmt.Sprint(row["safe"]), 10, 64)
+		if err != nil {
+			unread = fmt.Errorf("event_horizon row %v holds no event id as safe: %w", row["id"], err)
+			return
+		}
+		covered := []any{}
+		for _, id := range slices.Sorted(maps.Keys(roles["events"])) {
+			if n, err := strconv.ParseInt(id, 10, 64); err == nil && n <= safe {
+				covered = append(covered, roles["events"][id])
+			}
+		}
+		slices.SortFunc(covered, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		row["safe"] = covered
+	}); err != nil {
+		return err
+	}
+	return unread
 }
 
 // projectGroups is merge_bot_groups by SameGroup's fields: the group the staging started from, the
@@ -347,8 +394,14 @@ func (p *runtimeComparisonProjection) projectDecisionJournal(run runtimeComparis
 		for _, column := range []string{"repo", "number", "head", "kind", "source", "source_id"} {
 			identity[column] = row[column]
 		}
-		if role, found := sources[fmt.Sprint(row["source_id"])]; found && row["source"] == "dispatch" {
-			identity["source_id"] = role
+		if row["source"] == "dispatch" {
+			role, err := runtimeJournalSourceRole(sources, fmt.Sprint(row["kind"]), fmt.Sprint(row["source_id"]))
+			if err != nil {
+				return fmt.Errorf("merge_window_events row %v: %w", row["id"], err)
+			}
+			if role != "" {
+				identity["source_id"] = role
+			}
 		}
 		key := runtimeContentKey(identity, p.Canonical)
 		ordinals[key]++
@@ -361,21 +414,55 @@ func (p *runtimeComparisonProjection) projectDecisionJournal(run runtimeComparis
 	return nil
 }
 
-// runtimeSourceRoles names each integer id a Dispatch journal row can take as its source_id (an
-// event's, a design-gate change's or a workflow node's) by its table, the fields that say what it
-// is, and its place among that table's rows of those fields.
-func runtimeSourceRoles(dump storetest.DatabaseDump) (map[string]string, error) {
-	roles := map[string]string{}
+// runtimeJournalSources are the tables whose rows a Dispatch journal row of each kind takes its
+// source_id from (merge_window_dispatch_rows' callers, store/migrations/20261217165232_merge_window_events.up.sql:178-217).
+// A group row's source_id is its staging's id, which the run's Canonical names.
+var runtimeJournalSources = map[string][]string{
+	"rank":        {"events"},
+	"issue_link":  {"events"},
+	"result":      {"events", "workflow_nodes"},
+	"design_gate": {"design_gate_changes"},
+}
+
+// runtimeJournalSourceRole is the name of the row a Dispatch journal row of kind takes its
+// source_id from, or "" for a kind whose source no table here holds.
+func runtimeJournalSourceRole(sources map[string]map[string]string, kind, id string) (string, error) {
+	var found []string
+	for _, table := range runtimeJournalSources[kind] {
+		if role, held := sources[table][id]; held {
+			found = append(found, role)
+		}
+	}
+	switch {
+	case len(found) > 1:
+		return "", fmt.Errorf("source_id %s of kind %s names a row of each of %v", id, kind, found)
+	case len(found) == 1:
+		return found[0], nil
+	case len(runtimeJournalSources[kind]) > 0:
+		return "", fmt.Errorf("source_id %s of kind %s names no row of %v", id, kind, runtimeJournalSources[kind])
+	}
+	return "", nil
+}
+
+// runtimeSourceRoles names each row of the tables a Dispatch journal row can take its source_id
+// from, by table and id: the table, the fields that say what the row is, and its place by id among
+// that table's rows of those fields.
+func runtimeSourceRoles(dump storetest.DatabaseDump) (map[string]map[string]string, error) {
+	roles := map[string]map[string]string{}
 	for _, table := range []string{"events", "design_gate_changes", "workflow_nodes"} {
 		rows, err := runtimeRows(dump, table)
 		if err != nil {
 			return nil, err
 		}
 		slices.SortFunc(rows, func(a, b map[string]any) int {
-			x, _ := strconv.ParseInt(fmt.Sprint(a["id"]), 10, 64)
-			y, _ := strconv.ParseInt(fmt.Sprint(b["id"]), 10, 64)
-			return int(x - y)
+			x, xErr := strconv.ParseInt(fmt.Sprint(a["id"]), 10, 64)
+			y, yErr := strconv.ParseInt(fmt.Sprint(b["id"]), 10, 64)
+			if xErr != nil || yErr != nil {
+				return strings.Compare(fmt.Sprint(a["id"]), fmt.Sprint(b["id"]))
+			}
+			return cmp.Compare(x, y)
 		})
+		roles[table] = map[string]string{}
 		seen := map[string]int{}
 		for _, row := range rows {
 			what := table
@@ -385,7 +472,7 @@ func runtimeSourceRoles(dump storetest.DatabaseDump) (map[string]string, error) 
 				}
 			}
 			seen[what]++
-			roles[fmt.Sprint(row["id"])] = fmt.Sprintf("<%s#%d>", what, seen[what])
+			roles[table][fmt.Sprint(row["id"])] = fmt.Sprintf("<%s#%d>", what, seen[what])
 		}
 	}
 	return roles, nil
@@ -466,6 +553,9 @@ func (p *runtimeComparisonProjection) projectRequests(requests []runtimeHTTP, wo
 			}
 			if post != nil {
 				last[fmt.Sprint(post["head"])] = post
+				if output, _ := post["output"].(map[string]any); output != nil {
+					p.Summaries[fmt.Sprint(post["head"])], _ = output["summary"].(string)
+				}
 				continue
 			}
 		case !worker && (request.Method == http.MethodGet || path == "/graphql"):
@@ -553,8 +643,8 @@ func (p *runtimeComparisonProjection) projectWindowPost(request runtimeHTTP, pat
 }
 
 // bindWorkerCredentials writes a worker request's broker grant as its profile: the placeholder
-// the worker fetches or pushes with, and the airlock proxy's URL with the grant's password, whose
-// host and certificate are the run's own broker's.
+// the worker fetches or pushes with, and the airlock proxy's URL, which carries the grant's
+// password, at the host and with the certificate of the run's own broker.
 func (p *runtimeComparisonProjection) bindWorkerCredentials(body map[string]any, profile, ca string) {
 	if body == nil || profile == "" {
 		return
@@ -569,10 +659,8 @@ func (p *runtimeComparisonProjection) bindWorkerCredentials(body map[string]any,
 		return
 	}
 	raw, _ := proxy["url"].(string)
-	parsed, err := url.Parse(raw)
-	if err == nil && parsed.User != nil {
-		parsed.User = url.User(parsed.User.Username())
-		proxy["url"] = parsed.String() + " <broker-proxy-password:" + profile + ">"
+	if parsed, err := url.Parse(raw); err == nil && parsed.User != nil && parsed.Host == p.proxyHost {
+		proxy["url"] = fmt.Sprintf("<airlock proxy of the run's broker, user %s, password of the %s grant>", parsed.User.Username(), profile)
 	}
 	if proxy["ca"] == ca {
 		proxy["ca"] = "<broker-ca>"
@@ -620,20 +708,17 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 		RecordedTables:  []string{"merge_bot_groups", "merge_bot_judgements", "merge_window_events", "merge_window_post_attempts"},
 		RecordedColumns: map[string][]string{"merge_window_passes": {"failures"}, "merge_window_verdicts": {"check_run_id"}},
 		TokenColumns:    []string{"merge_window_passes.pending", "merge_window_passes.completed", "merge_window_decision_inputs.input"},
-		Generated: []identifierTreeGenerated{
-			{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "mergebot startStaging uuid.NewV7"},
-			{Column: "merge_bot_stagings.ended_at", Kind: identifierTreeGeneratedTime, Source: "mergebotstore clock_timestamp()"},
-			{Column: "merge_bot_stagings.discarded_at", Kind: identifierTreeGeneratedTime, Source: "mergebotstore clock_timestamp()"},
-			{Column: "merge_bot_stagings.tested_at", Kind: identifierTreeGeneratedTime, Source: "mergebotstore clock_timestamp()"},
-			{Column: "merge_bot_merges.posted_at", Kind: identifierTreeGeneratedTime, Source: "mergebotstore clock_timestamp()"},
-			{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "mergebotstore clock_timestamp()"},
-			{Column: "merge_window_verdicts.posted_at", Kind: identifierTreeGeneratedTime, Source: "mergewindow evaluator clock"},
-			{Column: "merge_window_decision_inputs.decided_at", Kind: identifierTreeGeneratedTime, Source: "mergewindow evaluator clock"},
-		},
+		Generated:       slices.Concat(identifierTreeOwnerGenerated, runtimeGenerated),
+		References:      identifierTreeOwnerReferences,
+		PairPermissions: runtimePairPermissions(left, right),
 	}
 	cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	for _, column := range []string{"event_at", "decided_at"} {
 		cfg.TableTimestamps["runtime_decided_events."+column] = identifierTimestampBinding{SourceColumn: "merge_window_events." + column}
+	}
+	cfg.TableTimestamps["duty_passes.boundary"] = identifierTimestampBinding{
+		SourceColumn: "duty.periodBoundary of the pass's due time (duty/exclusive.go:194)",
+		Derived:      runtimePeriodBoundary(delivery.WindowReconcileInterval, left.Side.Dump, right.Side.Dump),
 	}
 	for _, table := range []string{"merge_bot_staging_claims", "merge_bot_outcome_claims"} {
 		held, err := runtimeHeldClaims(table, left.Side.Dump, right.Side.Dump)
@@ -653,6 +738,197 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 		}
 	}
 	return cfg, nil
+}
+
+// runtimeGenerated are the values a runtime run mints beyond the owner tests' own
+// (identifierTreeOwnerGenerated), each named with the code that mints it; that code is the same at
+// B and at H.
+var runtimeGenerated = []identifierTreeGenerated{
+	{Column: "design_gate_publications.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the runtime harness's gate insert (merge_bot_runtime_harness_test.go, startMergeBotRuntime)"},
+	{Column: "events.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the outbox's publish (outbox/publisher.go:1066)"},
+	{Column: "graph_nodes.made_at", Kind: identifierTreeGeneratedTime, Source: "the issue's created_at, the issue node's made_at (graphstore/write.go:600)"},
+	{Column: "graph_tuples.at", Kind: identifierTreeGeneratedTime, Source: "the issue node's made_at, its tuples' at (graphstore/write.go:785)"},
+	{Column: "search_items.written_at", Kind: identifierTreeGeneratedTime, Source: "issues.created_at (store/search_items.go:148)"},
+	{Column: "issues.last_event_at", Kind: identifierTreeGeneratedTime, Source: "the appended event's created_at (events/broker.go:278)"},
+	{Column: "server_build_announcements.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the build announcement's publish (startup/started.go:339)"},
+	{Column: "search_text_versions_fill.event_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the last event a keyword batch wrote (textversions/fill.go:363)"},
+	{Column: "search_text_versions_fill.reach", Kind: identifierTreeGeneratedTime, Source: "the reach a keyword batch computes (textversions/fill.go:363)"},
+	{Column: "search_text_versions_fill.holder", Kind: identifierTreeGeneratedID, Source: "the process's keyword-fill holder token (textversions/fill.go:336,363)"},
+	{Column: "search_coverage_filled.done_at", Kind: identifierTreeGeneratedTime, Source: "now() of the coverage fill's end (embedqueue/counts.go:232)"},
+	{Column: "priority_members_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
+	{Column: "priority_members_fields_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
+	{Column: "priority_members_order_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
+	{Column: "issue_resolved_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
+	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the reconcile's read of the repository (delivery/window_reconcile.go:760)"},
+	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:342)"},
+	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:391)"},
+	{Column: "issue_facts_cursor.at", Kind: identifierTreeGeneratedTime, Source: "the time of the last Legion fact the cursor reached (legionfacts/feeds.go:988)"},
+	{Column: "event_horizon.safe_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the horizon's event (events/horizon.go:184)"},
+	{Column: "merge_window_stack_lending.pass_at", Kind: identifierTreeGeneratedTime, Source: "the evaluator pass's moment (mergewindow/evaluator_state.go:141)"},
+	{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of a staging's start (mergebot/staging.go:245)"},
+	{Column: "merge_bot_merges.posted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the success post's record (mergebot/mergebotstore/landing.go)"},
+	{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a merge's confirmation (mergebot/mergebotstore/landing.go)"},
+	{Column: "merge_window_verdicts.posted_at", Kind: identifierTreeGeneratedTime, Source: "the moment GitHub answered the verdict's post (mergewindow/evaluator.go)"},
+	{Column: "merge_window_decision_inputs.decided_at", Kind: identifierTreeGeneratedTime, Source: "the evaluator pass's moment (mergewindow/evaluator.go)"},
+}
+
+// runtimePeriodBoundary binds a duty pass's period boundary: on each side a multiple of period, from
+// the period its run's window starts in through the window's end, as duty.Exclusive records a
+// pass's period (periodBoundary).
+func runtimePeriodBoundary(period time.Duration, left, right storetest.DatabaseDump) func(string, any, any, func(any, any) error, *identifierComparisonResult) {
+	return func(path string, l, r any, _ func(any, any) error, res *identifierComparisonResult) {
+		for i, side := range []struct {
+			value any
+			dump  storetest.DatabaseDump
+		}{{l, left}, {r, right}} {
+			at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(side.value))
+			if err != nil || !at.Equal(at.Truncate(period)) || at.Before(side.dump.WindowStart.Truncate(period)) || at.After(side.dump.WindowEnd) {
+				res.differ(fmt.Sprintf("%s %s period boundary %v is no %s boundary of its run's window (%v)", path, [2]string{"left", "right"}[i], side.value, period, err),
+					identifierGeneratedFact("timestamp", path, "no period boundary of the run's window", l, r))
+				return
+			}
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "period-boundary", Source: "duty/exclusive.go:194"})
+	}
+}
+
+// runtimePairPermissions are the permissions of values a run derives from what it generated: an
+// issue's search coverage inputs, which hold the issue's created_at in seconds and its embedding's
+// xmin (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:198).
+func runtimePairPermissions(left, right runtimeComparisonProjection) func(table, leftKey string, l, r map[string]any) []r4TablePermission {
+	return func(table, leftKey string, l, r map[string]any) []r4TablePermission {
+		if table != "search_coverage_issues" {
+			return nil
+		}
+		return []r4TablePermission{{RuleID: "runtime search coverage inputs", Location: r4TableLocation(table, leftKey, "inputs"),
+			Check: func(lv, rv any) error {
+				return runtimeCoverageInputs(fmt.Sprint(lv), fmt.Sprint(rv), left.Side.Dump, right.Side.Dump)
+			}}}
+	}
+}
+
+// bindCopies writes each value a row copies from another value of its own run as that source,
+// once it equals the source, in a copy of the run's dump:
+//   - a project.updated event's payload created_at, the created_at of the project the payload is
+//     (the delivery rank cutover appends the project row, api/delivery_rank_cutover.go:183-187);
+//   - a staging member's own and effective rank times, each the created_at of an issue of the run,
+//     as the window's delivery rank reads it;
+//   - a verdict's summary digest, the SHA-256 of the summary the run last posted on its head
+//     (merge_window_verdicts.summary_sha256), which names that head abbreviated.
+//
+// A copy that equals no source stays as it is, and compares exactly.
+func (p *runtimeComparisonProjection) bindCopies() error {
+	issues, err := runtimeRows(p.Side.Dump, "issues")
+	if err != nil {
+		return err
+	}
+	created := map[int64]string{}
+	for _, issue := range issues {
+		if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(issue["created_at"])); err == nil {
+			created[at.UnixNano()] = fmt.Sprint(issue["key"])
+		}
+	}
+	projects, err := runtimeRows(p.Side.Dump, "projects")
+	if err != nil {
+		return err
+	}
+	projectCreated := map[string]any{}
+	for _, project := range projects {
+		projectCreated[fmt.Sprint(project["key"])] = project["created_at"]
+	}
+	sameTime := func(a, b any) bool {
+		x, xErr := time.Parse(time.RFC3339Nano, fmt.Sprint(a))
+		y, yErr := time.Parse(time.RFC3339Nano, fmt.Sprint(b))
+		return xErr == nil && yErr == nil && x.Equal(y)
+	}
+	if err := p.editRows("events", func(row map[string]any) {
+		payload, _ := row["payload"].(map[string]any)
+		if row["type"] != "project.updated" || payload == nil {
+			return
+		}
+		key := fmt.Sprint(payload["key"])
+		if source, found := projectCreated[key]; found && sameTime(payload["created_at"], source) {
+			payload["created_at"] = "<created_at of project " + key + ">"
+			p.Recorded["bound copy: events.payload.created_at"]++
+		}
+	}); err != nil {
+		return err
+	}
+	if err := p.editRows("merge_bot_stagings", func(row map[string]any) {
+		members, _ := row["members"].([]any)
+		for _, member := range members {
+			m, _ := member.(map[string]any)
+			rank, _ := m["rank"].(map[string]any)
+			ranked, _ := rank["ranked"].(map[string]any)
+			for _, which := range []string{"Own", "Effective"} {
+				r, _ := ranked[which].(map[string]any)
+				if r == nil {
+					continue
+				}
+				at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(r["CreatedAt"]))
+				if issue, found := created[at.UnixNano()]; err == nil && found {
+					r["CreatedAt"] = "<created_at of issue " + issue + ">"
+					p.Recorded["bound copy: merge_bot_stagings.members rank CreatedAt"]++
+				}
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	return p.editRows("merge_window_verdicts", func(row map[string]any) {
+		summary, posted := p.Summaries[fmt.Sprint(row["head_sha"])]
+		if posted && fmt.Sprintf("%x", sha256.Sum256([]byte(summary))) == row["summary_sha256"] {
+			row["summary_sha256"] = "<SHA-256 of the run's last merge-window summary on this head>"
+			p.Recorded["bound copy: merge_window_verdicts.summary_sha256"]++
+		}
+	})
+}
+
+// editRows replaces table's rows in the projection's own copy of the dump with each row as edit
+// leaves it.
+func (p *runtimeComparisonProjection) editRows(table string, edit func(map[string]any)) error {
+	dumped, found := p.Side.Dump.Tables[table]
+	if !found {
+		return nil
+	}
+	rows, err := runtimeRows(p.Side.Dump, table)
+	if err != nil {
+		return err
+	}
+	dumped.Rows = make([]json.RawMessage, len(rows))
+	for i, row := range rows {
+		edit(row)
+		dumped.Rows[i] = json.RawMessage(runtimeValueJSON(row))
+	}
+	tables := maps.Clone(p.Side.Dump.Tables)
+	tables[table] = dumped
+	p.Side.Dump.Tables = tables
+	return nil
+}
+
+// runtimeCoverageInputs checks two issues' search coverage inputs, "<created_at epoch>:<key>:<embedding
+// xmin>:...": the epoch lies in its run's window, the xmin is a transaction id, and every other
+// field is equal.
+func runtimeCoverageInputs(l, r string, left, right storetest.DatabaseDump) error {
+	lf, rf := strings.Split(l, ":"), strings.Split(r, ":")
+	if len(lf) != len(rf) || len(lf) < 3 {
+		return fmt.Errorf("inputs %q and %q hold different fields", l, r)
+	}
+	for i, fields := range [2][]string{lf, rf} {
+		dump := [2]storetest.DatabaseDump{left, right}[i]
+		seconds, err := strconv.ParseFloat(fields[0], 64)
+		at := time.Unix(0, int64(seconds*1e9))
+		if err != nil || at.Before(dump.WindowStart.Add(-time.Millisecond)) || at.After(dump.WindowEnd) {
+			return fmt.Errorf("created_at %q is outside its run's window", fields[0])
+		}
+		if _, err := strconv.ParseUint(fields[2], 10, 64); err != nil {
+			return fmt.Errorf("embedding xmin %q is no transaction id", fields[2])
+		}
+	}
+	if !slices.Equal(lf[1:2], rf[1:2]) || !slices.Equal(lf[3:], rf[3:]) {
+		return fmt.Errorf("inputs %q and %q differ beyond created_at and the embedding's xmin", l, r)
+	}
+	return nil
 }
 
 // runtimeHeldClaims binds table's one claim on each side to its own value once each lies a day
@@ -676,11 +952,16 @@ func runtimeHeldClaims(table string, left, right storetest.DatabaseDump) (identi
 	return identifierTimestampBinding{SourceColumn: table + ".claimed_at held a day ahead", LeftExpected: held[0], RightExpected: held[1], Preexisting: true}, nil
 }
 
-// runtimeComparisonControls changes copies of H's two runs, never the runs themselves, and requires
-// each change to fail in the table that names it; the extra pass, which repeats contents both trees
-// hold and renumbers what the rules record only, must compare equal.
+// runtimeComparisonControls changes copies of H's two runs, never the runs themselves. Each change
+// must add a difference, beyond the pair's own, in the table that names it; the extra pass, which
+// repeats contents both trees hold and renumbers what the rules record only, must add none. The
+// pair's own differences are the comparison's to report.
 func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 	t.Helper()
+	baseline := compareRuntimePairs(t, runs, true)
+	added := func(pair int, result identifierComparisonResult) []string {
+		return slices.DeleteFunc(slices.Clone(result.Differences), func(d string) bool { return slices.Contains(baseline[pair].Differences, d) })
+	}
 	for _, control := range []struct {
 		name, table string
 		change      func(*testing.T, *runtimeComparisonRun)
@@ -731,12 +1012,12 @@ func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 				control.change(t, &changed[1][pair])
 			}
 			for pair, result := range compareRuntimePairs(t, changed, true) {
-				named := slices.ContainsFunc(result.Differences, func(d string) bool { return strings.Contains(d, control.table) })
-				if result.Equal || !named {
-					t.Errorf("control %s, pair %d: equal=%t, want a difference in %s; differences:\n%s", control.name, pair+1, result.Equal, control.table, strings.Join(result.Differences, "\n"))
+				own := added(pair, result)
+				if !slices.ContainsFunc(own, func(d string) bool { return strings.Contains(d, control.table) }) {
+					t.Errorf("control %s, pair %d: equal=%t, want a difference in %s beyond the pair's own; differences it added:\n%s", control.name, pair+1, result.Equal, control.table, strings.Join(own, "\n"))
 					continue
 				}
-				t.Logf("control %s, pair %d failed as it should:\n%s", control.name, pair+1, strings.Join(result.Differences, "\n"))
+				t.Logf("control %s, pair %d failed as it should:\n%s", control.name, pair+1, strings.Join(own, "\n"))
 			}
 		})
 	}
@@ -746,8 +1027,8 @@ func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 			runtimeAddRepeatedPass(t, &changed[1][pair])
 		}
 		for pair, result := range compareRuntimePairs(t, changed, true) {
-			if !result.Equal {
-				t.Errorf("pair %d with one more pass on H differs:\n%s", pair+1, strings.Join(result.Differences, "\n"))
+			if own := added(pair, result); len(own) > 0 || baseline[pair].Equal && !result.Equal {
+				t.Errorf("pair %d with one more pass on H differs beyond the pair's own differences:\n%s", pair+1, strings.Join(own, "\n"))
 			}
 		}
 	})
@@ -806,6 +1087,7 @@ func runtimeReplaceEverywhere(t *testing.T, run *runtimeComparisonRun, old, repl
 		t.Fatal("the run names no head of pull request 1")
 	}
 	manifest := run.Manifest
+	manifest.Commits = maps.Clone(manifest.Commits)
 	text := strings.ReplaceAll(runtimeValueJSON(run), old, replacement)
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()

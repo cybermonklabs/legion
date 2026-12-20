@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -321,11 +322,48 @@ func runtimeLandRefusal(t *testing.T, name string) {
 		wantReason = strings.ReplaceAll(strings.ReplaceAll(wantReason, "\rfailed", "\nfailed"), "\r…", "\n…")
 	}
 	h.assert("refusal-retains-only-the-approved-conversion", "identifier-runtime", nil, reason == wantReason, map[string]string{"reason": reason, "want": wantReason})
+	if err := runtimeAwaitHorizon(t.Context(), h.database.Pool, runtimeHorizonBound, r4EventLogResetPoll); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("stop the server: %v", err)
 	}
 	h.process.WaitExit(t, "SIGTERM")
 	h.captureRefusal(name, s)
+}
+
+// TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks holds the end of a compared run's wait for
+// the event horizon (runtimeAwaitHorizon) to its bound, on a database no Dispatch process serves,
+// so that no wake moves the horizon: a persisted horizon short of the log fails the wait naming
+// the horizon and each event it lacks, and one at the newest event ends the wait at once.
+func TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var first, last int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('RTHZ', 'RTHZ', 'alice') returning key),
+		written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			select key, n, 'project.updated', '{"kind":"system","id":"runtime-horizon"}', '{}', false from project, generate_series(1, 3) n
+			returning id)
+		select min(id), max(id) from written`).Scan(&first, &last); err != nil {
+		t.Fatalf("seed three events: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into event_horizon (id, safe, safe_at) select 1, id, created_at from events where id = $1`, first); err != nil {
+		t.Fatalf("seed the persisted horizon at the first event: %v", err)
+	}
+	err := runtimeAwaitHorizon(ctx, database.Pool, 300*time.Millisecond, 50*time.Millisecond)
+	want := fmt.Sprintf("the event horizon did not cover the run's events within 300ms: event_horizon stands at safe %d, short of events %d (project.updated), %d (project.updated)", first, first+1, last)
+	if err == nil || err.Error() != want {
+		t.Errorf("a horizon no reader moves must fail the wait at its bound naming the horizon and each event it lacks:\n got %v\nwant %s", err, want)
+	}
+	if _, err := database.Pool.Exec(ctx, `update event_horizon set safe = e.id, safe_at = e.created_at from events e where e.id = $1`, last); err != nil {
+		t.Fatalf("move the persisted horizon to the newest event: %v", err)
+	}
+	if err := runtimeAwaitHorizon(ctx, database.Pool, time.Minute, 50*time.Millisecond); err != nil {
+		t.Errorf("a horizon at the newest event must end the wait at once, got %v", err)
+	}
 }
 
 // runtimeLandTestedHeads lands a passed three-member staging with no merge queue: one squash merge

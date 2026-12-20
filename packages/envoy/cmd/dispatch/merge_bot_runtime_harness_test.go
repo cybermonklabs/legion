@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -503,10 +504,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, h.repo(), claimAge.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
-	var releaseWindow func()
+	var releaseReconcile, releaseEvaluator func()
 	if scenario.compared() {
 		h.holdDuties([]string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "refs-forms-result", "search-term-stats", "document-compaction", "hnsw-freeze", "suggestion-outcomes", "server-processes", "issue-ask-repair", "text-tree-fill"})
-		releaseWindow = h.holdDuties([]string{"merge-window-reconcile", "merge-window"})
+		releaseReconcile = h.holdDuties([]string{"merge-window-reconcile"})
+		releaseEvaluator = h.holdDuties([]string{"merge-window"})
 		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_outcome_claims(repo,claimed_at) values($1,now()+interval '1 day')`, h.repo()); err != nil {
 			t.Fatal(err)
 		}
@@ -538,8 +540,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
 	})
 	close(h.ready)
-	if releaseWindow != nil {
-		releaseWindow()
+	// The window's first pass waits for the reconcile's first complete read of the repository: a
+	// pass that came first would judge every head "GitHub not read yet" in some runs and not others.
+	if releaseReconcile != nil {
+		releaseReconcile()
+		testwait.Until(t, "the window reconcile's first complete pass", func() (string, bool) {
+			var read bool
+			err := h.database.Pool.QueryRow(t.Context(), `select exists(select 1 from duty_passes where lease='merge-window-reconcile')
+				and exists(select 1 from merge_window_repositories where repo=$1 and read_at is not null)`, h.repo()).Scan(&read)
+			return fmt.Sprintf("read=%t err=%v", read, err), err == nil && read
+		})
+		releaseEvaluator()
 	}
 	return h
 }
@@ -592,10 +603,82 @@ func (h *mergeBotRuntime) holdStagingClaim() error {
 	from prior where c.repo=$1 returning prior.claimed_at`, h.repo()).Scan(&h.heldStagingClaim)
 }
 
+// runtimeHorizonBound bounds runtimeAwaitHorizon. The server's horizon writes its row at the first
+// observation a second past its last try (horizonPersistEvery, events/horizon.go) and gives that
+// write up to horizonPersistTimeout (2 s); a wake each r4EventLogResetPoll brings the observation
+// within a poll of the earliest it can write. So one try ends within 1 s + 2 s + a poll of the
+// wait's start, and the bound allows a second try after one that fails.
+const runtimeHorizonBound = 2 * (time.Second + 2*time.Second + r4EventLogResetPoll)
+
+// runtimeHorizonOwed names the events of the run's log that the persisted event horizon does not
+// cover, and "" once it stands at the newest. The row stands at an event only while that event
+// still carries the row's safe_at (persistedHorizonSQL, events/horizon.go).
+func runtimeHorizonOwed(ctx context.Context, db r4FactReader) (string, error) {
+	var safe int64
+	if err := db.QueryRow(ctx, `select coalesce((select h.safe from event_horizon h
+		join events e on e.id = h.safe and e.created_at = h.safe_at where h.id = 1), 0)`).Scan(&safe); err != nil {
+		return "", fmt.Errorf("read the persisted event horizon: %w", err)
+	}
+	rows, err := db.Query(ctx, `select id, type from events where id > $1 order by id`, safe)
+	if err != nil {
+		return "", fmt.Errorf("read the events above the persisted event horizon: %w", err)
+	}
+	lacked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id int64
+		var kind string
+		err := row.Scan(&id, &kind)
+		return fmt.Sprintf("%d (%s)", id, kind), err
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the events above the persisted event horizon: %w", err)
+	}
+	if len(lacked) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("event_horizon stands at safe %d, short of events %s", safe, strings.Join(lacked, ", ")), nil
+}
+
+// runtimeAwaitHorizon waits until the persisted event horizon covers every event of db's log, and
+// fails naming the events it lacks once bound has passed. The horizon writes its row only from an
+// observation, and a run's last event can come within a second of the write before it, so with no
+// later event the row would stay short in some runs and not others. Each poll that finds events
+// lacked sends the notification an event's insert sends (api.EventsChannel; the events_notify
+// trigger, migration 0107, fires on insert alone), which wakes the event log's readers and with
+// them an observation of the horizon.
+func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll time.Duration) error {
+	start := time.Now()
+	for {
+		owed, err := runtimeHorizonOwed(ctx, db)
+		if err != nil {
+			return err
+		}
+		if owed == "" {
+			return nil
+		}
+		if time.Since(start) >= bound {
+			return fmt.Errorf("the event horizon did not cover the run's events within %s: %s", bound, owed)
+		}
+		if _, err := db.Exec(ctx, `select pg_notify($1, '')`, api.EventsChannel); err != nil {
+			return fmt.Errorf("wake the event log's readers: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the event horizon: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
 // captureRefusal keeps a compared run for runtimeComparison: every table of the database, and the
-// run's generated values by role, which the comparison binds to the other build's.
+// run's generated values by role, which the comparison binds to the other build's. The persisted
+// event horizon must still cover the run's log as the dump is read.
 func (h *mergeBotRuntime) captureRefusal(name string, staging mergebot.Staging) {
 	h.t.Helper()
+	if owed, err := runtimeHorizonOwed(h.t.Context(), h.database.Pool); err != nil {
+		h.t.Fatal(err)
+	} else if owed != "" {
+		h.t.Fatalf("right before the dump, %s", owed)
+	}
 	if err := storetest.WriteDatabaseDump(h.t.Context(), h.database.Pool, filepath.Join(h.trace, "tables.json"), h.startedAt); err != nil {
 		h.t.Fatal(err)
 	}
