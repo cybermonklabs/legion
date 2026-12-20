@@ -75,8 +75,9 @@ type hooks struct {
 	// subject's newest record, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
-	// evidenceStatus replaces the filtered stream-status answer used to close an evidence scan.
-	// Tests supply stale index answers independently of the message-get answers.
+	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or a
+	// mailbox read whose tail is gone, so a test supplies a stale or incomplete subject index
+	// independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,

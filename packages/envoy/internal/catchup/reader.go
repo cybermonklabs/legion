@@ -268,18 +268,10 @@ type framed struct {
 	boundEnded, pageEnded bool
 }
 
-// sendFrames reads f.filter from just after f.start to f.tail through one short-lived ordered read
-// of ENVOY_MAILBOXES (bus.Client.OpenReader), made after the capture and closed as the read ends
-// (a reader), and sends each item it reads that is in its view as a catch-up frame on f.live,
-// through the storage client (sendItem); an item a merged read's view excludes is passed over, so
-// the read goes on past it to the tail. The reader takes no acknowledgement and keeps no state on
-// disk. A consumer's pending count can lag the stream, so only a delivered sequence at or above
-// the captured tail proves completion. The tail's subject joins the reader's filter as that
-// witness, and an item of it outside f.filter never becomes a frame. A tail the stream answers no
-// message for proves nothing unless the stream's first sequence, read after the miss, is above it:
-// then nothing at or below the tail remains to send. If the witness expires before the reader
-// reaches it, the read waits until ctx's deadline and answers boundEnded. A lost delivery never
-// skips an item: the reader starts again just after the last item it answered (bus.Reader.Next).
+// A consumer's pending count can lag the stream, so completion needs a delivered tail witness
+// or independent stream evidence after a missing tail. An empty full-filter index under the
+// captured identity and at or above its tail proves no matching item remains, not why it left.
+// A lost delivery never skips an item: the reader restarts after the last item it answered.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	if f.start >= f.tail {
@@ -287,8 +279,11 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	}
 	witness, err := s.store.MessageAt(ctx, native.MailboxStream, f.tail)
 	if errors.Is(err, bus.ErrNoMessage) {
-		status, statusErr := s.store.StreamStatus(ctx, native.MailboxStream, "")
-		if statusErr == nil && status.FirstSequence > f.tail {
+		status, statusErr := s.store.StreamStatus(ctx, native.MailboxStream, f.filter)
+		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
+			status, statusErr = answer(ctx, f.filter, status)
+		}
+		if statusErr == nil && status.ID == f.identity && (status.FirstSequence > f.tail || status.LastSequence >= f.tail && status.Subjects != nil && len(status.Subjects) == 0) {
 			return out, nil
 		}
 		err = errors.Join(err, statusErr)

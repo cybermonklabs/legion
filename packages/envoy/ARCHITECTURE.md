@@ -119,7 +119,8 @@ The three share one module, which pins their dependency versions, and one image;
   Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
-  A mailbox read completes by reaching its captured tail or proving that all messages through it have expired, never from a consumer's pending count, which can lag the stream.
+  A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
+  An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
