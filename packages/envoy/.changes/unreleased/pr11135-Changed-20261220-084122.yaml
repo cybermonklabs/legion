@@ -7,4 +7,4 @@ body: |-
   of any other ref is still `403 RUN_EVENT_REFUSED`, which now names the ref.
 time: 2026-12-20T08:41:22Z
 custom:
-    Issue: INFRA-6586
+  Issue: pr11135

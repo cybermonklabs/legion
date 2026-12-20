@@ -14,4 +14,4 @@ body: |-
   `internal/dispatch/citarget`, which Dispatch's reader imports.
 time: 2026-12-20T08:41:22Z
 custom:
-    Issue: INFRA-6586
+  Issue: pr11135

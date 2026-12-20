@@ -6,4 +6,4 @@ body: |-
   as on `merge_group` and `schedule`.
 time: 2026-12-20T08:53:00Z
 custom:
-    Issue: INFRA-6586
+  Issue: pr11135
