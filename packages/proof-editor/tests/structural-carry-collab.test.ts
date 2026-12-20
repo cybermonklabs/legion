@@ -9527,7 +9527,25 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
   async function sawRun(run: number, rules: SawRules = ALL_RULES, controls: SawControls = {}) {
     const head = await sawPlay(run, true, controls);
     const bare = await sawPlay(run, false, controls);
-    const merged = mergedOf(head, new Set(bare.reads[bare.reads.length - 1].map(({ id }) => id)));
+    const lost = mergedOf(head, new Set(bare.reads[bare.reads.length - 1].map(({ id }) => id)));
+    // The run without the structural edit excuses a letter lost to her merge only where main
+    // loses it too: it excuses a miss against the trace, never a result worse than main.
+    const atMain =
+      lost.size === 0
+        ? new Set<string>()
+        : new Set(
+            (await sawPlay(run, true, { ...controls, carry: false })).reads
+              .at(-1)
+              ?.map(({ id }) => id)
+          );
+    const merged = new Set([...lost].filter((id) => !atMain.has(id)));
+    if (process.env.STRUCTURAL_CARRY_PRINT_SHARED === "1") {
+      for (const id of lost) {
+        console.log(
+          `SHARED saw seed ${run}, ${JSON.stringify(controls)}: ${id} lost to her merge, ${atMain.has(id) ? "which main keeps: no named limit" : "as main loses it"}`
+        );
+      }
+    }
     const trace = { ...head.trace, merged };
     const allowed = sawTexts(trace, rules);
     const failures: string[] = [];
@@ -9955,6 +9973,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     /** Whether a surface's text, marks and authorship stripped, misses the same way against main and the bare run. */
     readonly damaged: boolean;
     readonly atMain: readonly string[];
+    /** The copies of a deleted letter whose look of the replacing writer's the carry lost with them. */
+    readonly marksLost: number;
   }[] = [];
   afterAll(() => {
     if (results.length === 0) return;
@@ -9990,6 +10010,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const family = results.flatMap(({ familyLetters, familyRuns, seed, verdict }) =>
       verdict.startsWith("(f)") ? [`${seed}:${familyRuns} runs/${familyLetters} letters`] : []
     );
+    const marked = results.flatMap(({ marksLost, seed }) =>
+      marksLost > 0 ? [`${seed}:${marksLost}`] : []
+    );
     const shapes = grouped(({ failures: each, verdict }) =>
       verdict === "pass" ? [] : each.map((failure) => `${verdict}: ${kindOf(failure)}`)
     );
@@ -9998,7 +10021,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       verdict.startsWith("(c)") ? each.map(kindOf) : []
     );
     console.log(
-      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; runs the diff family excused: ${family.join(" ") || "none"}; text worse than main: ${damagedSeeds.join(" ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
+      `other writers' generated seeds: ${results.length} run, ${failed} failed; verdicts: ${verdicts.join("; ") || "none"}; runs the diff family excused: ${family.join(" ") || "none"}; the replacing writer's marks lost with her copies: ${marked.join(" ") || "none"}; text worse than main: ${damagedSeeds.join(" ") || "none"}; shapes by verdict: ${shapes.join("; ") || "none"}; worse than main: ${worse.join("; ") || "none"}; as at main in (c): ${atMain.join("; ") || "none"}; cases: ${totals.join(", ")}; rewrites ${rewrites}; failures: ${failures.join("; ") || "none"}; comebacks by case: ${comebacks.join("; ") || "none"}; counts: ${counts.join(" ")}`
     );
   });
 
@@ -10049,9 +10072,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * or, in the order, the look a later letter of Alice's takes from a copy the carry deleted, or
    * the place of a carried letter inside a run of equal letters beside it; the authored-letter
    * allowance for the letters the carry left out, as for a drop through the `unlike` pool; the
-   * family of y-prosemirror's diff, which `judgeSeed` reads; or, for the collected-items limit, the
-   * copy it aligns against as Bob's twin held it after the frame, read as Alice's edit wrote it
-   * instead, and the breaks his page kept, read from his own edits instead.
+   * family of y-prosemirror's diff, which `judgeSeed` reads; the replacing writer's mark lost with
+   * her copy of a letter another writer deleted, which `judgeSeed` reads too; or, for the
+   * collected-items limit, the copy it aligns against as Bob's twin held it after the frame, read
+   * as Alice's edit wrote it instead, and the breaks his page kept, read from his own edits instead.
    */
   type Without =
     | keyof Cases
@@ -10073,7 +10097,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "copy at her edit"
     | "breaks kept by his edits"
     | "names by swap"
-    | "break by place only";
+    | "break by place only"
+    | "mark on a deleted copy";
   /**
    * A state an eighth-case pair can read as: as its case states (exactly one stands, or at least
    * one), both standing, or neither.
@@ -10102,6 +10127,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly deletedRetyped: ReadonlySet<string>;
     /** The items of the reads that stand for a letter Bob deleted: its own, or her copy of it. */
     readonly deletedItems: ReadonlySet<string>;
+    /** The look each of `deletedItems` reads in the letter it stands for, as its writer wrote it. */
+    readonly deletedOwnLooks: ReadonlyMap<string, string>;
     /** The items of Alice's copy as her edit wrote it, or of her text where she made none. */
     readonly copyItems: ReadonlySet<string>;
     /**
@@ -12851,6 +12878,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         twoWriters,
         deletedRetyped,
         deletedItems,
+        deletedOwnLooks: new Map(
+          [...deletedItems].map((id) => [id, looks.get(nameIn(id) ?? "") ?? ""] as const)
+        ),
         copyItems: new Set(aliceCopies.map(({ id }) => id)),
         placedOthers,
         wide: widened,
@@ -13025,6 +13055,36 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
     }
     return found;
+  }
+
+  /**
+   * The copies `miss` loses where it is the replacing writer's mark loss, else none: `miss`, a
+   * surface's look as `Played.misses` keys it, is a look of Alice's the trace needs that main keeps
+   * only on her copies of letters Bob deleted, each letter's own look another, so y-prosemirror's
+   * diff set hers there by place. The carry deletes such a copy by its identity, so the head reads
+   * neither the copy nor the look.
+   */
+  function markLossOf(head: Played, main: Played, miss: string): readonly string[] {
+    const [surface, kind] = miss.split(" ");
+    const look = miss.slice(`${surface} ${kind} `.length);
+    if (kind !== "less" || look.startsWith("<")) return [];
+    const marks = JSON.parse(look.slice(1)) as [string, { readonly by?: string }][];
+    if (!marks.some(([key, value]) => key === "proofAuthored" && value.by === "human:alice")) {
+      return [];
+    }
+    const read = head.reads.get(surface) ?? [];
+    const held = new Set(read.map(({ id }) => id));
+    const atMain = (main.reads.get(surface) ?? []).filter((token) => token.look === look);
+    const copies = atMain.flatMap(({ id }) =>
+      main.copyItems.has(id) &&
+      main.deletedItems.has(id) &&
+      main.deletedOwnLooks.get(id) !== look &&
+      !held.has(id)
+        ? [id]
+        : []
+    );
+    const elsewhere = atMain.length - copies.length;
+    return elsewhere > read.filter((token) => token.look === look).length ? [] : copies;
   }
 
   /**
@@ -13532,7 +13592,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Plays seed `run`, or a written trace, as the carry writes it and with nothing replaced, and
    * main where either misses, every run read without `without` where a control takes a reading
-   * away, and gives the verdict: what blocks, what is as at main, and what the families excused.
+   * away, and gives the verdict: what blocks, what is as at main, what the families excused, and
+   * how many copies the replacing writer's mark loss took.
    */
   async function judgeSeed(run: number | Trace, without?: Without, controls?: Controls) {
     const played = await play(run, "the carry", without, controls);
@@ -13546,6 +13607,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     let familyRuns = 0;
     let familyLetters = 0;
     let damaged: string[] = [];
+    let marksLost = 0;
     // For Bob and Alice alone, a needed letter or break Bob's page typed that the run with nothing
     // replaced keeps by item stands in the head by item, its own or the one its carry wrote for
     // it, whatever the looks' counts: a break has one look, and one his copy's comeback leaves
@@ -13558,42 +13620,53 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     if (head.failures.length > 0 || bare.goneDisagree.length > 0 || lostByItem.length > 0) {
       const main = await play(run, "main", without, controls);
       atMain = asAtMain(head, main);
-      // A failing look is the editor's own where the carry's run misses the trace on it by no
-      // more than the run with nothing replaced does: main reads better there only by losing
-      // Bob's deletes. Past that, a look blocks where it is also worse than main, and for Bob
-      // and Alice alone it blocks anyway.
+      // The run with nothing replaced excuses a miss against the trace, never a result worse than
+      // main: a failing look is the editor's own where the carry's run misses the trace on it by
+      // no more than that run does, and it blocks wherever it reads worse than main but for a
+      // stated limit; for Bob and Alice alone, a miss past that run blocks too.
       const blockingOf = (played: Played) => {
         const atWorse = worseThanMain(played, main);
         const counted = keptOf(played, bare);
         const past = [...new Set([...played.misses.keys(), ...atWorse.keys()])].filter((miss) =>
           beyondBare(counted.head, counted.bare, miss)
         );
+        // The replacing writer's mark loss, a limit worse than main.
+        const marked = new Map(
+          without === "mark on a deleted copy"
+            ? []
+            : [...atWorse.keys()].flatMap((miss) => {
+                const copies = markLossOf(played, main, miss);
+                return copies.length === 0 ? [] : [[miss, copies] as const];
+              })
+        );
         return {
           beyond: past,
-          blocking: past.filter((miss) => atWorse.has(miss) || played.twoWriters),
+          blocking: [...new Set([...atWorse.keys(), ...(played.twoWriters ? past : [])])].filter(
+            (miss) => !marked.has(miss)
+          ),
           kept: counted,
+          marked,
           worseAtMain: atWorse,
         };
       };
-      const { beyond, blocking, kept, worseAtMain } = blockingOf(head);
+      const { beyond, blocking, kept, marked, worseAtMain } = blockingOf(head);
+      marksLost = new Set([...marked.values()].flat()).size;
       worse = blocking.map((miss) => {
         const atWorse = worseAtMain.get(miss);
+        const bareRun = beyond.includes(miss) ? "past" : "as";
         return atWorse !== undefined
-          ? `(1) past the run with nothing replaced, and ${atWorse}`
+          ? `(1) ${bareRun} the run with nothing replaced, and ${atWorse}`
           : `(2) past the run with nothing replaced, two writers: ${describeMiss(miss)}`;
       });
       const writers = head.twoWriters ? "two writers" : "Carol or Bob's Undo";
-      // A surface blocks whatever its looks where its text, marks and authorship stripped,
-      // misses the same way against main and against the run with nothing replaced: the same
-      // letter short of both, or over both, or the letters out of order against both. Looks
-      // judged one by one let a lost letter pass where its count is split among looks that each
-      // keep within their own bound, from the trace for one and from main for another.
-      damaged = [...head.reads.keys()].filter((surface) => {
-        const pastBare = textWorse(head, bare, surface);
-        return [...textWorse(head, main, surface, leftOutOf(head, main, surface))].some((each) =>
-          pastBare.has(each)
-        );
-      });
+      // A surface blocks whatever its looks where its text, marks and authorship stripped, reads
+      // worse than main's: a letter short of both the trace and main, or over both, or the
+      // letters out of order against main. Looks judged one by one let a lost letter pass where
+      // its count is split among looks that each keep within their own bound, from the trace for
+      // one and from main for another.
+      const textAtMain = (surface: string) =>
+        textWorse(head, main, surface, leftOutOf(head, main, surface));
+      damaged = [...head.reads.keys()].filter((surface) => textAtMain(surface).size > 0);
       // v40's family of y-prosemirror's diff: in a run of equal adjacent letters that holds a
       // letter typed by an edit the diff wrote away from its caret, a look may move, never
       // appear, vanish or leave the run. Each look's count is the same whatever the looks'
@@ -13624,7 +13697,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
               })
           );
           const given =
-            (textWorse(head, main, surface, leftOutOf(head, main, surface)).size === 0
+            (textAtMain(surface).size === 0
               ? borrowedLooks(head, main, surface, excess)
               : undefined) ??
             (placedLooks(
@@ -13676,10 +13749,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const textOf = (played: Played, surface: string) =>
         (played.reads.get(surface) ?? []).map(({ look }) => bareLook(look)).join("");
       worse.push(
-        ...damaged.map(
-          (surface) =>
-            `(1) past the run with nothing replaced, and the text, marks stripped, is worse than main's: ${textOf(head, surface)}, at main ${textOf(main, surface)}, on ${surface}`
-        )
+        ...damaged.map((surface) => {
+          const pastBare = textWorse(head, bare, surface);
+          const bareRun = [...textAtMain(surface)].some((each) => pastBare.has(each))
+            ? "past"
+            : "as";
+          return `(1) ${bareRun} the run with nothing replaced, and the text, marks stripped, is worse than main's: ${textOf(head, surface)}, at main ${textOf(main, surface)}, on ${surface}`;
+        })
       );
       const excused =
         blocking.length > 0 &&
@@ -13708,23 +13784,45 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       verdict =
         worse.length === 0 && head.failures.length === 0
           ? "pass"
-          : excused && byItem.length === 0
-            ? `(f) looks moved among equal letters, ${writers}`
-            : cleanedUp && byItem.length === 0
-              ? `(g) another page's format cleanup, ${writers}`
-              : worse.some((each) => each.startsWith("(1)"))
-                ? `(b) worse than main, ${writers}`
-                : beyond.length === 0 && damaged.length === 0 && byItem.length === 0
-                  ? `(a) as with no structural edit, ${writers}`
-                  : `(c) as at main, ${writers}`;
+          : marksLost > 0 && !worse.some((each) => each.startsWith("(1)"))
+            ? `(h) the replacing writer's mark lost with her copy of a deleted letter, ${writers}`
+            : excused && byItem.length === 0
+              ? `(f) looks moved among equal letters, ${writers}`
+              : cleanedUp && byItem.length === 0
+                ? `(g) another page's format cleanup, ${writers}`
+                : worse.some((each) => each.startsWith("(1)"))
+                  ? `(b) worse than main, ${writers}`
+                  : beyond.length === 0 && damaged.length === 0 && byItem.length === 0
+                    ? `(a) as with no structural edit, ${writers}`
+                    : `(c) as at main, ${writers}`;
+      // A sweep lists each result worse than main that the run with nothing replaced shares, by
+      // look and by text, which blocks unless it is the mark loss.
+      if (process.env.STRUCTURAL_CARRY_PRINT_SHARED === "1") {
+        const name = `seed ${typeof run === "number" ? run : "of a written trace"}`;
+        const delivery = controls === undefined ? "its own delivery" : JSON.stringify(controls);
+        const lines = [...worseAtMain].flatMap(([miss, found]) =>
+          beyond.includes(miss)
+            ? []
+            : [`${found}: ${marked.has(miss) ? "the replacing writer's mark loss" : "no named limit"}`]
+        );
+        for (const surface of head.reads.keys()) {
+          const pastBare = textWorse(head, bare, surface);
+          for (const each of textAtMain(surface)) {
+            if (!pastBare.has(each)) lines.push(`text ${each}, on ${surface}: no named limit`);
+          }
+        }
+        for (const line of lines) {
+          console.log(`SHARED ${name}, ${delivery}, verdict ${verdict}: ${line}`);
+        }
+      }
     }
-    return { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse };
+    return { atMain, bare, damaged, familyLetters, familyRuns, head, marksLost, verdict, worse };
   }
 
   const windowSeeds = seedRuns("STRUCTURAL_CARRY", 60, [...STATED.map(([run]) => run), ...PINNED]);
   for (const run of windowSeeds) {
     test(`seed ${run}`, async () => {
-      const { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse } =
+      const { atMain, bare, damaged, familyLetters, familyRuns, head, marksLost, verdict, worse } =
         await judgeSeed(run);
       results.push({
         damaged: damaged.length > 0,
@@ -13735,6 +13833,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         comebacks: head.comebacks,
         failures: head.failures,
         rewrites: head.rewrites,
+        marksLost,
         seed: run,
         size: head.size,
         verdict,
@@ -13975,9 +14074,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict).toBe("pass");
   });
   // y-prosemirror's diff can set the replacing writer's marks on her copy of a letter the typist
-  // deleted; the carry deletes that copy by its identity, and her typed letter then reads as it
-  // would with no replacement.
-  test(`seed 278, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker, reads a, a break, b b b c on every surface, Alice's strong look lost where main keeps it, and the generated check judges it as at main: y-prosemirror's diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; his page deletes that copy, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, and the run with nothing replaced loses the look with the seed's b, as the head does`, async () => {
+  // deleted; the carry deletes that copy by its identity, and her mark with it, which main keeps
+  // only by bringing back the letters the typist deleted.
+  test(`seed 278, in acb, Bob deletes c and b and puts a break after a; Alice, who has none of it, types b and c, Tabs, then types b and a strong b, and her writes reach Bob live in one merged frame after his; Carol, offline, pastes cbQ and comes back by a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker or one that writes it, alike: every surface reads a, a break, b b b c, a mark y-prosemirror's diff set on her copy of a letter Bob deleted, worse than main: Alice's strong look lost, which main keeps; the diff writes marks by place, so the look of her strong b stands on her copy of the seed's b, the letter at her caret, which Bob deleted; Bob's page's carry deletes that copy on her merged frame, and her look with it, and her b's stand in the looks their places then gave; main keeps that copy, and with it her look, only by bringing back the seed's c and b, which Bob deleted; the run with nothing replaced loses the look with the seed's b too, so the generated check reads the seed under that limit; without the limit (a control), it blocks as worse than main on every surface, since that run excuses no result worse than main`, async () => {
+    expect(drawTrace(278)).toMatchObject({
+      carolSees: "neither",
+      order: "the typing first",
+      via: "one merged frame",
+    });
     const head = await judgeSeed(278, undefined, NO_MARKER);
     const main = await play(278, "main", undefined, NO_MARKER);
     const seed = (letter: string) => `${letter} (by human:seed)`;
@@ -14021,10 +14125,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         (surface) => `lost where main keeps it: ${strong} 0, at main 1, on ${surface}`
       )
     );
-    const kept = keptOf(head.head, head.bare);
-    expect([...lost.keys()].filter((miss) => beyondBare(kept.head, kept.bare, miss))).toEqual([]);
-    expect(head.worse).toEqual([]);
-    expect(head.verdict).toBe("(c) as at main, Carol or Bob's Undo");
+    expect([head.verdict, head.marksLost]).toEqual([
+      "(h) the replacing writer's mark lost with her copy of a deleted letter, Carol or Bob's Undo",
+      1,
+    ]);
+    const marked = await judgeSeed(278, undefined, { before: "nothing" });
+    expect([looksOf(marked.head), marked.verdict]).toEqual([looksOf(head.head), head.verdict]);
+    const control = await judgeSeed(278, "mark on a deleted copy", NO_MARKER);
+    expect([control.verdict, control.marksLost, control.worse]).toEqual([
+      "(b) worse than main, Carol or Bob's Undo",
+      0,
+      [...head.head.reads.keys()].map(
+        (surface) =>
+          `(1) as the run with nothing replaced, and lost where main keeps it: ${strong} 0, at main 1, on ${surface}`
+      ),
+    ]);
   });
   test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main; with the close releasing the batch his window held, each frame read alone (a control), as before a close dropped it, Carol's a b and the break at the end are lost and the seed's a stands: a b a b, a break, c c, unlike the answer in one frame", async () => {
     expect([beforeTheAnswerOf(4), dropsFirstOf(4)]).toEqual(["the last batch's updates", true]);

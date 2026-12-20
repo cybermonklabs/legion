@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# The collab file's generators at every seed the merge group's targets and :bun_test run, with the
+# judge rule that the run with nothing replaced excuses no result worse than main, and
+# STRUCTURAL_CARRY_PRINT_SHARED=1, which prints each such result the rule moves (SHARED lines).
+# Shards run side by side; each prints its exit, its failing rows, its SHARED lines and the
+# generator's summary line.
+set -u
+root=$(git rev-parse --show-toplevel)
+cd "$root" || exit 70
+OUT=/work/out
+mkdir -p "$OUT"
+LIST="$root/tmp-l3417-proofrows/list-junit.ts"
+echo "commit $(git rev-parse HEAD)"
+git cat-file -p HEAD | sed -n '1,3p'
+/work/bin/rt-npm-cache bun install --frozen-lockfile > "$OUT/install.log" 2>&1 || {
+  tail -40 "$OUT/install.log"
+  exit 70
+}
+cd packages/proof-editor || exit 70
+FILE=tests/structural-carry-collab.test.ts
+WINDOW='generated:.other.writers.type.beside.*seed.[0-9]+$'
+NOMARKER='generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main.past.the.run.with.nothing.replaced$'
+BREAKS='generated:.Bob.deletes.letters.and.inserts.or.deletes.hard.breaks.*seed.[0-9]+$'
+# name|prefix|first|count|pattern ("" runs the whole file at :bun_test's seeds)
+shards=(
+  "bun-test-share|STRUCTURAL_CARRY|1|60|"
+)
+for from in 61 241 421 601 781 961 1141 1321; do
+  shards+=("window-$from|STRUCTURAL_CARRY|$from|$((from + 179))|$WINDOW")
+done
+for from in 61 541 1021; do
+  shards+=("no-marker-$from|STRUCTURAL_CARRY|$from|$((from + 479))|$NOMARKER")
+done
+for from in 151 651; do
+  shards+=("breaks-$from|STRUCTURAL_CARRY_BREAK|$from|$((from + 499))|$BREAKS")
+done
+shard() {
+  IFS='|' read -r name prefix first count pattern <<< "$1"
+  local env=(STRUCTURAL_CARRY_PRINT_SHARED=1)
+  [ "$first" != 1 ] && env+=("${prefix}_SEEDS=$count" "${prefix}_SEEDS_FROM=$first")
+  local filter=()
+  [ -n "$pattern" ] && filter=(-t "$pattern")
+  env "${env[@]}" bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline \
+    --reporter=junit --reporter-outfile="$OUT/$name.xml" "$FILE" "${filter[@]}" > "$OUT/$name.log" 2>&1
+  echo "$?" > "$OUT/$name.exit"
+}
+export -f shard
+export OUT FILE
+start=$(date +%s)
+printf '%s\n' "${shards[@]}" | xargs -d '\n' -P 7 -I{} bash -c 'shard "$1"' _ {}
+echo "all shards took $(($(date +%s) - start)) s"
+for entry in "${shards[@]}"; do
+  name=${entry%%|*}
+  echo "== $name: exit $(cat "$OUT/$name.exit")"
+  bun "$LIST" "$OUT/$name.xml" | grep -E '^(FAIL|ran:)' | cut -c1-400
+  grep -E '^SHARED ' "$OUT/$name.log" | sort -u
+  grep -E "^other writers' generated seeds: " "$OUT/$name.log" | cut -c1-3000
+  grep -E '^(Ran |error: .*(SEEDS|seed of the run))' "$OUT/$name.log"
+done
+echo "SHARED lines, all shards, unique:"
+cat "$OUT"/*.log | grep -E '^SHARED ' | sort -u | wc -l
