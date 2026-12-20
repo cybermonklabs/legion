@@ -911,11 +911,11 @@ type Issue struct {
 	HeldFrom string `json:"heldFrom,omitempty"`
 	// LingerUntil is when the linger of a tree whose work finished runs out
 	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and re-admission clears it. It is what keeps HoldReason's
-	// own suppression honest — a held issue of a lingering tree is served no reason, so without
-	// this key an absent reason reads either as a hold nobody has given a reason or as a tree
-	// that lingers, and a reader of the two cannot tell which. The controller's texts turn on
-	// that difference.
+	// only a root carries a linger, and a re-admission or a request on the root clears it. It is
+	// what keeps HoldReason's own suppression honest — a held issue of a lingering tree is served
+	// no reason, so without this key an absent reason reads either as a hold nobody has given a
+	// reason or as a tree that lingers, and a reader of the two cannot tell which. The
+	// controller's texts turn on that difference.
 	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
 	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
 	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
