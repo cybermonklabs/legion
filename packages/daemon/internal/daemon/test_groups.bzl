@@ -1477,6 +1477,7 @@ GROUPS = [
     [
         "TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit",
         "TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne",
+        "TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark",
         "TestABaseBatchReadCarriesTheBaseCommitGitHubNames",
         "TestABasePushDuringAClimbsFirstReadKeepsItsRead",
         "TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce",
@@ -1727,6 +1728,7 @@ GROUPS = [
         "TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement",
         "TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts",
         "TestALaunchUnderARoundWithNoProcessIsLaunchedOnce",
+        "TestALaunchWhoseRecordTheStoreRefusedBeforeTheBootReconciledLaunchesOnceItReconciles",
         "TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames",
         "TestALaunchsFinishThatTakesARoundsRecordEndsThatRound",
         "TestALaunchsGateRefusalCarriesABoundedPartOfWhatThePanesHelperWrote",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -106,4 +107,89 @@ func TestARetryWhileTheClaimsWritesAreHeldIsAnsweredStoreUnavailable(t *testing.
 			t.Errorf("Retry-After = %q, want none, as before", got)
 		}
 	})
+}
+
+// The operator's retry of a failed phase worker while its claim's writes are held after a claim
+// write the store refused is answered 503 STORE_UNAVAILABLE: its first act, the emptying of the
+// worker's window of failed launches (supervise.Machine.PrepareAskedRetry), changes nothing and
+// answers the window's wait, so the worker keeps its failed launches, nothing is launched, and the
+// operator asks again once the window is over.
+//
+// The negative control is PrepareAskedRetry asking no window before it changes the claim, under
+// which the retry is the 500 of a failed action and the worker's window is emptied in memory over
+// a row that still counts its failed launches.
+func TestAPhaseWorkersRetryWhileItsWritesAreHeldIsAnsweredStoreUnavailable(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+	h.supervisor.deps.Store = refusing
+	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+	refusedLaunch := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
+	worker := spawnBody()
+	worker.Issue, worker.Role = "LEGION-209", claim.RoleImplementer
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("spawn of a worker whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	token, err := claim.NewToken(testProject, worker.Issue, worker.Role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := h.supervisor.Machine(token)
+	c := m.Claim()
+	failed := len(c.LaunchFailureTimes)
+	if c.State != supervise.StateFailed || failed == 0 {
+		t.Fatalf("setup: the worker is %s counting the failed launches %v, want failed with some counted", c.State, c.LaunchFailureTimes)
+	}
+	refusing.armed.Store(true)
+	if err := m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); err == nil {
+		t.Fatal("the claim write the store refused answered no error")
+	}
+	spawns := len(h.runtime.CallsOf("Spawn"))
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+
+	sentence := refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
+	if !strings.Contains(sentence, "retry "+string(token)+" made nothing and wrote nothing") {
+		t.Errorf("the refusal says %q, want it to say the retry made nothing", sentence)
+	}
+	if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != failed || len(h.runtime.CallsOf("Spawn")) != spawns {
+		t.Errorf("after the retry the worker is %s counting the failed launches %v, with %d spawns more; want it failed as it was, counting %d, spawned no more",
+			got.State, got.LaunchFailureTimes, len(h.runtime.CallsOf("Spawn"))-spawns, failed)
+	}
+}
+
+// An architect's assignment that retries its reviewer, failed on a moved head, while that
+// reviewer's claim writes are held after a claim write the store refused is recorded and answered
+// 503 STORE_UNAVAILABLE: the reviewer's retry, whose first act (PrepareAskedRetry) would empty its
+// window of failed launches, makes nothing and writes nothing, and the architect assigns again
+// once the window is over. The reviewer stays failed with its failed launches counted.
+//
+// The negative control is the route answering the window's wait of that first act as any other
+// failure of it (retryFailedReviewer's logged failure), under which the assignment is answered 200
+// while its reviewer was not started again.
+func TestAnAssignmentWhileItsReviewersWritesAreHeldIsAnsweredStoreUnavailable(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
+	h.supervisor.deps.Store = refusing
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+	refusing.armed.Store(true)
+	c := m.Claim()
+	if err := m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); err == nil {
+		t.Fatal("the claim write the store refused answered no error")
+	}
+	launches := launchesOf(h)
+
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+
+	sentence := refused(t, recorder, http.StatusServiceUnavailable, "STORE_UNAVAILABLE")
+	if !strings.Contains(sentence, "is recorded") || !strings.Contains(sentence, string(token)) {
+		t.Errorf("the refusal says %q, want it to say the assignment is recorded and name the reviewer", sentence)
+	}
+	if got := m.Claim(); got.State != supervise.StateFailed || len(got.LaunchFailureTimes) != 3 || launchesOf(h) != launches {
+		t.Errorf("after the assignment the reviewer is %s counting the failed launches %v, launched %d more times; want it failed as it was, counting three, launched no more",
+			got.State, got.LaunchFailureTimes, launchesOf(h)-launches)
+	}
 }

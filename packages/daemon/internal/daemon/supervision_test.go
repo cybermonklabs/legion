@@ -778,6 +778,13 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 // not answer refuses the release of an uncertain launch, until the returned function lets it through.
 func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	t.Helper()
+	return refuseClaimWrites(t, cfg, token, "new.state = 'queued'")
+}
+
+// refuseClaimWrites has the store refuse every write of token's claim whose new row meets when, a
+// condition of a trigger's WHEN clause over new, until the returned function lets it through.
+func refuseClaimWrites(t *testing.T, cfg config.Config, token claim.Token, when string) func() {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, cfg.PostgresDSN)
 	if err != nil {
@@ -787,10 +794,10 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	for _, statement := range []string{
 		"create function " + name + "() returns trigger language plpgsql as $$ begin raise exception 'the store refused the write'; end $$",
 		"create trigger " + name + " before insert or update on claims for each row when (new.token = '" + string(token) +
-			"' and new.state = 'queued') execute function " + name + "()",
+			"' and " + when + ") execute function " + name + "()",
 	} {
 		if _, err := st.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("make the store refuse the release: %v", err)
+			t.Fatalf("make the store refuse the claim's writes: %v", err)
 		}
 	}
 	var once sync.Once
@@ -798,7 +805,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 		once.Do(func() {
 			for _, statement := range []string{"drop trigger if exists " + name + " on claims", "drop function if exists " + name + "()"} {
 				if _, err := st.Pool().Exec(ctx, statement); err != nil {
-					t.Errorf("let the store take the release: %v", err)
+					t.Errorf("let the store take the claim's writes: %v", err)
 				}
 			}
 		})

@@ -306,16 +306,28 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
+	// issueStatus is the status each issue's record holds (the issues table's status), by issue
+	// key; an issue it holds none of has no record.
+	issueStatus map[string]string
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		claims:     map[claim.Token]Claim{},
-		deliveries: map[claim.Token]Delivery{},
-		confirmed:  map[claim.Token]Delivery{},
-		failures:   map[string]error{},
-		holds:      map[Hold]claim.Token{},
+		claims:      map[claim.Token]Claim{},
+		deliveries:  map[claim.Token]Delivery{},
+		confirmed:   map[claim.Token]Delivery{},
+		failures:    map[string]error{},
+		holds:       map[Hold]claim.Token{},
+		issueStatus: map[string]string{},
 	}
+}
+
+// setIssueStatus writes status as issue's record's status, as a person's move of the issue in
+// Dispatch reaches the record.
+func (s *memStore) setIssueStatus(issue, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issueStatus[issue] = status
 }
 
 // HoldSessions is the store's: the first claim to record a name holds it, all of one call's names

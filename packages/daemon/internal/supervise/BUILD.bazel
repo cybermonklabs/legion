@@ -112,6 +112,7 @@ go_test(
         "kept_pod_refusal_test.go",
         "laterefusal_test.go",
         "launch_failure_window_test.go",
+        "launch_gate_test.go",
         "leakcheck_test.go",
         "lifecycle_test.go",
         "look_task_test.go",
