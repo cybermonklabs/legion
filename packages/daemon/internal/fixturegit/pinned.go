@@ -86,12 +86,20 @@ var jjPinFiles = []string{
 }
 
 // findJJPins is the first of jjPinFiles found walking up from the test's working directory: the
-// directory it is in, and its path relative to that directory.
+// directory it is in, and its path relative to that directory. Under Bazel, whose go_test starts in
+// its runfiles (TEST_SRCDIR), the walk stops at their root: above it, a test run outside the
+// sandbox reaches the execroot's links into the live checkout, whose manifest no target declares,
+// so a target whose data lost :jj_rows fails by name rather than read it. A test whose working
+// directory is outside the runfiles walks up to the file system's root: a plain go test, and one
+// a program starts in a tree of its own while TEST_SRCDIR is still set, as the models command
+// starts a model's Go test in its scratch tree.
 func findJJPins() (dir, relative string, err error) {
 	dir, err = os.Getwd()
 	if err != nil {
 		return "", "", err
 	}
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
 		for _, candidate := range jjPinFiles {
 			if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
@@ -99,11 +107,28 @@ func findJJPins() (dir, relative string, err error) {
 			}
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it up to the root of its runfiles, TEST_SRCDIR %s: a Bazel test that links this package holds //packages/daemon/internal/fixturegit:jj_rows through the package's data", strings.Join(jjPinFiles, ", "), top)
+		}
 		if parent == dir {
 			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it", strings.Join(jjPinFiles, ", "))
 		}
 		dir = parent
 	}
+}
+
+// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
+// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
 }
 
 // readJJPin reads the version and digest of row from the jj rows of the repository the test runs

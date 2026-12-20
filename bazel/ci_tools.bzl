@@ -1,5 +1,5 @@
-"""The rules that read .github/ci-tools.yaml: the repository rules that fetch the tools tests run
-as declared inputs, each held to a digest a file of this repository pins, and ci_tools_rows.
+"""The repository rules that fetch the tools tests run as declared inputs, each held to a digest a
+file of this repository pins.
 
 ci_tools_row: the fields of one row of .github/ci-tools.yaml, which bun_toolchain
   (bazel/bun/repositories.bzl) and ci_tools_archive read.
@@ -15,9 +15,6 @@ pinned_release_archive: an asset that a pin file of its own names and a Dockerfi
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
   Codex's .codex-pin), held to its registry integrity.
-ci_tools_rows: the named rows of the manifest alone, as a file of the manifest's shape, for a test
-  that reads a few rows: a change to any other row, or to the manifest's comments, leaves the file's
-  bytes as they were, so it re-keys no such test.
 
 Each repository writes ci_tools_row.txt at its root, one line naming what it holds: a tool entry
 (bazel/tools/defs.bzl) names that file where it needs the repository's own directory (QUINT_HOME).
@@ -26,10 +23,11 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 def ci_tools_row(text, name):
     """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
 
-    A row starts at a `  - ` line under `tools:` and holds flat `key: value` lines indented four
-    spaces; its `name:` may sit on the dash line or below it, as the manifest's first row, which
-    opens with a comment, has it. Starlark has no YAML reader, and a row of another shape fails its
-    caller's fetch by name.
+    A row starts at a `  -` line under `tools:`, alone or with a first key or a comment after it,
+    and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
+    below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
+    reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
+    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
     """
     rows = []
     in_tools = False
@@ -41,7 +39,7 @@ def ci_tools_row(text, name):
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
-        if line.startswith("  - "):
+        if line.startswith("  - ") or line.rstrip() == "  -":
             rows.append({})
             line = "    " + line[len("  - "):]
         if not rows:
@@ -332,68 +330,4 @@ npm_pinned_tarball = repository_rule(
         "version": attr.string(default = "{version}", doc = "The package version, {version} being the pin's: Codex publishes each platform as <version>-<platform>."),
     },
     doc = "An npm package's tarball at the version a pin file names, held to its sha512 integrity.",
-)
-
-# The rows of the manifest ($1) named by the arguments after $2, written to $2 as a `tools:` list of
-# the manifest's shape, in the manifest's order, without its comments. A row is read as
-# ci_tools_row reads one; a named row that is missing, named twice, or holds a nested value (a line
-# indented past its keys, which this copy would drop) fails the action by name.
-_ROWS = """
-set -eu
-manifest=$1
-out=$2
-shift 2
-awk -v wanted="$*" -v manifest="$manifest" '
-BEGIN { count = split(wanted, names, " "); for (i = 1; i <= count; i++) want[names[i]] = 1 }
-function flush(   i) {
-    if (name in want) {
-        seen[name]++
-        if (nested) { printf "ci_tools_rows: the row %s of %s holds a nested value, which this copy would drop\\n", name, manifest > "/dev/stderr"; failed = 1 }
-        printf "  - %s\\n", keys[1]
-        for (i = 2; i <= n; i++) printf "    %s\\n", keys[i]
-    }
-    n = 0; name = ""; nested = 0
-}
-function key(text) {
-    keys[++n] = text
-    if (text ~ /^name:/) { name = text; sub(/^name:[ ]*/, "", name); sub(/[ ]+$/, "", name); gsub(/"/, "", name) }
-}
-/^tools:/ { intools = 1; print "tools:"; next }
-!intools { next }
-/^[^ #]/ { flush(); intools = 0; next }
-/^  - / { flush(); rest = substr($0, 5); if (rest !~ /^#/ && rest != "") key(rest); next }
-/^    [^ #]/ { key(substr($0, 5)); next }
-/^     +[^ #]/ { nested = 1; next }
-END {
-    flush()
-    for (i = 1; i <= count; i++) {
-        if (seen[names[i]] != 1) { printf "ci_tools_rows: %s holds %d rows named %s, and this copy takes exactly one\\n", manifest, seen[names[i]], names[i] > "/dev/stderr"; failed = 1 }
-    }
-    exit failed
-}' "$manifest" > "$out"
-"""
-
-def _ci_tools_rows_impl(ctx):
-    out = ctx.actions.declare_file(ctx.label.name + ".yaml")
-    args = ctx.actions.args()
-    args.add(ctx.file.ci_tools)
-    args.add(out)
-    args.add_all(ctx.attr.rows)
-    ctx.actions.run_shell(
-        command = _ROWS,
-        arguments = [args],
-        inputs = [ctx.file.ci_tools],
-        outputs = [out],
-        mnemonic = "CiToolsRows",
-        progress_message = "Copying the rows %{label} names out of .github/ci-tools.yaml",
-    )
-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
-
-ci_tools_rows = rule(
-    implementation = _ci_tools_rows_impl,
-    attrs = {
-        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest: //:.github/ci-tools.yaml."),
-        "rows": attr.string_list(mandatory = True, allow_empty = False, doc = "The names of the rows to copy."),
-    },
-    doc = "`name`.yaml: the named rows of the manifest as a `tools:` list of its shape, so a reader of a few rows holds only those.",
 )
