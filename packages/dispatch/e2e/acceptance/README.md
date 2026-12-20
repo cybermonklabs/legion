@@ -410,6 +410,8 @@ the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's hea
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/inbox-open-press.md` documents the drivers of the checks `c-open` and `c-thread`: the Inbox open press, its view moves and Inbox thread parity.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
