@@ -521,6 +521,37 @@ func TestAContextWindowCutCompactsTheSession(t *testing.T) {
 	}
 }
 
+// A method that falls through is recorded on the checkpoint the next method writes: a soft
+// compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
+// the checkpoint. Control: a driver that drops the attempts writes a checkpoint with none.
+func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft, shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			return failed("the summary model is down"), nil
+		}
+		return say("answered"), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "c1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	ev := r.await(sid, "the checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+	})
+	cp := decode[event.Checkpoint](t, ev)
+	if cp.Method != event.MethodShake || len(cp.Attempts) != 1 || cp.Attempts[0].Method != event.MethodSoft ||
+		!strings.Contains(cp.Attempts[0].Reason, "no model wrote the summary") {
+		t.Fatalf("the checkpoint is %s with attempts %+v, want shake after soft fell through on the summary model", cp.Method, cp.Attempts)
+	}
+}
+
 // A session whose next request passes 85% of its model's context window compacts before the model
 // call, with no client request, when the driver keeps the default compaction size. Control: a
 // driver whose default size ignores the context window writes no checkpoint before turn 2's reply.

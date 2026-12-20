@@ -109,6 +109,11 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, stdin io.Reader,
 	if err := flags.check(); err != nil {
 		return err
 	}
+	stopTracing, err := startTracing(ctx, "gateway")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	log, err := openHarnessLog(ctx, flags, sessionlog.Config{})
 	if err != nil {
 		return err

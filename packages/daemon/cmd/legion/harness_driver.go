@@ -212,6 +212,11 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err := hf.check(); err != nil {
 		return err
 	}
+	stopTracing, err := startTracing(ctx, "run")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{Lease: df.lease})
 	if err != nil {
 		return err
@@ -281,6 +286,11 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 	if dsnFile == "" {
 		return errors.New("--postgres-dsn-file names no file")
 	}
+	stopTracing, err := startTracing(ctx, "driver")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	log, err := openHarnessLog(ctx, harnessFlags{dsnFile: dsnFile}, sessionlog.Config{Lease: df.lease})
 	if err != nil {
 		return err
@@ -327,6 +337,11 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 }
 
 func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url string, ef executorFlags, logger *slog.Logger) error {
+	stopTracing, err := startTracing(ctx, "executor")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	switch {
 	case dsnFile == "":
 		return errors.New("--postgres-dsn-file names no file")
