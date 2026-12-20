@@ -87,10 +87,16 @@ type sample struct {
 	Stream struct {
 		Bytes *int64 `json:"bytes"`
 	} `json:"stream"`
-	Live *struct {
-		OldestSeconds float64 `json:"oldest_seconds"`
-	} `json:"live"`
-	at time.Time
+	Live *liveSnapshot `json:"live"`
+	at   time.Time
+}
+
+// liveSnapshot is load.sh's reading, after the rebind, of the live CI deliveries Dispatch has
+// neither applied nor parked: how many were sent, how many are pending, and the oldest's age.
+type liveSnapshot struct {
+	Count         int64   `json:"count"`
+	Pending       int64   `json:"pending"`
+	OldestSeconds float64 `json:"oldest_seconds"`
 }
 
 type backlogFile struct {
@@ -107,14 +113,14 @@ type phaseFigures struct {
 }
 
 type lagPoint struct {
-	Time                 string  `json:"time"`
-	Phase                string  `json:"phase"`
-	LagMessages          float64 `json:"lag_messages"`
-	OldestPendingSeconds float64 `json:"oldest_pending_seconds"`
-	NumPending           *int64  `json:"num_pending"`
-	NumAckPending        *int64  `json:"num_ack_pending"`
-	StreamBytes          *int64  `json:"stream_bytes"`
-	Live                 any     `json:"live"`
+	Time                 string        `json:"time"`
+	Phase                string        `json:"phase"`
+	LagMessages          float64       `json:"lag_messages"`
+	OldestPendingSeconds float64       `json:"oldest_pending_seconds"`
+	NumPending           *int64        `json:"num_pending"`
+	NumAckPending        *int64        `json:"num_ack_pending"`
+	StreamBytes          *int64        `json:"stream_bytes"`
+	Live                 *liveSnapshot `json:"live"`
 }
 
 type rebind struct {
@@ -217,12 +223,8 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		if s.Stream.Bytes == nil {
 			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s holds no stream size", s.Time))
 		}
-		var live any
-		if s.Live != nil {
-			live = map[string]any{"oldest_seconds": s.Live.OldestSeconds}
-		}
 		result.LagCurve = append(result.LagCurve, lagPoint{Time: s.Time, Phase: s.Phase, LagMessages: lag, OldestPendingSeconds: age,
-			NumPending: s.Consumer.NumPending, NumAckPending: s.Consumer.NumAckPending, StreamBytes: s.Stream.Bytes, Live: live})
+			NumPending: s.Consumer.NumPending, NumAckPending: s.Consumer.NumAckPending, StreamBytes: s.Stream.Bytes, Live: s.Live})
 		result.StreamBytesMax = max(result.StreamBytesMax, *s.Stream.Bytes)
 	}
 	result.StreamFillMax = float64(result.StreamBytesMax) / float64(limit)
