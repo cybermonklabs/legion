@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,24 @@ func writeCacheToken(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return file
+}
+
+// The cache reads its clone's objects with a git it starts itself under the environment
+// workspace.CacheGitCommand gives (internal/repocache's listing), which names no WINIT_REAL_GIT,
+// so the volume's git (fakeGit) must reach the real git without it. A git that cannot fails the
+// cache's manifest copy, whose failure line names the commit it copies, and
+// TestWorkspaceInitCacheUsesTheBucketWhenSet holds that planted commit out of every line the
+// cache prints: it then fails whenever the copy runs before the cache stops.
+func TestTheVolumesGitRunsUnderTheCachesOwnEnvironment(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t)
+	argv, env := workspace.CacheGitCommand(t.TempDir(), "version")
+	cmd := exec.Command(filepath.Join(v.bin, "git"), argv[1:]...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(out), "git version ") {
+		t.Fatalf("the volume's git under the cache's environment %q = %v: %q", env, err, out)
+	}
 }
 
 // cacheTLS writes TLS material for 127.0.0.1, the address a test's cache listens on, and points the

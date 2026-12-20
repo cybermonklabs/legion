@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -79,8 +80,12 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // fakeJJ's children, else workspace-init), GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=
 // GIT_CONFIG_VALUE_<i> pair in order, and its argv, separated by tabs (gitConfigCalls). jj's own
 // git children reach this git too: the runner hands jj
-// --config=git.executable-path=<this git>, and fakeJJ passes that flag on.
+// --config=git.executable-path=<this git>, and fakeJJ passes that flag on. The real git is
+// WINIT_REAL_GIT, or, under an environment that names none, the one newIssueVolume writes in
+// place of @REAL_GIT@: the repository cache starts its object reads' git under
+// workspace.CacheGitCommand's environment alone (TestTheVolumesGitRunsUnderTheCachesOwnEnvironment).
 const fakeGit = `#!/bin/sh
+[ -n "$WINIT_REAL_GIT" ] || WINIT_REAL_GIT=@REAL_GIT@
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	tab=$(printf '\t')
 	line="${WINIT_GIT_STARTER:-workspace-init}$tab${GIT_CONFIG_COUNT-unset}"
@@ -168,7 +173,8 @@ func newIssueVolume(t *testing.T) *issueVolume {
 			t.Fatal(err)
 		}
 	}
-	for name, script := range map[string]string{"jj": fakeJJ, "git": fakeGit, "codegraph": fakeCodegraph} {
+	git := strings.ReplaceAll(fakeGit, "@REAL_GIT@", shellprefix.Literal(realGit))
+	for name, script := range map[string]string{"jj": fakeJJ, "git": git, "codegraph": fakeCodegraph} {
 		if err := execfile.Write(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
