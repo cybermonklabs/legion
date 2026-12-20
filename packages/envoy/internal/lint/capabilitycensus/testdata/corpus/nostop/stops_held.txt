@@ -1,6 +1,3 @@
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
-writer api.server.writeHandlerError	api.server.writeHandlerError 400 INVALID_BODY	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
-writer api.writeError	api.writeError a code it cannot read	1
-writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1

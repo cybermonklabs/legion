@@ -26,7 +26,7 @@ func (b *builder) readCensus(n *node) {
 	add := func(at token.Pos, kind CensusKind, name string) {
 		n.census = append(n.census, censusSite{at: b.pos(at), kind: kind, name: name})
 	}
-	compared := comparedIdents(n.body, b.calledFunction)
+	compared := comparedIdents(n.body, info, b.calledFunction)
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
@@ -164,9 +164,10 @@ func Rendering(fn *types.Func) bool {
 }
 
 // comparedIdents is each identifier of body, outside its literals, that an error comparison or test
-// reads (ErrorVar): an operand of == or !=, a case of a switch, an argument of errors.Is or
-// errors.As.
-func comparedIdents(body *ast.BlockStmt, called func(*ast.CallExpr) *types.Func) map[*ast.Ident]bool {
+// reads, or that fmt.Errorf prints and does not wrap, none of which uses the error as itself
+// (ErrorVar): an operand of == or !=, a case of a switch, an argument of errors.Is or errors.As,
+// and an argument of fmt.Errorf that no %w verb of its constant format takes.
+func comparedIdents(body *ast.BlockStmt, info *types.Info, called func(*ast.CallExpr) *types.Func) map[*ast.Ident]bool {
 	compared := map[*ast.Ident]bool{}
 	mark := func(expression ast.Expr) {
 		switch e := ast.Unparen(expression).(type) {
@@ -190,15 +191,39 @@ func comparedIdents(body *ast.BlockStmt, called func(*ast.CallExpr) *types.Func)
 				mark(expression)
 			}
 		case *ast.CallExpr:
-			if errorsTest(called(x)) != "" {
+			fn := called(x)
+			if errorsTest(fn) != "" {
 				for _, argument := range x.Args {
 					mark(argument)
 				}
+			}
+			for _, argument := range Printed(info, x, fn) {
+				mark(argument)
 			}
 		}
 		return true
 	})
 	return compared
+}
+
+// Printed is each argument of c, a call of fn, that fmt.Errorf formats and does not wrap: each
+// that no %w verb of its constant format takes. A sentinel it prints is no use of the error.
+func Printed(info *types.Info, c *ast.CallExpr, fn *types.Func) []ast.Expr {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "fmt" || fn.Name() != "Errorf" || len(c.Args) == 0 || c.Ellipsis.IsValid() {
+		return nil
+	}
+	format := info.Types[c.Args[0]].Value
+	if format == nil || format.Kind() != constant.String {
+		return nil
+	}
+	wrapped := wrapOperands(constant.StringVal(format))
+	var printed []ast.Expr
+	for index, argument := range c.Args[1:] {
+		if !slices.Contains(wrapped, index) {
+			printed = append(printed, argument)
+		}
+	}
+	return printed
 }
 
 // errorsTest is "Is" or "As" for errors.Is or errors.As, and "" for any other function.

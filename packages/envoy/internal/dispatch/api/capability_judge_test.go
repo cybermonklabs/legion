@@ -12,17 +12,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// stubJudge is a route's judge that answers what a case sets and counts its calls.
+// stubJudge is a route's judge that answers what a case sets and counts its calls. Where reads is
+// set it reads on its queryer first, as a judge whose first rule reads the row, and answers that
+// read's failure.
 type stubJudge struct {
 	calls   int
 	last    ruleStep
 	atCall  *ruleAtCall
 	refusal error
+	reads   bool
 }
 
-func (judge *stubJudge) judge(_ *server, _ context.Context, _ queryer, _ ruleCaller, step ruleStep) (*ruleAtCall, error) {
+func (judge *stubJudge) judge(_ *server, ctx context.Context, q queryer, _ ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	judge.calls++
 	judge.last = step
+	if judge.reads {
+		var one int
+		if err := q.QueryRow(ctx, `select 1`).Scan(&one); err != nil {
+			return nil, err
+		}
+	}
 	return judge.atCall, judge.refusal
 }
 
@@ -30,8 +39,11 @@ func (judge *stubJudge) judge(_ *server, _ context.Context, _ queryer, _ ruleCal
 // meets, in the order the call meets them, on one read-only transaction: a refusal of an earlier
 // check is the step's denial however the target stands, a target the caller cannot read is at-call
 // TARGET_NOT_READABLE alike whether it is missing, unreadable, closed or deleted, and the route's
-// judge runs only for a step every earlier check passes. A path id that is no id costs the
-// transaction no failed statement.
+// judge runs only for a step every earlier check passes. Where the call reads such a target only
+// inside its handler (an existing row of a project the caller does not read, a document its handler
+// reads by its id), the judge runs on a queryer that reads nothing: a refusal it makes before its
+// first read is the step's denial, as the handler makes it first, and one after a read is the
+// target's verdict. A path id that is no id costs the transaction no failed statement.
 func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -111,8 +123,8 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		verdictOf("missing", outsider, planned(patch, stepPath{"key": missingIssue}, title)), unreadableTargetStep())
 	expect("a person about an issue of a project they do not read",
 		verdictOf("unreadable", outsider, planned(patch, stepPath{"key": private}, title)), unreadableTargetStep())
-	if judge.calls != 0 {
-		t.Errorf("the route's judge ran %d times for steps an earlier check ended, want none", judge.calls)
+	if judge.calls != 1 {
+		t.Errorf("the route's judge ran %d times, want once: for the issue of a project the caller does not read, which its call reads inside its handler, and for no step an earlier check ended", judge.calls)
 	}
 
 	refusedBody := `{"title":5}`
@@ -134,8 +146,8 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	expect("an upload to a closed issue of a project the caller reads",
 		verdictOf("upload closed owner", owner, planned(upload, stepPath{"key": closed}, uploadBody)),
 		deniedStep(handlerRefusal{code: apicode.IssueClosed.Name(), message: "issue is closed"}))
-	if judge.calls != 0 {
-		t.Errorf("the route's judge ran %d times for steps an earlier check ended, want none", judge.calls)
+	if judge.calls != 1 {
+		t.Errorf("the route's judge ran %d times, want only the once above: an upload's issue is read at its layer", judge.calls)
 	}
 
 	edit := `{"ops":[]}`
@@ -151,9 +163,23 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	expect("a document no row holds", missingDocument, unreadableTargetStep())
 	expect("a deleted document of a project the caller does not read",
 		verdictOf("deleted document", outsider, planned(edits, stepPath{"id": deleted}, edit)), missingDocument)
-	if judge.calls != 0 {
-		t.Errorf("the route's judge ran %d times for steps an earlier check ended, want none", judge.calls)
+	if judge.calls != 4 {
+		t.Errorf("the route's judge ran %d times, want 4: the three documents above, which the edit's handler reads by its id, as well", judge.calls)
 	}
+
+	judge.calls, judge.refusal = 0, errorf(apicode.ActorSessionMismatch, "the actor names another session")
+	expect("a refusal the route's judge makes before its first read, on an issue the caller does not read",
+		verdictOf("judge refuses before reading", outsider, planned(patch, stepPath{"key": private}, title)),
+		deniedStep(handlerRefusal{code: apicode.ActorSessionMismatch.Name(), message: "the actor names another session"}))
+	expect("that refusal on a missing issue, which its call answers before its handler's rules",
+		verdictOf("judge refuses, missing issue", outsider, planned(patch, stepPath{"key": missingIssue}, title)), unreadableTargetStep())
+	judge.reads = true
+	expect("a refusal the route's judge makes after a read, on an issue the caller does not read",
+		verdictOf("judge reads first", outsider, planned(patch, stepPath{"key": private}, title)), unreadableTargetStep())
+	if judge.calls != 2 {
+		t.Errorf("the route's judge ran %d times, want twice: for the unreadable issue alone", judge.calls)
+	}
+	judge.calls, judge.refusal, judge.reads = 0, nil, false
 
 	judge.refusal = errorf(apicode.IssueClosed, "issue is closed")
 	expect("a refusal of the route's judge",

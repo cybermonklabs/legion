@@ -110,15 +110,22 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // (queryArgs.andReads), so a prefix such items alone carry matches nothing and one they share
 // with an item the caller reads names that item, and neither their ids nor their first lines are
 // answered. An item of no project - a direct message, a file of an agent's conversation - is
-// read whatever Projects holds. The zero value sees no project, so a Viewer that sets none reads
-// no item of one, and a read of every project names that explicitly: model.ServerViewer (All),
-// which the index-time resolver reads with (Reader.resolveItem), since it resolves a stored text's
-// short ids for its writer.
+// read whatever Projects holds, but where Conversations is set. The zero value sees no project, so
+// a Viewer that sets none reads no item of one, and a read of every project names that explicitly:
+// model.ServerViewer (All), which the index-time resolver reads with (Reader.resolveItem), since it
+// resolves a stored text's short ids for its writer.
+//
+// Conversations holds an ask, a comment or a message of no project to access's own rule of its
+// row (access.ItemOwnerClause, access.MessageClause) over Projects, so such an item is a candidate
+// only where the rule of its conversation admits the caller. A route whose handler answers such an
+// item its caller may not read as an id no item holds sets it, so a short id names no hidden item
+// there. ResolvePrefix and ResolvePrefixes both read it (queryArgs.andItemReads).
 type Viewer struct {
-	Human    bool
-	Session  string
-	Origins  text.Origins
-	Projects model.Viewer
+	Human         bool
+	Session       string
+	Origins       text.Origins
+	Projects      model.Viewer
+	Conversations bool
 }
 
 // Scope is where ResolvePrefix looks.
@@ -210,7 +217,7 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Projects, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Projects, viewer.Conversations, viewer.Origins)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
@@ -260,9 +267,10 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one reads leaves out (Viewer.Projects, itemProject). Its errors name the table
-// it reads, which kind chooses and does not spell (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
+// of them, nor is one reads leaves out (Viewer.Projects, itemProject), nor, where conversations is
+// set, one of no project whose conversation's rule does not admit reads (Viewer.Conversations).
+// Its errors name the table it reads, which kind chooses and does not spell (ResolvePrefix).
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, conversations bool, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -284,7 +292,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, itemProject)
+	visible := args.andVisible(who, kind, `item.id::text`) + args.andItemReads(reads, conversations, kind)
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+`
 		from `+table+` item
@@ -315,7 +323,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 
 // messagePrefixCandidates is the messages prefix names, oldest id first. A message is owned by an
 // issue alone, so a document scope names nothing. A message who may not see is none of them, nor
-// is one viewer's projects leave out (Viewer.Projects, messageProject).
+// is one viewer's projects leave out (Viewer.Projects, messageProject), nor, where the viewer sets
+// Conversations, a direct message whose conversation's rule does not admit it.
 //
 // A direct message's first line is the one a caller may not read, so for a session viewer the
 // same query reports, for each direct message among the candidates, whether that session is in
@@ -335,7 +344,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	if scope.IssueKey != "" {
 		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
 	}
-	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, messageProject) +
+	candidates += args.andVisible(who, "message", `m.id::text`) + args.andItemReads(viewer.Projects, viewer.Conversations, "message") +
 		` order by m.id limit ` + prefixLimit
 	threads, inConversation := "", "false"
 	if !viewer.Human && viewer.Session != "" {
@@ -614,6 +623,34 @@ func (a *queryArgs) andReads(reads model.Viewer, project string) string {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
 	return ` and (coalesce(` + project + `, '') = '' or ` + access.ProjectClause(project, a.reads) + `)`
+}
+
+// andItemReads is ` and ` the predicate that passes an ask or a comment (item) or a message (m) of
+// kind where reads reads it: andReads over its project (itemProject, messageProject), and, where
+// conversations is set (Viewer.Conversations), access's own rule of the row, which passes one of a
+// project as ProjectClause does and one of no project where the rule of its conversation admits
+// reads: access.MessageClause for a message, and access.ItemOwnerClause over the issue and the
+// document that own an ask or a comment, an ask's block's document among them. It is "" for a
+// viewer that reads every project (All), as andReads is.
+func (a *queryArgs) andItemReads(reads model.Viewer, conversations bool, kind string) string {
+	switch {
+	case !conversations && kind == "message":
+		return a.andReads(reads, messageProject)
+	case !conversations:
+		return a.andReads(reads, itemProject)
+	case reads.All:
+		return ""
+	}
+	if a.reads == "" {
+		a.reads = a.param(access.VisibilityArgument(reads))
+	}
+	switch kind {
+	case "message":
+		return ` and ` + access.MessageClause("m", a.reads)
+	case "ask":
+		return ` and ` + access.ItemOwnerClause("item.issue_key", "coalesce(item.artifact_id, item.block_artifact_id)", a.reads)
+	}
+	return ` and ` + access.ItemOwnerClause("item.issue_key", "item.artifact_id", a.reads)
 }
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex

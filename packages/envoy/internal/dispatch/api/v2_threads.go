@@ -22,7 +22,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -349,41 +351,172 @@ const (
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", commentHeldRead,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldRead, missingCommentV2(id))
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
 // MESSAGE_NOT_FOUND (requireHeldV2).
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", messageHeldRead,
-		errorf(apicode.MessageNotFound, "no message has the id %s", id))
+	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
 }
 
-// requireReadMessageV2 is requireMessageV2 for a correction of the message: one of a project its
-// caller does not read answers as a missing one too, before any rule over what the message holds,
-// so a writer that may not read it learns nothing of it, its author included.
+// missingCommentV2 and missingMessageV2 are /api/v2's refusals of an id no comment, or no
+// message, has.
+func missingCommentV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func missingMessageV2(id string) error {
+	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
+}
+
+// requireReadMessageV2 is the read check of a correction of the message: a message its caller may
+// not read and one no row holds answer alike, missingMessageV2 to a credential that names no
+// project (requireCallerReads, hiddenRowRefusal), since a missing row resolves to no project and
+// no conversation admits a caller to it.
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	if !s.requireMessageV2(w, r, id) {
-		return false
-	}
+	return s.requireCallerReads(w, r, missingMessageV2(id), projectPathMessage)
+}
+
+// requireReadCommentV2 is the read check of a write of the comment: a comment its caller may not
+// read and one no row holds answer alike, as requireReadMessageV2's do.
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCallerReads(w, r, missingCommentV2(id), projectPathComment)
+}
+
+// requireCallerReads answers whether the caller may read the row of the kind of that the path's
+// {id} names (callerReadsRow); where it may not, it writes what the caller is answered for an id no
+// row has (hiddenRowRefusal), so a writer that may not read the row learns nothing of it, its
+// author included. Each route asks it where it would find a missing row, with missing its own
+// refusal of one, before any rule over what the row holds, and before it opens a transaction,
+// since the caller's projects are read on the pool (hiddenRowViewer). Where it passes, it marks a
+// keyed run so (markReadCheckPassed), and the run's kept answer is checked again before a repeat
+// is answered from it.
+func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	project, _, err := s.projectOfMessage(r.Context(), s.deps.Store.Pool, r)
-	if err == nil && project != "" {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), caller, project); err == nil && !reads {
-			err = errorf(apicode.MessageNotFound, "no message has the id %s", id)
-		}
+	readable, err := s.callerReadsRow(r, caller, of)
+	if err == nil && !readable {
+		err = s.hiddenRowRefusal(r, missing)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
+	markReadCheckPassed(r.Context())
 	return true
+}
+
+// callerReadsRow answers whether caller may read the row of the kind of that r's {id} names: one
+// of a project where the caller reads the project that decides who reads it (rowProjectResolver),
+// and one of no project where access's own rule of a conversation admits the caller
+// (rowOfNoProjectReadable). The caller is read as hiddenRowViewer reads it.
+func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectPath) (bool, error) {
+	project, _, err := s.rowProjectResolver(of)(r.Context(), s.deps.Store.Pool, r)
+	if err != nil {
+		return false, err
+	}
+	viewer, err := s.hiddenRowViewer(r, caller)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		return viewerReads(viewer, project), nil
+	}
+	return rowOfNoProjectReadable(r.Context(), s.deps.Store.Pool, of, r.PathValue("id"), viewer)
+}
+
+// rowProjectResolver is the resolver of the project that decides who reads a row of the kind of: a
+// result's is its check's issue's (requireReadResultV2), every other row's its own (resolverOf).
+func (s *server) rowProjectResolver(of projectPath) projectResolver {
+	if of == projectPathResult {
+		return projectOfRetractedCheck
+	}
+	resolve, _ := s.resolverOf(of)
+	return resolve
+}
+
+// The reads of whether a viewer may read a row of no project, one for each kind of row that can
+// belong to none: access's own rule of the conversation the row is in, the one a read of such a row
+// holds it to (access.MessageClause for a message, access.ItemOwnerClause for a comment and for an
+// ask, over the ask's document or its block's, as search reads it), for $1, the row's id, and $2,
+// the viewer (access.VisibilityArgument). An id no row of the table holds passes no viewer.
+var (
+	noProjectMessageRead = `select exists (select 1 from messages m where m.id = $1 and ` + access.MessageClause("m", "$2") + `)`
+	noProjectCommentRead = `select exists (select 1 from comments c where c.id = $1 and ` +
+		access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)`
+	noProjectAskRead = `select exists (select 1 from asks a where a.id = $1 and ` +
+		access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + `)`
+)
+
+// rowOfNoProjectReadable answers whether viewer may read the row of the kind of whose id is id, one
+// whose project resolved to none: through noProjectMessageRead, noProjectCommentRead or
+// noProjectAskRead. A row of another kind always belongs to a project, so one that resolves to none
+// is no row, and neither is an id Postgres reads as no uuid (postgresUUID): each passes no viewer.
+func rowOfNoProjectReadable(ctx context.Context, q queryer, of projectPath, id string, viewer model.Viewer) (bool, error) {
+	id, ok := postgresUUID(id)
+	if !ok {
+		return false, nil
+	}
+	switch of {
+	case projectPathMessage:
+		return readsRowOfNoProject(ctx, q, noProjectMessageRead, id, viewer)
+	case projectPathComment:
+		return readsRowOfNoProject(ctx, q, noProjectCommentRead, id, viewer)
+	case projectPathAsk:
+		return readsRowOfNoProject(ctx, q, noProjectAskRead, id, viewer)
+	}
+	return false, nil
+}
+
+// readsRowOfNoProject runs read, one of rowOfNoProjectReadable's statements, for the row id and
+// viewer.
+func readsRowOfNoProject(ctx context.Context, q queryer, read, id string, viewer model.Viewer) (bool, error) {
+	var readable bool
+	if err := q.QueryRow(ctx, read, id, access.VisibilityArgument(viewer)).Scan(&readable); err != nil {
+		return false, fmt.Errorf("read whether the caller may read the row %s: %w", id, err)
+	}
+	return readable, nil
+}
+
+// hiddenRowViewer is the projects the hidden-row check holds caller to (requireCallerReads): what
+// its credential reads, the request's one read of them (requestViewer), which the project check
+// has already made for a credential that names a project (rowsHiddenByHandler). A credential that
+// readsAsItsPerson is held to what its person reads (access.RecordedViewer) instead.
+func (s *server) hiddenRowViewer(r *http.Request, caller model.Actor) (model.Viewer, error) {
+	if readsAsItsPerson(caller.Credential) {
+		return access.RecordedViewer(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+	}
+	return s.requestViewer(requestWithViewer(r, caller).Context())
+}
+
+// readsAsItsPerson is whether the hidden-row check, the handler's and the capability judge's alike,
+// reads a credential's caller as its person rather than as the credential: an approve-only token's.
+// It answers its person's approval requests and reads nothing else, while what access.Resolve
+// gives a broker token that lists no project is the public projects alone, which would hide the
+// approval requests of a private project its person reads.
+func readsAsItsPerson(credential *model.Credential) bool {
+	return credential != nil && credential.ApproveOnly
+}
+
+// hiddenRowRefusal is what the caller of r is answered for a row of a project it does not read:
+// what it is answered for an id no row has. That is missing, the route's own refusal, for a
+// credential that names no project. For one that names a project it is the route layer's refusal
+// (withinProjectScope, outsideScopeRefusal), which answers such a credential an id no row has
+// before the route reads anything; the project check refuses it such a row there first on every
+// route whose handler asks this (rowsHiddenByHandler), so a route left off that list still gives
+// it this one answer. The writes that ask it are none a delegation reads (DelegationRead), so a
+// delegated token is refused as the delegation refuses a write.
+func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
+	covers, scoped := s.callerProject(r)
+	if !scoped {
+		return missing
+	}
+	token := resolvedCredential(r.Context())
+	return outsideScopeRefusal(covers, token != nil && token.Delegated)
 }
 
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
@@ -438,7 +571,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
 // (editCommentAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -453,7 +586,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -608,7 +741,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.requireReadCommentV2(w, r, id) {
 		return
 	}
 	var actor model.Actor

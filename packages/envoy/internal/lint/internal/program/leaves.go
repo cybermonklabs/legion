@@ -195,7 +195,7 @@ func (b *builder) leaveTarget(target ast.Expr) string {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[x]; ok && selection.Kind() == types.FieldVal {
 			field := selection.Obj().(*types.Var).Origin()
-			if name, ok := b.fieldNames(field.Pkg())[field]; ok {
+			if name, ok := b.keyer.fieldNames(field.Pkg())[field]; ok {
 				return field.Pkg().Name() + "." + name
 			}
 			return "field " + field.Name()

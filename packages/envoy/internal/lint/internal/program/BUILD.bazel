@@ -11,7 +11,10 @@ go_library(
         "program.go",
         "projection.go",
         "resolve.go",
+        "statement.go",
+        "status.go",
         "summarise.go",
+        "texts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
     # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
@@ -26,17 +29,25 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",
         "//packages/envoy/internal/lint/internal/sqltext",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/types/objectpath",
+        "@org_golang_x_tools//refactor/satisfy",
     ],
 )
 
 go_analysis_test(
     name = "program_test",
-    srcs = ["program_test.go"],
+    srcs = [
+        "program_test.go",
+        "statement_test.go",
+    ],
     data = glob(["testdata/**"]),
+    embed = [":program"],
     deps = [
-        ":program",
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",

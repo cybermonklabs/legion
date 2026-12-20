@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_analysis_test")
+
+go_analysis_test(
+    name = "schemaclaims_test",
+    srcs = ["schemaclaims_test.go"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/lint/capabilitycensus",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
