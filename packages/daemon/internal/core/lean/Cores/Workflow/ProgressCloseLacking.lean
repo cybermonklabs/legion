@@ -658,6 +658,174 @@ theorem settleAt_rows (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) {j : N
     rw [he] at h1
     omega
 
+/-! ## What the settle's stepping holds of the tasks a step attests -/
+
+/-- The fields of a task the settle's reading of a rejection reads of the tasks a step attests (`rowRejects`): its id,
+needs and line (`attestedInputs`), and whether its work is on main (`onMainFailure`). -/
+def mainView (u : Task) : String × List String × List LineStep × Bool := (u.id, u.needs, u.line, onMain u)
+
+theorem mainView_doneOrSame {x y : Task} (h : SettleFrame.DoneOrSame x y) : mainView y = mainView x := by
+  rcases h with rfl | ⟨-, rfl⟩ <;> rfl
+
+/-- Two lists of tasks of one length whose every index holds the same `f` have the same `f`s. -/
+theorem map_of_getD {β : Type} (f : Task → β) {a b : List Task} (hl : a.length = b.length)
+    (h : ∀ j < b.length, f (a.getD j default) = f (b.getD j default)) : a.map f = b.map f := by
+  apply List.ext_getElem (by simp [hl])
+  intro n h1 h2
+  have hn : n < b.length := by simpa using h2
+  have := h n hn
+  simp [List.getD_eq_getElem?_getD, hn, show n < a.length by omega] at this
+  simpa using this
+
+/-- One pass of the settle's loop changes no task but its own, but to make one done (`SettleFrame.Frame`). -/
+theorem settleBody_frame (settled : State) (t : Task) (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hf : (taskIndex x.s.tasks t.id).2 = true) :
+    ∀ y, SettleAttest.settleBody settled t x = ForInStep.yield y →
+      SettleFrame.Frame (taskIndex x.s.tasks t.id).1 x y := by
+  have hlt := SettleFrame.taskIndex_bound hf
+  intro y hy
+  unfold SettleAttest.settleBody at hy
+  generalize taskIndex x.s.tasks t.id = p at hy hlt ⊢
+  obtain ⟨ti, b⟩ := p
+  dsimp only [Id.run, pure, bind] at hy hlt ⊢
+  repeat' split at hy
+  all_goals (injection hy with hy; subst hy)
+  all_goals first
+    | exact SettleFrame.Frame.refl _ _
+    | exact (SettleFrame.rejoin_frame x ti).1
+    | exact (SettleFrame.moveOn_frame x ti _ _ _ hlt hN).1
+
+/-- The pass of the settle's loop at the task of index `k` frames its stepping at `k`. -/
+theorem settleAt_step_frame (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) {k : Nat}
+    (hidk : (SettleAttest.settleAt Z k).s.tasks.map (·.id) = Z.s.tasks.map (·.id)) (hk : k < Z.s.tasks.length) :
+    SettleFrame.Frame k (SettleAttest.settleAt Z k) (SettleAttest.settleAt Z (k + 1)) := by
+  have hW := SettleFrame.whole_finishAttested Z
+  have hids : (finishAttested Z).s.tasks.map (·.id) = Z.s.tasks.map (·.id) := hW.1.2.2.1
+  have hlen : (finishAttested Z).s.tasks.length = Z.s.tasks.length := SettleFrame.length_of_ids hids
+  have hkF : k < (finishAttested Z).s.tasks.length := by rw [hlen]; exact hk
+  rw [SettleAttest.settleAt_succ Z hkF]
+  have hxN : ((SettleAttest.settleAt Z k).s.tasks.map (·.id)).Nodup := by rw [hidk]; exact hN
+  have hTk : ((finishAttested Z).s.tasks.getD k default).id = (Z.s.tasks.getD k default).id :=
+    SettleFrame.getD_id hids k
+  have hxk : ((SettleAttest.settleAt Z k).s.tasks.getD k default).id = (Z.s.tasks.getD k default).id :=
+    SettleFrame.getD_id hidk k
+  have hkx : k < (SettleAttest.settleAt Z k).s.tasks.length := by
+    rw [SettleFrame.length_of_ids hidk]; exact hk
+  have hf : (taskIndex (SettleAttest.settleAt Z k).s.tasks ((finishAttested Z).s.tasks.getD k default).id).2 =
+      true := by
+    rw [hTk, ← hxk, SettleFrame.taskIndex_nodup hxN hkx]
+  have hti : (taskIndex (SettleAttest.settleAt Z k).s.tasks ((finishAttested Z).s.tasks.getD k default).id).1 = k := by
+    rw [hTk, ← hxk, SettleFrame.taskIndex_nodup hxN hkx]
+  have hF := settleBody_frame _ _ _ hxN hf _ (SettleAttest.settleBody_yield _ _ _)
+  rw [hti] at hF
+  exact hF
+
+/-- The settle's loop, up to the task at `k`, keeps the tasks' ids and, at each task it has not reached, `Z`'s view of
+it (`mainView`): the finish only makes tasks done, and each pass before changes its own task alone. -/
+theorem settleAt_ahead (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) :
+    ∀ k, k ≤ Z.s.tasks.length →
+      (SettleAttest.settleAt Z k).s.tasks.map (·.id) = Z.s.tasks.map (·.id) ∧
+      ∀ i, k ≤ i → mainView ((SettleAttest.settleAt Z k).s.tasks.getD i default) =
+        mainView (Z.s.tasks.getD i default) := by
+  have hW := SettleFrame.whole_finishAttested Z
+  have hids : (finishAttested Z).s.tasks.map (·.id) = Z.s.tasks.map (·.id) := hW.1.2.2.1
+  intro k
+  induction k with
+  | zero =>
+    intro _
+    have h0 : SettleAttest.settleAt Z 0 = finishAttested Z := by simp [SettleAttest.settleAt]
+    rw [h0]
+    exact ⟨hids, fun i _ => mainView_doneOrSame (hW.2 i)⟩
+  | succ k ih =>
+    intro hk
+    obtain ⟨hidk, hvk⟩ := ih (by omega)
+    have hF := settleAt_step_frame Z hN hidk (by omega)
+    refine ⟨hF.1.2.2.1.trans hidk, fun i hi => ?_⟩
+    rw [mainView_doneOrSame (hF.2 i (by omega)), hvk i (by omega)]
+
+/-- Past the task at index `i`, the settle's loop changes that task no more but to make it done. -/
+theorem settleAt_behind (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (i k : Nat) (hik : i < k) :
+    ∀ m, k ≤ m → m ≤ Z.s.tasks.length →
+      mainView ((SettleAttest.settleAt Z m).s.tasks.getD i default) =
+        mainView ((SettleAttest.settleAt Z k).s.tasks.getD i default) := by
+  intro m
+  induction m with
+  | zero => intro hkm _; omega
+  | succ m ih =>
+    intro hkm hm
+    by_cases hk : k = m + 1
+    · subst hk; rfl
+    have ih' := ih (by omega) (by omega)
+    obtain ⟨hidm, -⟩ := settleAt_ahead Z hN m (by omega)
+    have hF := settleAt_step_frame Z hN hidm (by omega)
+    rw [mainView_doneOrSame (hF.2 i (by omega)), ih']
+
+/-- The settle's loop, read as a fold of its passes. -/
+theorem forIn_settle (settled : State) : ∀ (l : List Task) (x : Stepping),
+    Id.run (forIn l x (SettleAttest.settleBody settled)) =
+      l.foldl (fun x t => SettleAttest.settleStep settled t x) x
+  | [], _ => rfl
+  | t :: l, x => by
+    simp only [List.forIn_cons, List.foldl_cons, SettleAttest.settleBody_yield]
+    exact forIn_settle settled l _
+
+/-- On a plan that attests and a tree that does not linger, the settle is its loop over every task. -/
+theorem settleAt_full (Z : Stepping) (ha : Z.s.attests = true) (hl : Z.s.lingers = false) :
+    SettleAttest.settleAt Z (finishAttested Z).s.tasks.length = settleAttestations Z := by
+  rw [SettleAttest.settleAttestations_eq, ha, hl]
+  simp only [Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  unfold SettleAttest.settleAt
+  rw [List.take_of_length_le (Nat.le_refl _), forIn_settle]
+
+/-- At the settle's fixpoint (`hfix`), the stepping its loop reaches the task at `j` with holds each task's view
+(`mainView`) as `Z` does: before `j`, each task is what the loop leaves of it but to be made done, which is `Z`'s
+(`settleAt_behind`); from `j` on, what the finish left, `Z`'s but to be made done (`settleAt_ahead`). -/
+theorem settleAt_mainView (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
+    (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks) {j : Nat}
+    (hj : j ≤ Z.s.tasks.length) :
+    (SettleAttest.settleAt Z j).s.tasks.map mainView = Z.s.tasks.map mainView := by
+  have hW := SettleFrame.whole_finishAttested Z
+  have hids : (finishAttested Z).s.tasks.map (·.id) = Z.s.tasks.map (·.id) := hW.1.2.2.1
+  have hlen : (finishAttested Z).s.tasks.length = Z.s.tasks.length := SettleFrame.length_of_ids hids
+  have hidj := (settleAt_ahead Z hN j hj).1
+  refine map_of_getD mainView (SettleFrame.length_of_ids hidj) fun i _ => ?_
+  by_cases hi : j ≤ i
+  · exact (settleAt_ahead Z hN j hj).2 i hi
+  · rw [← settleAt_behind Z hN i j (by omega) Z.s.tasks.length hj (Nat.le_refl _), ← hlen,
+      settleAt_full Z ha hl, hfix]
+
+/-- `taskOf` on two lists of one ids reads one value of every field the lists agree on. -/
+theorem taskOf_view {β : Type} (f : Task → β) {a b : List Task} (hids : a.map (·.id) = b.map (·.id))
+    (hf : a.map f = b.map f) (id : String) : f (taskOf a id).1 = f (taskOf b id).1 := by
+  unfold taskOf
+  rw [SettleAttest.taskIndex_ids hids id]
+  rcases taskIndex b id with ⟨i, ok⟩
+  cases ok
+  · rfl
+  · show f (a.getD i default) = f (b.getD i default)
+    have e : ∀ l : List Task, f (l.getD i default) = (l.map f).getD i (f default) := fun l => by
+      rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
+      cases l[i]? <;> rfl
+    rw [e a, e b, hf]
+
+/-- Whether GitHub decides the step `t` stands at reads of the state only whether it attests and each task's view
+(`mainView`): the inputs the step attests (`attestedInputs`, through the tasks' shapes) and whether each is on main. -/
+theorem githubDecides_mainView {a b : State} (ha : a.attests = b.attests)
+    (hv : a.tasks.map mainView = b.tasks.map mainView) (t : Task) (p : Int64) :
+    githubDecides a t (attestedInputs a t p) = githubDecides b t (attestedInputs b t p) := by
+  have hsh : a.tasks.map DoneOnly.shape = b.tasks.map DoneOnly.shape := by
+    have := congrArg (List.map fun v : String × List String × List LineStep × Bool => (v.1, v.2.1, v.2.2.1)) hv
+    simpa [List.map_map, Function.comp_def, mainView, DoneOnly.shape] using this
+  have hm : a.tasks.map onMain = b.tasks.map onMain := by
+    have := congrArg (List.map fun v : String × List String × List LineStep × Bool => v.2.2.2) hv
+    simpa [List.map_map, Function.comp_def, mainView] using this
+  have hids : a.tasks.map (·.id) = b.tasks.map (·.id) := by
+    have := congrArg (List.map fun v : String × List String × List LineStep × Bool => v.1) hv
+    simpa [List.map_map, Function.comp_def, mainView] using this
+  rw [DoneOnly.attestedInputs_shape ha hsh rfl]
+  unfold githubDecides onMainFailure
+  simp only [taskOf_view onMain hids hm]
+
 /-- **What the settle leaves of each task of its result** `Z`, where one more pass would change no task (`hfix`, the
 negation of the SHARED stall `SettleUnfixed`): a passed task whose attestation is complete would be made done, a task
 the rule rejoins (its first attesting place a step) would be rejoined, and a task the rule moves on would move, unless

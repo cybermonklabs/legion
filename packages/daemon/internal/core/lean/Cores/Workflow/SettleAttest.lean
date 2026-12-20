@@ -1707,7 +1707,7 @@ theorem stands_r1 {s : State} {T : Task} (h : WorkStandsDoc s T) :
 
 theorem waiting_r2 {s x : State} {T : Task} (h : RejoinsWaiting s x T) :
     (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true := by
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true := by
   obtain ⟨hi, -, hr⟩ := h
   rcases hr with hj | ⟨hm, hr⟩
   · simp [hi, hj]
@@ -1719,10 +1719,10 @@ theorem waiting_r2 {s x : State} {T : Task} (h : RejoinsWaiting s x T) :
 
 theorem moves_r2 {s x : State} {T : Task} (h : MovesOn s x T) :
     (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false := by
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false := by
   obtain ⟨-, hn, -⟩ := h
   cases hb : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T))))
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T))))
   · rfl
   · exfalso
     apply hn
@@ -1736,20 +1736,21 @@ theorem moves_r2 {s x : State} {T : Task} (h : MovesOn s x T) :
     · exact Or.inr ⟨hm, Or.inr h⟩
 
 theorem moves_r3 {s x : State} {T : Task} (h : MovesOn s x T) :
-    ((stepAt T T.«at»).1.phase == Reviewing && !onMain T && !mergedFailure x T (stepRow s T) &&
+    ((stepAt T T.«at»).1.phase == Reviewing && githubDecides x T (attestedInputs x T T.«at») &&
+      !mergedFailure x T (stepRow s T) &&
       !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
         (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = false := by
   obtain ⟨-, -, hl⟩ := h
   unfold ReviewLets MergedRow at hl
   by_cases hp : (stepAt T T.«at»).1.phase = Reviewing
-  · cases hm : onMain T
+  · cases hm : githubDecides x T (attestedInputs x T T.«at»)
+    · simp
     · cases hg : mergedFailure x T (stepRow s T)
       · obtain ⟨h1, h2, h3⟩ := hl hp hm (by rw [hg]; decide)
         cases hpe : (stepRow s T).decision.person
         · simp [h1, h2, hpe]
         · rcases h3 hpe with h3 | h3 <;> simp [h1, h2, hpe, h3]
       · simp
-    · simp
   · simp [hp]
 
 theorem idle_of_c1 {s : State} {T : Task}
@@ -1782,7 +1783,8 @@ theorem stands_of_r1 {s : State} {T : Task}
   · exact Or.inl hc
 
 theorem lets_of_r3 {s x : State} {T : Task}
-    (h : ((stepAt T T.«at»).1.phase == Reviewing && !onMain T && !mergedFailure x T (stepRow s T) &&
+    (h : ((stepAt T T.«at»).1.phase == Reviewing && githubDecides x T (attestedInputs x T T.«at») &&
+      !mergedFailure x T (stepRow s T) &&
       !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
         (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = false) :
     ReviewLets s x T := by
@@ -1800,7 +1802,7 @@ theorem lets_of_r3 {s x : State} {T : Task}
 
 theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true) :
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true) :
     RejoinsWaiting s x T := by
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   obtain ⟨hi, hr⟩ := h
@@ -1813,7 +1815,7 @@ theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T)
 
 theorem moves_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T) (hl : ReviewLets s x T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
-      (rowRejects T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false) :
+      (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false) :
     MovesOn s x T := by
   refine ⟨hw, fun ⟨hi, hr⟩ => ?_, hl⟩
   have := waiting_r2 ⟨hi, hw, hr⟩

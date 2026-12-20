@@ -202,7 +202,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let rejected := rowRejects st.s t row && !merged
   if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMain t && !merged &&
+  if step.phase == Reviewing && githubDecides st.s t (attestedInputs st.s t t.«at») && !merged &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
@@ -259,19 +259,21 @@ def MayRejoin (x : State) (t : Task) : Prop := mayRejoinAttester x t = true
 
 /-- doc.go line 658: that work failed or requested changes, and its failure is no failure of work on main that stood
 (`MergedRow`, R7). As the Go's settle reads it on its stepping `x` (`rowRejects`, INFRA-3570 spec v135, "A review round",
-and ff955f0f): a fail verdict counts only where the report decides (a reviewer's only where GitHub does not decide the
-step, LEGION 2026-12-20 18:36Z), and a request for changes on GitHub only where `t`'s own work is not on main
-(`rowRejects_iff`). -/
+LEGION 2026-12-20 18:36Z and 18:41Z): a fail verdict counts only where the report decides (a reviewer's only where GitHub
+does not decide the step), and a request for changes on GitHub only where GitHub decides the step, or where it already
+failed an input of this attempt before that input reached main (`rowRejects_iff`). -/
 def WorkRejected (s x : State) (t : Task) : Prop :=
   rowRejects x t (stepRow s t) = true ∧ ¬ MergedRow s x t
 
 theorem rowRejects_iff (x : State) (t : Task) (row : Row) :
     rowRejects x t row = true ↔
       row.verdict = VerdictFail ∧ (row.role = Reviewer → githubDecides x t (attestedInputs x t t.«at») = false) ∨
-        row.decision.state = DecisionChangesRequested ∧ onMain t = false := by
+        row.decision.state = DecisionChangesRequested ∧
+          (githubDecides x t (attestedInputs x t t.«at») = true ∨
+            failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry ≠ []) := by
   unfold rowRejects verdictOf
   by_cases hR : row.role = Reviewer <;> by_cases hG : githubDecides x t (attestedInputs x t t.«at») = true <;>
-    by_cases hM : onMain t = true <;> simp [hR, hG, hM, VerdictFail]
+    simp [hR, hG, VerdictFail, List.length_pos_iff]
 
 /-- A row the settle reads as a rejection failed or requested changes. -/
 theorem rowRejects_parts {x : State} {t : Task} {row : Row} (h : rowRejects x t row = true) :
@@ -286,12 +288,13 @@ def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = t
 
 /-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
+approval (doc.go:824-825), where GitHub decides the step (`githubDecides`, read on the settle's stepping `x`): a wait
+GitHub does not decide (its own work, or every input it attests, is on main; LEGION 2026-12-17 22:52Z and 2026-12-20
+18:41Z) is not held for its review, and its gate opens on its own merge. The rejoin keeps of its step's report only the
 completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
 11:30:16Z). -/
 def ReviewLets (s x : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false → ¬ MergedRow s x t →
+  (stepAt t t.«at»).1.phase = Reviewing → githubDecides x t (attestedInputs x t t.«at») = true → ¬ MergedRow s x t →
     (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
       ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 

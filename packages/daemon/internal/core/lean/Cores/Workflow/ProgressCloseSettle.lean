@@ -510,6 +510,19 @@ theorem onMain_sameView {x y : Task} (h : SameView x y) : onMain y = onMain x :=
   unfold onMain onMainByOwnPullRequest
   rw [hps, hpm, hpo]
 
+/-- Two lists of one view at each index read one task view of what GitHub's decision reads (`mainView`). -/
+theorem mainView_agree {a b : List Task} (h : ViewsAgree a b) : b.map mainView = a.map mainView :=
+  map_of_getD mainView h.1 fun j _ => by
+    have hv := h.2 j
+    simp only [mainView, hv.1, hv.2.1, hv.2.2.1, onMain_sameView hv]
+
+/-- Where GitHub decides the step on both states, the settle reads a rejection of one row alike on both: the
+reviewer's verdict gives none on either, and a request for changes rejects on either (`rowRejects`). -/
+theorem rowRejects_of_decides {a b : State} {t : Task} {row : Row}
+    (ha : githubDecides a t (attestedInputs a t t.«at») = true)
+    (hb : githubDecides b t (attestedInputs b t t.«at») = true) : rowRejects a t row = rowRejects b t row := by
+  simp [rowRejects, verdictOf, ha, hb]
+
 /-- A check `attesterCovered` fails on `Z` fails on `S`, for the task of the same view there: the evidence and the
 heads are `Z`'s, an input of another task that passed on `S`, which does not merge, passed on `Z`, and an input is on
 main alike on both. -/
@@ -622,26 +635,33 @@ theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.
 /-- **A task whose own work is on main moves on at the settle, whatever GitHub decided** (INFRA-3570 spec v135, "A
 review round": no request for changes on GitHub decides a round of work on main). Waiting for its attestation where its
 work stands (on main, only on a completed report), its join current, its row's verdict no fail and not the completion a
-rejoin kept alone, the settle neither rejoins it (`rowRejects` reads a request for changes only off main; on main a fail
-verdict is read as reported, and this row holds none) nor holds it for its review (`ReviewLets` reads only work off
-main): it moves it on (`moveOn`). A request for changes on its own pull request is no stall. -/
+rejoin kept alone, and its row no request for changes that already failed an input of this attempt before that input
+reached main (`hreq`, the late path, which rejoins it, e14d3d09), the settle neither rejoins it (`rowRejects` reads no
+other request on main, and on main a fail verdict is read as reported, and this row holds none) nor holds it for its
+review (`ReviewLets` reads only steps GitHub decides): it moves it on (`moveOn`). A request for changes on its own pull
+request is no stall. -/
 theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s t) (hon : onMain t = true)
     (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
-    (hj : joinedCurrent s.tasks t = true) : SettleAttest.MovesOn s x t := by
+    (hj : joinedCurrent s.tasks t = true)
+    (hreq : (SettleAttest.stepRow s t).decision.state ≠ DecisionChangesRequested ∨
+      failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = []) :
+    SettleAttest.MovesOn s x t := by
+  have hg : githubDecides x t (attestedInputs x t t.«at») = false := by simp [githubDecides, hon]
   refine ⟨hws, ?_, ?_⟩
   · rintro ⟨-, h⟩
     rcases h with h | ⟨-, hwr⟩
     · rw [hj] at h; exact absurd h (by decide)
     · rcases hwr with hwr | hwr
       · unfold SettleAttest.WorkRejected at hwr
-        have e : rowRejects t (SettleAttest.stepRow s t) = ((SettleAttest.stepRow s t).verdict == VerdictFail) := by
-          simp [rowRejects, verdictOf, hon]
-        rw [e] at hwr
-        exact hv (beq_iff_eq.mp hwr.1)
+        have e := hwr.1
+        simp only [rowRejects, verdictOf, hg, Bool.and_false, Bool.false_or] at e
+        rcases hreq with hc | hf
+        · simp [hc, hv] at e
+        · simp [hf, hv] at e
       · unfold SettleAttest.WorkUnreported at hwr
         rw [hu] at hwr; exact absurd hwr (by decide)
   · intro _ h _
-    rw [hon] at h; exact absurd h (by decide)
+    rw [hg] at h; exact absurd h (by decide)
 
 /-- A task that runs and waits for its attestation stands at a step (`Carried`). -/
 theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.tasks) (hrun : v.state = TaskRunning)
@@ -842,6 +862,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- reaches it with, which holds its rows as `Z` does (`settleAt_rows`)
   have rule : ∀ t ∈ S.tasks, Attesting t → ∃ x : State,
       (∀ p r, rowOf x.rows t.id p r = rowOf Z.s.rows t.id p r) ∧
+      x.attests = Z.s.attests ∧ x.tasks.map mainView = Z.s.tasks.map mainView ∧
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
       ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s x t ∧
       (SettleAttest.MovesOn Z.s x t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
@@ -850,11 +871,12 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
     obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
     have hrows := settleAt_rows Z hZN hj
+    have hview := settleAt_mainView Z hZN hZa hZl hF.fix (Nat.le_of_lt hj)
     rw [hZj] at r1 r2 r3 hrows
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
-    exact ⟨_, hrows, r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide),
-      r3⟩
+    exact ⟨_, hrows, SettleAttest.settleAt_attests Z j, hview, r1, fun h => absurd (r2 (Or.inl h)) (by decide),
+      fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
@@ -863,7 +885,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rcases List.mem_append.mp hid with h | h
     · exact hNK t ht id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
-  obtain ⟨x, hxr, r1, rI, rW, r3⟩ := rule t ht ha
+  obtain ⟨x, hxr, hxa, hxv, r1, rI, rW, r3⟩ := rule t ht ha
+  -- whether GitHub decides `t`'s step reads alike on the stepping the pass reaches `t` with, on `Z` and on `S`
+  have hgdS : githubDecides x t (attestedInputs x t t.«at») = githubDecides S t (attestedInputs S t t.«at») := by
+    rw [githubDecides_mainView hxa hxv, githubDecides_mainView (hF.attests.symm) (mainView_agree hF.views).symm]
   have hfa : (stepAt t (firstAttesting t)).2 = true :=
     firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
   have hattS : S.attests = true := attests_of_attesting hI ht ha
@@ -901,11 +926,13 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         (SettleAttest.WorkRejected Z.s x t ∨ SettleAttest.WorkUnreported Z.s t))) :=
       fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
     refine ⟨hws, hws, hnr, fun hph hon hnm => Classical.byContradiction fun hno => hX.approvalNotAtHead
-      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
+      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, by rw [← hgdS]; exact hon,
+        by rw [← hrowZ]; exact hno⟩⟩
+    have honS : githubDecides S t (attestedInputs S t t.«at») = true := by rw [← hgdS]; exact hon
     unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
     rw [hrowZ, hJCZ']
     rcases h2 with h | h | h
-    · exact Or.inr ⟨hMR hnm, Or.inl ⟨h, hnm⟩⟩
+    · exact Or.inr ⟨hMR hnm, Or.inl ⟨by rw [rowRejects_of_decides hon honS]; exact h, hnm⟩⟩
     · exact Or.inr ⟨hMR hnm, Or.inr h⟩
     · exact Or.inl h
   -- a task that waits for its attestation and does not merge: its join is ready, or it waits for an input that has not
