@@ -74,7 +74,7 @@ const (
 // maxGraphQLBody is the most of a GraphQL request's body the chooser reads for the names it
 // holds, 1 MiB, the bound slackPostAllowed reads a post's body to: a gh document and its
 // variables are a few kilobytes, and the read is held in memory before it goes on. A larger body
-// is sent on whole, and names nothing to the chooser (githubGraphQLBody).
+// is sent on whole, and names nothing to the chooser (readBoundedBody).
 const maxGraphQLBody = 1 << 20
 
 // maxNodeRepositories is the most repositories a request may name by node id alone. Each is one
@@ -265,16 +265,27 @@ func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
 	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" || r.Body == nil || r.Body == http.NoBody {
 		return githubGraphQL{}
 	}
-	read, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
-	if err == nil && len(read) <= maxGraphQLBody {
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(read)), int64(len(read))
-		return parseGitHubGraphQL(read)
+	body, whole := readBoundedBody(r)
+	if !whole {
+		return githubGraphQL{}
+	}
+	return parseGitHubGraphQL(body)
+}
+
+// readBoundedBody reads r's body once, bounded by maxGraphQLBody, and puts it back on r for the
+// call to send on, byte for byte: the body and true where it was read whole within the bound, and
+// false where the read failed or the body is longer, which r still sends on whole.
+func readBoundedBody(r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
+	if err == nil && len(body) <= maxGraphQLBody {
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		return body, true
 	}
 	r.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(read), r.Body), r.Body}
-	return githubGraphQL{}
+	}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+	return nil, false
 }
 
 // parseGitHubGraphQL reads a GraphQL request's body as GitHub reads it: the document under

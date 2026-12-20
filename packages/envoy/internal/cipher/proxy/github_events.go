@@ -99,15 +99,10 @@ func resourceURLName(r *http.Request) (githubName, *accountRefusal) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return githubName{}, refused("is missing: the request has no body")
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-	if err != nil || len(body) > maxGraphQLBody {
+	body, whole := readBoundedBody(r)
+	if !whole {
 		return githubName{}, refused("could not be read: the body is unreadable or longer than the broker reads")
 	}
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	var asked struct {
 		ResourceURL string `json:"resource_url"`
 	}
