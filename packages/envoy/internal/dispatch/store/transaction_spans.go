@@ -217,7 +217,7 @@ func (c *watchedConn) endSpan(at time.Time, end, failure string) {
 	c.cand.spanEnded = true
 	c.spanTimer.Stop()
 	length := at.Sub(c.cand.spanStart)
-	trips := c.trips.Load() - c.cand.tripsAt
+	trips := c.callTrips.Load()
 	if c.cand.spanID == "" {
 		switch {
 		case length >= c.watch.spansAfter:
