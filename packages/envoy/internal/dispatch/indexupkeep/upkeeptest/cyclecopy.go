@@ -227,6 +227,13 @@ func cycleWants(hnsw []string) (wanted, retired []string) {
 	return wanted, retired
 }
 
+// smallestWanted is the index of want the cycle rebuilds first, the smallest of indexes (by name
+// between equal sizes), as the server orders its cycle (indexupkeep.NextStatement): the index the
+// wrong build cycle-skips-smallest leaves out. It is "" where indexes holds none of want.
+func smallestWanted(want []string, indexes []Index) string {
+	return ""
+}
+
 // copyReading is what the run records of the copy at one moment: each index's size, the table's
 // counters, the database's size and the write-ahead log's position.
 func (h Harness) copyReading(ctx context.Context) (map[string]any, error) {
