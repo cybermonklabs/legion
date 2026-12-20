@@ -59,10 +59,12 @@ func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 }
 
 // supervisorOf is a supervisor over machines for claims, as restore would build them, with nothing
-// fed to them: deployment reads each machine's published claim.
+// fed to them: deployment reads each machine's published claim. Its clock never moves and fires
+// nothing: a build reads it to date the copy lease it starts for a claim in a turn whose row holds
+// none (supervise.CopyLease), as restore's clock does.
 func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 	t.Helper()
-	return supervisorOn(t, supervise.Deps{}, claims...)
+	return supervisorOn(t, supervise.Deps{Clock: &heldClock{at: time.Date(2026, 10, 10, 2, 19, 0, 0, time.UTC)}}, claims...)
 }
 
 // supervisorOn is supervisorOf with the clock and the runtime of on, as the boot restores each

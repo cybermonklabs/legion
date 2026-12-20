@@ -1193,7 +1193,8 @@ func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
 // the copy, two agents in it at once. Here the implementer's send passes its last check and then
 // waits on a read before it starts (supervise.Deps.WaitHolds). The tester's task of the same copy
 // is held while it waits. Where the implementer's send then goes, its prompt holds the copy until its
-// turn ends; where its task waits instead, the reservation goes and wakes the tester at once.
+// turn ends; where its task waits instead, the reservation goes with a lease no publish showed, which
+// wakes no claim (supervise.CopyLease), so the tester's task goes at its own next sweep.
 func TestAPhaseTaskBetweenItsLastHoldCheckAndItsSendHoldsTheCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1248,8 +1249,21 @@ func TestAPhaseTaskBetweenItsLastHoldCheckAndItsSendHoldsTheCopy(t *testing.T) {
 			writing.Wait()
 			if tc.holds {
 				rig.drain(tester, waiting)
+				if prompts := testerConn.Prompts(); len(prompts) != 0 {
+					t.Fatalf("the tester was prompted %+v at once when the implementer's task went back to waiting, want no wake from a lease no publish showed", prompts)
+				}
+				loc := waiting.Claim().Locator
+				if loc == nil {
+					t.Fatal("the tester records no process locator")
+				}
+				if err := waiting.Handle(rig.ctx, supervise.RuntimeObservation{
+					Observation: runtime.Observation{Locator: *loc, Kind: runtime.Alive, At: stillClock{}.Now()},
+				}); err != nil {
+					t.Fatalf("sweep the tester: %v", err)
+				}
+				waiting.Wait()
 				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task a" {
-					t.Fatalf("the tester was prompted %+v once the implementer's task went back to waiting, want its task once", prompts)
+					t.Fatalf("the tester was prompted %+v at its sweep once the implementer's task went back to waiting, want its task once", prompts)
 				}
 				return
 			}
