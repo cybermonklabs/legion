@@ -3084,7 +3084,7 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
 // notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2537 on HEAD).
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2630 on HEAD).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -3990,11 +3990,11 @@ type identifierLapse struct {
 // identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
 // (identifierAwaitConsumer). The registration creates the consumer before it answers
 // (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4048 at B 9021eea7) and then
-// hands the session to its relay (:4228 at W, :4454 at B), whose restart deletes a consumer holding
+// hands the session to its relay (:4228 at W, :4487 at B), whose restart deletes a consumer holding
 // unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
-// then :702 at W, :773 then :792 at B) within one call budget of 5 s (relayRestartCallBudget,
-// cmd/listener/session_relay.go:1339 at W, :2038 at B; sessionConsumerCallTimeout,
-// session_delivery.go:88 at W, :90 at B). The fixture's sessions answer no frame, so their consumers
+// then :702 at W, :838 then :857 at B) within one call budget of 5 s (relayRestartCallBudget,
+// cmd/listener/session_relay.go:1339 at W, :2139 at B; sessionConsumerCallTimeout,
+// session_delivery.go:88 at W, :91 at B). The fixture's sessions answer no frame, so their consumers
 // hold such frames. A read can fall just after the delete, so the bound is twice that budget.
 const identifierConsumerRestartBound = 10 * time.Second
 
@@ -4035,14 +4035,14 @@ const (
 // the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B 9021eea7) and then, in the
 // same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :329 at
 // B), records the consumer's resume floor before it deletes the consumer
-// (internal/bus/session_consumers.go:849 then :854 at W, :970 then :975 at B). The session's relay
+// (internal/bus/session_consumers.go:849 then :854 at W, :1035 then :1040 at B). The session's relay
 // deletes that consumer and creates it again under the same lock each time it restarts one holding
-// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :773 then :792 at B): at a registration
+// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :838 then :857 at B): at a registration
 // that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
-// (cmd/listener/session_relay.go:78,96-97 at W, :204,222-223 at B). So a delete advisory before the
+// (cmd/listener/session_relay.go:78,96-97 at W, :205,211-212 at B). So a delete advisory before the
 // floor is a restart's, and the consumer counts as deleted only where a read made at the floor or
 // at a delete advisory after it finds none: the reaper's delete drops the start a restart would
-// create the consumer at (:853 at W, :974 at B), so no restart brings it back after the floor.
+// create the consumer at (:853 at W, :1039 at B), so no restart brings it back after the floor.
 type identifierReapWatch struct {
 	deleted, floored, removed bool
 	restarts                  int
@@ -5560,7 +5560,7 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 // 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
 // that publishes its issue's states, in its next pass, which starts a second after the pass before
 // it at the soonest, or after the process's next LISTEN where the notification came while it was
-// not listening (api/check_states.go:73-77, :97-100, :147-183 and :1201 at B 9021eea7 and H), so a
+// not listening (api/check_states.go:100-104, :124-127, :223-259 and :1329 at B 8e79a101 and H), so a
 // window closed before that pass holds the mark, a table outside every compared set. A mark due
 // later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
@@ -9329,14 +9329,14 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
 // route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
-// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2857-2889,
+// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2951-2983,
 // which json.Encoder ends with a line feed), with "changed":[] as its last member on the one route
 // whose own layer adds it to each refusal (identifierChangedRoute) and on the status-change form of
 // the v2 issue patch (identifierV2PatchStatusChange), under the headers the route's chain sets on
 // it: the JSON type, the Vary on Accept-Encoding that compression adds before the Vary on
-// Dispatch-Trees (api/server.go:1255, 1415), nosniff (api/response_compression.go:56), and the
+// Dispatch-Trees (api/server.go:1308, 1471), nosniff (api/response_compression.go:56), and the
 // version's: /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
-// (routes/router.go:1576) and the Link of the successor routes declares for the route
+// (routes/router.go:1659) and the Link of the successor routes declares for the route
 // (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]

@@ -1354,7 +1354,7 @@ func identifierFragmentPaths(path string, value any, found map[string]bool) {
 }
 
 // identifierHeldLimitPattern is the text of a request the client held behind a rate limit
-// (githubapp/deliveries.go:177): the limit's scope and its github_rate_limits.updated_at as the
+// (githubapp/deliveries.go:186): the limit's scope and its github_rate_limits.updated_at as the
 // client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
 var identifierHeldLimitPattern = regexp.MustCompile(`GitHub rate limit on (\S+) recorded at (\S+) is in force; the request was not sent`)
 

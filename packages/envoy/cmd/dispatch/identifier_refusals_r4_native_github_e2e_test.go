@@ -1953,7 +1953,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			limitWait: retryAfter,
 			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
 			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
-			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:187).
+			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:186).
 			// Retry-After in seconds gives the text's wait without a clock (serverwait.Read).
 			setup: func(gh *r4NativeGitHubStandIn, body string) {
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {

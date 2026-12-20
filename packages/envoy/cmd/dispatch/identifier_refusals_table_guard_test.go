@@ -871,7 +871,7 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 // group_rule.go:91 at W, :97 at B and H) and ConfirmSubject (:219-220 at W, :259-260 at B and H;
 // the domain rule's, domain_rule.go:117 at W, :123 at B and H). membership.go's lines are the same
 // at all three. The request's access line then names that person as its user (api/server.go:1657
-// at W, :1828 at B and H; accesslog.KindUser).
+// at W, :1845 at B and H; accesslog.KindUser).
 var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 
 // identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
@@ -1404,12 +1404,12 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 // identifierAccessLine is the caller part of one request's access line (accesslog's "dispatch:
 // request"): the User-Agent it repeats, which ties it to the request that carried it, and whom
 // the build took the sender for. The fields are the same at W 6cece6d2, B 9021eea7 and H:
-// caller_kind and caller (internal/dispatch/accesslog/accesslog.go:788-789 at W, :1198-1199 at B,
-// :1207-1208 at H) and credential (:803 at W, :1217 at B, :1226 at H). caller_kind is anonymous
+// caller_kind and caller (internal/dispatch/accesslog/accesslog.go:788-789 at W, :1304-1305 at B,
+// :1313-1314 at H) and credential (:803 at W, :1323 at B, :1332 at H). caller_kind is anonymous
 // where no credential was resolved (KindAnonymous, :78 at W, :107 at B, :109 at H). A personal
 // token, of either table, is noted as caller_kind token with its owner as caller (api/server.go:1646
-// at W, :1817 at B and H); a session it then names takes the caller, and the token stays as
-// credential token:<owner> (accesslog.go Note, :399 at W, :478 at B, :480 at H). A session cookie
+// at W, :1834 at B and H); a session it then names takes the caller, and the token stays as
+// credential token:<owner> (accesslog.go Note, :399 at W, :573 at B, :575 at H). A session cookie
 // is noted as user with the person its sign-in names as caller, the person whose people row a
 // sign-in refresh writes (identifierSignInRefreshColumns); the shared agent token as shared-token
 // with no caller, and a broker token as broker-token with the person it acts for. None of these
@@ -2540,7 +2540,7 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 // instance ("took the publisher hold", internal/dispatch/outbox/lease.go:497 at W, :501 at B and
 // H); the keyword fill's, taken under the fill's holder (tookHoldMessage, textversions/run.go:228
 // at W, :239 at B and H); and each delivery intake's, whose line names the hold and not its holder
-// ("took the intake's hold", delivery/held_durable.go:550 at W, :568 at B and H). B and H alone
+// ("took the intake's hold", delivery/held_durable.go:550 at W, :569 at B and H). B and H alone
 // also log the CI record watch's take, which names the hold and not its holder either ("took the
 // CI record watch's hold", delivery/ci_record_marks.go:324 at 9021eea7 and H).
 type identifierStackProcess struct {
@@ -2662,8 +2662,8 @@ func identifierHoldLogsHolder(name string) bool {
 // identifierIntakeTakeExplained answers why the row of hold name, a delivery intake's or the CI
 // record watch's (old before the window, nil where none was, next after it), is not the take of
 // the process the window launched, nil where it is. An intake takes its hold under a holder of its
-// own (delivery/held_durable.go:305 at W, :323 at B and H) and logs the take without it (:550 at
-// W, :568 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
+// own (delivery/held_durable.go:305 at W, :324 at B and H) and logs the take without it (:550 at
+// W, :569 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
 // ci_record_marks.go:311 and :324 at 9021eea7 and H), and takeHold (duty/hold.go:64) is the only
 // writer of duty_holds, the same at W 6cece6d2, B 9021eea7 and H: so the one taker the stack's
 // processes logged inside the window, on a database whose every live registry row one of them
@@ -2700,7 +2700,7 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 // or lapseHold (:81), which keeps it with expires_at at now(). The outbox ends its hold with
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
 // (textversions/run.go:471 at W, :482 at B and H), an intake with Release or Lapse
-// (delivery/held_durable.go:671 and :734 at W, :689 and :752 at B and H), and the CI record watch
+// (delivery/held_durable.go:671 and :734 at W, :690 and :753 at B and H), and the CI record watch
 // of B and H with Release (delivery/ci_record_marks.go:351 at 9021eea7 and H). The keyword fill's
 // and the outbox's holds move only from the stopped process's logged holder to the launched one's;
 // a delivery intake's and the CI record watch's, whose takes log no holder, only as
@@ -3442,12 +3442,12 @@ const (
 
 // The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
 // sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
-// set as Server.RoomIdleTimeout at :1320-1323 at B 9021eea7 and H, :1259-1262 at W 6cece6d2), and
+// set as Server.RoomIdleTimeout at :1328-1331 at B 8e79a101 and H, :1259-1262 at W 6cece6d2), and
 // sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
 // defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
 // v1.55.1-legion.17, the fork W, B and H all build), so a room goes between the two after it
 // turned idle (sweepIdleRooms, idle_sweep.go:140). A room turns idle when an Apply on it returns
-// with no peer in it (service.go:1297-1302 at B and H, :1246-1251 at W), as each server-side write
+// with no peer in it (service.go:1315-1320 at B and H, :1246-1251 at W), as each server-side write
 // does.
 const (
 	identifierRoomIdleTimeout = time.Minute
@@ -3504,8 +3504,8 @@ type identifierCompactionDoc struct {
 // (compaction_sweep.go:3-6).
 //
 // Its compaction queue holds only a room its own process noted: each append it commits whose head
-// is past 1 notes the room (noteStoredUpdates, compaction_queue.go:69-74; room_appends.go:197 at B
-// and H, :166 at W; ledger.go:1450 and :1455 at B and H, :1282 and :1287 at W; service.go:2351 at B
+// is past 1 notes the room (noteStoredUpdates, compaction_queue.go:69-74; room_appends.go:204 at B
+// and H, :166 at W; ledger.go:1384 and :1389 at B and H, :1282 and :1287 at W; service.go:2368 at B
 // and H, :2300 at W). A restart or a Shutdown drops every room (compaction_queue.go:449-455), so a
 // row an earlier process wrote, before the serving one registered, notes nothing for it. A Quiesce
 // drops them too (:469-489), but only the test hook artifacts.quiesce calls it
@@ -3518,12 +3518,12 @@ type identifierCompactionDoc struct {
 //
 // The eviction of the room its last write left resident compacts it too: the room's persistence
 // worker exits (evictIdleRoom closes persistStop, idle_sweep.go:183-255; the strict path's exit,
-// provider/websocket/persistence.go:694-704, Dispatch disabling coalescing at service.go:1270 at B
+// provider/websocket/persistence.go:694-704, Dispatch disabling coalescing at service.go:1284 at B
 // and H, :1219 at W) and calls the adapter's Compact (maybeCompact, persistence.go:545-558;
-// servicePersistenceAdapter.Compact, websocket.go:491-499 at B and H, :448-456 at W), which folds
+// servicePersistenceAdapter.Compact, websocket.go:483-491 at B and H, :448-456 at W), which folds
 // under the tail rule every row older than identifierCompactTail then (compactRoom with tailRule,
 // compaction.go:23 and :40-52) without waiting for the room's lock. Server.CompactEvery
-// (service.go:1281 at B and H, :1230 at W) compacts only on ygo's coalescing path, which Dispatch
+// (service.go:1299 at B and H, :1230 at W) compacts only on ygo's coalescing path, which Dispatch
 // disables. That compaction lands identifierRoomIdleTimeout to that plus identifierRoomIdleSweep
 // after the last write, and writes where two rows are a tail old at the moment the sweep evicts the
 // room; it is the next one where it may come before the queue's. Where two are a tail old by the

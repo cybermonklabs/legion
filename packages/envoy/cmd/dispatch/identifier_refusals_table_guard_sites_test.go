@@ -195,7 +195,7 @@ func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound t
 // beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
 // for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
 // legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
-// 6cece6d2, :94 and :40 at B 9021eea7 and H, and the API host is a main of its own over routes.New
+// 6cece6d2, :95 and :42 at B 8e79a101 and H, and the API host is a main of its own over routes.New
 // (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
 // its database with never move under it. No output its cases compare depends on either worker:
 // they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
@@ -1005,7 +1005,7 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 // send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
 // every send whose answer comes back through it, but such a send never reaches the listener, and a
 // listener reports a session's agent wake only from its own send route, off its own answer
-// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1196 at B 7e7470c1, :1197 at H), so
+// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1202 at B 8e79a101, :1203 at H), so
 // no build owes a wake for it.
 var (
 	r4InPlaceSendsMu sync.Mutex
@@ -1445,15 +1445,15 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // message_delivery.go:774 at W, :780 at B, :781 at H, open their attempts claimed, and a mention
 // sender writes its claim again while the send waits on its lane), and one a write opened with no
 // claim within the lease, which its worker has yet to claim (messages.go:681 at W, :684 at B, :685
-// at H; broadcasts.go:564 at W and B, :568 at H). Any other pending attempt, free of a claim past
+// at H; broadcasts.go:564 at W, :571 at B, :575 at H). Any other pending attempt, free of a claim past
 // the lease, is the delivery sweep's alone (owedMessageAttempt, delivery_sweep.go:118 at W, B and
 // H), which the maintenance sweep runs once a day on a comparing stack
 // (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
 // fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
-// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3464): the
+// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3613): the
 // setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
 // harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
-// :3452 at B and H).
+// :3601 at B and H).
 var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
@@ -1700,8 +1700,8 @@ type r4CursorWorker struct {
 	worker, table, keyColumn, key, position string
 }
 
-// The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, :94
-// at B 9021eea7 and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, :95
+// at B 8e79a101 and H) is woken by each event's commit (its Config.Events) and moves the one row of
 // search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
 // advanceCursorQuery, written at :544; the row is made at :658 and :700; at W, and :363, :548, :662
 // and :704 at B and H). The Legion facts loop (legionfacts.Run, started at

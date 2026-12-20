@@ -1190,11 +1190,11 @@ func (r *wtobFxRefusedWrite) item() error {
 // resolveActor is the actor B records for the write, every member of it: for a removal the
 // removing session (subscriptionRemover, api/subscribers.go:435-452 at B); for the other writes
 // correctionActor's, the person behind a personal token that holds the person scope, proves no
-// session and whose body names no writer (actingPerson, api/server.go:2505-2550), acting for the
+// session and whose body names no writer (actingPerson, api/server.go:2598-2643), acting for the
 // session its session parameter names with the white space at either end trimmed, and for none
-// where nothing is left (:2525-2538), else the session the body names, its id as sent: no
+// where nothing is left (:2618-2631), else the session the body names, its id as sent: no
 // credential the entry holds for proves a session, so bearerSessionActor trims the id only to
-// refuse one that is empty (:1987-1994). A session actor carries the body actor's origin, the
+// refuse one that is empty (:2080-2087). A session actor carries the body actor's origin, the
 // credential's owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1262,7 +1262,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2011-2026 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2102-2117 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -2550,7 +2550,7 @@ func wtobWB11bObservation(*identifierWToBObservationCase, *identifierWToBRules) 
 
 // wtobWB11cAnswer permits the rename's artifact.renamed event to record the body's session as its
 // writer where W's actingPerson recorded the person (correctionActor, api/artifact_rename.go:46 at
-// B), its notify false under the broker's rule for a session actor (events/broker.go:607 at B), in
+// B), its notify false under the broker's rule for a session actor (events/broker.go:644 at B), in
 // the events row and in the outbox envelope's payload copy, and the envelope's source_session.
 func wtobWB11cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPatch, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || c.Request.Credential != credPersonalPerson ||
@@ -2763,7 +2763,7 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2571-2575 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2664-2668 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
@@ -3240,7 +3240,7 @@ func wtobWB15DeliveryRetry(c *identifierWToBCase, w, b *identifierRequestEffectD
 // Dispatch keys a message's send by the message and the attempt's mode
 // (api/message_delivery.go:959 at B), and a comment's by the comment, the mention's target and the
 // mode the comment recorded on that mention, never the attempt's (model.CommentMentionIdempotencyKey,
-// api/comment_delivery.go:1162 at B), which only the mention's comment_mentions row holds.
+// api/comment_delivery.go:1204 at B), which only the mention's comment_mentions row holds.
 func wtobWB15DeliveryKey(c *identifierWToBCase, b *identifierRequestEffectDelta) (session, key string, err error) {
 	table := "message_deliveries"
 	if identifierWToBRoute(c, http.MethodPost, "/api/v2/comments/{id}/deliveries") {
@@ -3314,9 +3314,9 @@ func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" 
 // /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
 // within the gone horizon that no Legion daemon took (W 6cece6d2 cmd/listener/api.go:1142-1194, B
 // 9021eea7 :1200-1253), and answer such a send in one of two shapes: the 404 "no live session"
-// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1251), and otherwise
+// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1257), and otherwise
 // the 200 that stores the message, with state stopped and recipient_state gone (W :1236,1265, B
-// :1294,1334). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
+// :1300,1346). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
 // cmd/listener/legion_handoff.go:270 at W, :277 at B), and owes none here. A 200 or 404 whose body
 // reads as neither listener shape is an error; any other status owes none.
 func identifierSendOwesWake(status int, answer []byte) (bool, error) {
@@ -3621,7 +3621,7 @@ func (s wtobFxStamped) observation(c *identifierWToBObservationCase, out *identi
 	return nil
 }
 
-// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:972,1093 at
+// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1026,1147 at
 // B), at each surface the entry lists; a value other than [] fails.
 func wtobWB16Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobFxNeeds.answer(c, out)
@@ -3631,9 +3631,9 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxNeeds.observation(c, out)
 }
 
-// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:560,1013,1120
+// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:575,1067,1174
 // at B) and in the payload of issue.* and project.* events its broker stamps
-// (events/broker.go:251-258 at B); a value other than 0 fails.
+// (events/broker.go:253-261 at B); a value other than 0 fails.
 func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobFxRankRevision.answer(c, out)
 }
@@ -3967,7 +3967,7 @@ func wtobFxStampedRows(rows []r4TableRow, column string, value int64) bool {
 }
 
 // wtobWB19Answer permits renderer_version W 9 / B 10 on paired artifact_versions rows
-// (pmdoc/render.go:53 at W, :60 at B) and the text_trees version W 8 / B 10 the pairing resolves
+// (pmdoc/render.go:53 at W, :65 at B) and the text_trees version W 8 / B 10 the pairing resolves
 // their keys across (pmdoc/display_tree_version.go:30), and binds such a text_trees row's
 // created_at to its side's own window (wtobFxOwnTime).
 func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {

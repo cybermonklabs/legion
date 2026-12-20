@@ -128,8 +128,8 @@ var (
 	// The stamp of the task count that a write of an issue's primary document records, in the
 	// statement that writes the count (docs' recordTaskProgressStatement and stampTaskProgress,
 	// docs/task_progress.go:57-73 at B 9021eea7 and H, migration 20261209152803): the issue's
-	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:489 at B,
-	// :492 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3468 at B, :3469
+	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:526 at B,
+	// :529 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3495 at B, :3496
 	// at H). W's count (docs/task_progress.go:33-41 at W 6cece6d2) stamps nothing, and W has no
 	// such table.
 	identifierTaskProgressWrites = []string{"issue_task_progress_rules"}
