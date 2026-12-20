@@ -963,10 +963,8 @@ theorem writeKeeps : WriteKeeps := by
   | keepLostStop i hi hs hw =>
     -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_held`).
     exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
-      (Writes.passedEnd_of_ne (by rw [show ({ (s.tasks.getD i default) with
-        stopCause := StopLostRole } : Task).state = TaskHeld from hs]; decide))
-      (Writes.heldOwn_of_ne (by rw [show ({ (s.tasks.getD i default) with
-        stopCause := StopLostRole } : Task).wait = "" from hw]; decide))
+      (Writes.passedEnd_of_ne (fun hp => absurd (hs.symm.trans hp) (by decide)))
+      (Writes.heldOwn_of_ne (fun ha => absurd (hw.symm.trans ha) (by decide)))
       (fun _ => Writes.carried_held hs hw) hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
