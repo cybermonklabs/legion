@@ -144,12 +144,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
 	upkeepWaitFor(t, db, "the head's block index to queue the comment's window", `select exists (
 		select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, commentOwner)
-	// A queued window does not end the owner's windowing: until neither owner is owed blocks or
-	// windows, the head's block index can still write, and its marks come after the drain.
-	upkeepWaitFor(t, db, "the head's block index to owe the document and the comment nothing", `select
-		not exists (select from document_block_versions where artifact_id = $1::uuid and (version is null or windows_owed_at is not null))
-		and not exists (select from comment_block_state where comment_id = $2::uuid and (owed_at is not null or windows_owed_at is not null))`,
-		issue.PrimaryArtifactID, post.ID)
+	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
 	stop(t, head)
 	// Leave the issue's document and its comment with no window and owed their windows, as a head
@@ -302,6 +297,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	if !upkeepSQLBool(t, db, `select exists (select from embeddings where kind='issue' and id=$1 and dead and dead_model=$2)`, issue.Key, embed.BedrockModel) {
 		t.Fatal("the head's terminal failure was not mirrored to the old queue")
 	}
+	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
 	// The head's own reading of every item and count before the rollback, which the release
 	// before's rows must hold after it.
@@ -348,6 +344,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	var w string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select id from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1`, owner).Scan(&w))
 	upkeepWaitFor(t, db, "X, Y, Z and W to enter the head queue", `select count(*)=4 from embedding_queue where id=any($1)`, []string{x.Key, y, z.Key, w})
+	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
 	// Do not let the earlier scanner win a race with the edit or the delete.
 	upkeepExec(t, db, `update embeddings set next_attempt_at='infinity' where id=any($1)`, []string{x.Key, w})
@@ -804,15 +801,49 @@ func ownUpkeepMarks(t *testing.T, db *store.Store) []int64 {
 
 func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
-	if !upkeepSQLBool(t, db, `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources) {
-		t.Fatal("the worker left marks of its own sources")
+	if marks := standingUpkeepMarks(t, db); len(marks) != 0 {
+		t.Fatalf("the worker left marks of its own sources:\n%s", strings.Join(marks, "\n"))
 	}
+}
+
+// standingUpkeepMarks describes each standing mark of the worker's own sources, in id order: its
+// source and kind, the owner and row its key names, its items, the transaction that wrote it and
+// when, beside the read's own time and the queue and vector rows of that key, so a failure names
+// the write that marked after a drain and what it marked.
+func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `select format(
+		'id=%s source=%s kind=%s owner=%s row=%s items=%s xid=%s written_at=%s read_at=%s queue=%s vector=%s',
+		m.id, m.source, coalesce(m.kind, ''), split_part(coalesce(m.key, ''), '#', 1), split_part(coalesce(m.key, ''), '#', 2),
+		coalesce(m.items::text, ''), m.xid, m.written_at, clock_timestamp(),
+		coalesce((select format('hash=%s dead=%s', q.content_hash, q.dead) from embedding_queue q
+			where q.kind = m.kind and q.id = m.key), 'none'),
+		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, e.dead) from embeddings e
+			where e.kind = m.kind and e.id = m.key), 'none'))
+		from search_upkeep_marks m where m.source = any($1) order by m.id`, upkeep.OwnSources)
+	upkeepRequire(t, err)
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	upkeepRequire(t, err)
+	return marks
 }
 
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepWaitFor(t, db, "the worker to drain its marks", `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources)
 	requireNoUpkeepMarks(t, db)
+}
+
+// waitForNoOwnerOwedWindows waits until the head's block index owes no owner blocks or windows. A
+// head's first start on the lane's seeded database windows the seeded comments, asks and documents
+// as well as the test's own owners, and each window it writes leaves a mark, so a drain read before
+// that ends can see a mark written after it. A test that holds the block index cannot call it.
+func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
+	t.Helper()
+	upkeepWaitFor(t, db, "the head's block index to owe no owner blocks or windows", `select
+		not exists (select from document_block_versions where version is null or windows_owed_at is not null)
+		and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
+		and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
+		and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`)
 }
 
 func requireQueueAgreesWithOldShape(t *testing.T, db *store.Store) {
