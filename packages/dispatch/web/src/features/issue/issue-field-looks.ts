@@ -218,7 +218,6 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
   return undefined;
 }
 
-/** The cached detail of `issueKey`, checking the shared entry and both issue pages' entries. */
 function cachedIssueDetail(client: QueryClient, issueKey: string): IssueDetails | undefined {
   for (const queryKey of issueDetailKeys(issueKey)) {
     const detail = client.getQueryData<IssueDetails>(queryKey);

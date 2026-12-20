@@ -108,8 +108,8 @@ func (startup *startupState) configureWakes() {
 	// refs.BacklinkCountsChannel at its commit, which let its issue's claim go, so its handler
 	// wakes a mark loop whose last pass skipped an issue a claim held
 	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub). A
-	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) LISTENs on
-	// neither channel.
+	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) registers
+	// neither channel on this shared hub; its socket relay listens separately.
 	var backlinkMarksWake <-chan struct{}
 	if !boot.BacklinkWorkerOff {
 		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)

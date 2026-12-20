@@ -13,7 +13,8 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import { issueMapQuery } from "../api/issue-map";
-import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
+import { liveSocketFor } from "../api/live-socket";
+import type { EventsHandlers } from "../api/live-socket-types";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,

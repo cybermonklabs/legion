@@ -76,10 +76,8 @@ export function IssuePage(): ReactNode {
   // Today's page draws its not-found page for each address of the new issue page alone;
   // `unknownToShell` lists those addresses.
   if (unknownToShell(pathname)) return <NotFoundPage />;
-  // key={route.key}: switching to a different issue remounts IssueDetail
-  // fresh (discarding any unsaved local drafts); switching tabs within the
-  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
-  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
+  // Keep the count subscription and local drafts within one issue's keyed subtree, while the
+  // following watch stays mounted across issue moves (`ContinuedRedirect`).
   return (
     <FollowingReaderActsProvider>
       <IssuePageReadProvider form="stored_or_live" issueKey={route.key} key={route.key}>

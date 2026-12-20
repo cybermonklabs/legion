@@ -38,8 +38,7 @@ export function IssueOutlinePage(): ReactNode {
         {route === undefined ? (
           <NotFoundPage />
         ) : (
-          // key={route.key}: a move to another issue starts every slot fresh, as today's page
-          // keys `IssueDetail`.
+          // The count subscription and local drafts belong to one issue's keyed subtree.
           <IssuePageReadProvider form="stored" issueKey={route.key} key={route.key}>
             <IssueOutline route={route} />
           </IssuePageReadProvider>

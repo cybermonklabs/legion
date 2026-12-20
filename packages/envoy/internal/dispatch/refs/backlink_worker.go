@@ -570,9 +570,8 @@ type backlinkCounted struct {
 // its position after a LISTEN: a pass that moved the generation and sent no notice would have
 // the recovery send a notice of a count that did not move. counted_at stays because nothing reads
 // it: the sweep reads part and count (backlink_sweep.go), the fill only whether the first part
-// exists (backlink_fill.go), and the issue read the count (backlink_store.go). So `dispatch:
-// backlink count stored`, the line the c-lag and c-production checks time, stays the line of a
-// count that changed.
+// exists (backlink_fill.go), and the issue read the count (backlink_store.go). The stored-count
+// log line must identify only a count that changed, so latency readers do not time a no-op.
 func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (backlinkCounted, error) {
 	var counted backlinkCounted
 	// (a) The claim.
@@ -926,10 +925,10 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 		order by 1`
 })
 
-// The claim hold is the worker's one test hook a process serves (POST and DELETE
-// /api/v1/_test/backlink-claim-hold): it holds the process's next count of one issue before its
-// commit, holding the issue's claim row and its part rows, so a test can show what waits on the
-// count's rows and what does not. A process with no hold armed reads one atomic pointer per count.
+// The claim hold is a test hook of the worker (POST and DELETE /api/v1/_test/backlink-claim-hold):
+// it holds the process's next count of one issue before its commit, holding the issue's claim row
+// and its part rows, so a test can show what waits on the count's rows and what does not. A
+// process with no hold armed reads one atomic pointer per count.
 var backlinkCountHold atomic.Pointer[BacklinkCountHold]
 
 // ErrBacklinkCountHeld is a hold refused because one is armed already.

@@ -101,7 +101,7 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so a visit there records nothing, as on `main` (`issueOfPage`, `unknownToShell`).
+  // so a visit there records nothing (`issueOfPage`, `unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
   const issueKey = issueOfPage(address.pathname, address.search, newPage);
   const documentRoute = documentRouteOf(address.pathname, address.search);

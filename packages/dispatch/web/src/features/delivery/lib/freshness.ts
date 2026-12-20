@@ -9,7 +9,7 @@
 // current; a source Dispatch's verdict names stale, or a reconcile error, keeps today's red row.
 // No React.
 import { ageText } from "@legion/contracts/elapsed-text";
-import type { LiveSocketState } from "../../../api/live-socket";
+import type { LiveSocketState } from "../../../api/live-socket-types";
 import type { DeliveryTimelineWithMeasures } from "../../../api/types";
 
 export type DeliveryFreshness = DeliveryTimelineWithMeasures["freshness"];

@@ -239,8 +239,7 @@ export interface LiveBacklinkCount {
    *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, read once
    *  the subscription is registered, or `null` where none is stored, so a page that shows that
    *  number reads nothing more. Absent from every later frame (a notice), on which the page reads
-   *  the issue again for the number, and from every frame of a server that predates it, whose
-   *  first frame the page reads the issue again on as well. */
+   *  the issue again for the number. */
   readonly count?: number | null;
 }
 /** Dispatch ended this one subscription: it fell behind or lost frames (`behind`), as an agent

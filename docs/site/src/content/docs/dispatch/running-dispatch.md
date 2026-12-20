@@ -908,7 +908,7 @@ two servers never count one issue at once, since each count takes that issue's o
   If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
   The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
   A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
-  A change to both makes stored reads miss immediately, before the next tick: today's page reads the live count, and the new page answers null.
+  A change to both makes stored reads miss immediately, before the next tick: the `stored_or_live` form, which the issue page (`IssuePage`) sends, answers the live count, and the `stored` form, which the outline page (`IssueOutlinePage`) sends, answers null.
   Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until the timer refreshes the stamp.
   An unrelated table or unread column changes neither value and leaves counts available.
   A name outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.

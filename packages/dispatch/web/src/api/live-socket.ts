@@ -52,17 +52,6 @@ import type {
   LiveSubscribe,
 } from "./types";
 
-export type {
-  AgentHandlers,
-  BacklinkCountHandlers,
-  DeliveryLiveVerdict,
-  EventsHandlers,
-  LiveSocket,
-  LiveSocketConnection,
-  LiveSocketPill,
-  LiveSocketState,
-} from "./live-socket-types";
-
 /** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
  *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
  *  the page the socket's own pings. */

@@ -169,8 +169,7 @@ func (state *startupState) prepareServer() {
 	// Per-process worker. The report runs whether or not the worker does, since a definition whose
 	// process is alive must not be retired. The queue-age alert reads its line through a
 	// log-based metric, word for word, so its logger is the server's text handler on stderr,
-	// whatever the default logger is;
-	// its gauge is on /metrics (met).
+	// whatever the default logger is.
 	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	backlinkLoops.Go(func() {
 		ticker := time.NewTicker(refs.BacklinkReportTick)

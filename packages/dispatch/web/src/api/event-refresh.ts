@@ -1861,9 +1861,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });
   }
   if (changesCollaborators(event)) {
-    // The Collaborators tab's read and the composer's "Not running" options, named here because
-    // every issue target is `exact` and because the branches below return before this point - a
-    // claim's among them, and a claim is what makes a Legion agent a collaborator.
+    // Issue-detail refreshes do not reach this sub-resource. A claim changes collaborators, but
+    // its branch below returns early, so this target must be added before that branch.
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
   }
   if (changesSteps(event)) {
@@ -1933,9 +1932,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["comments", key] },
       // A reference to one of the issue's documents shows its name, kind and latest version.
       issueSummaryOf(key, event),
-      // A version of the spec moves which requirements it marks and what serves them, and a
-      // version of the Verification document moves which checks there are: the two reads hang
-      // under the issue's key but are named here, since every issue target is `exact`.
+      // Issue-detail refreshes do not reach these sub-resources: a spec version moves coverage,
+      // and a Verification version moves which checks the results read lists.
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] }
     );
