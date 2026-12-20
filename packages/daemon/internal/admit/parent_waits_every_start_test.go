@@ -1722,8 +1722,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 			role := recordtest.LineRole(held.from)
-			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role,
-				Reason: "the launch budget ran out"})
+			// No failure holds since S6; the hold an earlier release made of one is written here.
+			pwHoldFailed(t, pool, held.from)
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
 				t.Fatalf("the parent after its %s's claim failed = phase %s, hold %+v; want held from %s", role, got.Phase, got.Hold, held.from)
 			}
@@ -2087,8 +2087,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "api", "back", intake.BackwardMove{Issue: spParent, Requester: claim.RoleImplementer,
 			To: phase.Implementing, Reason: pwBackFromRetro})
 		runStart(t, pool, spParent)
-		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
-			Reason: "the launch budget ran out"})
+		// No failure holds since S6; the hold an earlier release made of one is written here.
+		pwHoldFailed(t, pool, phase.Implementing)
 		if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
 			t.Fatalf("the parent after its implementer's claim failed = phase %s, hold %+v; want held from implementing", got.Phase, got.Hold)
 		}
