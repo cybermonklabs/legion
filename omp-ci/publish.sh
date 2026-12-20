@@ -332,8 +332,10 @@ identify() {
       [ -n "$s_job_uid" ] || die "release $s_tag exists; nothing is changed"
       check_job_prerelease "$existing"
       release_id=$(jq -r .id <<<"$existing")
-    elif [ -n "$s_job_uid" ]; then
-      die "there is no pre-release $s_tag of Job $s_job_name to complete"
+    else
+      # gh prints GitHub's error body, a 404's too, on stdout.
+      existing=""
+      [ -z "$s_job_uid" ] || die "there is no pre-release $s_tag of Job $s_job_name to complete"
     fi
   fi
 
@@ -480,8 +482,10 @@ release() {
   esac
 
   if [ "$s_mode" = stub ]; then
-    for id in $(bun_gh api "repos/$release_repo/releases" --paginate \
-      --jq ".[] | select(.draft and (.tag_name | startswith(\"omp-bun-stub-$s_run_id-\"))) | .id"); do
+    # Assigned before the loop, so that a failed call, whose error body gh prints on stdout, stops the publish.
+    ids=$(bun_gh api "repos/$release_repo/releases" --paginate \
+      --jq ".[] | select(.draft and (.tag_name | startswith(\"omp-bun-stub-$s_run_id-\"))) | .id")
+    for id in $ids; do
       bun_gh api -X DELETE "repos/$release_repo/releases/$id"
     done
   elif [ -n "$s_job_uid" ]; then
