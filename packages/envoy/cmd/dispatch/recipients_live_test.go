@@ -157,11 +157,12 @@ func TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver(t *test
 	}
 
 	// A, through every producer to every family. The service durable takes the team subjects; the
-	// counting listener reads the consumer list once it exists.
+	// counting listener reads the consumer list once it exists. ClickHouse's durable is the one a
+	// listener's start makes (bus.Client.EnsureClickHouseDurable).
 	holder, other := r.holderOf(t, a, b)
 	r.makeServiceDurable(t)
 	holder.ListReadNow(t)
-	r.requireServiceDurables(t, bus.ListenerDurable("recip-a"), bus.ListenerDurable("recip-b"), bus.DispatchLegionStateDurable, recipientsService)
+	r.requireServiceDurables(t, bus.ListenerDurable("recip-a"), bus.ListenerDurable("recip-b"), bus.DispatchLegionStateDurable, bus.ClickHouseDurable, recipientsService)
 	head := r.caughtUp(t)
 	holderBefore, otherBefore := holder.Metrics(t), other.Metrics(t)
 	stated := r.storeA(t, a, dispatch)
@@ -172,7 +173,7 @@ func TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver(t *test
 	for family, n := range families {
 		want := stated[family]
 		if family == "dispatch" {
-			want = recipientsCount{0, 0, 2 * float64(n)}
+			want = recipientsCount{0, 0, 3 * float64(n)}
 		}
 		requireRecipients(t, family, holderBefore, holderAfter, n, want)
 		requireRecipients(t, family, otherBefore, otherAfter, 0, recipientsCount{})
@@ -469,6 +470,8 @@ func (r *recipientsRig) requireServiceDurables(t *testing.T, names ...string) {
 // family: a publish to the team subject both readers follow, a send to a reader's inbox, a publish
 // to a role its holder forwards, a webhook push to the github subject a reader follows, a Dispatch
 // outbox event, and a message straight into each other family. The team message is the last.
+// ClickHouse's durable, which a listener's start makes, is one more service-durable recipient of
+// each github, Dispatch and Legion state message (bus.ClickHouseFilters).
 func (r *recipientsRig) storeA(t *testing.T, listener *listenertest.Listener, dispatch *dispatchProcess) map[string]recipientsCount {
 	t.Helper()
 	recipientsCall(t, listener, "/v1/messages/send", `{"target_session":"ses_recip_reader","message":"A's send"}`)
@@ -493,12 +496,12 @@ func (r *recipientsRig) storeA(t *testing.T, listener *listenertest.Listener, di
 	return map[string]recipientsCount{
 		"team":             {2, 0, 3},
 		"agent":            {1, 1, 4},
-		"github":           {1, 0, 2},
+		"github":           {1, 0, 3},
 		"dispatch":         {},
 		"slack":            {1, 0, 2},
 		"whatsapp":         {0, 0, 2},
 		"ghostwispr":       {0, 0, 2},
-		"legion":           {0, 0, 3},
+		"legion":           {0, 0, 4},
 		"envoy_exceptions": {0, 0, 2},
 		"envoy_kept":       {0, 1, 0},
 		"envoy_resume":     {0, 0, 0},

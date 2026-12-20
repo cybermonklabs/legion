@@ -1548,7 +1548,8 @@ const (
 	// DecisionTransition is an observation of a held check run or suite whose state the record took
 	// as new: a newer run of the check's name, an older run the record keeps as the check's
 	// concluded run (Check.Concluded) or as ci-ok's run from before contracts.CIOKEvidenceEnd
-	// (Check.BeforeCIOKEnd), or a later state of the same run or suite. It re-arms the head.
+	// (Check.BeforeCIOKEnd), or a later state of the same run or suite. It re-arms the head, but for
+	// a run of the merge window's or the merge bot's in the place of one of its own (applyCheckRun).
 	DecisionTransition Decision = "transition"
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that restores
@@ -1568,16 +1569,13 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 	var decision Decision
 	var markedBot bool
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		if !s.mergeBotRun(observation) {
-			applied, decided := s.applyCheckRun(st, observation)
-			decision = decided
-			return applied
-		}
 		before, held := st.Checks[observation.CheckName]
 		applied, decided := s.applyCheckRun(st, observation)
 		decision = decided
-		after := st.Checks[observation.CheckName]
-		markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
+		if s.mergeBotRun(observation) {
+			after := st.Checks[observation.CheckName]
+			markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
+		}
 		return applied
 	}))
 	if err == nil && changed && markedBot {

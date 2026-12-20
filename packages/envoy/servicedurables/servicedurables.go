@@ -27,6 +27,7 @@ var values = []string{
 	legionGoGitHub,
 	legionGoWake,
 	ossvFindBuilder,
+	clickHouseNotifications,
 	other,
 }
 
@@ -45,6 +46,9 @@ const (
 	legionGoWake     = "legion-go-wake"
 	// ossvFindBuilder is the OSS Verify Job's one durable (natsgrant.OSSVFindDurable).
 	ossvFindBuilder = "ossv-find-builder"
+	// clickHouseNotifications is ClickHouse's durable, which a listener's start creates (internal/bus's
+	// ClickHouseDurable).
+	clickHouseNotifications = "clickhouse-notifications"
 	// other is every service durable outside the list, the list's fixed fallback, which the
 	// metrics package's fixed labels name Other.
 	other = "other"
@@ -69,15 +73,15 @@ func Values() []string {
 	return slices.Clone(values)
 }
 
-// Label is the value of the durable name among Values: Dispatch's three durables and the OSS
-// Verify Job's under their own names, a listener's machine durable listener-<machine id> under
+// Label is the value of the durable name among Values: Dispatch's three durables, the OSS Verify
+// Job's and ClickHouse's under their own names, a listener's machine durable listener-<machine id> under
 // listener, a daemon's legion-go-<project>-dispatch, -github and -wake under their form with the
 // project left out, and every other name under other. A name whose key is empty is no name of a
 // form, and is other, as a daemon's legion-go-<project>-dispatch-server, a durable older daemons
 // made, is.
 func Label(name string) string {
 	switch name {
-	case deliveryEvents, deliveryJobs, legionStateEvents, ossvFindBuilder:
+	case deliveryEvents, deliveryJobs, legionStateEvents, ossvFindBuilder, clickHouseNotifications:
 		return name
 	}
 	if machine, ok := strings.CutPrefix(name, listenerPrefix); ok && machine != "" {

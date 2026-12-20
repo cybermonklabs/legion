@@ -90,7 +90,10 @@ func Reconnecting(err error) error {
 // stream's consumers with a page request of its own, which returns each page's error
 // (consumerNamesOn).
 //
-// conn is the connection the context sends on, whose state namedWith reads. operations is the bank
+// conn is the connection the context sends on, whose state namedWith reads. bank is the bank the
+// context's trace counts in (jetStreamObservedBy), named rather than found through conn, as a
+// client's own context is built before the client owns conn (Client.jetStreamOn): a raw create
+// counts its request there (createStream), and withoutOperations leaves it. operations is the bank
 // each method counts its outcome in, once per call (countedOperation), under the fixed caller of
 // the method: durable for a consumer's, kv for a bucket's, the account's info and a message get,
 // stream_subjects for a stream's (docs/architecture.md, "JetStream API families and callers"). It
@@ -103,6 +106,7 @@ func Reconnecting(err error) error {
 type namedRequests struct {
 	nats.JetStreamContext
 	conn             *nats.Conn
+	bank             *JetStreamAPIBank
 	operations       *JetStreamAPIBank
 	bucketCreateWait time.Duration
 	unwatched        bool
@@ -396,7 +400,7 @@ func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	outcome, err := namedCall(j, context.Background(), func() (streamCreateOutcome, error) {
 		if j.bucketCreateWait != 0 {
-			return requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
+			return requestStreamCreate(j.conn, j.bank, j.bucketCreateWait, cfg)
 		}
 		return createStream(j.JetStreamContext, cfg)
 	})

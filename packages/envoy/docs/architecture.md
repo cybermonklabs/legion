@@ -912,6 +912,7 @@ Each value has one kind of count, by where its acknowledgement is sent:
 | `legion-go-github` | the daemon's `legion-go-<project>-github`, with the project left out | the messages its floor passed, counted by the census holder |
 | `legion-go-wake` | the daemon's `legion-go-<project>-wake`, with the project left out | the messages its floor passed, counted by the census holder |
 | `ossv-find-builder` | the OSS Verify Job's `ossv-find-builder` (`natsgrant.OSSVFindDurable`) | the messages its floor passed, counted by the census holder |
+| `clickhouse-notifications` | ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`), which a listener's start creates | the messages its floor passed, counted by the census holder |
 | `other` | every other service durable | the messages its floor passed, counted by the census holder |
 
 <!-- service-durable-values:end -->
@@ -1237,8 +1238,8 @@ Each counted program observes three sets apart, by API family, with no patched n
 
 - Repository operations: each inventoried operation of this repository, such as `namedRequests.AddConsumer`, counts its final returned outcome once in `envoy_jetstream_operation_outcomes_total`, with its caller: `success`, `coded_error` for a returned coded API error, or `returned_error` for another returned error, and its `kind`, `api` or `publish`.
   Its code describes the returned value, never an answer the server gave an individual request, and one operation is not one request.
-  The inventory is: each method of a legacy context that sends a request (`AddStream`, `UpdateStream`, `StreamInfo`, `PurgeStream`, `AccountInfo`, `GetMsg`, `GetLastMsg`, `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer`, `KeyValue`, `CreateKeyValue` and `Subscribe`), counted by the outermost wrapper of the call, the refusal reads (`refusalReads`) of the client's own context and of a bucket call's, so a compound call such as `AddConsumer`, a lookup and a create, is one operation, and a refusal that answers a call before its send does is that call's outcome; each raw one-request sender, whose outcome counts once, a check before its send included; each stored publish, forward and publish window send, of kind `publish`; and each request of the session consumers' selection store, a record's read of kind `api` and a write to a key of kind `publish`, whose outcome is what the request returned: its error, or the error object its answer carries.
-  A typed context's calls, a bucket handle's reads and watches and the census's reads, are SDK requests and no operation.
+  The inventory is: each method of a legacy context that sends a request (`AddStream`, `UpdateStream`, `StreamInfo`, `PurgeStream`, `AccountInfo`, `GetMsg`, `GetLastMsg`, `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer`, `KeyValue`, `CreateKeyValue` and `Subscribe`) and the create of a copied bucket's create-only open (`createStream`), which sends a raw `STREAM.CREATE` on a client's own context and the SDK's `AddStream` on another, counted by the outermost wrapper of the call, the refusal reads (`refusalReads`) of the client's own context and of a bucket call's, so a compound call such as `AddConsumer`, a lookup and a create, is one operation, and a refusal that answers a call before its send does is that call's outcome; each raw one-request sender, whose outcome counts once, a check before its send included; each stored publish, forward and publish window send, of kind `publish`; and each request of the session consumers' selection store, a record's read of kind `api` and a write to a key of kind `publish`, whose outcome is what the request returned: its error, or the error object its answer carries.
+  A typed context's calls, a bucket handle's reads and watches and the census's reads, are SDK requests and no operation, but for the typed create of ClickHouse's durable (`Client.EnsureClickHouseDurable`), one operation of the caller `durable`.
 
 No set is added to or subtracted from another: an operation outcome enters no request count, and no request count stands for operations.
 An SDK request that gets no response callback, as at a timeout, a no-responders, a permission denial or a closed connection, gives no answer and no refusal, and stays in the unresolved balance B ("The counter bank", below).
@@ -1259,7 +1260,7 @@ The SDK observer is the trace alone, on every context factory (`bus.JetStreamOn`
 A program counts in one bank by connecting each of its clients with `bus.WithJetStreamAPIBank`.
 Every JetStream context built on such a client's connection carries the bank's trace: the client's own (`Client.JS`, built again on a connection that replaces a closed one), its stream's ensure and subject reads, each context `bus.JetStreamOn` and `bus.NewJetStreamOn` build on the connection, which find the client that owns it, and each bucket handle opened on it, with the legacy push context nats.go derives from the handle for each watch.
 A context built with a `ClientTrace` of its caller's keeps it: the observer is the context's last trace and calls the caller's first, so `StreamInfoTime` and `ConsumerInfoWithTime` still read the time on their answer.
-Each raw sender counts in the bank of its client, `internal/bus/kvrecords` in that of the client that owns the connection it is given (`bus.JetStreamAPIBankOn`), and `internal/topology`'s one sender in the bank its caller gives it (`topology.CountedIn`).
+Each raw sender counts in the bank of its client, `internal/bus/kvrecords` and `bus.ServedStreamConfig` in that of the client that owns the connection each is given (`bus.JetStreamAPIBankOn`), and `internal/topology`'s one sender in the bank its caller gives it (`topology.CountedIn`).
 A client without the option, and a connection no client owns, count nothing and send what they sent before.
 So does an `internal/topology` Requester given without `CountedIn`.
 
@@ -1439,7 +1440,8 @@ A start commit made before the evidence is complete can still keep awaited seque
 ### The counting listener
 
 A listener runs the census only when it is no edge listener and its NATS user holds the session-consumer calls (`natsgrant.Listener`).
-It makes no census call, the probe of those calls included, until its first bind of its own durable (`bindListenerDurable`) has succeeded, so a listener whose bind fails asks the server nothing of the census.
+It makes no census call until its first bind of its own durable (`bindListenerDurable`) has succeeded, so a listener whose bind fails asks the server nothing of the census.
+The probe of those calls comes before that bind: the start's create of ClickHouse's durable reads it (`ensureClickHouseDurable`), and the census takes the answer it keeps.
 From that bind on, it starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes.
 While it answers no, the listener serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
 Its process lifetime and census-record sequence metrics remain served.

@@ -95,7 +95,7 @@ var exemptCommands = map[string]string{
 var dispatchModesBeforeTheBus = []string{
 	"backfill-block-ids", "backfill-anchor-blocks", "backfill-graph-store", "restore-answered-asks", "convert-decisions",
 	"rebuild-refs", "census", "versions", "backfill-files", "lens-kind-add", "premortem-convert", "keyword-versions-restore",
-	"stored-order", "delivery-audit", "project-owner", "merge-window-tail", "settings", "routes", "mounted-paths", "operating-limits", "openapi",
+	"stored-order", "delivery-audit", "project-owner", "issue-records", "merge-window-tail", "settings", "routes", "mounted-paths", "operating-limits", "openapi",
 }
 
 // TestEveryCommandThatLinksTheBusIsCountedOrExempt drives each counted command mode as a real

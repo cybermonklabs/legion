@@ -152,9 +152,9 @@ func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreat
 // requestStreamCreate sends a copied bucket's stream configuration to the default JetStream
 // API. Copied buckets have no sources, mirrors or transforms for AddStream to adapt or check.
 // The request is a raw one of the caller stream_subjects, counted at its send and its answer in
-// the bank of the client that owns conn (JetStreamAPIBankOn); its operation is its caller's
+// bank, its context's (namedRequests.bank); its operation is its caller's
 // (namedRequests.createStream, refusalReads.createStream).
-func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+func requestStreamCreate(conn *nats.Conn, bank *JetStreamAPIBank, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	payload, err := json.Marshal(cfg)
@@ -162,7 +162,7 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 		return streamCreateUnconfirmed, err
 	}
 	subject := jsAPI("STREAM.CREATE", cfg.Name)
-	attempt := JetStreamAPIBankOn(conn).RawAttempt(CallerStreamSubjects, subject)
+	attempt := bank.RawAttempt(CallerStreamSubjects, subject)
 	msg, err := conn.RequestWithContext(ctx, subject, payload)
 	if err != nil {
 		attempt.Refused(err)

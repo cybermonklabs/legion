@@ -1,7 +1,8 @@
 // The observers of a client's JetStream API counter bank (jsapi.go; docs/architecture.md,
 // "JetStream API requests"): the trace every JetStream context built on the client's connection
 // carries, which counts each SDK request; the boundary of each raw sender of this package, which
-// counts its own request (Client.requestConfirmedOn, KeyValue.subjectsPageAt and kvrecords); and
+// counts its own request (Client.requestConfirmedOn, KeyValue.subjectsPageAt, consumerNamesOn,
+// requestStreamCreate, ServedStreamConfig and kvrecords); and
 // the outcome of each operation of the inventory, at its one boundary.
 
 package bus
@@ -24,7 +25,7 @@ import (
 // subject reads among them, every context built on it through JetStreamOn and NewJetStreamOn, and
 // every bucket handle opened on it (wrapKeyValue) with the contexts the SDK derives from that
 // handle; the send of each raw request the client makes (requestConfirmed, a bucket's key list,
-// kvrecords); and the outcome of each operation those contexts and senders make. Each connection
+// the migration's consumer names, a copied bucket's raw create, ServedStreamConfig, kvrecords); and the outcome of each operation those contexts and senders make. Each connection
 // the client dials in place of a closed one counts in it too. A program passes one bank to each
 // client it connects, so the process counts in one bank. A client without the option counts
 // nothing and sends what it sent before.
@@ -108,7 +109,7 @@ func jetStreamObservedBy(bank *JetStreamAPIBank, conn *nats.Conn, bucketCreateWa
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, operations: bank, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bank: bank, operations: bank, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // NewJetStreamOn is conn's typed JetStream context, built with opts, with the trace of the bank of
