@@ -37,7 +37,7 @@ instance (s : State) : Decidable (ImplementerSteps s) := by unfold ImplementerSt
 of 2026-12-18 03:02Z (#10082), with a count before deploy of the rows written before Completed was. The loader reads
 Completed from `completed_at` (`TimeOf`, `corerun/workflowcore/load.go:533, 776-783`), and each writer of the three
 columns keeps the shape: the core's row is saved with its Commit, Record and Completed together
-(`corerun/workflowcore/save.go:145-146`), which the core's report writes together, its completion the report's time
+(`corerun/workflowcore/save.go:145-146`), which the core's report writes together, its completion at least 1
 (`report`); the clear of a handoff empties all three (`phaseHandoff{}.onto`, `workflow/effects_handoffs.go:117-123`, at
 `:50` and `:369`); the generation clear empties the Commit and the Record (`record/store_generation.go:400-402`).
 `TestEveryLoadedRowWithACompletionIsCompleted` (`corerun/workflowcore`, infra-6532/plan-role-contract-test) loads the
