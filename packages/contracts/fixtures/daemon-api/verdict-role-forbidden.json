@@ -1,0 +1,4 @@
+{
+  "code": "VERDICT_ROLE_FORBIDDEN",
+  "message": "only a tester, a reviewer, a role of the deployment or a role of the issue's plan reports a verdict, pass or fail"
+}

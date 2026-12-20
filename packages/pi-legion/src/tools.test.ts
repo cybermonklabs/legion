@@ -1127,15 +1127,33 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment or of the issue's plan, are not held: the description names them in other
-// sentences too, so a check of them could not fail. The case holds no word of it.
+// field and its two values, each once in it. The roles the verdict is taken from, the tester, the
+// reviewer and a role of the deployment or of the issue's plan, are not held here: the description
+// names them in other sentences too, so a check of them could not fail. The case below holds the
+// description to the daemon's own words on them. This case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
   expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+});
+
+// The daemon refuses a verdict from every role that reports none, and a reviewer's that is neither
+// pass nor fail, VERDICT_ROLE_FORBIDDEN, in words that name the roles that report one, the reviewer
+// among them (its contract entry reviewer-verdict). The daemon's golden test
+// (`packages/daemon/internal/api`, TestVerdictRoleForbiddenGolden) writes the code and those words
+// to `verdict-role-forbidden.json`, and this case holds the description the reviewer is given to
+// quote them after the code, so a reviewer reads that it sends its verdict, and a change of the
+// words on either side alone fails one test or the other. It holds no word of the text.
+test("the reviewer's description of the legion tool names the roles that report a verdict in the daemon's words", () => {
+  const { code, message } = daemonFixture("verdict-role-forbidden.json") as {
+    readonly code: string;
+    readonly message: string;
+  };
+  expect(code).toBe("VERDICT_ROLE_FORBIDDEN");
+  expect(message).not.toBe("");
+  expect(toolFor(claimSession("reviewer")).description).toContain(`${code}: ${message}`);
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2606,14 +2624,15 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
 
 test("handoff_complete posts the report it is given and the head it names, with a fresh grant", async () => {
   // The daemon names the phase each claim's completion is of: the implementer's run is of the
-  // implementing the issue stands in, the tester's and the merger's runs are of the phases they
-  // left, which the issue in implementing does not stand in, and the sub-architect, which runs no
-  // run at admitted, completes the phase its issue stands in.
+  // implementing the issue stands in, the tester's, the reviewer's and the merger's runs are of the
+  // phases they left, which the issue in implementing does not stand in, and the sub-architect,
+  // which runs no run at admitted, completes the phase its issue stands in.
   const { calls, daemon } = recordingDaemon({
     state: stateAt("implementing"),
     completionPhases: {
       [roleToken("omp", "LEGION-208", "implementer")]: "implementing",
       [roleToken("omp", "LEGION-208", "tester")]: "testing",
+      [roleToken("omp", "LEGION-208", "reviewer")]: "reviewing",
       [roleToken("omp", "LEGION-208", "merger")]: "merging",
       [roleToken("omp", "LEGION-209", "architect")]: "admitted",
     },
@@ -2659,10 +2678,11 @@ test("handoff_complete posts the report it is given and the head it names, with 
 
   // A claim whose run is of a phase the issue has left sends the report it gives of that phase,
   // the one the daemon names: the tester at implementing its test report and the head it names,
-  // with the verdict as given. A phase that writes no record sends the commit the workspace
-  // stands on: the merger's merging, and a sub-architect's admitted, which it works, each posting
-  // @- (the daemon then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon
-  // records it).
+  // with the verdict as given, and the reviewer its review report with its own verdict as given,
+  // which the daemon takes from a reviewer since its contract entry reviewer-verdict. A phase that
+  // writes no record sends the commit the workspace stands on: the merger's merging, and a
+  // sub-architect's admitted, which it works, each posting @- (the daemon then refuses the
+  // sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
   await run(claimSession("tester"), {
     op: "handoff_complete",
     summary: "Red.",
@@ -2672,6 +2692,16 @@ test("handoff_complete posts the report it is given and the head it names, with 
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
     { grantId: "grant-208", summary: "Red.", verdict: "fail", commit: TIP, report: REPORT },
+  ]);
+  await run(claimSession("reviewer"), {
+    op: "handoff_complete",
+    summary: "Changes needed.",
+    verdict: "fail",
+    report: REPORT,
+  });
+  expect(calls.at(-1)).toEqual([
+    "handoffComplete",
+    { grantId: "grant-208", summary: "Changes needed.", verdict: "fail", commit: TIP, report: REPORT },
   ]);
   await run(claimSession("merger"), { op: "handoff_complete", summary: "Merged." });
   expect(calls.at(-1)).toEqual([

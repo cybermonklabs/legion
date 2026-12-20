@@ -50,8 +50,8 @@ func seedProberStep(t *testing.T, h *harness) {
 // A role the issue's plan defines reports its step as a role of the deployment does, by the role's
 // grammar alone (claim.IsDeploymentRole: a role outside Legion's six): the prober's verdict pass,
 // with the commit it read, is taken, and its step moves the task on to the retro; its completion
-// with no verdict is refused STEP_VERDICT_REQUIRED, and nothing moves; and a role of Legion's but
-// the tester, the implementer, is still refused a verdict (VERDICT_ROLE_FORBIDDEN).
+// with no verdict is refused STEP_VERDICT_REQUIRED, and nothing moves; and a role of Legion's that
+// reports no verdict, the implementer, is still refused one (VERDICT_ROLE_FORBIDDEN).
 //
 // The controls, run by hand: with deploymentRole false the prober's pass is refused
 // VERDICT_ROLE_FORBIDDEN and its completion with no verdict is taken; with the VERDICT_ROLE_FORBIDDEN

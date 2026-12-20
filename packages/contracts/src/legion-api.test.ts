@@ -574,6 +574,15 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a verdict from a role that reports none, or a reviewer's that is
+  // neither pass nor fail, and the words of that refusal, which name the roles that report a verdict
+  // (`verdictRoleForbidden` in `internal/api/handoff.go`), written by `internal/api`'s
+  // TestVerdictRoleForbiddenGolden so that `packages/pi-legion/src/tools.test.ts` can hold the
+  // `legion` tool's description to the daemon's own text, word for word.
+  "verdict-role-forbidden.json": z.strictObject({
+    code: z.literal("VERDICT_ROLE_FORBIDDEN"),
+    message: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
