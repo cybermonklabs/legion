@@ -107,6 +107,8 @@ cleanup() {
     done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
+  # A Go toolchain switch while the client made the module cache leaves read-only files there.
+  chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
   exit "$status"
 }
