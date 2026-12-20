@@ -777,7 +777,9 @@ func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumerat
 }
 
 // packageEntryFixtures is the directory of the entry fixtures of the entries this package
-// registers, `contracts/` beside the records.
+// registers, `contracts/` beside the records. It holds entry fixtures and nothing else; a test
+// registry's entries read theirs from a directory of test data (pairEntryFixtures), so no count of
+// entries includes them.
 var packageEntryFixtures = apifixture.Path("contracts")
 
 // entryFixturePath is the fixture of entry in dir, `<id>_<slug>.json`.
@@ -866,10 +868,10 @@ func composedBuild(t *testing.T, dir string) ([]contractRecords, error) {
 	return composeEntries(lastNumberedRecords(t), numbered)
 }
 
-// buildRecords is composedBuild, and fails the test on its error.
-func buildRecords(t *testing.T, dir string) []contractRecords {
+// buildRecords is composedBuild over packageEntryFixtures, and fails the test on its error.
+func buildRecords(t *testing.T) []contractRecords {
 	t.Helper()
-	composed, err := composedBuild(t, dir)
+	composed, err := composedBuild(t, packageEntryFixtures)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,32 +879,30 @@ func buildRecords(t *testing.T, dir string) []contractRecords {
 }
 
 // shapeRecordsOfBuild is every record of the answers this build serves: the frozen records of
-// contractShapesFixture, then the records of each entry's number, its fixture read from dir
-// (buildRecords).
-func shapeRecordsOfBuild(t *testing.T, dir string) []contractShape {
+// contractShapesFixture, then the records of each entry's number (buildRecords).
+func shapeRecordsOfBuild(t *testing.T) []contractShape {
 	t.Helper()
 	frozen, written := readContractShapes(t)
 	if !written {
 		t.Fatal(frozenRecordsMissing())
 	}
 	records := slices.Clone(frozen)
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		records = append(records, contract.Records...)
 	}
 	return records
 }
 
 // requestRecordsOfBuild is every record of the requests this build reads: the frozen records of
-// requestShapesFixture, then the records of each entry's number, its fixture read from dir
-// (buildRecords).
-func requestRecordsOfBuild(t *testing.T, dir string) []requestShape {
+// requestShapesFixture, then the records of each entry's number (buildRecords).
+func requestRecordsOfBuild(t *testing.T) []requestShape {
 	t.Helper()
 	frozen, written := readRequestShapes(t)
 	if !written {
 		t.Fatalf("%s is missing: it holds the frozen records of the numbered entries, which no flag writes", requestShapesFixture)
 	}
 	records := slices.Clone(frozen)
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		records = append(records, contract.Requests...)
 	}
 	return records
@@ -938,7 +938,7 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
-		composed := buildRecords(t, packageEntryFixtures)
+		composed := buildRecords(t)
 		for _, entry := range entries {
 			path := entryFixturePath(packageEntryFixtures, entry)
 			fixture, encoded, _ := readEntryFixture(t, path)
@@ -975,18 +975,19 @@ func TestEntryFixtures(t *testing.T) {
 	served := servedShapes(t, callerKinds[0])
 	walked := walkedRequests(t)
 	requests := requestsOfEntries(t, entries)
-	if err := writeEntryFixtures(t, packageEntryFixtures, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
+	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// writeEntryFixtures writes into dir the fixture of each entry of entries, in the build's order,
-// that writes says to write, composing each over base and the fixtures of the entries before it.
+// writeEntryFixtures writes into packageEntryFixtures the fixture of each entry of entries, in the
+// build's order, that writes says to write, composing each over base and the fixtures of the
+// entries before it.
 // registered holds each entry's declaration, served and walked are what the daemon serves and what
 // its request types read, and requests the routes `-entry-requests` gives each entry it names. It
 // returns the error of an entry whose fixture cannot be written or composed, naming the entry, and
 // of an entry before the last whose routes neither requests nor its committed fixture gives.
-func writeEntryFixtures(t *testing.T, dir string, entries []NumberedEntry, registered []contractEntry, base contractRecords,
+func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
 	served map[shapeKey]answerShape, walked map[string][]string, requests map[int][]routeChange, writes func(NumberedEntry, bool) bool) error {
 	t.Helper()
 	byID := map[int]contractEntry{}
@@ -998,7 +999,7 @@ func writeEntryFixtures(t *testing.T, dir string, entries []NumberedEntry, regis
 	var ids []int
 	for i, entry := range entries {
 		name := fmt.Sprintf("%d_%s", entry.ID, entry.Slug)
-		path := entryFixturePath(dir, entry)
+		path := entryFixturePath(packageEntryFixtures, entry)
 		ahead, ids = append(ahead, byID[entry.ID]), append(ids, entry.ID)
 		fixture, _, present := readEntryFixture(t, path)
 		if writes(entry, present) {
@@ -1251,6 +1252,63 @@ func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
 		t.Errorf("the examples in the reverse order composed with %v, want the refusal %q", err, want)
 	}
 	t.Logf("the reverse order is refused: %v", err)
+}
+
+// pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check
+// c-stamped-gate: two test entries whose fixtures do not commute, the second removing the key path
+// the first adds (pairKeyPath). Each is an id of the form an entry's id takes, later than any entry
+// of this tree can be, and no other test registry registers either.
+const (
+	pairAddTestContract    = 20990303030303
+	pairRemoveTestContract = 20990404040404
+)
+
+// pairKeyPath is the state's key path the pair's first entry adds and its second removes.
+const pairKeyPath = "issues.*.pairNote"
+
+// pairEntryFixtures is the directory of the pair's fixtures: this package's test data, never among
+// the entry fixtures of `contracts/` (packageEntryFixtures), so no count of entries includes them.
+var pairEntryFixtures = filepath.Join("testdata", "entry-fixtures")
+
+// pairEntries is the pair, as the entries of a test registry: rows of no table, with all they
+// change in their fixtures.
+func pairEntries() []contractEntry {
+	return []contractEntry{{id: pairAddTestContract, slug: "pair-add"}, {id: pairRemoveTestContract, slug: "pair-remove"}}
+}
+
+// A fixture applies over the entries before it in the build's order, so the gate composes a
+// registry's entries in the order its stamp gives them, and fails closed on an order that puts an
+// entry before the entry whose key it changes. The pair, stamped in the order that adds the key
+// first, composes: the record of the first entry's number holds the key and the second's does not.
+// Stamped in the order that removes it first, the composition is refused, naming the second entry
+// and its removal.
+func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
+	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
+		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
+		composed, err := composedBuild(t, pairEntryFixtures)
+		if err != nil {
+			t.Fatalf("the pair in the order that adds the key first: %v", err)
+		}
+		if len(composed) != 2 {
+			t.Fatalf("the pair composed %d records, want one for each of its two entries", len(composed))
+		}
+		for i, holds := range []bool{true, false} {
+			at := slices.IndexFunc(composed[i].Records, func(record contractShape) bool { return record.Answer == AnswerState })
+			if got := at >= 0 && slices.Contains(composed[i].Records[at].KeyPaths, pairKeyPath); got != holds {
+				t.Errorf("the state's record of contract %d holds `%s`: %t, want %t", composed[i].Contract, pairKeyPath, got, holds)
+			}
+		}
+	})
+	t.Run("stamped in the order that removes the key first", func(t *testing.T) {
+		installContractRegistry(t, testRegistry(t, stampOf(pairRemoveTestContract, pairAddTestContract), pairEntries()...))
+		_, err := composedBuild(t, pairEntryFixtures)
+		want := fmt.Sprintf("entry %d_pair-remove (contract %d) removes `%s` from the state answer, and the record before it holds no such key path",
+			pairRemoveTestContract, LastNumberedContract+1, pairKeyPath)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the pair in the order that removes the key first composed with %v, want the refusal %q", err, want)
+		}
+		t.Logf("the order that removes the key first is refused: %v", err)
+	})
 }
 
 // comparableJSON is value marshalled and read back as plain JSON values, so that an empty map and

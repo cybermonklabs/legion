@@ -275,6 +275,7 @@ go_test(
         "contract_20261214231304_repository-visibility_test.go",
         "contract_20261218082829_declared-wait-line_test.go",
         "contract_20261218082830_review-submission_test.go",
+        "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
         "controller_mint_outcome_test.go",
@@ -437,7 +438,7 @@ go_test(
         "-test.skip",
         anchored(PLAN_ROUTE_CENSUS),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

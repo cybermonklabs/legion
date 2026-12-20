@@ -71,10 +71,10 @@ func (p *proxy) serve(accept func(client net.Conn)) {
 	}()
 }
 
-// forward dials the server for client and relays the pair both ways: client to server through
-// toServer, server to client through toClient, each on a goroutine of its own. The pair closes
+// forward dials the server for client and relays the pair both ways: client to server as the
+// bytes come, server to client through toClient, each on a goroutine of its own. The pair closes
 // once either way ends.
-func (p *proxy) forward(client net.Conn, toServer, toClient func(client, server net.Conn)) {
+func (p *proxy) forward(client net.Conn, toClient func(client, server net.Conn)) {
 	server, err := net.Dial("tcp", p.upstream)
 	if err != nil {
 		_ = client.Close()
@@ -86,7 +86,7 @@ func (p *proxy) forward(client net.Conn, toServer, toClient func(client, server 
 	p.wg.Add(2)
 	go func() {
 		defer p.wg.Done()
-		toServer(client, server)
+		_, _ = io.Copy(server, client)
 		p.untrack(client, server)
 	}()
 	go func() {
@@ -94,11 +94,6 @@ func (p *proxy) forward(client net.Conn, toServer, toClient func(client, server 
 		toClient(client, server)
 		p.untrack(client, server)
 	}()
-}
-
-// copyToServer copies the client's bytes to the server as they come.
-func copyToServer(client, server net.Conn) {
-	_, _ = io.Copy(server, client)
 }
 
 // track records conns, and closes them instead when the proxy is already closed.

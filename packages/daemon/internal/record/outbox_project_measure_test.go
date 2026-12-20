@@ -233,9 +233,6 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func measureProjectOutboxStatements(t *testing.T) {
 	t.Helper()
 	capture := captureProjectOutboxStatements(t)
-	if capture == nil {
-		t.Fatal("the outbox plan capture failed")
-	}
 	if len(capture.cases) != 19 {
 		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
 	}
