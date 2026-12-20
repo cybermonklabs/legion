@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
   On a run that checks a merged range, the Dispatch server README guard judges each pull request
-  that an entry merges as that pull request's own run judges it, from where it leaves the entry's
-  first parent and any pull request of the entry it holds, to its head; it judged a merge of many
-  pull requests, as `jj new main A B C` makes, as one change, so one pull request's README edit
-  was refused for another's new route. A merge of main into a branch is an entry as before.
+  that a merge of three parents or more holds as that pull request's run judges its change, from
+  its merge base with the merge's first parent, the base and any pull request of the merge it
+  holds, to its head; it judged a merge of many pull requests, as `jj new main A B C` makes, as
+  one change, so one pull request's README edit was refused for another's new route. A merge of
+  two parents and a merge of main into a branch are judged as before.
 time: 2026-12-20T06:07:04Z
 custom:
     Issue: INFRA-6469

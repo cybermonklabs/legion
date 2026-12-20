@@ -11,17 +11,21 @@
 // one that an entry ahead of it adds, and an entry that changes only the README
 // is judged without a build, since it can add no identity. An entry that edits
 // the README is judged though a later entry puts the README back, since each
-// entry is a merged change of its own. An entry that merges pull requests (a
-// merge with a parent after the first that the base's history lacks: one merge
-// for each member of a train, or one merge of many, as `jj new main A B C`
-// makes) is not judged as one change: each such parent is, as that pull
-// request's own run judges it, from its merge base with the entry's first
-// parent and with any other such parent it holds, to that parent. Such a parent
-// that is itself a merge of pull requests is one change, by design: a branch of
-// stacked pull requests merges others too, and is one pull request's change, so
-// an integration holds each pull request's head as a parent of its own. A merge
-// of main into a branch, whose other parents the base's history holds, is an
-// entry as before. The last entry also holds the working tree's edits. Every
+// entry is a merged change of its own. A merge of two parents is such an entry:
+// one pull request merged onto the entry below, as each member of a train is.
+// An entry of three parents or more with a parent after the first that the
+// base's history lacks merges pull requests at once, as `jj new main A B C`
+// makes, and is not judged as one change: each such parent is judged on its
+// own, as its pull request's run judges its change, from its merge base with
+// the entry's first parent, the base and any other such parent it holds, to
+// that parent. What the merge commit itself adds beyond its parents is judged
+// by none of them; an integration's own edits never land. Such a parent that is
+// itself a merge of pull requests is one change, by design: a branch of
+// stacked pull requests merges others too, and is one pull request's change,
+// so an integration holds each pull request's head as a parent of its own. A
+// merge of main into a branch, whose other parents the base's history holds,
+// is an entry as before. The last entry also holds the working tree's edits,
+// and above a merge of pull requests they are a change of their own. Every
 // other run (a pull request's merge commit, a train's dispatch, a branch tip
 // that a dispatch or a person checks) is one change, the working tree against
 // base, since its first-parent commits need not be changes of their own: a
@@ -96,8 +100,10 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, build b
 	return 1
 }
 
-// A refusal names the entry that edits the README, by its commit and subject,
-// and the identities it adds. Its name is "" where the run judges one change.
+// A refusal names the change that edits the README, by its commit and subject,
+// and the identities it adds: an entry, or a pull request's head and the entry
+// that merges it. Its name is "" where the run judges one change, and for the
+// working tree's edits above an entry that merges pull requests.
 type refusal struct {
 	name  string
 	added []string
@@ -266,13 +272,17 @@ func addedMigrations(root string, command commandRunner, before, after string) (
 // the caller has found edits the README. A run that splits lists the entries of
 // commit..HEAD along the first parent, one entry or many, each against the one
 // below it, with whether each edits the README and whether that is all it
-// changes, whatever the README reads at HEAD. An entry that merges pull
-// requests (integration) is no change of its own: each of its parents that
-// commit's history lacks is judged as its own change instead, as a pull
-// request's run judges it, from where it leaves what lies below it in the
-// entry (memberBase) to that parent. A merged range with no entry, where HEAD
-// is commit and any edit is the working tree's alone, is the one change too,
-// where that edit touches the README.
+// changes, whatever the README reads at HEAD. A merge of two parents is such an
+// entry too: one pull request merged onto the entry below. An entry of three
+// parents or more that merges pull requests (integratedParents) is no change of
+// its own: each of its parents that commit's history lacks is judged as its own
+// change instead, from where it leaves what lies below it (memberBase) to that
+// parent, and the working tree's edits above the last entry are a change of
+// their own. What the merge commit itself adds beyond its parents is judged
+// by none of them: an integration's own edits never land, since each pull
+// request lands by itself. A merged range with no entry, where HEAD is commit
+// and any edit is the working tree's alone, is the one change too, where that
+// edit touches the README.
 func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
 	whole := []step{{before: commit, after: "", editsREADME: true}}
 	if !split {
@@ -295,15 +305,15 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 	for i, line := range lines {
 		fields := strings.Fields(line)
 		entry, last := fields[0], i == len(lines)-1
+		after := entry
+		if last {
+			after = ""
+		}
 		members, err := integratedParents(root, commit, command, fields[1:])
 		if err != nil {
 			return nil, err
 		}
 		if len(members) == 0 {
-			after := entry
-			if last {
-				after = ""
-			}
 			s, err := readStep(root, command, step{entry: entry, before: before, after: after})
 			if err != nil {
 				return nil, err
@@ -313,7 +323,7 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 			continue
 		}
 		for _, member := range members {
-			below, err := memberBase(root, command, member, fields[1], members)
+			below, err := memberBase(root, command, member, commit, fields[1], members)
 			if err != nil {
 				return nil, err
 			}
@@ -324,7 +334,6 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 			steps = append(steps, s)
 		}
 		if last {
-			// The working tree's own edits, on top of the last entry.
 			s, err := readStep(root, command, step{before: entry, after: ""})
 			if err != nil {
 				return nil, err
@@ -336,13 +345,17 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 	return steps, nil
 }
 
-// integratedParents lists the parents after the first of an entry that commit's
-// history lacks: the pull requests the entry merges. It lists none for a commit
-// of one parent, and none for a merge of commits that commit's history holds,
-// such as a merge of main into a branch.
+// integratedParents lists the pull requests that an entry of the given parents
+// merges: its parents after the first that commit's history lacks. It lists
+// none for an entry of one or two parents, which is judged against the entry
+// below it, and none for a merge of commits that commit's history holds, such
+// as a merge of main into a branch.
 func integratedParents(root, commit string, command commandRunner, parents []string) ([]string, error) {
+	if len(parents) < 3 {
+		return nil, nil
+	}
 	var members []string
-	for _, parent := range parents[min(1, len(parents)):] {
+	for _, parent := range parents[1:] {
 		_, detail, code := command("", "git", "-C", root, "merge-base", "--is-ancestor", parent, commit)
 		switch code {
 		case 0:
@@ -357,11 +370,12 @@ func integratedParents(root, commit string, command commandRunner, parents []str
 
 // memberBase finds where member, a pull request an entry merges, leaves what
 // lies below it: the best common ancestor of member and a merge of the entry's
-// first parent with each other pull request of the entry that member holds. So
-// a pull request that merged main after an earlier entry landed, or one stacked
-// on another, is not charged with that entry's or that pull request's change.
-func memberBase(root string, command commandRunner, member, first string, members []string) (string, error) {
-	below := []string{first}
+// first parent, the base (commit), and each other pull request of the entry
+// that member holds. So a pull request that merged a main newer than the
+// entry's first parent, or one stacked on another, is not charged with main's
+// change or that pull request's.
+func memberBase(root string, command commandRunner, member, commit, first string, members []string) (string, error) {
+	below := []string{first, commit}
 	if len(members) > 1 {
 		out, detail, code := command("", "git", "-C", root, "rev-list", member, "^"+first)
 		if code != 0 {

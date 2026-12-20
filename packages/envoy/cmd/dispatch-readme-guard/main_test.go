@@ -832,8 +832,9 @@ func TestIntegrationMergeJudgesEachPullRequest(t *testing.T) {
 // A pull request that edits the README beside an identity of its own is refused
 // inside an integration as its own run refuses it: in one merge of many, in
 // commits of its own that add the setting and edit the README apart, and as the
-// one member of a merge. The refusal names its head, by commit and subject, and
-// the merge that holds it.
+// one member of a merge. In a merge of many the refusal names its head, by
+// commit and subject, and the merge that holds it; a merge of one pull request
+// is an entry of its own, judged and named as before.
 func TestIntegrationMergeRefusesAPullRequestsOwnEdit(t *testing.T) {
 	setting := map[string]string{"packages/envoy/setting.txt": "a setting\n"}
 	edited := map[string]string{readme: "Edited README.\n"}
@@ -865,11 +866,17 @@ func TestIntegrationMergeRefusesAPullRequestsOwnEdit(t *testing.T) {
 			}
 			want := fmt.Sprintf("dispatch-readme-guard: entry %s (pr-a: commit %d), merged by %s: leave %s unchanged when adding these identities:\n"+
 				"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n", a, len(c.commits), merge, readme)
+			wantBuilt := []string{"base", a}
+			if !c.others {
+				want = fmt.Sprintf("dispatch-readme-guard: entry %s (integrate): leave %s unchanged when adding these identities:\n"+
+					"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n", merge, readme)
+				wantBuilt = []string{"base", "head"}
+			}
 			if stdout.String() != want {
 				t.Errorf("stdout = %q, want %q", &stdout, want)
 			}
-			if !slices.Equal(f.built, []string{"base", a}) {
-				t.Errorf("built %v, want [base %s]: the pull request's merge base and its head", f.built, a)
+			if !slices.Equal(f.built, wantBuilt) {
+				t.Errorf("built %v, want %v", f.built, wantBuilt)
 			}
 		})
 	}
@@ -947,5 +954,38 @@ func TestIntegrationMergeChargesAPullRequestOnlyItsOwnChange(t *testing.T) {
 			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
 				"dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/added-by-a\n")
 		})
+	}
+}
+
+// A merge of many over an older main, where pull request B edits the README and
+// then merged a newer main that added a route and a README line. The run's base
+// is that newer main, its merge base with main. B is judged from where it leaves
+// the base, so it is charged only with its README edit, not with main's route.
+func TestIntegrationMergeOfAPullRequestThatMergedANewerMain(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, start := scratchHistory(t)
+	contents, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startTables := maps.Clone(f.head)
+	newerMain := branchScratch(t, root, start, "mainline", map[string]string{
+		readme: "Main's line.\n" + string(contents), "packages/envoy/route.txt": "main's route\n",
+	})
+	a := branchScratch(t, root, start, "pr-a", map[string]string{"packages/envoy/plain.txt": "a plain file\n"})
+	gitForTest(t, root, "checkout", "--quiet", "-b", "pr-b", start)
+	commitScratch(t, root, "pr-b: commit 1", map[string]string{readme: string(contents) + "B's line.\n"})
+	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+		"merge", "--quiet", "--no-ff", "-m", "pr-b: merge main", newerMain)
+	b := gitForTest(t, root, "rev-parse", "HEAD")
+	mergeScratch(t, root, "integrate A and B", start, a, b)
+	f.addRoute("v2", "get", "/api/v2/main-route", map[string]any{})
+	f.base = maps.Clone(f.head)
+	f.revisions[start] = startTables
+	f.revisionLikeHead(b)
+	assertRun(t, []string{"--base", newerMain}, gitWithFixtures(f), f.build, 0, "ok")
+	if len(f.built) != 0 {
+		t.Errorf("built %v, want none: B changes nothing but the README over the base", f.built)
 	}
 }
