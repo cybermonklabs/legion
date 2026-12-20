@@ -37,8 +37,6 @@ type architectSweepFixture struct {
 	// stands is the phase the issue is recorded in, and status the Dispatch status with it.
 	stands phase.Phase
 	status string
-	// lingers records the root as a park left it: a linger deadline ahead of it.
-	lingers bool
 	// carried records a hand-over row at generation, which is what says the root stands in the
 	// run a hand-over carried it into, and gateCarried marks that row as one whose hand-over
 	// brought the old root's design gate (record.HandedOverRoot.GateCarried).
@@ -88,8 +86,6 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 	if tree != f.key {
 		parent := tree
 		root.Parent = &parent
-	}
-	if f.lingers {
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, tree)
@@ -232,7 +228,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 		why    string
 	}{
 		{
-			name: "a root that lingers", change: func(f *architectSweepFixture) { f.lingers, f.status = true, "done" },
+			name: "a root that left the workflow", change: func(f *architectSweepFixture) { f.status = "done" },
 			why: "nothing of a tree that has left the workflow is started again until its re-admission (workflow.ArchitectHears)",
 		},
 		{

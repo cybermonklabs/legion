@@ -34,8 +34,8 @@ import (
 // retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
 // checking role's step), the end of the retro after the issue's close, which spares that claim
 // where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
-// (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
-// lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
+// (StopLeftTree), a leaving issue's close (leave), a root's stop of its tree's members
+// (stopTree), each over everyClaim/claimTargets; the start of each suspended owner of an
 // unfinished phase by the boot's resume by rule and by the cutover's repair of a released merger
 // (booted, cutoverMergerRepair, over suspendedPhaseOwners' read of the stored suspended claims,
 // suspendedRuns); the review cap's prompts to every worker of its task (capAgents); a CI
@@ -490,10 +490,9 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lingeringTreeOfTwoClaims seeds a root in merging and its member in implementing,
-// holding two claims of its implementer role (seedTwoImplementerClaims), and begins the root's
-// suspend of the member's claims and, at the linger's expiry, the tree's close (closeTreeRows). It
-// answers the pool, the engine, the root, the member and the numbered agent's token.
+// lingeringTreeOfTwoClaims seeds a root in merging and its member in implementing, holding two
+// claims of its implementer role (seedTwoImplementerClaims), and closes the root. It answers the
+// pool, the engine, the root, the member and the numbered agent's token.
 func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
 	t.Helper()
 	ctx := context.Background()

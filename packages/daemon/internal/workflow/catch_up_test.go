@@ -185,6 +185,7 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	approved := record.EventMark{Seq: 10, At: approvedAt}
 	for _, tc := range []struct {
 		name     string
 		decision record.DecisionKind
@@ -197,7 +198,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
 		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
 			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
-		{"the kept approval the gate holds", record.DecisionDesignApproved, true},
+		{"the kept approval the gate holds", record.DecisionDesignApproved, approved, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -346,9 +347,10 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 // the child and the issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
-	// A lingering root set back to todo still lingers until admission takes it again: only its
-	// linger, not its status, says the tree has left the workflow.
+	// A closed root set back to todo is out of the workflow until admission takes it again: its
+	// done phase, not its status, says the tree has left the workflow.
 	lingering := func(root *record.Issue) {
+		root.Phase, root.Status = phase.Done, "todo"
 	}
 	for _, tc := range []struct {
 		name  string

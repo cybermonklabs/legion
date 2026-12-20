@@ -52,7 +52,7 @@ insert into issue_releases (project, issue, generation, boundary_row, started_ro
 with paused as (insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows')
 	returning id)
 insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8') as held (issue);
+	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8')) as held (issue);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
@@ -760,7 +760,7 @@ func projectRows() []planRow {
 		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION").UTC())
+				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION")
 				return err
 			})
 		}),

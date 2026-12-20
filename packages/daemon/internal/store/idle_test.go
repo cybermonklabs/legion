@@ -67,6 +67,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if !view.Found || view.Tree != rootIssue || view.Phase != phase.Implementing || view.Generation != 1 || view.Status != "in_progress" {
 		t.Fatalf("view = %+v, want the running issue", view)
 	}
+	if !view.IsRoot() || view.Root.AwaitingPerson {
 		t.Fatalf("root = %+v, want the running root", view.Root)
 	}
 	if len(view.Claims) != 1 {
@@ -679,10 +680,10 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	if err := treelifecycle.Serialize(ctx, park); err != nil {
 		t.Fatal(err)
 	}
-	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
-	// the park's own transaction.
+	// The park stands the root at done in backlog (moveIssueTx, which ends its runs), in the park's
+	// own transaction.
 	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
-		until := time.Now().Add(time.Hour)
+		root.Status = "backlog"
 	}); err != nil {
 		t.Fatalf("park the root: %v", err)
 	}

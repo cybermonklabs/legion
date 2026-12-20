@@ -253,30 +253,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			oweOnePass(t, pool, a)
 			return intake.DispatchConsumerPosition{AckFloorStream: 3}
 		}},
-		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
-			t.Helper()
-			oweOnePass(t, pool, a)
-			const lingering, child = "LEGION-103", "LEGION-104"
-			until, parent := fixedNow.Add(time.Hour), lingering
-			inTx(t, pool, func(tx pgx.Tx) {
-				records := record.NewStore()
-				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-					t.Fatalf("seed the lingering root: %v", err)
-				}
-				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "Z",
-					LastDispatchSeq: 1}); err != nil {
-					t.Fatalf("seed the handed child: %v", err)
-				}
-				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: lingering, Generation: 1}); err != nil {
-					t.Fatalf("seed the hand-over's fence: %v", err)
-				}
-			})
-			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
-			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
-		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
@@ -1155,27 +1131,6 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 					t.Fatalf("read the identity of %s's todo write: %v", root, err)
 				}
 				return matched == seq
-			}},
-		{name: "a stale hand-over's todo",
-			arrange: func(t *testing.T, pool *pgxpool.Pool) {
-				t.Helper()
-				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
-						t.Fatalf("seed the hand-over's fence: %v", err)
-					}
-				})
-			},
-			event: func(seq int64, parent string) intake.DispatchIssue {
-				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", Title: root,
-					Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true, ClaimKnown: true}
-			},
-			consumed: func(t *testing.T, pool *pgxpool.Pool, _ int64) bool {
-				t.Helper()
-				var fenced bool
-				if err := pool.QueryRow(context.Background(), `select exists (select 1 from handovers where issue = $1)`, root).Scan(&fenced); err != nil {
-					t.Fatalf("read the hand-over's fence of %s: %v", root, err)
-				}
-				return !fenced
 			}},
 	} {
 		for _, tc := range []struct {

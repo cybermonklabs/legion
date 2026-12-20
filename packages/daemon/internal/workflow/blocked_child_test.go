@@ -493,12 +493,13 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		root, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 		return err
 	})
-	if root.Phase != phase.Done || !root.Lingers() || !root.TakenBack {
-		t.Fatalf("the root that left = %#v, want it done, lingering and still marked", *root)
+	if root.Phase != phase.Done || !root.TakenBack {
+		t.Fatalf("the root that left = %#v, want it done and still marked", *root)
 	}
-	// What re-admission writes of a root taken back — its next generation at admitted, no linger —
-	// leaves the mark as it found it, and the record is exempt by that alone: it carries no run.
+	// What re-admission writes of a root taken back — its next generation at admitted — leaves the
+	// mark as it found it, and the record is exempt by that alone: it carries no run.
 	taken := *root
+	taken.Phase, taken.Generation = phase.Admitted, root.Generation+1
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
 		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
 	}

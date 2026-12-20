@@ -57,33 +57,6 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 	t.Parallel()
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
-	t.Run("a consumed hand-over", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		const root, child = "LEGION-208", "LEGION-209"
-		parent := root
-		inTx(t, pool, func(tx pgx.Tx) {
-			records := record.NewStore()
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-				t.Fatalf("seed root: %v", err)
-			}
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-				Resolved: inherited, LastDispatchSeq: 1}); err != nil {
-				t.Fatalf("seed child: %v", err)
-			}
-				t.Fatalf("seed fence: %v", err)
-			}
-		})
-		if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, priorityEngine(), admission); err != nil {
-			t.Fatalf("consume the hand-over: %v", err)
-		}
-		if got := issue(t, pool, child); got.Generation != 2 || got.Priority != record.NoPriority || got.Resolved != inherited {
-			t.Fatalf("the consumed child at generation %d carries %v and %+v, want generation 2, no own priority and the inherited %+v",
-				got.Generation, got.Priority, got.Resolved, inherited)
-		}
-	})
 	for _, tc := range []struct {
 		name  string
 		event intake.DispatchIssue

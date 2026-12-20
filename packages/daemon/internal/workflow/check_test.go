@@ -1272,17 +1272,14 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 // handOverReadmits is admit's readmit of the running child LEGION-209 that its done root's
 // linger close handed to Legion, as the hand-over's own todo applies it (admit's
 // consumeHandover): a root of its own tree at its next generation, 9, in admitted with status
-// todo, handed over from LEGION-208, its hand-over fence gone and its tree running. Its check
-// keeps the tree it opened in.
+// todo, a root of its own carried from LEGION-208, its tree running. Its check keeps the tree it
+// opened in.
 func handOverReadmits(t *testing.T, rig checkRig) {
 	t.Helper()
 	child := issueRecord(t, rig.pool, "LEGION-209")
 	child.Tree, child.Generation, child.Phase = "LEGION-209", child.Generation+1, phase.Admitted
 	child.Status, child.DispatchStatus, child.HandedOver, child.HandedOverFrom = "todo", "todo", true, "LEGION-208"
 	seedIssue(t, rig.pool, *child)
-	if _, err := rig.pool.Exec(context.Background(), "delete from handovers where issue = 'LEGION-209'"); err != nil {
-		t.Fatal(err)
-	}
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-209", Index: 1})
 }
 

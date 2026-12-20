@@ -372,10 +372,10 @@ func TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue(t *testing.
 // door is on.
 func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	t.Parallel()
-	// The tick's candidate is a root already recorded mid-phase; the other three doors act on the
-	// child of a tree that signed off and lingers, behind the durable hand-over fence. Each is
-	// keyed as Dispatch keys an issue: a carried candidate's own phase role is started with it
-	// (startMidPhaseMembers), which mints a claim token.
+	// The tick's candidate is a root already recorded mid-phase; the other door acts on the child
+	// of a closed tree, which a person labels as a root of its own. Each is keyed as Dispatch keys
+	// an issue: a carried candidate's own phase role is started with it (startMidPhaseMembers),
+	// which mints a claim token.
 	const recorded, root, child = "LEGION-701", "LEGION-208", "LEGION-209"
 	seedRecorded := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 		carried := record.Issue{Key: recorded, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -390,31 +390,17 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 		putIssue(t, pool, carried)
 		seedMirror(t, pool, recorded, "todo", "LEGION-UNKNOWN")
 	}
-	seedHandedOver := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		func() {
-			parent := root
-			inTx(t, pool, func(tx pgx.Tx) {
-				records := record.NewStore()
-				if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-					t.Fatalf("seed root: %v", err)
-				}
-				if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
-					t.Fatalf("seed child: %v", err)
-				}
-			})
-		}()
+	seedClosedTreeChild := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
+		seedClosedTree(t, pool, root, child)
 		carried := issue(t, pool, child)
 		carried.Phase = at
 		putIssue(t, pool, carried)
 		seedMirror(t, pool, child, "todo", "LEGION-UNKNOWN")
 	}
-	// The child's todo as Dispatch delivers it: the hand-over's own event is the daemon's write
-	// (DaemonActor), a person's labelling of the orphan is not. Either way the event names what
-	// Dispatch says the child waits on, and the mirror writes that row before admission reads it.
-	todo := func(daemon bool) intake.DispatchIssue {
-		return intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: child, Parent: root, Rank: "B", HandedOver: handed, DaemonActor: daemon, Blockers: []string{"LEGION-UNKNOWN"}}
-	}
+	// A person's labelling of the orphan as Dispatch delivers it: the event names what Dispatch
+	// says the child waits on, and the mirror writes that row before admission reads it.
+	labelled := intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: child, Parent: root, Rank: "B", HandedOver: handed, Blockers: []string{"LEGION-UNKNOWN"}}
 	for _, door := range []struct {
 		name      string
 		candidate string
@@ -423,17 +409,9 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	}{
 		{name: "a controller tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { tick(t, pool, admission, "tick") }},
-		{name: "a hand-over's own Dispatch event", candidate: child, seed: seedHandedOver,
+		{name: "a person's labelling of an orphan", candidate: child, seed: seedClosedTreeChild,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				applyMirrored(t, pool, admission, "handover", todo(true), admission.engine)
-			}},
-		{name: "the outbox's direct consumption", candidate: child, seed: seedHandedOver,
-			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				// Hand-over removed: the child stays in the closed tree.
-			}},
-		{name: "a person's labelling of an orphan", candidate: child, seed: seedHandedOver,
-			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				applyMirrored(t, pool, admission, "person-labels", todo(false), admission.engine)
+				applyMirrored(t, pool, admission, "person-labels", labelled, admission.engine)
 			}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
@@ -465,50 +443,34 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	}
 }
 
-// A tree Legion takes back after it has finished and lingered starts again whatever its links
-// say. Its root ran, so the workflow marked it as it moved into its first phase
-// (record.Issue.TakenBack); re-admission keeps that mark and the promotion rule exempts a
-// candidate carrying it beside one carrying a run (blockers.Exempt), which such a root does not:
-// re-admitting a root clears its phase to phase.Admitted, its carry being an orphan's alone. So a
-// root set back to todo during its linger takes its slot at once while Dispatch still says it waits
-// on an unfinished issue, and a root whose linger has already expired, left closed at phase done,
-// comes back the same way.
-func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T) {
+// A tree Legion takes back after it has finished starts again whatever its links say. Its root
+// ran, so the workflow marked it as it moved into its first phase (record.Issue.TakenBack);
+// re-admission keeps that mark and the promotion rule exempts a candidate carrying it beside one
+// carrying a run (blockers.Exempt), which such a root does not: re-admitting a root clears its
+// phase to phase.Admitted, its carry being an orphan's alone. So a closed root set back to todo
+// takes its slot at once while Dispatch still says it waits on an unfinished issue.
+func TestATreeTakenBackStartsAgainWhateverItsLinksSay(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-LINGER", "LEGION-BLOCKER"
-	for _, tc := range []struct {
-		name    string
-		lingers bool
-	}{
-		{name: "a root still lingering after its sign-off", lingers: true},
-		{name: "a root whose linger has expired", lingers: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			finished := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: testProject, Title: "a finished tree", Tree: root, Phase: phase.Done, Generation: 3,
-				Status: "done", Rank: "A", HandedOver: true, TakenBack: true, LastDispatchSeq: 1}
-			if tc.lingers {
-			}
-			putIssue(t, pool, finished)
-			// The root closed with no merge in its record: a person confirmed that its work never
-			// merged (D17), so its todo re-admits its tree as today.
-			confirmNeverMerged(t, pool, root)
-			seedMirror(t, pool, root, "done", blocker)
-			seedMirror(t, pool, blocker, "in_progress")
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: "a finished tree", Tree: root, Phase: phase.Done, Generation: 3,
+		Status: "done", Rank: "A", HandedOver: true, TakenBack: true, LastDispatchSeq: 1})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so its todo re-admits its tree as today.
+	confirmNeverMerged(t, pool, root)
+	seedMirror(t, pool, root, "done", blocker)
+	seedMirror(t, pool, blocker, "in_progress")
 
-			applyMirrored(t, pool, admission, "set-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: "a finished tree", Rank: "A", HandedOver: handed,
-				Blockers: []string{blocker}}, engineStub{})
-			got := issue(t, pool, root)
-			if got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack {
-				t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked as having run", got)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, nil)
-		})
+	applyMirrored(t, pool, admission, "set-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "a finished tree", Rank: "A", HandedOver: handed,
+		Blockers: []string{blocker}}, engineStub{})
+	if got := issue(t, pool, root); got.Generation != 4 || got.Phase != phase.Admitted || !got.TakenBack {
+		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked as having run", got)
 	}
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, nil)
 }
 
 // A tree taken back is one that ran and finished. A root that never held a slot — it stood
@@ -544,43 +506,32 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	assertWaiting(t, pool, []string{root})
 }
 
-// A child still waiting on blockers when its tree finishes is handed to Legion as a root of its
-// own, carrying no run, and starting no phase, where the blocked-root rule admits it once its
-// blockers are done. It is no tree taken back: it never stood in a phase of its own, so it carries
-// no mark (record.Issue.TakenBack) and the re-admission that gives it a tree of its own invents
-// none (readmit). Nothing exempts it, and the unfinished blocker Dispatch names holds it in the
+// A child still waiting on blockers when its tree closes, which a person labels as a root of its
+// own, carries no run and starts no phase, and the blocked-root rule admits it once its blockers
+// are done. It is no tree taken back: it never stood in a phase of its own, so it carries no mark
+// (record.Issue.TakenBack) and the re-admission that gives it a tree of its own invents none
+// (readmit). Nothing exempts it, and the unfinished blocker Dispatch names holds it in the
 // waiting line. The blocker's close is what admits it, exactly as for a root that never ran.
-func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.T) {
+func TestANeverStartedChildOfAClosedTreeLabelledAsARootIsStillChecked(t *testing.T) {
 	t.Parallel()
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	func() {
-		parent := root
-		inTx(t, pool, func(tx pgx.Tx) {
-			records := record.NewStore()
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-				t.Fatalf("seed root: %v", err)
-			}
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
-				t.Fatalf("seed child: %v", err)
-			}
-		})
-	}()
+	seedClosedTree(t, pool, root, child)
 	// The child its tree released but never started: still at the phase its tree's gate opened it
-	// at, with the hand-over fence its root's linger wrote standing behind it.
+	// at.
 	unstarted := issue(t, pool, child)
 	unstarted.Phase = phase.Admitted
 	putIssue(t, pool, unstarted)
 	seedMirror(t, pool, child, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
 
-	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
-		DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+		Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted || got.TakenBack {
-		t.Fatalf("the handed-over child = %#v, want a root of its own at admitted, carrying no mark", got)
+		t.Fatalf("the labelled child = %#v, want a root of its own at admitted, carrying no mark", got)
 	}
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{child})
@@ -591,30 +542,19 @@ func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The same hand-over of a child its tree still holds on an unfinished blocker, where the child ran
+// The same labelling of a child its closed tree left on an unfinished blocker, where the child ran
 // a phase in an earlier run of its tree: it left the workflow (a person moved it to backlog, or it
 // closed) and was set back to todo, which re-entered it at admitted, held by the blocker added
 // meanwhile. It carries no run into its tree of its own — it stands at admitted — and it is not a
 // tree Legion takes back, since its tree was another root's: the approved spec has the blocked-root
 // rule admit such a child "once its blockers are done", so the run it had before exempts it from
 // nothing and the blocker holds it in the waiting line.
-func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *testing.T) {
+func TestAHeldChildThatRanBeforeLabelledFromAClosedTreeIsStillChecked(t *testing.T) {
 	t.Parallel()
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	func() {
-		parent := root
-		inTx(t, pool, func(tx pgx.Tx) {
-			records := record.NewStore()
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-				t.Fatalf("seed root: %v", err)
-			}
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
-				t.Fatalf("seed child: %v", err)
-			}
-		})
-	}()
+	seedClosedTree(t, pool, root, child)
 	// Re-entered after an earlier run: held at admitted, marked as having stood in a phase.
 	rerun := issue(t, pool, child)
 	rerun.Phase, rerun.TakenBack = phase.Admitted, true
@@ -622,12 +562,12 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 	seedMirror(t, pool, child, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
 
-	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: handed,
-		DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+		Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted {
-		t.Fatalf("the handed-over child = %#v, want a root of its own at admitted", got)
+		t.Fatalf("the labelled child = %#v, want a root of its own at admitted", got)
 	}
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{child})

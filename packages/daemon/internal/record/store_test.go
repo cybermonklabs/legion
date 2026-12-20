@@ -1131,11 +1131,10 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	}
 }
 
-func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
+func TestStoreRoundTripsHoldStateAndRefusesHeldFromHeld(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	until := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
 	hold := Hold{From: phase.Implementing, Reason: HoldEscalated}
 	lingering := issueFixture("LEGION-210")
 	lingering.Hold = &hold
@@ -1144,7 +1143,8 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 		seedAt(t, tx, lingering, phase.Held)
 		got, err := records.Issue(ctx, tx, lingering.Key)
 		must(t, err)
-			t.Fatalf("lingering issue state = %#v, want linger until %s and hold %+v", got, until, hold)
+		if got == nil || got.Hold == nil || *got.Hold != hold {
+			t.Fatalf("held issue state = %#v, want hold %+v", got, hold)
 		}
 	})
 

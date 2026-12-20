@@ -191,6 +191,9 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 
 	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
+	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.ChildrenWait != nil {
+		t.Fatalf("the root on the backlog = phase %s, held start %+v; want done, nothing held", onBacklog.Phase, onBacklog.ChildrenWait)
+	}
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engine)
@@ -224,6 +227,9 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 
 	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
+	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done {
+		t.Fatalf("the root on the backlog = phase %s; want done", onBacklog.Phase)
+	}
 
 	apply(t, pool, admission, "set-back-to-todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engine)
@@ -271,6 +277,7 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
+		issue.Status, issue.LastDispatchSeq = "backlog", 1
 	})
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
