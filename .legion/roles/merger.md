@@ -9,18 +9,20 @@
   When the read fails, or the rules both hold a `merge_queue` rule and require `merge-bot`, or do neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **While the rules hold a rule of type `merge_queue` and the Envoy role `_.infra-7964-train` has a holder, the merge bot session's hand-run train merges into `main`: take no queue step and merge nothing into `main`.**
-  Read the role each time you read the rules, with `envoy_role_get` and the arguments `{"role":"_.infra-7964-train"}`.
-  An answer that names a holder, live or unresponsive, means this case, and an answer of no holder with the reason `unclaimed` means the next case.
-  On a holder that is gone, last seen over an hour ago, or on any other failed read, take no queue step and tell the architect, with the read.
-  The train tests one group of accepted pull requests on the newest tested tree, then squash-merges each member at its tested head.
-  Take step 1's cases with this in place of steps 2 and 3.
-  Once the issue's architect, its acceptor, has accepted the pull request at the head that you read, as the issue's checks require it to be recorded in Dispatch, send the holder this line alone, once for that head, with `envoy_send`: `#<number> at <full head>: YES by <acceptor>, record <Dispatch link of the acceptance>`.
-  Where the acceptance names another head, such as the one before your base merge, ask the architect to accept the head that you read, and send nothing until it does.
-  Then call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
-  The train sends the merge commit when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
-  After you send a head, push nothing to it, not even a merge of `main`, until the train or a comment names a conflict or a failed check of it: the train lands each member from its tested tree and drops a member whose head moved.
-  Then take step 4 or step 6, and send the new head once the architect accepts it.
+- **While the Envoy role `_.infra-7964-train` is claimed and the rules hold a rule of type `merge_queue` but do not require `merge-bot`, the merge bot session's train merges into `main`: take no queue step and merge nothing into `main`.**
+  The merge bot session holds the role, and its train tests a group of accepted pull requests together, on top of the last group it tested, then squash-merges each member in turn.
+  Rules that require `merge-bot` never take this case, whatever the role holds, so check them for it first; the merge bot session releases the role when `main`'s rules start to require `merge-bot`.
+  Read the role each time you read the rules, with `envoy_role_get` and the arguments `{"role":"_.infra-7964-train"}`; the answer names the role without its `_.`.
+  An answer that names a holder, live or unresponsive, means this case, and the answer `no holder for role infra-7964-train` with the reason `unclaimed` means the next case.
+  On a gone holder (last seen over an hour ago), or on any other failed read, take no queue step and tell the architect once, with the read.
+  Take step 1's cases with this case in place of steps 2 and 3.
+  Once the issue's architect has accepted the pull request at the head that you read, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
+  Where no Dispatch record accepts the head that you read, such as after your base merge, ask the architect once to accept that head and record it in Dispatch, and send the holder nothing until it does.
+  After the line or the request, call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
+  The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
+  Before it merges, the train can push its own merge of `main` onto the head that you sent, a commit whose first parent is that head and whose message starts `Merge main into`: that head needs no new acceptance and no new line, and step 8 passes on it as on the head that you sent.
+  After you send a head, push nothing to it, not even a merge of `main` for step 1's conflict case, until the train or a comment names a conflict or a failed check of it: the train merges each member as its group's run tested it, and takes out of the group a member whose head you move.
+  Then take step 4 for a conflict or step 6 for a failed check, and send the new head once the architect accepts it; the run that the train names is the train's, so rerun none of its jobs.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
 
 - **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
