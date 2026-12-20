@@ -36,12 +36,33 @@ func mergedDefectWords(issue, task string, place int64, role, failed, summary, r
 		place, role, task, issue, failed, source, summary)
 }
 
-// failureOnMainWords is the words told the reviewer of task where a review of the pull request pull
-// at head requested changes and every task the review fails, failed, is on main by its own pull
-// request: the review is not applied, and the reviewer's completion with that failure stands (R7).
-func failureOnMainWords(pull, head, task string, failed []string) string {
-	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)
+// ownRequestOnMainWords is the words told the reviewer of task, whose own work is already on main,
+// where a review of the pull request pull at head requested changes: the request on GitHub decides
+// nothing, and the verdict of the step's completion does (INFRA-3570 spec v135, "A review round").
+func ownRequestOnMainWords(pull, head, task string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. Task %s's own work is already on main, "+
+		"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. "+
+		"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, task, task)
+}
+
+// inputsRequestOnMainWords is the words told the reviewer of task where a review of the pull request
+// pull at head requested changes and every task the request fails, failed, is already on main: no
+// return can take that work back, and the verdict of the step's completion decides what it records.
+func inputsRequestOnMainWords(pull, head, task string, failed []string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
+		"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.", pull, head, task, failed)
+}
+
+// failStandsOnMainWords is the words told the agent of task's step at head once its fail stands
+// because every task it fails, failed, is already on main (recordMergedDefects): task's own work
+// where it fails task alone, else the work of the tasks it fails.
+func failStandsOnMainWords(task, head string, failed []string) string {
+	if len(failed) == 1 && failed[0] == task {
+		return fmt.Sprintf("The fail of task %s's step at head %s stands, and task %s's own work is already on main, so no return can take that work back. "+
+			"Legion recorded a defect of the issue for it, which the issue's next change carries.", task, head, task)
+	}
+	return fmt.Sprintf("The fail of task %s's step at head %s stands, and the work of the tasks it fails, %v, is already on main, so no return can take that work back. "+
+		"Legion recorded a defect of the issue for each, which the issue's next change carries.", task, head, failed)
 }
 
 // linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull

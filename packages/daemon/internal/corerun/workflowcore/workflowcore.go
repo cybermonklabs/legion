@@ -55,7 +55,7 @@ type Engine interface {
 	// RecordDefect records text as a defect of the issue the core found, for role at head, as a
 	// role's report_defect records one, so the issue's next change carries it: a failure that names
 	// work already on main (workflow.EffectRecordDefect).
-	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string, source *record.MainFailureSource) error
+	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text, failureKey string, source *record.MainFailureSource) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64) error
