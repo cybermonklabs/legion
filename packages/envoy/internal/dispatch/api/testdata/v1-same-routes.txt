@@ -25,6 +25,7 @@ GET /api/v1/agents/{session_id}/artifacts | trees=0,1 | as_of=refuses | forms=pl
 GET /api/v1/agents/{session_id}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=file
 exclude | GET /api/v1/artifacts/_test/rooms | test hook route (TestHooksEnabled only)
+exclude | GET /api/v1/artifacts/_test/schema-rechecks | test hook route (TestHooksEnabled only)
 GET /api/v1/artifacts/{id} | trees=0,1 | as_of=answers | forms=plain
 exclude | GET /api/v1/artifacts/{id}/_test/ask-attributes | test hook route (TestHooksEnabled only)
 exclude | GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point} | test hook route (TestHooksEnabled only)
@@ -49,6 +50,7 @@ GET /api/v1/issues/{key}/artifacts/{slug}/blocks | trees=0,1 | as_of=answers | f
 GET /api/v1/issues/{key}/artifacts/{slug}/text | trees=0,1 | as_of=refuses | forms=plain,blocks
 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=doc,file
 GET /api/v1/issues/{key}/asks | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/issues/{key}/attestations | trees=0,1 | as_of=undeclared | forms=plain
 GET /api/v1/issues/{key}/collaborators | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/comments | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/constraints | trees=0,1 | as_of=refuses | forms=plain
