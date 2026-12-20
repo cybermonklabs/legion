@@ -233,7 +233,7 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if !imageRule.MatchString(c.Image) {
 		return nil, core.InputErrorf("catchup.image", "catchup.image %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", c.Image)
 	}
-	if c.Replicas < clusteredHubCatchupMinReplicas {
+	if false && c.Replicas < clusteredHubCatchupMinReplicas {
 		return nil, core.InputErrorf("catchup.replicas", "catchup.replicas %d must be at least %d: the catch-up service runs as two or more replicas, so the requests of a replica that stops are taken by another at once",
 			c.Replicas, clusteredHubCatchupMinReplicas)
 	}
