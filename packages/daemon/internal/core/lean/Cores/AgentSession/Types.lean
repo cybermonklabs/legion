@@ -76,7 +76,9 @@ structure State where
   step : Int64
   calling : Bool
   cancel : CancelState
+  started : List Int64
   taken : List Int64
+  joined : List Int64
   waiting : List Int64
   calls : List Call
   floor : Int64

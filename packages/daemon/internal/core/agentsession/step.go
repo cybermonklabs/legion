@@ -122,15 +122,21 @@ func input(s State, e Input) (State, []Effect) {
 	return startTurn(s, waiting)
 }
 
+// startTurn starts a turn with inputs, and with every input the state still holds, so a turn
+// stopped before its model reply loses none of them. In a run from a new session a turn starts
+// idle, where Started, Taken and Joined are empty.
 func startTurn(s State, inputs []int64) (State, []Effect) {
+	held := concatInts(s.Started, concatInts(s.Taken, concatInts(s.Joined, inputs)))
 	s.Turn++
 	s.Phase = Starting
 	s.Step = 0
 	s.Calling = false
 	s.Cancel = CancelNone
-	s.Taken = inputs
+	s.Started = held
+	s.Taken = nil
+	s.Joined = nil
 	s.Waiting = nil
-	return s, []Effect{StartTurn{Turn: s.Turn, Inputs: inputs}}
+	return s, []Effect{StartTurn{Turn: s.Turn, Inputs: held}}
 }
 
 func turnStarted(s State, e TurnStarted) (State, []Effect) {
@@ -147,22 +153,37 @@ func turnStarted(s State, e TurnStarted) (State, []Effect) {
 func callModel(s State) (State, []Effect) {
 	s.Step++
 	s.Calling = true
-	s.Taken = concatInts(s.Taken, s.Waiting)
+	s.Joined = concatInts(s.Joined, s.Waiting)
 	s.Waiting = nil
 	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
+}
+
+// endInputs splits the turn's inputs at an end with code: those its turn_ended lists, and those
+// that wait again. The inputs that started the turn and those a model reply's request held are
+// always listed. An input that joined a later model call whose reply never came is listed too,
+// unless the turn ends on its cost limit, or the session is closing: a limit's turn runs again as
+// the next turn, and a closing session takes no more turns, so the log keeps them.
+func endInputs(s State, code TurnCode) (listed, again []int64) {
+	listed = concatInts(s.Started, s.Taken)
+	if code == CodeCostLimit || s.Session == SessionClosing {
+		return listed, s.Joined
+	}
+	return concatInts(listed, s.Joined), nil
 }
 
 func endTurn(s State, code TurnCode) (State, []Effect) {
 	return endTurnBy(s, code, "")
 }
 
-// endTurnBy ends the turn with code, by the result of call by, or by nothing where by is "".
+// endTurnBy ends the turn with code, by the result of call by, or by nothing where by is "". The
+// turn's inputs stay in the state until its turn_ended, so a recovery re-emits the same EndTurn.
 func endTurnBy(s State, code TurnCode, by CallID) (State, []Effect) {
+	listed, _ := endInputs(s, code)
 	s.Phase = Ending
 	s.Code = code
 	s.EndedBy = by
 	s.Calling = false
-	return s, []Effect{EndTurn{Code: code, Inputs: s.Taken, EndedBy: by}}
+	return s, []Effect{EndTurn{Code: code, Inputs: listed, EndedBy: by}}
 }
 
 func reply(s State, e Reply) (State, []Effect) {
@@ -170,6 +191,9 @@ func reply(s State, e Reply) (State, []Effect) {
 		return s, nil
 	}
 	s.Calling = false
+	// The reply's request held the inputs the call joined, so the turn's end lists them.
+	s.Taken = concatInts(s.Taken, s.Joined)
+	s.Joined = nil
 	if e.Fault != FaultNone {
 		return endTurn(s, e.Fault.Code())
 	}
@@ -333,16 +357,24 @@ func closeRequested(s State) (State, []Effect) {
 func endSessionClosed(s State) (State, []Effect) {
 	s.Session = SessionEnding
 	s.EndCode = CodeClosed
-	s.Waiting = nil
+	// The session takes no more turns, so a pending input starts none; the log keeps it.
 	return s, []Effect{EndSession{Code: CodeClosed}}
 }
 
-// limitReached stops the turn that reached its cost limit, with cost_limit.
+// limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
+// stop's records (ApplyCancel with cost_limit, and KillTool for each call that may have a process)
+// and changes no state. The stop applies at its cancel_applied, as a replay applies it, so an
+// executor result that commits between the two applies alike for the holder and a replay.
 func limitReached(s State, turn int64) (State, []Effect) {
-	if turn != s.Turn {
+	if turn != s.Turn || (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
 	}
-	return stopTurn(s, CodeCostLimit)
+	kill := killList(s.Calls)
+	effects := []Effect{ApplyCancel{Turn: s.Turn, Kill: kill, Code: CodeCostLimit}}
+	for _, id := range kill {
+		effects = append(effects, KillTool{Call: id})
+	}
+	return s, effects
 }
 
 // closeUnstarted closes each call that never started, at seq.
@@ -363,18 +395,23 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	if s.Phase == Idle || e.Turn != s.Turn {
 		return s, nil
 	}
+	// The record lists the same inputs the holder's EndTurn did; the rest wait again.
+	_, again := endInputs(s, e.Code)
 	s.Calls = closeUnstarted(s.Calls, e.Seq)
 	s.Code = e.Code
 	s.Calling = false
 	s.Phase = Idle
+	s.Started = nil
 	s.Taken = nil
+	s.Joined = nil
+	s.Waiting = concatInts(again, s.Waiting)
 	if s.Session == SessionClosing {
 		return endSessionClosed(s)
 	}
 	if s.Parent != "" && s.Session == SessionOpen {
 		s.Session = SessionEnding
 		s.EndCode = e.Code
-		s.Waiting = nil
+		// A pending input starts no turn of an ending session; the log keeps it.
 		return s, []Effect{EndSession{Code: e.Code}}
 	}
 	if len(s.Waiting) > 0 {
@@ -504,7 +541,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	s.Calls = calls
 	var effects []Effect
 	if s.Phase == Starting {
-		effects = append(effects, StartTurn{Turn: s.Turn, Inputs: s.Taken})
+		effects = append(effects, StartTurn{Turn: s.Turn, Inputs: s.Started})
 	}
 	if s.Cancel == Cancelling {
 		effects = append(effects, ApplyCancel{Turn: s.Turn, Kill: killList(calls), Code: s.Code})
@@ -514,7 +551,8 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	case s.Phase == Running && s.Calling:
 		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
 	case s.Phase == Ending:
-		effects = append(effects, EndTurn{Code: s.Code, Inputs: s.Taken, EndedBy: s.EndedBy})
+		listed, _ := endInputs(s, s.Code)
+		effects = append(effects, EndTurn{Code: s.Code, Inputs: listed, EndedBy: s.EndedBy})
 	}
 	if keep {
 		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})

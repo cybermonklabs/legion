@@ -1,6 +1,6 @@
 import Cores.AgentSession.Props
 
-/-! Planted fault: the core before ReviewA2's finding 2. A failed compaction ends a running turn at
+/-! Planted fault: a failed compaction ends a running turn at
 once and kills nothing, so its started calls run on, and the next turn waits on them (the plan:
 `CompactFailed{}` → `EndTurn{context_overflow}` if a turn is open). -/
 
@@ -25,8 +25,8 @@ def running : State :=
 
 theorem breaks_limitKillsRunning : ¬ LimitKillsRunning stepOldCompactFailed := by
   intro h
-  have := (h running .compactFailed .contextOverflow rfl (by decide) (Or.inr (by decide))
-    (by decide)).2.1 ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
+  have := (h.2.1 running (by decide) (Or.inr (by decide)) (by decide)).2.1
+    ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 

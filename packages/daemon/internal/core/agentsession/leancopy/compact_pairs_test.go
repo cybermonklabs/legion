@@ -117,9 +117,9 @@ func open(calls []agentsession.Call, id agentsession.CallID) bool {
 
 type stepFn func(agentsession.State, agentsession.Event) (agentsession.State, []agentsession.Effect)
 
-// stepOpenedAtPlanned is the gap ImplA1 found in the Quint model, planted in the Go step: a call counts
-// as opened at its tool_planned, not at the reply that made it, so a compaction asked for between
-// the two may cover the reply and leave the result after it.
+// stepOpenedAtPlanned plants, in the Go step, a call that counts as opened at its tool_planned, not
+// at the reply that made it, so a compaction asked for between the two may cover the reply and
+// leave the result after it.
 func stepOpenedAtPlanned(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	calls := slices.Clone(next.Calls)
@@ -155,8 +155,8 @@ func stepCancelClosesStarted(s agentsession.State, e agentsession.Event) (agents
 }
 
 // No Compact the step emits over the generated valid runs covers the reply that made a call and not
-// the call's result, judged from the events alone; the runs reach ImplA1's case (a compaction asked
-// for between a reply and its tool_planned); and the same check fails on a step that counts a call
+// the call's result, judged from the events alone; the runs reach the case of a compaction asked
+// for between a reply and its tool_planned; and the same check fails on a step that counts a call
 // as opened at its tool_planned, and on one that closes started calls at cancel_applied.
 func TestCompactKeepsEachCallWithItsReply(t *testing.T) {
 	var real pairCheck
