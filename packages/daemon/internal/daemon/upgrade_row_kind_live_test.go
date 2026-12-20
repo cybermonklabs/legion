@@ -11,7 +11,10 @@
 // implementer is on Claude Code, in a pod of the deployed image, its model this file's stand-in
 // (upgrade_row_kind_world_live_test.go). Every Send is a person's, posted to the run's real
 // Dispatch, which delivers it through the run's Envoy listener to the session's claude-envoy; every
-// call a pod makes to Dispatch reaches that same Dispatch. The daemon then stops and boots again on
+// call a pod makes to Dispatch reaches that same Dispatch. The daemon is on dispatch_token_broker:
+// each role trades its pod's exchange identity at the run's secrets broker
+// (scripts/e2e/lib/kind-broker.sh) for a Dispatch token of its own session, and the run's Dispatch
+// reads that token back at the same broker. The daemon then stops and boots again on
 // the head's image, as a deployment's upgrade moves both: an image change drains, so the pod keeps
 // running on the deployed image. The driver writes the task's plan in force with a second
 // implementer step, a slot the pod was built without, and the daemon opens an update round over the
@@ -93,6 +96,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // rowKDispatchBinEnv names the static Dispatch the script builds, which runs in the driver's
@@ -191,6 +195,7 @@ type rowKRun struct {
 	kubectl                 string
 	kubeconfig, kubeContext string
 	sessionDSN              string
+	broker                  kindBroker
 	tools                   *roleProfileRun
 	board                   *liveDispatch
 	dispatch                *scratchDispatch
@@ -262,9 +267,7 @@ func newRowKRun(t *testing.T) *rowKRun {
 		envoyToken: envoyToken, repo: burstableLiveRepository}
 	r.tools.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.tools.envoyTokenFile = r.tools.secretFile("envoy-token", envoyToken)
-	// The pods' DISPATCH_TOKEN is the run's real Dispatch's agent token, which it takes from every
-	// session's claude-envoy (rowKDispatchFront hands their calls on unchanged).
-	r.tools.dispatchTokenFile = r.tools.secretFile("dispatch-token", scratchAgentToken)
+	r.broker = kindBrokerFromEnv(t)
 	r.board = newLiveDispatch(t, r.project)
 	r.model = serveRowKModel(t, r.bind, r.host, filepath.Join(r.evidence, "model"))
 	r.tools.natsURL = r.tools.startNATS()
@@ -278,11 +281,19 @@ func newRowKRun(t *testing.T) *rowKRun {
 	// Dispatch runs in this container, so it reaches the run's nats-server on loopback, which the
 	// bus takes with no remote opt-in.
 	nats.Host = net.JoinHostPort("127.0.0.1", nats.Port())
-	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: roleProfileEnv(t, testbuild.RootEnv), binary: roleProfileEnv(t, rowKDispatchBinEnv),
+	root := roleProfileEnv(t, testbuild.RootEnv)
+	// The pods' calls present the tokens their roles trade at the run's broker, so Dispatch reads
+	// tokens back there; the broker never reads the account token Dispatch presents.
+	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, binary: roleProfileEnv(t, rowKDispatchBinEnv),
 		natsURL: nats.String(), log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")),
-		env: append([]string{"ENVOY_URL=" + r.tools.listener, "ENVOY_TOKEN=" + envoyToken}, dispatchIdentity...)})
+		env: append([]string{"ENVOY_URL=" + r.tools.listener, "ENVOY_TOKEN=" + envoyToken,
+			"DISPATCH_AGENT_SECRETS_URL=" + r.broker.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + filepath.Join(root, "packages", "dispatch", "e2e", "fake-broker-account-token")}, dispatchIdentity...)})
 	r.front = serveRowKDispatchFront(t, r.bind, r.host, r.dispatch.base, filepath.Join(r.evidence, "dispatch-pod-calls.log"),
 		r.board, r.project, burstableLiveRepository.String())
+	// A pod signs each Dispatch request for the URL it calls, the front's, which Dispatch refuses
+	// unless DISPATCH_PROOF_ORIGINS names it.
+	r.dispatch.acceptProofsAt(r.front.url)
 	r.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		prefix := "/repos/" + burstableLiveRepository.String()
 		pull := stepRecordsPull{number: 1, branch: claim.IssueBranch(r.issue), repo: burstableLiveRepository.String(), base: "master",
@@ -404,7 +415,7 @@ func (r *rowKRun) configuration(dir, image string) config.Config {
 		Bind: r.bind, AdvertiseHost: r.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort)), EnvoyURL: r.tools.listener, DispatchURL: r.front.url,
 		NatsURLs: []string{r.tools.natsURL}, EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile,
-		DispatchFile: r.tools.dispatchTokenFile, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
+		Broker: r.broker, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
 		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
 	})
 	cfg, err := config.LoadForValidation(path, nil)
@@ -481,8 +492,8 @@ func (r *rowKRun) mark(what string) time.Time {
 // boot writes the boot's legion.yaml on image, seeds the task at the first boot, and starts the
 // daemon on the run's two held sockets with the Sandbox runtime of claude-plugin-layout-kind.sh's
 // driver: the image's own Claude Code, bridge and claude-envoy, no image probe (the deployed image's
-// plugins speak an older contract than this daemon, which only the probe refuses), and the pods'
-// Dispatch credential the real Dispatch's agent token.
+// plugins speak an older contract than this daemon, which only the probe refuses), and each role's
+// Dispatch credential the token it trades at the run's broker.
 func (r *rowKRun) boot(s *rowKStep, image string) {
 	t := r.t
 	r.boots++
@@ -503,7 +514,6 @@ func (r *rowKRun) boot(s *rowKStep, image string) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
 				opts.RoleApps = roleApps
-				opts.Dispatch = sandbox.DispatchCredential{Bearer: scratchAgentToken}
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
 				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, nil, opts.Log)
@@ -524,7 +534,7 @@ func (r *rowKRun) seed(s *rowKStep) {
 	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
 	r.board.approve(artifact, 1, 1)
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	repo := burstableLiveRepository.String()
 	issue := record.Issue{
 		Key: r.issue, Repo: repo, DefaultBranch: "master", GitHubRepo: repo, Tree: r.issue, Project: r.project,
