@@ -473,9 +473,9 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	client := setupNATS(t)
 	// No TTL on the registry or on either bucket: the session the refresh reads is live however
 	// long the machine takes between its write and the answer. The filler writes below go through
-	// the registry's legacy handle, which waits the registry's request wait
-	// (WithSessionRequestWait): until the test's give-up, not its 10 s default.
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	// the registry's legacy handle, so its requests wait until the test's give-up
+	// (requestWaitUntilGiveUp), not the registry's 10 s default.
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	// (deliverFiller), it cannot, and the Rewatch stays the only thing that moves the epoch.
 	deliverFiller(t, r)
 
-	js, err := client.Conn.JetStream()
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -552,9 +552,9 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
-	// deliverFiller writes through the registry's legacy handle, which waits the registry's request
-	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
+	// deliverFiller writes through the registry's legacy handle, so its requests wait until the
+	// test's give-up (requestWaitUntilGiveUp), not the registry's 10 s default.
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -615,9 +615,9 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
-	// recordCreated below reads through the registry's legacy handle, which waits the registry's
-	// request wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
-	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute), WithSessionRequestWait(untilGiveUp(t)))
+	// recordCreated below reads through the registry's legacy handle, so its requests wait until
+	// the test's give-up (requestWaitUntilGiveUp), not the registry's 10 s default.
+	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute), requestWaitUntilGiveUp(t))
 	if err := r.Put("ses_old", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -707,7 +707,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Cleanup(r.StopWatch)
 	waitFollowing(t, r)
 
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -749,13 +749,13 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	t.Parallel()
 	// The owning client's leader reads (bus.WithBucketReadTimeout) and the registry handle's reads
-	// (WithSessionRequestWait) wait until the test's shared give-up: under -timeout 0 the test's
+	// (requestWaitUntilGiveUp) wait until the test's shared give-up: under -timeout 0 the test's
 	// context has no deadline, and a leader read then ends at the bus's own 10 s, and a read of the
 	// handle ends at the registry's 10 s whatever the context.
 	client := setupNATS(t, bus.WithBucketReadTimeout(untilGiveUp(t)))
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

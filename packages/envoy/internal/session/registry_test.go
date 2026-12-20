@@ -43,11 +43,11 @@ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 // was opened with (WithSessionTTL), measured on its own clock alone: a test that holds that clock
 // (heldClock) decides when a row passes its deadline, and the server's real time decides nothing.
 // It returns the bucket, for a test that writes to it before a registry opens it. The create and
-// every request through the bucket it returns wait until the test's give-up (testnats.MaxWait),
-// not nats.go's own five seconds.
+// every request through the bucket it returns wait until the test's give-up
+// (jetStreamUntilGiveUp), not nats.go's own five seconds.
 func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
 	t.Helper()
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -272,9 +272,9 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	// recordCreated reads through the registry's legacy handle, which waits the registry's request
-	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
+	// recordCreated reads through the registry's legacy handle, so its requests wait until the
+	// test's give-up (requestWaitUntilGiveUp), not the registry's 10 s default.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -310,9 +310,9 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	// recordCreated reads through the registry's legacy handle, which waits the registry's request
-	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
+	// recordCreated reads through the registry's legacy handle, so its requests wait until the
+	// test's give-up (requestWaitUntilGiveUp), not the registry's 10 s default.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -1095,6 +1095,24 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
+}
+
+// jetStreamUntilGiveUp is the raw JetStream context through which a row creates, deletes or reads
+// its session bucket outside a registry: agelessSessionBucket's create, and a bucket a row deletes
+// and creates again under its registry's watcher, whose records recordCreated reads. Each request
+// through it, and through a KeyValue it creates, waits until the test's give-up (untilGiveUp)
+// rather than nats.go's own five seconds, which a loaded runner can pass.
+func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
+	t.Helper()
+	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
+}
+
+// requestWaitUntilGiveUp is the request wait of each registry whose legacy handle a row reads or
+// writes through itself (recordCreated, deliverFiller): until the test's give-up (untilGiveUp)
+// rather than the registry's own 10 s (WithSessionRequestWait), which a loaded runner can pass.
+func requestWaitUntilGiveUp(t testing.TB) SessionRegistryOption {
+	t.Helper()
+	return WithSessionRequestWait(untilGiveUp(t))
 }
 
 // TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
