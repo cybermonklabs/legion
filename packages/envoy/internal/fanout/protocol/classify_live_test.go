@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -214,7 +215,7 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 		step(t, p, registration(t, 3, "ses_other", ctxID(3), scope("INFRA"), "notifications.team.>"))
 
 		notice := source(10, "notifications.envoy.kept.session.INFRA."+sender, at(10))
-		notice.Data = senderNoticeBody(t, "ses_other")
+		notice.Data = fanouttest.SenderNotice(t, "ses_other")
 		notice.Header = map[string][]string{native.HeaderOriginSubject: {contracts.AgentSubject("INFRA", "ses_other")}}
 		got := step(t, p, notice)
 		if got.Unreadable != nil {

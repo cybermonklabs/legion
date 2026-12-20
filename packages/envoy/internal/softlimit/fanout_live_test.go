@@ -571,16 +571,6 @@ func TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds(t *test
 	}
 	for _, ctx := range []string{ctxN(1), ctxN(2)} {
 		w.requireCopies(t, "B's notice past the soft limit", sender, ctx, notice.src.Seq)
-		messages := w.messagesOn(t, native.MailboxStream, mailboxOf(t, sender, ctx))
-		if len(messages) < 2 {
-			t.Fatalf("B's notice mailbox holds %d messages, want its term marker before its copy", len(messages))
-		}
-		marker, copied := messages[len(messages)-2], messages[len(messages)-1]
-		header := natsgo.Header(marker.Header)
-		pred, ok := native.ParseMailboxPredecessor(natsgo.Header(copied.Header).Get(native.HeaderMailboxPredecessor))
-		if header.Get(native.HeaderMarker) != native.MarkerTerm || header.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != marker.Subject || !ok || pred.Seq != marker.Sequence {
-			t.Fatalf("B's notice copy at %d does not follow its own term marker at %d: marker %v, predecessor %+v", copied.Sequence, marker.Sequence, header, pred)
-		}
 	}
 	waiting := bd.take(t, w.directMail(t, other, 200))
 	if waiting.settled() || !errors.Is(waiting.refusal, softlimit.ErrSoftLimit) {

@@ -390,7 +390,7 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 // notice publishes as the role-service stand-in so the fixture crosses its real account grant.
 func (w *world) notice(t *testing.T, sid string) uint64 {
 	t.Helper()
-	return w.publish(t, w.role, &natsgo.Msg{Subject: contracts.KeptSessionSubjectPrefix + project + "." + sid, Data: senderNoticeBody(t, sid)})
+	return w.publish(t, w.role, &natsgo.Msg{Subject: contracts.KeptSessionSubjectPrefix + project + "." + sid, Data: fanouttest.SenderNotice(t, sid)})
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.

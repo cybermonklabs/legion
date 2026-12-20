@@ -4,33 +4,17 @@ package protocol_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func senderNoticeBody(t *testing.T, sender string) []byte {
-	t.Helper()
-	letter := rolenotice.ServiceDeadLetter(rolenotice.Notice{
-		Role: "INFRA/reviewer", Key: "notice-key",
-		Copy: contracts.Envelope{
-			EventID: "source-event", Source: "agent", SourceSession: sender, PayloadSummary: "a role message",
-		},
-		KeptAt: at(1), DroppedAt: at(2), Drop: rolenotice.Drop{Reason: rolenotice.Expired},
-	}, "role-expired:source-event:notice")
-	body, err := json.Marshal(letter)
-	if err != nil {
-		t.Fatalf("encode the sender notice: %v", err)
-	}
-	return body
-}
 
 func TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions(t *testing.T) {
 	for _, sender := range []string{"ses_sender", strings.Repeat("s", native.NativeSessionIDMaxBytes)} {
@@ -39,7 +23,7 @@ func TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions(t *test
 			name = "longest sender"
 		}
 		t.Run(name, func(t *testing.T) {
-			body := senderNoticeBody(t, "ses_other")
+			body := fanouttest.SenderNotice(t, "ses_other")
 			bound := rolenotice.MaxBody(sender)
 			if len(body) > bound {
 				t.Fatalf("the fixture has %d bytes before padding, past the decoder's bound %d", len(body), bound)

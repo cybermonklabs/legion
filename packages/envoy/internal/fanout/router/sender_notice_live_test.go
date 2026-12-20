@@ -4,7 +4,6 @@ package router_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -23,22 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func senderNoticeBody(t *testing.T, sender string) []byte {
-	t.Helper()
-	letter := rolenotice.ServiceDeadLetter(rolenotice.Notice{
-		Role: "INFRA/reviewer", Key: "notice-key",
-		Copy: contracts.Envelope{
-			EventID: "source-event", Source: "agent", SourceSession: sender, PayloadSummary: "a role message",
-		},
-		KeptAt: time.Unix(1, 0), DroppedAt: time.Unix(2, 0), Drop: rolenotice.Drop{Reason: rolenotice.Expired},
-	}, "role-expired:source-event:notice")
-	body, err := json.Marshal(letter)
-	if err != nil {
-		t.Fatalf("encode the sender notice: %v", err)
-	}
-	return body
-}
 
 func restoreSenderNoticeMailboxes(t *testing.T, w *world, snap testnats.StreamSnapshot) {
 	t.Helper()
@@ -103,7 +86,7 @@ func TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testi
 	if err != nil {
 		t.Fatalf("snapshot the mailboxes before any sender notice: %v", err)
 	}
-	body := senderNoticeBody(t, other)
+	body := fanouttest.SenderNotice(t, other)
 	bound := rolenotice.MaxBody(sender)
 	if len(body) > bound {
 		t.Fatalf("the fixture has %d bytes before padding, past the decoder's bound %d", len(body), bound)
@@ -163,7 +146,7 @@ func TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testi
 		t.Fatalf("the successor counted %d refusals during recovery replay, want none", got)
 	}
 
-	maximal := senderNoticeBody(t, longest)
+	maximal := fanouttest.SenderNotice(t, longest)
 	if len(maximal) > rolenotice.MaxBody(longest) {
 		t.Fatalf("the longest sender's fixture has %d bytes before padding, past its shared bound", len(maximal))
 	}
