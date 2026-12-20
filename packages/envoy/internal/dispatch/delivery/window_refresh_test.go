@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,13 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowKeyedCI is a fake of the listener's CI record bucket that keys each record as the bucket
-// does (cistore.Key), so a read under another spelling of the repository finds nothing.
-type windowKeyedCI map[string]cistore.State
+// windowKeyedCI is a fake of Dispatch's CI record that holds each head as the record does
+// (cievents.Read): under the repository's name without case and the commit (windowCIKey), so a
+// read under any spelling of the repository finds the head, and a read of a head it holds no row
+// of answers one not Known.
+type windowKeyedCI map[string]cievents.Head
 
-func (c windowKeyedCI) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	state, ok := c[cistore.Key(owner, repo, number, sha)]
-	return state, ok, nil
+// windowCIKey is the key of repo's head sha in a windowKeyedCI.
+func windowCIKey(repo, sha string) string { return strings.ToLower(repo) + "@" + sha }
+
+func (c windowKeyedCI) Read(_ context.Context, repo, sha string) (cievents.Head, error) {
+	return c[windowCIKey(repo, sha)], nil
 }
 
 // A writers-only read GitHub refuses leaves the approval it was to confirm unknown, not absent:
@@ -190,16 +194,17 @@ func TestAFencedWritersOnlyReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-// A refresh reads a head's CI record under the repository's name as the direct read's own answer
-// spells it, which can differ in case from the setting's lower-cased one. On a process that has
-// made no complete pass, since another replica served every period, the record of Acme/Widgets#7
-// at head-7 is found and #7's checks are read. Negative control: a key built from the setting's
-// acme/widgets finds no record and leaves #7's checks unread.
+// A refresh reads a head's CI record of a repository GitHub's answer spells in another case than
+// the setting: Dispatch's record holds a head under the repository's name without case
+// (cievents.Read), and the window keys its rows by the setting's spelling. On a process that has
+// made no complete pass, since another replica served every period, the record of GitHub's
+// Acme/Widgets at head-7 is found and #7's checks are written beside its facts, under
+// acme/widgets. Negative control: checks written under GitHub's Acme/Widgets are none of #7's
+// facts row's, which leaves #7's checks unread.
 func TestARefreshReadsTheCIRecordUnderGitHubsSpelling(t *testing.T) {
 	t.Parallel()
-	record := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: "head-7", Generation: 1,
-		Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
-	r, fake := newWindowTestReconcile(t, windowKeyedCI{cistore.Key("Acme", "Widgets", "7", "head-7"): record})
+	record := windowRecord(1, windowRecordRun{"ci-ok", 1, "success"})
+	r, fake := newWindowTestReconcile(t, windowKeyedCI{windowCIKey("Acme/Widgets", "head-7"): record})
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
 	fake.spelling, fake.pulls, fake.direct[7] = "Acme/Widgets", nil, windowTestPull(7, "main")

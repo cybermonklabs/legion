@@ -2,19 +2,21 @@ package mergebot_test
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 // Check runs and commit statuses are independent producers of the same name. The window can
-// admit all these heads, but the bot requires every producer of a ruleset check to succeed.
+// admit all these heads, but the bot requires every producer of a ruleset check to succeed. The
+// window's view of the head's checks merges each status with the runs of its name
+// (cievents.WindowChecks.MergeStatuses), as the CI intake's view will once the record holds
+// statuses, and the harness writes that view (RecordChecks).
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,30 +39,24 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			w := newBotWindow(t, mergebot.ModePrint)
 			// lint is the ruleset's one check, which the bot requires at the head.
 			w.h.Exec(`update merge_window_repositories set required_checks = $1 where repo = $2`, []string{"lint"}, mergewindowtest.Repo)
-			state, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)
-			if err != nil || !present {
-				t.Fatalf("initial CI record: present=%v, err=%v", present, err)
+			record, err := w.h.CI.Read(t.Context(), mergewindowtest.Repo, w.head)
+			if err != nil || !record.Known {
+				t.Fatalf("initial CI record: known=%v, err=%v", record.Known, err)
 			}
-			state.Number = "1"
-			state.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 2, Status: "completed", Conclusion: "success"}
-			state.Checks["pr-title"] = cistore.Check{Name: "pr-title", CheckRunID: 3, Status: "completed", Conclusion: "success"}
-			state.Checks["private-names"] = cistore.Check{Name: "private-names", CheckRunID: 4, Status: "completed", Conclusion: "success"}
-			run := state.Checks[tc.run]
-			run.Conclusion = tc.conclusion
-			state.Checks[tc.run] = run
-			state.Statuses = map[string]cistore.Status{tc.context: {
-				Context: tc.context, State: tc.state, CreatedAt: w.h.Clock.Now().UTC().Format(time.RFC3339Nano),
-			}}
-			state.Generation++
-			body, err := json.Marshal(cistore.SummaryOf(state))
-			if err != nil {
-				t.Fatal(err)
+			run := func(id int64, name, conclusion string) cievidence.CheckRun {
+				return cievidence.CheckRun{ID: id, Name: name, AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted,
+					Conclusion: cievidence.Conclusion(conclusion)}
 			}
-			var payload map[string]any
-			if err := json.Unmarshal(body, &payload); err != nil {
-				t.Fatal(err)
+			record.Runs = append(record.Runs, run(1002, "lint", "success"), run(1003, "pr-title", "success"), run(1004, "private-names", "success"))
+			for i := range record.Runs {
+				if record.Runs[i].Name == tc.run {
+					record.Runs[i].Conclusion = cievidence.Conclusion(tc.conclusion)
+				}
 			}
-			w.h.Deliver(payload)
+			record.Generation++
+			view := cievents.WindowView(record, cievents.WindowInput{Required: []string{"lint"}})
+			view.MergeStatuses([]cievents.WindowStatus{{Context: tc.context, State: tc.state, CreatedAt: w.h.Clock.Now().UTC()}})
+			w.h.RecordChecks(1, w.head, view)
 
 			var snapshot mergewindow.Snapshot
 			var evaluation mergewindow.Evaluation

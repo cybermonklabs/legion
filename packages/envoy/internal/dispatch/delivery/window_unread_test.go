@@ -21,9 +21,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -124,20 +126,26 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 }
 
 func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	return precedingChecksObservationWrite(ctx, tx, number, head, cistore.SummaryOf(windowGreenRecord))
-}
-
-// The preceding build names no version or unread_causes column, so only the database can make
-// its writes participate in the current build's compare-and-set and reason clearing.
-func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cistore.Summary) error {
-	first := reduceWindowChecks(nil, in)
-	encoded, err := json.Marshal(first)
+	view, err := windowViewOf(ctx, tx, number, head, windowGreenRecord)
 	if err != nil {
 		return err
 	}
+	return precedingChecksObservationWrite(ctx, tx, number, head, view)
+}
+
+// The preceding build names no version or unread_causes column, so only the database can make
+// its writes participate in the current build's compare-and-set and reason clearing. Its rule is
+// this build's (recordWindowObservation), so a row the two builds write differs only in those
+// columns.
+func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cievents.WindowChecks) error {
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	failed, _, _, _ := windowCheckLists(in)
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, first.FailedChecks())
+		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, failed)
 	if err != nil {
 		return fmt.Errorf("the earlier build's insert of #%d's checks at %s: %w", number, head, err)
 	}
@@ -151,36 +159,61 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 		where repo = $1 and number = $2 and head_sha = $3 for update`, "acme/widgets", number, head).Scan(&raw, &unread); err != nil {
 		return err
 	}
-	var held cistore.Summary
+	var held cievents.WindowChecks
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return err
 	}
-	view := reduceWindowChecks(&held, in)
-	if !unread && windowViewsEqual(held, view) {
-		return nil
-	}
-	encoded, err = json.Marshal(view)
+	again, err := json.Marshal(held)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks()); err != nil {
+	replace := held.Source != cievents.WindowSourceLane || in.Generation > held.Generation ||
+		in.Generation == held.Generation && string(again) != string(encoded)
+	switch {
+	case replace:
+		_, err = tx.Exec(ctx, `
+			update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, failed)
+	case unread:
+		_, err = tx.Exec(ctx, `
+			update pull_request_window_checks set unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head)
+	}
+	if err != nil {
 		return fmt.Errorf("the earlier build's answer of #%d's checks at %s: %w", number, head, err)
 	}
 	return nil
 }
 
-// windowChangedSummary is windowGreenRecord's view with one more check passed: a settlement that
-// writes a read checks row again writes it for a view like this one.
-func windowChangedSummary() cistore.Summary {
-	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
-	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
-	return cistore.SummaryOf(changed)
+// windowViewOf is the window's view of record as the reconcile and the CI intake take it for
+// acme/widgets#number at head (readWindowView, CIWindow.RecordHead): under the repository's
+// required checks and CI checks map as q reads them.
+func windowViewOf(ctx context.Context, q store.Queryer, number int, head string, record cievents.Head) (cievents.WindowChecks, error) {
+	in, err := windowViewInput(ctx, q, "acme/widgets", "")
+	if err != nil {
+		return cievents.WindowChecks{}, err
+	}
+	in.Place = windowPlace("acme/widgets", number, head)
+	return cievents.WindowView(record, in), nil
+}
+
+// windowChangedRecord is windowGreenRecord a state later, with one more check, lint, passed in a
+// suite of its own: a write that answers a read checks row with another view writes the view of a
+// record like this one, whose higher generation replaces the held view.
+func windowChangedRecord() cievents.Head {
+	changed := windowGreenRecord
+	changed.Generation++
+	changed.Runs = append(slices.Clone(windowGreenRecord.Runs), cievidence.CheckRun{ID: 3, Name: "lint", AppID: 15368, CheckSuiteID: 3,
+		Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	return changed
 }
 
 func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	return precedingChecksObservationWrite(ctx, tx, number, head, windowChangedSummary())
+	view, err := windowViewOf(ctx, tx, number, head, windowChangedRecord())
+	if err != nil {
+		return err
+	}
+	return precedingChecksObservationWrite(ctx, tx, number, head, view)
 }
 
 func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {
@@ -314,7 +347,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
 		fake.mu.Unlock()
-		ci.set(cistore.State{}, true, nil)
+		ci.set(cievents.Head{}, true, nil)
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -426,7 +459,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		ci.set(cistore.State{}, false, windowCIRecordUnread)
+		ci.set(cievents.Head{}, false, windowCIRecordUnread)
 		var push sync.Once
 		ci.during = func() {
 			push.Do(func() {

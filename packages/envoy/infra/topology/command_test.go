@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -96,9 +94,9 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
+		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
 		require.NoError(t, err)
-		h.settle(t, reconcile.FixedNames)
+		h.settle(t)
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
 		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
@@ -107,20 +105,17 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and the copies of each declared durable the mode
-// makes: every one in fixed mode, and in fresh mode each one Dispatch does not name afresh.
-func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
+// settle waits for each declared stream's copies and each declared durable's.
+func (h *commandHub) settle(t *testing.T) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
-			if mode == reconcile.FixedNames || !consumer.FreshlyNamed {
-				copies := consumer.Config.Replicas
-				if copies == 0 {
-					copies = store.Config().Replicas
-				}
-				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
+			copies := consumer.Config.Replicas
+			if copies == 0 {
+				copies = store.Config().Replicas
 			}
+			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
 		}
 	}
 }
@@ -130,22 +125,9 @@ func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
 
-// run invokes the command with an environment owned by this call rather than changing the
-// process environment, which other tests can read concurrently.
-func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writer) int {
-	return command.Command(ctx, args, stdout, stderr, func(name string) string {
-		if name == core.EnvConsumerNames {
-			return mode
-		}
-		return ""
-	})
-}
-
-// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the five exact change lines an empty hub requires, in table order.
 func madeLines() []string {
 	return []string{
-		"made stream ENVOY_CI_REVISIONS",
-		"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
@@ -203,16 +185,14 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
+// Check reports all five missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	require.Equal(t, []string{
-		"stream ENVOY_CI_REVISIONS is missing",
-		"consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is missing",
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
@@ -222,11 +202,11 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
-	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 7, "the same watcher must see Apply's writes")
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	h.settle(t)
+	require.Len(t, watch.take(t), 5, "the same watcher must see Apply's writes")
 	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
@@ -237,14 +217,14 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
-	h.settle(t, reconcile.FixedNames)
+	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", &stdout, &stderr), stderr.String())
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
 	require.Empty(t, watch.take(t))
 	info, err := h.admin.StreamInfo(topology.MeasureStream)
@@ -252,7 +232,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
 	watch.take(t)
-	require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
 	require.Empty(t, stdout.String())
 	require.Len(t, lines(stderr.String()), 1)
 	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "2097152", "1048576", "never lowers a byte limit"} {
@@ -264,17 +244,17 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.EqualValues(t, 2<<20, info.Config.MaxBytes)
 
 	t.Run("each_refusal_gets_a_line", func(t *testing.T) {
-		info, err := h.admin.StreamInfo(topology.CIRevisionsStream)
+		info, err := h.admin.StreamInfo(topology.CIEventsStream)
 		require.NoError(t, err)
 		info.Config.MaxBytes += 1 << 20
 		testnats.UpdateStream(t, h.admin, info.Config)
 		watch.take(t)
 		stdout.Reset()
 		stderr.Reset()
-		require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
 		require.Empty(t, stdout.String())
 		require.Len(t, lines(stderr.String()), 2)
-		require.Contains(t, stderr.String(), "ENVOY_CI_REVISIONS: max_bytes")
+		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: max_bytes")
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
@@ -421,7 +401,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					var waits []time.Duration
 					command.RecordAdmissionWaits(t, func(d time.Duration) { waits = append(waits, d) })
 					started := time.Now()
-					code := run(ctx, args, "", &stdout, stderr)
+					code := command.Command(ctx, args, &stdout, stderr)
 					elapsed := time.Since(started)
 					text, times := stderr.snapshot()
 					t.Logf("command elapsed %s; stderr:\n%s", elapsed, text)
@@ -460,8 +440,8 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
-						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 7)
+						h.settle(t)
+						require.Len(t, watch.take(t), 5)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -481,10 +461,10 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
-		require.Equal(t, 0, run(testwait.Context(t), args, "fixed", &stdout, &stderr), stderr.String())
+		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
 			require.Equal(t, madeLines(), lines(stdout.String()))
-			h.settle(t, reconcile.FixedNames)
+			h.settle(t)
 		} else {
 			require.Empty(t, stdout.String())
 		}
@@ -495,7 +475,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		t.Run(flag+"_read_error", func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			// A seed pasted in the path is not a path the error is allowed to repeat.
-			require.Equal(t, 1, run(testwait.Context(t), []string{"apply", "--servers", h.url, flag, h.seed}, "", &stdout, &stderr))
+			require.Equal(t, 1, command.Command(testwait.Context(t), []string{"apply", "--servers", h.url, flag, h.seed}, &stdout, &stderr))
 			require.Contains(t, stderr.String(), flag)
 			require.Contains(t, stderr.String(), "no such file or directory")
 			require.NotContains(t, stdout.String()+stderr.String(), h.seed)
@@ -544,7 +524,7 @@ func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 				url, finish := connectionProbe(t)
 				var stdout, stderr bytes.Buffer
 				args := append([]string{word, "--servers", url}, credentials...)
-				require.Equal(t, 2, run(testwait.Context(t), args, "", &stdout, &stderr))
+				require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr))
 				require.Empty(t, stdout.String())
 				require.Contains(t, stderr.String(), "--token-file")
 				require.Contains(t, stderr.String(), "--seed-file")
@@ -560,7 +540,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"--help"}, {"apply", "--help"}, {"check", "--help"}} {
 		var stdout, stderr bytes.Buffer
-		require.Equal(t, 0, run(context.Background(), args, "", &stdout, &stderr))
+		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
 		require.Empty(t, stdout.String())
 		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait"} {
 			require.Contains(t, stderr.String(), text)
@@ -569,63 +549,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
 		var stdout, stderr bytes.Buffer
-		require.Equal(t, 2, run(context.Background(), args, "", &stdout, &stderr))
+		require.Equal(t, 2, command.Command(context.Background(), args, &stdout, &stderr))
 		require.NotContains(t, stdout.String()+stderr.String(), seed)
-	}
-}
-
-// Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
-// every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
-// Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
-func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), 0, false)
-	watch := h.watchWrites(t)
-	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS",
-		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
-	h.settle(t, reconcile.FreshNames)
-	writes := watch.take(t)
-	require.Len(t, writes, 6)
-	for _, subject := range writes {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+"."), subject)
-	}
-	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
-	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-	for consumer := range h.admin.ConsumersInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t))) {
-		t.Errorf("fresh-mode Apply made consumer %s", consumer.Name)
-	}
-	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())
-	require.Empty(t, stderr.String())
-	require.Empty(t, watch.take(t))
-}
-
-// The shared validator refuses unknown spellings, and a seed-bearing value is never echoed.
-func TestTopologyRefusesAnUnknownConsumerNamesMode(t *testing.T) {
-	t.Parallel()
-	seed, _ := testnats.User(t)
-	for _, word := range []string{"apply", "check"} {
-		for _, mode := range []string{"Fresh", " fresh", "prefix-" + seed + "-suffix"} {
-			name := mode
-			if strings.Contains(mode, seed) {
-				name = "seed_not_echoed"
-			}
-			t.Run(word+"/"+name, func(t *testing.T) {
-				url, finish := connectionProbe(t)
-				var stdout, stderr bytes.Buffer
-				args := []string{word, "--servers", url, "--token-file", "not-read"}
-				require.Equal(t, 2, run(testwait.Context(t), args, mode, &stdout, &stderr))
-				require.Empty(t, stdout.String())
-				require.Contains(t, stderr.String(), core.CheckConsumerNames(core.EnvConsumerNames, mode).Error())
-				require.NotContains(t, stdout.String()+stderr.String(), seed)
-				if strings.Contains(mode, seed) {
-					require.Contains(t, stderr.String(), "not echoed")
-				}
-				finish()
-			})
-		}
 	}
 }

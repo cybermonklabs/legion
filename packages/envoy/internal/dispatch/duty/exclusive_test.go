@@ -701,7 +701,7 @@ func recordedPasses(t *testing.T, database *store.Store, name string) int {
 // that did not say which database would report a lease as held because another database's
 // session holds one of that name: a CI reconcile pass that ended would read as running for as
 // long as a pass of another deployment on the same server held the lease
-// (cireconcile.RecentPasses).
+// (api's recentCIPasses).
 func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	t.Parallel()
 	const name = "ci-reconcile"

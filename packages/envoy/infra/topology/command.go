@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -23,25 +22,22 @@ import (
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
-  apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
-    consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit.
+  apply makes missing stores and their declared consumers, and updates toward the declared
+    settings without deleting anything or lowering a limit.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
-    to Dispatch, not as a difference.
-  list prints the declared table as one JSON object without connecting: the table's version, its
-    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
-    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
-    store's name, kind, owner, byte and message limits, age, copies and durables.
+    key.
+  Neither reads, reports or changes a stream the table does not declare.
+  list prints the declared table as one JSON object without connecting: fileStore (the bytes
+    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
+    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
+    message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --help prints this help.
-  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
-    each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
@@ -56,9 +52,8 @@ const admissionInterval = 10 * time.Second
 var admissionTimer = time.NewTimer
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code. It reads the consumer-name mode once through the caller's environment lookup before
-// connecting, so concurrent calls need not change the process environment.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+// exit code.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -108,14 +103,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
 	}
-	value := getenv(core.EnvConsumerNames)
-	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
-		return usage(err.Error())
-	}
-	names := reconcile.FixedNames
-	if value == reconcile.FreshNames.String() {
-		names = reconcile.FreshNames
-	}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
 	// reply. End that request with its refusal rather than leaving it waiting for a reply.
@@ -133,7 +120,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, err := reconcile.Apply(work, conn, topology.Declared())
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -143,12 +130,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	differences, err := reconcile.Check(work, conn, topology.Declared())
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
-	}
-	for _, consumer := range owed {
-		fmt.Fprintln(stdout, consumer.String())
 	}
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))

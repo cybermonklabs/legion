@@ -101,7 +101,8 @@ func marksByIssue(t *testing.T, ctx context.Context, pool *store.Pool) map[strin
 }
 
 // settlementPayload is the listener's settlement of repo's pull request number at sha, with one
-// green run (cistore.Summary), as the summary loop publishes it.
+// green run, as the summary loop publishes it: its check runs, its generation and each status
+// group.
 func settlementPayload(repo string, number int, sha string) string {
 	return fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q,`+
 		`"check_runs":[{"name":"acme-unit","id":901,"conclusion":"success"}],"generation":2,`+
@@ -114,12 +115,13 @@ func settlementPayload(repo string, number int, sha string) string {
 // checks (notifications.github.<owner>.<repo>.pr.<n>.checks), delivered to the intake with the
 // merge window holding acme/tools alone, marks the check states of every issue that holds the
 // open pull request: the issue its row is attributed to and the issue whose link names it, one
-// mark each; a settlement of acme/tools also records the window's facts, and one of a repository
-// outside the window marks alone. A settlement of a pull request that is closed, or that no issue
-// holds, marks nothing; nor does one of an unheld acme/tools#73 mark ACME-OTHER, which holds
-// other/repo#73 (and neither does a write of acme/tools#73's head row): the mark binds the
-// repository the settlement names, not the number alone. It fails at main, where the intake drops
-// a settlement of a repository outside the window and marks nothing for one inside it.
+// mark each; it records none of the window's checks, in acme/tools as in a repository outside the
+// window, since a head's checks come from Dispatch's CI record alone. A settlement of a pull
+// request that is closed, or that no issue holds, marks nothing; nor does one of an unheld
+// acme/tools#73 mark ACME-OTHER, which holds other/repo#73 (and neither does a write of
+// acme/tools#73's head row): the mark binds the repository the settlement names, not the number
+// alone. It fails at main, where the intake drops a settlement of a repository outside the window
+// and marks nothing for one inside it.
 func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -161,8 +163,8 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	clearMarks(t, ctx, pool)
 	want("the settlement of acme/tools#70, attributed to ACME-1 and linked by ACME-2", settle(marksRepo, 70, h1),
 		map[string]int{marksIssue: 1, marksLinked: 1})
-	if checked := windowCheckRows(t, ctx, pool, marksRepo, 70, h1); checked != 1 {
-		t.Fatalf("the settlement of acme/tools#70, a repository of the merge window, left %d rows of the window's checks at %.7s, want 1", checked, h1)
+	if checked := windowCheckRows(t, ctx, pool, marksRepo, 70, h1); checked != 0 {
+		t.Fatalf("the settlement of acme/tools#70, a repository of the merge window, left %d rows of the window's checks at %.7s, want none", checked, h1)
 	}
 	clearMarks(t, ctx, pool)
 	want("the settlement of other/repo#76, outside the merge window", settle(marksOtherRepo, 76, h1), map[string]int{marksOther: 1})
