@@ -110,8 +110,9 @@ type ToolResult struct {
 	ExitCode  *int           `json:"exit_code,omitempty"`
 }
 
-// ResultStatus is how a call ended. StatusMayHaveRun is the driver's, for a call no executor
-// record accounts for.
+// ResultStatus is how a call ended. StatusNotStarted is the executor's, for a tool that never ran:
+// its executor ended, or a kill came, before the tool was released. StatusMayHaveRun is the
+// driver's, for a call no executor record accounts for.
 type ResultStatus string
 
 const (
@@ -119,6 +120,7 @@ const (
 	StatusError      ResultStatus = "error"
 	StatusCancelled  ResultStatus = "cancelled"
 	StatusTimeout    ResultStatus = "timeout"
+	StatusNotStarted ResultStatus = "not_started"
 	StatusMayHaveRun ResultStatus = "may_have_run"
 )
 
