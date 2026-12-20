@@ -2006,7 +2006,7 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return m.Run()
+				return testwait.Run(m)
 			}, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()

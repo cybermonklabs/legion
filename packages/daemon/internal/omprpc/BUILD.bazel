@@ -26,6 +26,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],
 )
