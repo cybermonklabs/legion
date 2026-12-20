@@ -833,4 +833,8 @@ theorem KS.settlePassDone {a x : Stepping} (hF : SelfFrame a.s) (h : KS a x) : K
 theorem KS.settleAttestations {a x : Stepping} (hF : SelfFrame a.s) (h : KS a x) : KS a (settleAttestations x) :=
   SettleRepeat.settle_inv (KS a) (fun _ hy => KS.settlePassDone hF hy) x h
 
+end SelfCovStep
+
+end Workflow
+
 end ProgressLine
