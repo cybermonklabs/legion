@@ -272,14 +272,6 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 		// may take the hold, so this is a retryable refusal, not a database error.
 		return false, takeError(name, err)
 	} else if err != nil {
-		// Every caller can stop while this answer is lost. Free a row the commit may have left
-		// before returning, on a context that survives the caller's cancellation.
-		cleanup, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
-		_, lapseErr := LapseHeldBy(cleanup, db, name, holder)
-		cancel()
-		if lapseErr != nil {
-			return false, fmt.Errorf("take hold %q: %w", name, errors.Join(err, ErrTakeUnsettled, lapseErr))
-		}
 		return false, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	return true, nil
