@@ -62,7 +62,7 @@ export function useIssueRead<TData = IssueDetails>(
   options?: IssueReadOptions<TData>
 ) {
   const page = useContext(IssuePageReadContext);
-  const usePage = page !== undefined && key !== undefined && page.key === key;
+  const usePage = false && page !== undefined && key !== undefined && page.key === key;
   const base = (
     usePage ? issuePageQuery(key, page.form) : issueQuery(key)
   ) as IssueReadQueryOptions;
