@@ -164,6 +164,10 @@ const (
 	genChecks = "GitHub reported on head h2: unit success"
 )
 
+// genHour is the core's lostWorkerWindow: the hour within which the points the core keeps of a lost
+// worker count toward its limit.
+const genHour core.Time = 60 * 60 * 1000
+
 var (
 	genHeads     = []string{"h1", "h2", "h3", genHexA, genHexB, genHexC}
 	genBodies    = []string{`{"head":"h2"}`, `{"verdict":"pass"}`, `{"note":"é"}`, `{"note":"日本"}`}
@@ -379,19 +383,35 @@ func seedRuns(seed uint64) []seedRun {
 // start held for a busy agent (fresh or not), task a held before its retro, and the open run the
 // architect's move back is fenced on. The events are moves back, retries and lost workers, each
 // drawn whole: its role, its claim, the phase and the place it names, its entry, generation and run.
+// A second stream of its own draws task a's own step never entered (a store from before runs) or
+// entered at entry 0, the points the core keeps of the ends of its worker's sessions at the run its
+// step stands on, some within the hour before the events and some older, with by chance a point of
+// another run, each lost worker's limit, 0 to 3, most of them of the claim and role of task a's
+// step, so that a lost worker is owed again under its limit, owed again where only the points older
+// than the hour would reach it, and stopped at its limit; and an open child of the issue, with
+// moves back by task a's own worker to the phase of an earlier place, so that a retry and a move
+// back hold their start for the children.
 func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6539))
+	lost := rand.New(rand.NewPCG(seed, 6546))
 	line := genDefaultLine(false)
 	at := int64(1 + r.IntN(len(line)))
 	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
 		Tasks: []workflow.Task{{ID: "a", Line: line, At: at, State: workflow.TaskRunning}}}
+	// own is 0 where task a's own step was never entered, 1 where its run there is of entry 0.
+	own := lost.IntN(8)
 	for p := int64(1); p <= at; p++ {
 		entry := int64(1)
 		if line[p-1].Role == workflow.Implementer && p > 2 {
 			entry = 2
 		}
-		s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, entry))
+		switch {
+		case p < at || own > 1:
+			s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, entry))
+		case own == 1:
+			s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, 0))
+		}
 	}
 	switch r.IntN(8) {
 	case 0:
@@ -406,8 +426,36 @@ func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 		s.Tasks[0].State = workflow.TaskPassed
 	}
 	role := line[at-1].Role
-	if r.IntN(3) == 0 {
+	if r.IntN(3) == 0 && own > 1 {
 		s.Runs = append(s.Runs, caseRun("a", at, role, 3))
+	}
+	var stands int64
+	for _, u := range s.Runs {
+		if u.Place == at && u.Role == role {
+			stands = max(stands, u.Entry)
+		}
+	}
+	if stands > 0 {
+		agos := []core.Time{0, 1000, genHour - 15, genHour - 1, genHour, genHour + 1000, 3 * genHour}
+		var drawn []core.Time
+		for range lost.IntN(4) {
+			drawn = append(drawn, agos[lost.IntN(len(agos))])
+		}
+		slices.SortFunc(drawn, func(a, b core.Time) int { return cmp.Compare(b, a) })
+		for i, ago := range drawn {
+			s.LostWorkers = append(s.LostWorkers, workflow.LostWorker{Claim: line[at-1].Claim, Task: "a", Place: at,
+				Entry: stands, At: 200 - ago, N: int64(i + 1)})
+		}
+		if lost.IntN(4) == 0 {
+			other := workflow.LostWorker{Claim: line[at-1].Claim, Task: "a", Place: at, Entry: stands - 1, At: 190, N: 1}
+			if lost.IntN(2) == 0 {
+				other.Claim, other.Entry = genClaim("other"), stands
+			}
+			s.LostWorkers = append(s.LostWorkers, other)
+		}
+	}
+	if lost.IntN(4) == 0 {
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-11", Status: "backlog"}}
 	}
 	if r.IntN(3) == 0 {
 		s.Owed = []workflow.Owed{{Effect: 4, Claim: line[at-1].Claim, Task: "a", Place: at, Role: role, Entry: 1}}
@@ -452,6 +500,9 @@ func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 					b.Run = s.OpenStep
 				}
 			}
+			if at > 1 && lost.IntN(3) == 0 {
+				b.Task, b.Role, b.By, b.To, b.Entry, b.ReturnTo = "a", role, line[at-1].Claim, line[lost.IntN(int(at)-1)].Phase, 0, 0
+			}
 			events = append(events, workflow.NewBackward(when, b))
 		case 1:
 			rt := workflow.Retry{Role: pick, Fresh: r.IntN(2) == 0, Reason: genSummaries[r.IntN(len(genSummaries))]}
@@ -463,7 +514,11 @@ func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 			}
 			events = append(events, workflow.NewRetry(when, rt))
 		default:
-			events = append(events, workflow.NewWorkerLost(when, workflow.WorkerLost{Claim: line[r.IntN(len(line))].Claim, Role: pick}))
+			w := workflow.WorkerLost{Claim: line[r.IntN(len(line))].Claim, Role: pick, Limit: lost.Int64N(4)}
+			if lost.IntN(3) != 0 {
+				w.Claim, w.Role = line[at-1].Claim, role
+			}
+			events = append(events, workflow.NewWorkerLost(when, w))
 		}
 	}
 	return s, events
@@ -2313,13 +2368,18 @@ var stepRules = []string{
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
 	"refuse HELD_FOR_CHILDREN",
+	"retry enters a step no run entered", "fresh retry enters a step no run entered",
+	"lost worker owed again under its limit", "lost worker owed again, its points older than the hour not counted",
+	"lost worker stopped at its limit by its points within the hour",
+	"retry holds its start for open children", "move back held for open children names its reason",
+	"move back held for open children posts no reason",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"effect carry_defects", "effect post",
 	"notice phase-finished", "notice pull-request-missing",
-	"notice review-stuck", "notice retro-held", "notice awaiting-children",
+	"notice review-stuck", "notice retro-held", "notice awaiting-children", "notice worker-restarts-stopped",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
 	"open start", "close started", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
@@ -2470,6 +2530,59 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		for _, f := range effects {
 			if t, ok := genTask(before.Tasks, f.Step.Task); ok && f.Kind == workflow.EffectTakeMerge && workflow.WaitsAtMergeGate(t) {
 				seen["the merged gate takes the merge"] = true
+			}
+		}
+		// awaitChildren's effect of a retry or a move back: the move's own reason on its owe, and a move
+		// back's notice words as the cause; a move back held for children posts no reason.
+		if i := slices.IndexFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren }); i >= 0 {
+			switch held := effects[i]; e.Kind {
+			case workflow.EventRetry:
+				seen["retry holds its start for open children"] = true
+			case workflow.EventBackward:
+				if e.Backward.Reason != "" && held.Owe.Reason == e.Backward.Reason && strings.HasPrefix(held.Notice.Why, "moved back to ") {
+					seen["move back held for open children names its reason"] = true
+				}
+				if !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectPost }) {
+					seen["move back held for open children posts no reason"] = true
+				}
+			}
+		}
+		// retryJudge's enter: only the entry of a step no run entered owes a task on a retry.
+		if e.Kind == workflow.EventRetry {
+			for _, f := range effects {
+				if f.Kind == workflow.EffectOweTask && f.Owe.Fresh {
+					seen["fresh retry enters a step no run entered"] = true
+				} else if f.Kind == workflow.EffectOweTask {
+					seen["retry enters a step no run entered"] = true
+				}
+			}
+		}
+		// workerLostJudge's bound: the point a re-owe or a stop keeps is the last, and the points of its run
+		// before it count where they fall within the hour before it.
+		if e.Kind == workflow.EventWorkerLost && len(after.LostWorkers) > len(before.LostWorkers) {
+			p := after.LostWorkers[len(after.LostWorkers)-1]
+			var within, older int64
+			for _, q := range before.LostWorkers {
+				switch {
+				case q.Claim != p.Claim || q.Task != p.Task || q.Place != p.Place || q.Entry != p.Entry || q.At > p.At:
+				case q.At > p.At-genHour:
+					within++
+				default:
+					older++
+				}
+			}
+			limit := e.WorkerLost.Limit
+			switch {
+			case slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRestartsStopped
+			}):
+				if within > 0 {
+					seen["lost worker stopped at its limit by its points within the hour"] = true
+				}
+			case limit > 0 && within+1 < limit && within+older+1 >= limit:
+				seen["lost worker owed again, its points older than the hour not counted"] = true
+			case limit > 0:
+				seen["lost worker owed again under its limit"] = true
 			}
 		}
 		// agentAvailable's re-entry checks: a ready waiter's agent frees while a child of the issue is
@@ -4248,7 +4361,177 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// step_s6_test.go's TestStepWorkerLostStopsAtItsLimit (the copy's S6Cases.worker_lost_stops): the third end
+			// of the tester's session within the hour, under the limit 3, owes the entry no more: it tells the issue's
+			// architect that the restarts stopped, and keeps the third point.
+			name:   "worker_lost_stops_at_its_limit",
+			start:  lostTesterAt(2000, 1000),
+			events: []workflow.Event{lostTesterThird()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the third end within the hour", effects[0], workflow.EffectNotice)
+				if n := effects[0][0].Notice; n.Kind != workflow.NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" ||
+					n.Place != 3 {
+					t.Fatalf("the third end within the hour told %+v, want the architect's worker-restarts-stopped notice of task a at 3", n)
+				}
+				if want := append(lostTesterAt(2000, 1000).LostWorkers, lostTesterPoint(3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the third end within the hour kept %+v, want %+v", states[0].LostWorkers, want)
+				}
+			},
+		},
+		{
+			// The control (S6Cases.worker_lost_reowes_past_hour): the same end with the earlier points older than the
+			// hour owes the entry again, with its open, and keeps the third point.
+			name:   "worker_lost_reowes_past_the_hour",
+			start:  lostTesterAt(genHour+2000, genHour+1000),
+			events: []workflow.Event{lostTesterThird()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the end whose earlier points are older than the hour", effects[0], workflow.EffectOweEntry,
+					workflow.EffectOpen)
+				if want := append(lostTesterAt(genHour+2000, genHour+1000).LostWorkers, lostTesterPoint(3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the end whose earlier points are older than the hour kept %+v, want %+v", states[0].LostWorkers, want)
+				}
+			},
+		},
+		retryEntersUnentered(false),
+		retryEntersUnentered(true),
+		{
+			// S6Cases.retry_awaits_children: the tester's retry of its step while an open child holds the issue
+			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
+			// and as the cause, and the task awaits its children.
+			name:   "retry_awaits_children",
+			start:  childOpenAt3(),
+			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
+				if f := effects[0][0]; f.Owe.Reason != "again" || f.Notice.Why != "again" || f.Owe.Place != 3 {
+					t.Errorf("the retry's await_children = %+v, want the retry's reason as its owe's and its cause at place 3", f)
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
+					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+			},
+		},
+		{
+			// S6Cases.moved_back_held_names_reason: the tester's move back to implementing while an open child
+			// holds the issue holds the start there for the children: the await_children effect carries the
+			// move's own reason as its owe's and the move's notice words as the cause.
+			name:   "move_back_held_names_its_reason",
+			start:  childOpenAt3(),
+			events: []workflow.Event{childHeldBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) == 0 {
+					t.Fatal("the move back while a child is open emitted nothing, want its start held for the children")
+				}
+				if f := effects[0][0]; f.Kind != workflow.EffectAwaitChildren || f.Owe.Reason != "the head fails" ||
+					f.Notice.Why != "moved back to implementing by the tester: the head fails" || !f.Owe.MovedBack || f.Owe.Place != 2 {
+					t.Errorf("the held move back's first effect = %+v, want await_children of place 2 moved back, its owe "+
+						"the move's reason and its cause the move's notice words", f)
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 2 {
+					t.Errorf("the move back left task a %s at %d, want awaiting its children at 2", a.State, a.At)
+				}
+			},
+		},
+		{
+			// S6Cases.moved_back_held_posts_nothing: the same move back posts no reason, where the move with no
+			// child open (tester_moves_back) posts it.
+			name:   "move_back_held_posts_no_reason",
+			start:  childOpenAt3(),
+			events: []workflow.Event{childHeldBack()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the held move back", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice,
+					workflow.EffectEndStep)
+			},
+		},
 	}
+}
+
+// s6Witness is the copy's Witness.at_ (step_s6_test.go's s6At): task a running at place on the line
+// planner, implementer, tester, reviewer, retro, merger, each step before it and its own entered once;
+// its pull request open at h2, GitHub's merge state of it clean.
+func s6Witness(place int64) workflow.State {
+	line := []workflow.LineStep{
+		{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t"},
+		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v"},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: "i"},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"},
+	}
+	runs := make([]workflow.Run, 0, len(line))
+	for i, step := range line[:min(int(place), len(line))] {
+		entry := int64(1)
+		if i == 4 {
+			entry = 2
+		}
+		runs = append(runs, workflow.Run{Task: "a", Place: int64(i + 1), Role: step.Role, Claim: step.Claim, Entry: entry, Given: true})
+	}
+	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", MergeState: "clean"},
+		Tasks:       []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}}, Runs: runs}
+}
+
+// lostTesterPoint is the nth point the core keeps of the tester's lost sessions at entry 1 of task a's
+// step at place 3, ago before 5 hours, the time of lostTesterThird.
+func lostTesterPoint(n int64, ago core.Time) workflow.LostWorker {
+	return workflow.LostWorker{Claim: "t", Task: "a", Place: 3, Entry: 1, At: 5*genHour - ago, N: n}
+}
+
+// lostTesterAt is task a at its tester's step keeping two points of the tester's lost sessions there,
+// firstAgo and secondAgo before the third.
+func lostTesterAt(firstAgo, secondAgo core.Time) workflow.State {
+	s := s6Witness(3)
+	s.LostWorkers = []workflow.LostWorker{lostTesterPoint(1, firstAgo), lostTesterPoint(2, secondAgo)}
+	return s
+}
+
+// lostTesterThird is the third end of the tester's session, at 5 hours, under the limit 3.
+func lostTesterThird() workflow.Event {
+	return workflow.NewWorkerLost(5*genHour, workflow.WorkerLost{Claim: "t", Role: workflow.Tester, Limit: 3})
+}
+
+// retryEntersUnentered is step_s6_test.go's TestStepRetryOfAStepNoRunEnteredOwesItsStart at fresh (the
+// copy's S6Cases.retry_enters_unentered): the retry of task a's tester's step, which no run entered,
+// owes the step's start as a move's entry does, at a new entry 1, fresh as the retry asks, with its
+// open, and the tester's run of entry 1 entered.
+func retryEntersUnentered(fresh bool) stepCase {
+	s := s6Witness(3)
+	s.Runs = s.Runs[:2]
+	name := "retry_enters_unentered"
+	if fresh {
+		name += "_fresh"
+	}
+	return stepCase{
+		name:   name,
+		start:  s,
+		events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again", Fresh: fresh})},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			wantKinds(t, "the retry of a step no run entered", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+			if o := effects[0][0].Owe; o.Entry != 1 || o.Fresh != fresh || o.Role != workflow.Tester || o.Place != 3 {
+				t.Errorf("the retry owes %+v, want the tester's step 3 at a new entry 1, fresh %t", o, fresh)
+			}
+			if !slices.ContainsFunc(states[0].Runs, func(u workflow.Run) bool {
+				return u.Task == "a" && u.Place == 3 && u.Role == workflow.Tester && u.Entry == 1
+			}) {
+				t.Errorf("the retry left the runs %+v, want the tester's run of entry 1 at place 3 entered", states[0].Runs)
+			}
+		},
+	}
+}
+
+// childOpenAt3 is task a at its tester's step, place 3, while the Dispatch child L-11 of the issue is
+// open.
+func childOpenAt3() workflow.State {
+	s := s6Witness(3)
+	s.OpenChildren = []workflow.OpenChild{{Key: "L-11", Status: "backlog"}}
+	return s
+}
+
+// childHeldBack is the tester's move back of task a to implementing, with its reason.
+func childHeldBack() workflow.Event {
+	return workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Tester, To: workflow.Implementing,
+		Reason: "the head fails", By: "t", Entry: 1})
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
@@ -5133,6 +5416,62 @@ func runEndSkipsSecond(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return next, effects
 }
 
+// lostPointsDropped is the Go step judging a lost worker as though the core kept no point of it, as the
+// copy would judge one whose state reached it without its points: where the points within the hour
+// reach the limit, it owes the entry again where Go tells the architect that the restarts stopped.
+func lostPointsDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind == workflow.EventWorkerLost {
+		s.LostWorkers = nil
+	}
+	return workflow.Step(s, e)
+}
+
+// lostWindowIgnored is the Go step counting every earlier point of a lost worker's run toward its limit,
+// those older than the hour too, and keeping the points as Go keeps them: where only the older ones
+// reach the limit, it stops where Go owes the entry again.
+func lostWindowIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind != workflow.EventWorkerLost {
+		return workflow.Step(s, e)
+	}
+	kept := s.LostWorkers
+	s.LostWorkers = slices.Clone(kept)
+	for i, q := range s.LostWorkers {
+		if q.At <= e.At {
+			s.LostWorkers[i].At = e.At
+		}
+	}
+	next, effects := workflow.Step(s, e)
+	if len(next.LostWorkers) > len(kept) {
+		next.LostWorkers = append(slices.Clone(kept), next.LostWorkers[len(kept):]...)
+	}
+	return next, effects
+}
+
+// heldReasonAsCause is the Go step whose await_children effect carries the wait's cause as its owe's
+// reason, where Go carries the move's own reason there and the cause as its notice's words.
+func heldReasonAsCause(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	effects = slices.Clone(effects)
+	for i := range effects {
+		if effects[i].Kind == workflow.EffectAwaitChildren {
+			effects[i].Owe.Reason = effects[i].Notice.Why
+		}
+	}
+	return next, effects
+}
+
+// heldMovePosts is the Go step posting a move back's reason where the move holds its start for the
+// issue's open children, which Go posts only where the move enters the start.
+func heldMovePosts(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	next, effects := workflow.Step(s, e)
+	if e.Kind != workflow.EventBackward || !slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren }) {
+		return next, effects
+	}
+	next.LastEffect++
+	return next, append(slices.Clone(effects), workflow.Effect{ID: next.LastEffect, Kind: workflow.EffectPost,
+		Message: workflow.Message{Role: e.Backward.Role, Body: e.Backward.Reason}})
+}
+
 // gen0Start is LEGION's settle_gen0_test.go: task a at its one testing step, with two open runs of
 // that place of the issue's generation 0.
 func gen0Start() workflow.State {
@@ -5292,6 +5631,9 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
 	busyCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "busy_agent_holds_start" })]
+	stopCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_at_its_limit" })]
+	pastHourCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_reowes_past_the_hour" })]
+	heldCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "move_back_held_names_its_reason" })]
 	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
 		name   string
@@ -5315,6 +5657,10 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_from_agent_wait", leancopy.Copy, fromAgentWaitDropped, agentWaitStart(), available, 0, "effects[1].Owe.FromAgentWait"},
 		{"go_started_waiter_kept", leancopy.Copy, startedWaiterKept, agentWaitStart(), available, 0, "State.AgentWaiters[0]"},
 		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
+		{"go_lost_points_dropped", leancopy.Copy, lostPointsDropped, stopCase.start, stopCase.events, 0, "State.Owed[0]"},
+		{"go_lost_window_ignored", leancopy.Copy, lostWindowIgnored, pastHourCase.start, pastHourCase.events, 0, "State.Owed[0]"},
+		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
+		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

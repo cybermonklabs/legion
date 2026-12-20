@@ -152,6 +152,10 @@
       "Cores.Workflow.Faults.S6StepNamedByRole",
       "Cores.Workflow.Faults.S6RetryReadsStepRole",
       "Cores.Workflow.Faults.S6RetellPassed",
+      "Cores.Workflow.S6LostFrame",
+      "Cores.Workflow.S6Bound",
+      "Cores.Workflow.Faults.S6RestartUnbounded",
+      "Cores.Workflow.Faults.S6RestartReadyClears",
       "Cores.Workflow.RetroHeldMove"
     ],
     "archive": "Cores.Workflow.Link"
@@ -5810,9 +5814,39 @@
       "test": "TestLean_S6Cases_retry_holds_fresh"
     },
     {
+      "name": "Workflow.S6Cases.retry_enters_unentered",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_retry_enters_unentered"
+    },
+    {
       "name": "Workflow.S6Cases.worker_lost_owes",
       "module": "Cores.Workflow.S6Cases",
       "test": "TestLean_S6Cases_worker_lost_owes"
+    },
+    {
+      "name": "Workflow.S6Cases.worker_lost_stops",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_worker_lost_stops"
+    },
+    {
+      "name": "Workflow.S6Cases.worker_lost_reowes_past_hour",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_worker_lost_reowes_past_hour"
+    },
+    {
+      "name": "Workflow.S6Cases.retry_awaits_children",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_retry_awaits_children"
+    },
+    {
+      "name": "Workflow.S6Cases.moved_back_held_names_reason",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_moved_back_held_names_reason"
+    },
+    {
+      "name": "Workflow.S6Cases.moved_back_held_posts_nothing",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_moved_back_held_posts_nothing"
     },
     {
       "name": "Workflow.S6Cases.owner_names_acceptance",
@@ -5913,6 +5947,36 @@
       "name": "Workflow.Faults.S6RetellPassed.fires",
       "module": "Cores.Workflow.Faults.S6RetellPassed",
       "test": "TestLean_Faults_S6RetellPassed_fires"
+    },
+    {
+      "name": "Workflow.S6Bound.restarts_bounded",
+      "module": "Cores.Workflow.S6Bound",
+      "test": "TestLean_S6Bound_restarts_bounded"
+    },
+    {
+      "name": "Workflow.lost_worker_stopped",
+      "module": "Cores.Workflow.S6Guarantees",
+      "test": "TestLean_S6Guarantees_lost_worker_stopped"
+    },
+    {
+      "name": "Workflow.retry_entry_writes",
+      "module": "Cores.Workflow.S6Guarantees",
+      "test": "TestLean_S6Guarantees_retry_entry_writes"
+    },
+    {
+      "name": "Workflow.Faults.S6RestartUnbounded.fires",
+      "module": "Cores.Workflow.Faults.S6RestartUnbounded",
+      "test": "TestLean_Faults_S6RestartUnbounded_fires"
+    },
+    {
+      "name": "Workflow.Faults.S6RestartReadyClears.fires",
+      "module": "Cores.Workflow.Faults.S6RestartReadyClears",
+      "test": "TestLean_Faults_S6RestartReadyClears_fires"
+    },
+    {
+      "name": "Workflow.step_lostWorkers",
+      "module": "Cores.Workflow.S6LostFrame",
+      "test": "TestLean_S6LostFrame_step_lostWorkers"
     },
     {
       "name": "Workflow.MergedRejectionRules.rejectedAttestation_rule",
@@ -9994,6 +10058,26 @@
       "test": "TestLean_Faults_S6RetellPassed_refutes",
       "valid": "Workflow.Faults.S6RetellPassed.control",
       "valid_test": "TestLean_Faults_S6RetellPassed_control"
+    },
+    {
+      "id": "s6-restart-ready-clears",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.S6RestartReadyClears",
+      "refutes": "Workflow.S6Bound.restarts_bounded",
+      "witness": "Workflow.Faults.S6RestartReadyClears.refutes",
+      "test": "TestLean_Faults_S6RestartReadyClears_refutes",
+      "valid": "Workflow.Faults.S6RestartReadyClears.control",
+      "valid_test": "TestLean_Faults_S6RestartReadyClears_control"
+    },
+    {
+      "id": "s6-restart-unbounded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.S6RestartUnbounded",
+      "refutes": "Workflow.S6Bound.restarts_bounded",
+      "witness": "Workflow.Faults.S6RestartUnbounded.refutes",
+      "test": "TestLean_Faults_S6RestartUnbounded_refutes",
+      "valid": "Workflow.Faults.S6RestartUnbounded.control",
+      "valid_test": "TestLean_Faults_S6RestartUnbounded_control"
     },
     {
       "id": "merged-own-tester-returns",

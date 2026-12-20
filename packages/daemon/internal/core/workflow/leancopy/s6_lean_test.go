@@ -71,7 +71,10 @@ var s6Cases = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Cases",
 	"Workflow.S6Cases.merger_carries_defects", "Workflow.S6Cases.stale_generation_refused",
 	"Workflow.S6Cases.retry_owes_entry", "Workflow.S6Cases.retry_other_claim_refused",
 	"Workflow.S6Cases.retry_lingering_refused", "Workflow.S6Cases.retry_holds_fresh",
-	"Workflow.S6Cases.worker_lost_owes", "Workflow.S6Cases.owner_names_acceptance",
+	"Workflow.S6Cases.retry_enters_unentered", "Workflow.S6Cases.worker_lost_owes", "Workflow.S6Cases.worker_lost_stops",
+	"Workflow.S6Cases.worker_lost_reowes_past_hour", "Workflow.S6Cases.retry_awaits_children",
+	"Workflow.S6Cases.moved_back_held_names_reason", "Workflow.S6Cases.moved_back_held_posts_nothing",
+	"Workflow.S6Cases.owner_names_acceptance",
 	"Workflow.S6Cases.keyed_steps_listed", "Workflow.S6Cases.fail_names_acceptance",
 	"Workflow.S6Cases.held_parent_retried_on_both_lines", "Workflow.S6Cases.moved_back_hold_told",
 	"Workflow.S6Cases.outside_refused")
@@ -177,8 +180,26 @@ func TestLean_S6Cases_retry_lingering_refused(t *testing.T) {
 func TestLean_S6Cases_retry_holds_fresh(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.retry_holds_fresh")
 }
+func TestLean_S6Cases_retry_enters_unentered(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.retry_enters_unentered")
+}
 func TestLean_S6Cases_worker_lost_owes(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.worker_lost_owes")
+}
+func TestLean_S6Cases_worker_lost_stops(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.worker_lost_stops")
+}
+func TestLean_S6Cases_worker_lost_reowes_past_hour(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.worker_lost_reowes_past_hour")
+}
+func TestLean_S6Cases_retry_awaits_children(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.retry_awaits_children")
+}
+func TestLean_S6Cases_moved_back_held_names_reason(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.moved_back_held_names_reason")
+}
+func TestLean_S6Cases_moved_back_held_posts_nothing(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.moved_back_held_posts_nothing")
 }
 func TestLean_S6Cases_owner_names_acceptance(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.owner_names_acceptance")

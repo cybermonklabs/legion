@@ -1076,6 +1076,14 @@ MODULES = {
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.S6Cases",
     ],
+    "Cores.Workflow.Faults.S6RestartReadyClears": [
+        "Cores.Workflow.S6Bound",
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RestartUnbounded": [
+        "Cores.Workflow.S6Bound",
+        "Cores.Workflow.S6Cases",
+    ],
     "Cores.Workflow.Faults.S6RetellPassed": [
         "Cores.Workflow.S6Cases",
     ],
@@ -1531,6 +1539,9 @@ MODULES = {
     "Cores.Workflow.Rows.StartsExact": [
         "Cores.Workflow.Rows.Effects",
     ],
+    "Cores.Workflow.S6Bound": [
+        "Cores.Workflow.S6LostFrame",
+    ],
     "Cores.Workflow.S6Cases": [
         "Cores.Workflow.S6Guarantees",
         "Cores.Workflow.StartHandedOff",
@@ -1542,6 +1553,9 @@ MODULES = {
     ],
     "Cores.Workflow.S6Judge": [
         "Cores.Workflow.C5Frames",
+    ],
+    "Cores.Workflow.S6LostFrame": [
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.GateRules",
@@ -1843,6 +1857,8 @@ ENTRIES = {
             "Cores.Workflow.Faults.S6FreshDropped",
             "Cores.Workflow.Faults.S6LostWorkerSilent",
             "Cores.Workflow.Faults.S6OnMainMovesBack",
+            "Cores.Workflow.Faults.S6RestartReadyClears",
+            "Cores.Workflow.Faults.S6RestartUnbounded",
             "Cores.Workflow.Faults.S6RetellPassed",
             "Cores.Workflow.Faults.S6RetryReadsStepRole",
             "Cores.Workflow.Faults.S6RetryStartsHeld",
@@ -1899,9 +1915,11 @@ ENTRIES = {
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.RequestWords",
             "Cores.Workflow.RetroHeldMove",
+            "Cores.Workflow.S6Bound",
             "Cores.Workflow.S6Cases",
             "Cores.Workflow.S6Guarantees",
             "Cores.Workflow.S6Judge",
+            "Cores.Workflow.S6LostFrame",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
