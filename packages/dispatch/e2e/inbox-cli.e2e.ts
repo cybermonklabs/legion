@@ -658,7 +658,10 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     // Bob names alice in a thread of his own issue that she has never written in. The thread's
     // mark of hers is the row a mention gives her (dispatch://INFRA-1152/spec, R5), seeded here
     // as that row: unread, its newest write bob's comment.
-    const elsewhere = await createIssue({ project: "CORE", title: "Bob's mention" }, { login: "bob" });
+    const elsewhere = await createIssue(
+      { project: "CORE", title: "Bob's mention" },
+      { login: "bob" }
+    );
     const mention = await createComment(
       elsewhere.key,
       { body: "[@Alice](dispatch://person/alice), can you check the flag name?" },
@@ -681,7 +684,8 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     // its author bob.
     const listed = await listMyReplies({ kind: ["reply", "agent"] }, { login: "alice" });
     const mentionRow = (listed.rows ?? []).find((row) => row.thread_id === mention.id);
-    if (mentionRow === undefined) throw new Error("the server answered alice no row of the thread she was mentioned in");
+    if (mentionRow === undefined)
+      throw new Error("the server answered alice no row of the thread she was mentioned in");
     expect(threadFields(printed, mentionRow.ref)).toEqual([
       elsewhere.key,
       "comment",
@@ -694,7 +698,9 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     // And the page lists the same thread row. Polled, because the page reads its threads of its
     // own accord.
     await page.goto("/");
-    await expect.poll(async () => (await listedRows(page)).filter(isThreadRow)).toContain(replyRowId(mention.id));
+    await expect
+      .poll(async () => (await listedRows(page)).filter(isThreadRow))
+      .toContain(replyRowId(mention.id));
   } finally {
     await alice.close();
     rmSync(home, { force: true, recursive: true });

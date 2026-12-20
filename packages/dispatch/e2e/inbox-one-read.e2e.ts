@@ -24,6 +24,7 @@ import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
   asSession,
+  holdReadMarks,
   replyRowId,
   seedAgentThread,
   seedAskThread,
@@ -36,10 +37,13 @@ import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The reads the one read replaces, none of which the page may send. */
+/** The reads the one read replaces, none of which the page may send: the asks read, the Inbox's
+ *  threads read (`state=inbox`), the unread count's one-row page (`limit=1`) and the ask count.
+ *  An owner's unread set (`?issue=…&limit=200`), which a thread card reads, is no such read. */
 const REPLACED = [
   /\/api\/v1\/inbox(\?|$)/,
-  /\/api\/v1\/me\/replies(\?|$)/,
+  /\/api\/v1\/me\/replies\?(.*&)?state=inbox(&|$)/,
+  /\/api\/v1\/me\/replies\?(.*&)?limit=1(&|$)/,
   /\/me\/asks\/waiting-count/,
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
@@ -177,6 +181,9 @@ test("a cold load of the Inbox sends the one read alone, and the rail draws its 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
+    // No read mark is written while the row loads, so no event of the reader's own moves the
+    // number while the row measures the reads leaving the Inbox sends.
+    await holdReadMarks(page);
     const sent = watchReads(page);
     const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
     await page.goto("/");
