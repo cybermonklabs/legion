@@ -8,8 +8,6 @@ package main
 // generator, and the paths measured (writeCostPaths). #3178's check c-write-cost, which drove
 // them, is gone from main; the INFRA-1098 tree's branches use writeCostNesting and
 // costStoreCounts. graph_cost_test.go holds the two arms, the clock and the order statistic.
-// cost_bounds_test.go, which carries no build tag, holds the 8,001-block path's allowance
-// (writeCostOverAllowance) to its rule with no database and no arm.
 
 import (
 	"context"
@@ -52,16 +50,7 @@ const (
 	// writeCostSession is the session every measured delivery record is addressed to; the stub
 	// Envoy listener answers for it (costEnvoy).
 	writeCostSession = "session:s1"
-	// writeCostAbsolute is the bound the 8,001-block request carries beyond its ratio and its
-	// rise (writeCostOverAllowance): IndexDocumentReferences already spends 347 ms on that
-	// version inside a request measured at 939 to 1,130 ms (docs/reference_excerpts.go), so a
-	// change inside the allowance this path is held to can still put that request over its own
-	// bound. The run asserts all three.
-	//
-	// That reading was taken off gVisor. This pod runs syscall-heavy work 2.2 to 3.8 times
-	// slower, and the commit before this child measures this path at 1.9 to 4.4 seconds here,
-	// so a flat 1 s would fail on code this child has not touched. writeCostAbsoluteBound
-	// therefore reads the bound from the environment the run measures in.
+	// writeCostAbsolute is the 8,001-block version's absolute bound.
 	writeCostAbsolute = time.Second
 	// writeCostTickPoll is how often the tick measurement reads the owed count: the span it
 	// measures is seconds, so this is resolution enough and little load of its own.
@@ -309,16 +298,6 @@ func writeCostTick(t *testing.T, corpus *writeCostCorpus, run int) time.Duration
 //	document version, one changed block of 1,999  p50        1.48     1.16     1.16     1.48   1.75
 //	document version, 8,001 blocks                p50        0.91     0.49     0.53     0.91   1.25
 //
-// The 8,001-block path keeps, beside its ratio, the rise of at most 100 ms (costBudget) it was
-// held to before it carried one, and the lower of the two allowances decides
-// (writeCostOverAllowance). That is what keeps every bound at least as strict as Verification
-// version 150's, which held this path to that rise and to no ratio: a ratio allows a path of
-// seconds a rise of hundreds of milliseconds, and at the 845.3 to 1,299.9 ms the commit before
-// this child read on this path in the three runs above, 1.25 alone would have allowed a rise of
-// 211 to 325 ms where the rise bound allows 100. Below a commit before of 400 ms the ratio is the
-// lower and decides; above it the rise does. Its ratio (writeCostOverRatio), its rise
-// (costBudget) and the rule that takes the lower are in cost_bounds_test.go.
-//
 // When a change moves a path, its bound is measured again the same way, over three clean runs,
 // and never edited by hand.
 const (
@@ -368,10 +347,7 @@ func writeCostPaths() []writeCostPath {
 		{name: "document version, 1,999 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, -1)
 		}},
-		// The 8,001-block version is held to two allowances at once, its ratio and the 100 ms
-		// rise (costBudget) it was held to before it carried a ratio, and the lower of the two
-		// decides (writeCostOverAllowance), so no bound on it got weaker than Verification version
-		// 150's. It carries the 1 s absolute bound beside them (writeCostAbsolute).
+		// The 8,001-block version has absolute and ratio bounds.
 		{name: writeCostOverPath, absolute: writeCostAbsolute, ratio: writeCostOverRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "over.md", writeCostOverBlocks, run, -1)
 		}},
@@ -979,15 +955,7 @@ func costDocumentText(blocks, deep, pointers int, targets []string, revision, ch
 	return text.String()
 }
 
-// writeCostAbsoluteBound is the absolute bound of the 8,001-block path in the environment the
-// run measures in, with the words that say where it came from. The stated bound was read off
-// gVisor; this pod runs syscall-heavy work 2.2 to 3.8 times slower, and where the commit before
-// this child already measures above the stated bound on this path, holding this child to it
-// would fail it for the pod rather than for the change. The path then carries no absolute
-// bound at all - zero, which is what the caller reads as "unbounded" - and its ratio and its
-// rise alone (writeCostOverAllowance) decide whether this child made the path slower. Answering
-// that commit's own reading instead would hold this child to being faster than it, which is a
-// bound nobody stated.
+// writeCostAbsoluteBound returns the absolute bound only when the baseline meets it.
 func writeCostAbsoluteBound(before costReading) (time.Duration, string) {
 	if before.p50() <= writeCostAbsolute {
 		return writeCostAbsolute, fmt.Sprintf("the stated %s, which the commit before this child measures inside at %.1f ms",

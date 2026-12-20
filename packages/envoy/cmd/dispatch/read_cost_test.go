@@ -26,6 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+const (
+	// costBudget bounds the rise in read cost over the base.
+	costBudget = 100 * time.Millisecond
+	// writeCostOverRatio bounds the 8,001-block version.
+	writeCostOverRatio = 1.25
+)
+
 // The four corpora, as c-read-cost states them: a document of 8,001 blocks nested eight deep, a
 // node with 5,000 inbound tuples, a chain of 200 blocks from a document down to a leaf, and a
 // person with 50,000 rows of unrelated history. A read that is unchanged on one shape can be

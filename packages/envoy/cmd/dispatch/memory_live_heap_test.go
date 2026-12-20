@@ -89,7 +89,7 @@ func collections(output string) ([]collection, error) {
 // before it. A collection the test asks for after during returns closes the window. Every
 // collection between the two must be read from the trace: one the trace lost would leave the most
 // live heap unknown, which fails the test rather than reading lower.
-func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
+func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) {
 	if err := p.refuseWriter(); err != nil {
 		return 0, err
 	}
@@ -104,9 +104,6 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func())
 	last, _, err := p.tryCollect()
 	if err != nil {
 		return 0, errors.Join(operationErr, err)
-	}
-	if onClose != nil {
-		onClose()
 	}
 	window := p.outputFrom(offset)
 	if err := noBlockIndexPass(window, opened); err != nil {

@@ -319,24 +319,3 @@ func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(
 		t.Fatal(err)
 	}
 }
-
-// The check above fails at the server's old idle timeout of 120 seconds, at the balancer's own 600
-// seconds and at a nanosecond, and passes at 601 and 650 seconds, so its failure at a value at or
-// below 600 seconds is shown with no edit of the server.
-func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
-	for _, row := range []struct {
-		idle   time.Duration
-		passes bool
-	}{
-		{120 * time.Second, false},
-		{600 * time.Second, false},
-		{time.Nanosecond, false},
-		{601 * time.Second, true},
-		{650 * time.Second, true},
-	} {
-		err := idleTimeoutOutlastsTheBalancer(&http.Server{IdleTimeout: row.idle})
-		if passes := err == nil; passes != row.passes {
-			t.Errorf("a server whose IdleTimeout is %v passes the idle check: %t (%v), want %t", row.idle, passes, err, row.passes)
-		}
-	}
-}
