@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 )
 
 // githubRateSubjectPrefix begins the subject of a program's GitHub API use message on the
@@ -124,7 +126,7 @@ func (p Publish) githubRateMessage() (Message, error) {
 		return Message{}, errors.New("github-rate: the payload names no program and the publish no source")
 	}
 	item := contracts.Envelope{
-		EventID:        id.New(),
+		EventID:        hexID(),
 		Source:         source,
 		SourceEventID:  messageID,
 		Topic:          subject,
@@ -132,11 +134,17 @@ func (p Publish) githubRateMessage() (Message, error) {
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: identity.summary(),
 		Payload:        payload,
-		TraceID:        id.New(),
+		TraceID:        hexID(),
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
 		return Message{}, err
 	}
 	return Message{Subject: subject, Data: data}, nil
+}
+
+// hexID is a new random id in the form a lane publisher's event_id and trace_id take: 32
+// lowercase hex characters.
+func hexID() string {
+	return strings.ReplaceAll(uuid.NewString(), "-", "")
 }
