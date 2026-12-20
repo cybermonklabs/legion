@@ -2428,6 +2428,8 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # database it makes from template1 it checks that the login may name a TOAST table: only the
 # USAGE grant on pg_toast that `ensure` gives template1 lets it, so a script without that grant
 # fails the build here too.
+# In that database it also checks that vector is at 0.8.7, the version PGVECTOR_VERSION pins, so an
+# image whose server offers another pgvector fails the build here.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     scratch="$(mktemp -d)"; \
