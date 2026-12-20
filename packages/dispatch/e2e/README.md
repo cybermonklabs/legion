@@ -1113,11 +1113,13 @@ The helpers are `e2e/task-drawing/`:
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
-- `builds.ts`, `keys.ts`: the contexts pinned to Dispatch A and the reference answers, and the caret placement and the reading after each step.
+- `builds.ts`, `keys.ts`: the two contexts pinned to Dispatch A, the reference answers and the page opener, and the caret placement and the reading after each step.
 
 - `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads, including the pending and failed fallbacks, and graph-excerpt reads.
 
-- `reference-builds.ts`, `reference-rows.ts`, `transitions.ts`: the multiprocess file's two contexts and page reads, its shared row drivers, and its keyboard, input-method and selection steps.
+- `reference-rows.ts`, `transitions.ts`: the multiprocess file's shared row drivers, and its keyboard, input-method and selection steps.
+
+- `transitions-main.ts`, `transitions-main.json`, `capture-transitions-main.sh`, `hiding-off.patch`: the expected document and selection after each transition step, what the step does when the comment is shown. The script re-records the file from this tree with `hiding-off.patch` applied (comment hiding switched off in the browser and the server), asserting every html node of every step drawn shown: `bash packages/dispatch/e2e/task-drawing/capture-transitions-main.sh` from the repository root.
 
 The `task drawing/read-access selection` row of the one-process file opens each form as its stored version and, its issue closed, read-only, and drags the mouse from just past the task's box into the block after the task's first paragraph.
 The page's selection must cover the comment's element, read from the DOM range the browser selects, and the element must draw no mark and paint no glyph: the live editor's mark of a selected comment draws in an editable view alone.
@@ -1145,7 +1147,7 @@ After each key the editor's selection must be that selection over the comment an
 The page's selection must cover the comment and its box draw a mark the width of a caret while that selection stands, and neither at the start nor once the caret is past it, and the box must paint no glyph of the comment in any of the three.
 The mark is read from the element's computed outline: its style, width and colour, and the extent it outsets from the box (`DrawnMark`, `e2e/task-drawing/surfaces.ts`).
 An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
-After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`).
+After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`); and the document and the selection must equal the step's entry in `transitions-main.json`, so a key that edits differently while the comment is hidden fails the row, naming the step.
 Every read step is recorded in the row's evidence.
 CI's multiprocess job runs the file with its other multiprocess specs in two concurrent one-worker dashboard shards (`e2e/multiprocess-run.sh`); to run it alone:
 

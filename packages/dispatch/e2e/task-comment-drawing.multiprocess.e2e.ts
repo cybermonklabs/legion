@@ -85,6 +85,7 @@ import {
   TRANSITIONS,
   takeStep,
 } from "./task-drawing/transitions";
+import { capturingTransitions, writeCapturedTransitions } from "./task-drawing/transitions-main";
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
 
@@ -443,7 +444,12 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
   const editor = await seededEditor(browser, fixture, evidence);
   try {
     await placeCaretInTask(editor.head, 0);
-    const start = await readStep("move-or-untask: start", editor.head);
+    const start = await readStep(
+      "move-or-untask: start",
+      editor.head,
+      editor.ids,
+      `${editor.form}/move-or-untask: start`
+    );
     expect(holdsForm(start.head.doc), "the comment starts hidden as the form's").toBe(true);
     const moved = await takeStep(editor, { key: "Backspace" }, "move-or-untask: Backspace");
     expect(
@@ -468,4 +474,9 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
 // biome-ignore lint/correctness/noEmptyPattern: the hook takes no fixture, only the row's info.
 test.afterEach(async ({}, testInfo) => {
   await attachRowEvidence(testInfo);
+});
+
+// The capture writes the pinned-main snapshot from the steps the transition rows recorded.
+test.afterAll(() => {
+  if (capturingTransitions) writeCapturedTransitions();
 });

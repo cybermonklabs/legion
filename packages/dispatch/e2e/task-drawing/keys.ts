@@ -20,7 +20,8 @@ import {
   expectMarksFollowSelection,
   settledEditor,
 } from "./surfaces";
-import { htmlOccurrences } from "./trees";
+import { capturingTransitions, expectationFor, recordStep } from "./transitions-main";
+import { comparable, htmlOccurrences } from "./trees";
 
 /** Puts ProseMirror's caret at `offset` into the first paragraph of the document's first task,
  *  once the editor has the focus, and waits until the view holds it. */
@@ -81,14 +82,35 @@ export interface StepReading {
   readonly head: EditorState;
 }
 
-/** Reads the page after `step` and asserts it draws each `html` node as the predicate reads its
- *  own tree and marks each one it hides exactly while its selection covers it. Answers the
- *  reading for the row's record. */
-export async function readStep(step: string, head: Page): Promise<StepReading> {
+/** Reads the page after the step `key` names (`<fixture>/<step>`). In the capture
+ *  (`capturingTransitions`, run with hiding switched off) it asserts that every html node is drawn
+ *  shown and records the step's comparable document, selection and drawn nodes. Otherwise it holds
+ *  each `html` node's drawing to the predicate read off the editor's own tree and each hidden
+ *  comment's mark to the selection, and holds the document and the selection to the recorded entry
+ *  (`transitions-main.json`), so a key that edits differently while the comment is hidden fails
+ *  here, naming its step. Answers the reading for the row's record. */
+export async function readStep(
+  step: string,
+  head: Page,
+  ids: ReadonlySet<string>,
+  key: string
+): Promise<StepReading> {
   const state = await settledEditor(head, "document");
+  const tree = comparable(state.doc, ids);
+  const shown = state.html.map((node) => node.shown);
+  if (capturingTransitions) {
+    expect(shown, `${step}: with hiding off, every html node is drawn shown`).toEqual(
+      shown.map(() => true)
+    );
+    recordStep(key, { selection: state.selection, shown, tree });
+    return { head: state, step };
+  }
   const occurrences = htmlOccurrences(state.doc);
   expectHtmlFollowsPredicate(state, occurrences, `${step} on the head`);
   expectMarksFollowSelection(state, occurrences, `${step} on the head`);
+  const expected = expectationFor(key);
+  expect(tree, `${step}: the document after the step`).toEqual(expected.tree);
+  expect(state.selection, `${step}: the selection after the step`).toEqual(expected.selection);
   return { head: state, step };
 }
 

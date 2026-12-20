@@ -47,6 +47,8 @@ export interface SeededEditor {
   readonly ids: ReadonlySet<string>;
   /** The document's issue. */
   readonly key: string;
+  /** The fixture's name, which keys its steps in the snapshot. */
+  readonly form: string;
   close(): Promise<void>;
 }
 
@@ -154,7 +156,7 @@ export async function seededEditor(
     ).toEqual(comparable(fixture.tree, ids));
     await openLiveDocument(head, seeded.issueKey);
     await expect(documentEditor(head)).toHaveAttribute("contenteditable", "true");
-    return { close: () => context.close(), head, ids, key: seeded.issueKey };
+    return { close: () => context.close(), form: fixture.name, head, ids, key: seeded.issueKey };
   } catch (error) {
     await context.close();
     throw error;
@@ -281,7 +283,7 @@ function composing(page: Page, text: string): Promise<{ composing: boolean; hold
 }
 
 /** Takes `step` on `page`, and for an input method's step waits until the page's editor holds it. */
-async function take(page: Page, step: Step, name: string): Promise<void> {
+export async function take(page: Page, step: Step, name: string): Promise<void> {
   if ("key" in step) {
     await page.keyboard.press(step.key);
     return;
@@ -313,7 +315,7 @@ export async function takeStep(
   name: string
 ): Promise<StepReading> {
   await take(editor.head, step, `${name} on the head`);
-  return readStep(name, editor.head);
+  return readStep(name, editor.head, editor.ids, `${editor.form}/${name}`);
 }
 
 /** Records a read step, with what `beside` answers after the reading, including the complete
@@ -327,7 +329,9 @@ async function recordedStep(
 ): Promise<StepReading> {
   try {
     const reading =
-      step === undefined ? await readStep(name, editor.head) : await takeStep(editor, step, name);
+      step === undefined
+        ? await readStep(name, editor.head, editor.ids, `${editor.form}/${name}`)
+        : await takeStep(editor, step, name);
     evidence.add({ step: reading, ...beside?.() });
     return reading;
   } catch (error) {
