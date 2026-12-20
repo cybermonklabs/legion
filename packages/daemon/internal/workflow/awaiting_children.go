@@ -112,7 +112,7 @@ type childrenHold struct {
 //   - writes the held start — its owner, the stored task of s (TaskScope.taskID), its phase, its
 //     task, its reason naming the open children, the moment the wait began and the keys of those
 //     children, which the return reads for the ones that merged (record.ChildrenWait) — and the
-//     moment of the move, which outlives the wait (record.Issue.ChildrenWaitedAt, leftItsPhase),
+//     moment of the move, which outlives the wait (record.Issue.ChildrenWaitedAt, which the workflow core reads),
 //     through the one writer of the wait (record.Issue.SetChildrenWait);
 //   - writes the status of where the issue's tasks then put it (tasksStanding, derivedStanding):
 //     in_progress for awaiting_children, where the owner waits and no other task runs, and the
@@ -167,8 +167,8 @@ type childrenHold struct {
 // anything of it is written, as a move of a scope that names no stored task does. A move of the
 // owner that finds its own wait standing writes it again as it stands, its start, task, reason,
 // moment and the moment the parent began to wait among it, with each child the move names added. It
-// writes no count: a move back counted before the call counts what it counts today (recordPass,
-// recordRound), and the move itself counts nothing more (R10).
+// writes no count: a move back counted before the call counts what it counts today (recordPass),
+// and the move itself counts nothing more (R10).
 //
 // s is the scope of the task whose start the wait holds, its walk where the task stands for the
 // wait (the place of the held start), and from the phase the task stood in before the move that
@@ -180,6 +180,13 @@ type childrenHold struct {
 // HoldPromotedStart for a re-admitted member or a handed-over root whose worker has not started.
 // A root still waiting for promotion keeps todo: only promotion writes it in_progress.
 func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold) error {
+	return e.holdChildrenWait(ctx, tx, s, from, hold, true)
+}
+
+// holdChildrenWait makes awaitChildren's writes, in its order, and queues the architect's notice
+// (awaitingChildrenNotice) only where tells: the workflow core's move into awaiting_children tells
+// that notice itself.
+func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, from phase.Phase, hold childrenHold, tells bool) error {
 	issue, w := s.issue, s.walk
 	if from == phase.AwaitingChildren {
 		return nil
@@ -276,8 +283,10 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 	}
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
-	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
-		return err
+	if tells {
+		if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
+			return err
+		}
 	}
 	// The role the dropped merge forward was asked of is told at its task's planned step, or its
 	// last recorded task row if the plan removed that place (mergeForwardAskedWorkerOf). oneAgent
@@ -722,6 +731,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err := e.store.FinishOutbox(ctx, tx, start.ID, start.LeaseToken); err != nil {
 			return false, fmt.Errorf("finish the start of %s's %s before its wait on its children: %w", issue.Key, start.Role, err)
 		}
+		if err := e.OwedStartFinished(ctx, tx, start); err != nil {
+			return false, err
+		}
 	}
 	return true, e.awaitChildren(ctx, tx, s, stands, hold)
 }
@@ -856,14 +868,12 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
 //     wait stopped (restart), and marks it as a move back's out of awaiting_children
 //     (record.RunEntry.MovedBack, record.RunEntry.From): the return asks for the
-//     phase's work to be done again now that the children's work is in, so the entry fence
-//     (intake.EntryFence, which the completion route judges and the workflow's handoff again)
+//     phase's work to be done again now that the children's work is in, so the workflow core
 //     refuses a completion of an entry from before the wait whatever head it names, the head the
-//     record holds among them (HANDOFF_STALE_ENTRY), and leftItsPhase refuses one of a phase the
-//     issue has left. The starting role's handoff is cleared, as a transition clears it
-//     (clearHandoff).
+//     record holds among them (HANDOFF_STALE_ENTRY), and one of a phase the issue has left. The
+//     starting role's handoff is cleared, as a transition clears it (clearHandoff).
 //   - The held start goes with the wait, its owner with it (record.Issue.ChildrenWait), and the
-//     moment of the last wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads
+//     moment of the last wait stays (record.Issue.ChildrenWaitedAt), which the workflow core reads
 //     after the return.
 //   - The return sends the issue's one held start to its owner alone, the task the wait names
 //     (record.ChildrenWait.Owner, ownerStart), on that task's own canonical place, role, claim and

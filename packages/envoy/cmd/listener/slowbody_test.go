@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -155,7 +156,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
 	}
 	pub := &slowBodyPublisher{}
-	bodies := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
 		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", pub, noCI{}, bodies),
@@ -191,7 +192,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	addr := serveWebhook(t, 10*time.Second, map[string]http.Handler{
-		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
+		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)),
 	})
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
 		"X-GitHub-Delivery": "delivery-cut",
@@ -225,7 +226,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	pub := &slowBodyPublisher{}
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
+		"/webhook/slack": webhook.SlackHandler(secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
 	})
 	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	pub.mu.Lock()

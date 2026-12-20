@@ -36,6 +36,11 @@ When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resol
 An older daemon does not honor the preparation.
 If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
 Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
+When a rollback removes `20261217084902_phase_handoff_report`, the way back in its header adds `phases.last_handoff` again, empty on every row, and drops `handoff_report` and `handoff_session` with the reports they hold.
+The release before reads an empty `last_handoff` as a role that has named no record, so no completion of it is refused `HANDOFF_NOT_NEW`; the reports themselves are lost, and the handoff records stay on their Dispatch issues, where that release's workers write them again with `dispatch handoff-write`.
+Move the projects to this release while they are paused, as that way back's header says: a worker mid-step at the rollback completed through a daemon that writes the record for it.
+When a rollback removes `20261217084901_submitted_reviews`, the way back drops the table of the reviews the daemon submitted.
+The release before reads a review App's review by the footer in its body instead, and sets aside one whose footer names no head; a review this release submitted carries no footer, so a round decided by such a submission is undecided after the rollback, and its reviewer reviews again.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:

@@ -31,9 +31,8 @@ const (
 	mintWaitBudget      = 10 * time.Second
 	mintAttemptTimeout  = 5 * time.Second
 	// rateLimitedWait is the wait a rate-limited answer that names none counts as: GitHub's
-	// documented minimum for a secondary rate limit, and the default
-	// internal/dispatch/githubapp's rateLimitWait uses. It is past mintWaitBudget, so such an
-	// answer ends the mint.
+	// documented minimum for a secondary rate limit, and the default of
+	// githubrate.LimitWait. It is past mintWaitBudget, so such an answer ends the mint.
 	rateLimitedWait = time.Minute
 	// retryBudgetSize and retryBudgetRefill are the process-wide budget every mint's retries draw
 	// from (take): a budget of 60 retries that gains one back each second, the server-wide retry
