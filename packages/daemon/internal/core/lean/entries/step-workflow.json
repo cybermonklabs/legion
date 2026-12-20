@@ -8570,6 +8570,41 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_linked_tell_keys_on_decision_head"
     },
     {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_naming_nothing",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_integration_fail_verdict_naming_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_naming_nothing",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_integration_fail_verdict_naming_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_beside_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_integration_fail_verdict_beside_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_beside_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_integration_fail_verdict_beside_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_naming_refused",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_pass_naming_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_tester_pass_naming_refused",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_tester_pass_naming_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verdict_taken",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_naming_without_verdict_taken"
+    },
+    {
       "name": "Workflow.Faults.ReviewerVerdictRead.needRejection_names",
       "module": "Cores.Workflow.Faults.ReviewerVerdictRead",
       "test": "TestLean_Faults_ReviewerVerdictRead_needRejection_names"
