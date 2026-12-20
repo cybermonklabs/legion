@@ -666,7 +666,13 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 	s.reach(-1, cmStep{}, root, nil)
 	var workers sync.WaitGroup
 	for range min(runtime.GOMAXPROCS(0), 16) {
-		workers.Go(s.work)
+		// s.work starts bubbles, so it is called here rather than handed to WaitGroup.Go: roles-v-architecture
+		// must take any function value code outside the repository holds to be one it was handed.
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			s.work()
+		}()
 	}
 	workers.Wait()
 	if f := s.failure; f.message != "" {
