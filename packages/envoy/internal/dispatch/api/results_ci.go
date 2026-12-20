@@ -766,7 +766,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
 	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
-		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
+		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, strconv.FormatInt(run.app.id, 10), run.completedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
 		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), result, words)
 }
