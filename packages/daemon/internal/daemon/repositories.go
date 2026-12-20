@@ -2423,20 +2423,21 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 }
 
 // heardRepositories is what GitHub intake hears: every repository a record of the project names,
-// as tx reads the records, and every configured rename's partner of those
-// (`repository_renames`), once each, sorted. A record is heard whatever its tree's state, since a
-// root that lingers or closed comes back, by re-admission, a hand-over or an orphan's carry, on
-// the repository it keeps, with no refresh between; a fact from a repository an issue is recorded
-// on reaches only that issue (workflow's issueForBranch and ownPullRequest). A record that keeps
-// no GitHub spelling of its repository, which its backfill has not filled yet (backfillLater), is
-// passed by, so it stops nothing. A rename's partner is heard in both directions, so the
-// consumer's FilterSubjects carry both subjects over a transfer: the events arrive under the name
-// GitHub now has while the records keep the name they were written under, and neither side may
-// be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry and NATS matches
-// case-sensitively, whatever spelling a record keeps for its workspace (a backfilled record keeps
-// its clone's): a record's repository as it keeps GitHub's spelling (record.Issue.GitHubRepo), and
-// a partner, for a name no record names, as the pair configures it, so a restart subscribes with
-// no read of GitHub.
+// as tx reads the records, every repository its links name (linkRepositories) and every repository
+// an open pull request row of its issues names (openPullRequestRepositories), and every configured
+// rename's partner of those (`repository_renames`), once each, sorted. A record is heard whatever
+// its tree's state, since a root that lingers or closed comes back, by re-admission, a hand-over or
+// an orphan's carry, on the repository it keeps, with no refresh between; a fact from a repository
+// an issue is recorded on reaches only that issue (workflow's issueForBranch and ownPullRequest). A
+// record that keeps no GitHub spelling of its repository, which its backfill has not filled yet
+// (backfillLater), is passed by, so it stops nothing. A rename's partner is heard in both
+// directions, so the consumer's FilterSubjects carry both subjects over a transfer: the events
+// arrive under the name GitHub now has while the records keep the name they were written under,
+// and neither side may be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry
+// and NATS matches case-sensitively, whatever spelling a record keeps for its workspace (a
+// backfilled record keeps its clone's): a record's repository as it keeps GitHub's spelling
+// (record.Issue.GitHubRepo), a pull request's as its row keeps it, and a partner, for a name no
+// record names, as the pair configures it, so a restart subscribes with no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2450,9 +2451,15 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	for name, repo := range linked {
-		if _, held := heard[name]; !held {
-			heard[name] = repo
+	open, err := w.openPullRequestRepositories(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, named := range []map[string]ghrepo.Repository{linked, open} {
+		for name, repo := range named {
+			if _, held := heard[name]; !held {
+				heard[name] = repo
+			}
 		}
 	}
 	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is
@@ -2472,6 +2479,32 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 		}
 	}
 	return sortedRepositories(heard), nil
+}
+
+// openPullRequestRepositories is each distinct repository an open pull request row of the
+// project's issues names (record.Store.OpenPullRequests), once each by its lowercased
+// <owner>/<name>, as the heard repositories add them (heardRepositories). A correction that moves
+// an issue's record to another repository keeps its open pull requests in the repository it left,
+// whose close or merge GitHub still sends, and no record names that repository once the move is
+// the last: the set a running daemon hears only grows (hearRepository), so it kept hearing it, and
+// a boot heard only what the records and links name, so it stopped. A row keeps GitHub's spelling
+// of its repository. One whose repository is no <owner>/<name> is passed by with a log line, and
+// stops nothing.
+func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
+	prs, err := w.records.OpenPullRequests(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return nil, fmt.Errorf("read the repositories the project's open pull requests name: %w", err)
+	}
+	named := map[string]ghrepo.Repository{}
+	for at := range prs {
+		repo, err := ghrepo.Parse("the repository of an open pull request of "+prs[at].Issue, prs[at].Repo)
+		if err != nil {
+			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "issue", prs[at].Issue, "repo", prs[at].Repo, "error", err)
+			continue
+		}
+		named[strings.ToLower(repo.String())] = repo
+	}
+	return named, nil
 }
 
 // issueLaunchRepository is what one read of issue key's record tells a launch of its claims
