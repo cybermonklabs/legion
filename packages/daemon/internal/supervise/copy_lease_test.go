@@ -564,3 +564,52 @@ func TestATurnTheAgentNamesEndsTheLeaseAtItsEndThoughItsStartWasNeverSeen(t *tes
 			v.State, at, v.holds(at), released.Load())
 	}
 }
+
+// A death that spends the claim's last death fails it (died, fail), and the failure stops the
+// process after the claim write that records it (afterRecord.stops). That process is the one the
+// runtime just reported gone, and the report is its confirmed end (reportedProcess,
+// leaseProcessStopped): the lease ends at the report, so the stop still owed holds no copy. The
+// controls: the turn held the copy before the report, and the failure made the stop.
+func TestAFailureOverAProcessFoundGoneHoldsNoCopyWhileItsStopIsOwed(t *testing.T) {
+	t.Parallel()
+	var released atomic.Int32
+	c := queuedClaim()
+	c.Budgets = Budgets{Deaths: 2}
+	h, _ := refusingHarness(t, c, func(hh *harness) { hh.deps.HoldReleased = func(claim.Token) { released.Add(1) } })
+	h.reach(StateReady)
+	at := h.takePrompt()
+	h.must(StreamTurnStart{Claim: h.token})
+	if v := h.m.View(); v.State != StateWorking || !v.holds(at) {
+		t.Fatalf("control: in its turn the claim is %s and holds %s = %v, want it working there", v.State, at, v.holds(at))
+	}
+	dead := h.locator()
+	during := make(chan bool, 1)
+	h.rt.HoldSuspend(func(loc runtime.Locator) {
+		if loc != dead {
+			return
+		}
+		select {
+		case during <- h.m.View().holds(at):
+		default:
+		}
+	})
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+		t.Fatalf("the report of the process gone: %v", err)
+	}
+	h.settle(h.m)
+	if v := h.m.View(); v.State != StateFailed {
+		t.Fatalf("control: the death that spends the last death left the claim %s, want failed", v.State)
+	}
+	select {
+	case held := <-during:
+		if held {
+			t.Fatalf("while the failure's stop of the process the runtime had found gone ran, the claim held %s", at)
+		}
+	default:
+		t.Fatal("control: the failure made no stop of the process found gone")
+	}
+	if v := h.m.View(); v.holds(at) || released.Load() != 1 {
+		t.Fatalf("after the failure over the process found gone the claim holds %s = %v and woke the issue %d times, want it free and woken once",
+			at, v.holds(at), released.Load())
+	}
+}
