@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -623,6 +624,15 @@ func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 	if err := reader.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Close sends the backend its Terminate and returns; the advisory lock goes only when that
+	// backend exits, which pg_stat_activity shows.
+	testwait.Until(t, "the closed reader's backend to exit", func() (string, bool) {
+		var alive bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1)`, pid).Scan(&alive); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("backend %d alive=%t", pid, alive), !alive
+	})
 	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, pid); err != nil || !strings.Contains(pending, "the measured read does not hold") {
 		t.Errorf("the opening check with a lost fill lease reads %q (%v), want a named refusal", pending, err)
 	}
