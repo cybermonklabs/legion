@@ -31,8 +31,9 @@ type SettingsFields struct {
 // config is the AWS store's configuration: the prefix, and the agent-secrets key's ARN.
 type config struct{ prefix, keyARN string }
 
-func (c config) Store() string  { return Name }
-func (c config) Prefix() string { return c.prefix }
+func (c config) Store() string        { return Name }
+func (c config) Prefix() string       { return c.prefix }
+func (c config) KeySelection() string { return c.keyARN }
 
 // SecondPrefix is none: ParseConfig refuses BROKER_SECRETS_SECOND_PREFIX with this store.
 func (c config) SecondPrefix() string { return "" }
