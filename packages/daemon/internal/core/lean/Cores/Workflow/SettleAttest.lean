@@ -645,6 +645,13 @@ theorem rowsOf_rerunStart {id : String} (X : Stepping) (view : Task) (step : Lin
   · exact rowsOf_holdRerun _ _ _ _ _ hid
   · exact rowsOf_enterReady _ _ _ _ _ hid
 
+/-- The start of a stale step from a stepping `Y` with `X`'s rows, the tasks then put back (`oweRerun`'s shape), writes
+the rows of the task it views only. -/
+theorem rowsOf_rerunStart_with {id : String} (X Y : Stepping) (view : Task) (step : LineStep) (claim reason : String)
+    (ts : List Task) (hY : Y.s.rows = X.s.rows) (hid : view.id ≠ id) :
+    RowsOf id X { rerunStart Y view step claim reason with s.tasks := ts } :=
+  fun p r => (rowsOf_rerunStart Y view step claim reason hid p r).trans (by rw [hY])
+
 /-- S3 (points 1-3): the start of a stale step writes the rows of its task only. -/
 theorem rowsOf_oweRerun {id : String} (st : Stepping) (ti : Nat) (why : String)
     (hid : (st.s.tasks.getD ti default).id ≠ id) : RowsOf id st (oweRerun st ti why) := by
@@ -653,7 +660,7 @@ theorem rowsOf_oweRerun {id : String} (st : Stepping) (ti : Nat) (why : String)
   split
   · exact RowsOf.refl _ _
   · split
-    · exact RowsOf.with_tasks ((RowsOf.of_eq (rows_forget st _)).trans (rowsOf_rerunStart _ _ _ _ _ hid)) _
+    · exact rowsOf_rerunStart_with _ _ _ _ _ _ _ (rows_forget _ _) hid
     · exact RowsOf.refl _ _
 
 /-- S3 (R1): what follows an entry of `t` writes the rows of the task `t`'s id finds only. -/

@@ -1395,7 +1395,7 @@ theorem reachAt_afterTaken (s : State) (t : Core.Time) (r : Report) : C5Reach.Re
   dsimp only [Id.run, pure, bind]
   try simp only [C5Reach.returnWork_ite]
   repeat' reach_at_step
-  all_goals exact pre_takenSt s t r
+  all_goals first | exact pre_takenSt s t r | assumption | exact C5Reach.rerun_of_and ‹_›
 
 /-! ## The events -/
 

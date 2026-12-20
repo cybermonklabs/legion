@@ -701,7 +701,8 @@ theorem KeepsDone.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Keeps
     · have hr := KeepsDone.rerunStart (view := { x.s.tasks.getD ti default with «at» := place })
         (step := (stepAt (x.s.tasks.getD ti default) place).1)
         (claim := claimOf x.s (x.s.tasks.getD ti default) place)
-        (reason := rerunWords (x.s.tasks.getD ti default) why) (KeepsDone.forgetRunningAgent h)
+        (reason := rerunWords (x.s.tasks.getD ti default) why)
+        (KeepsDone.forgetRunningAgent (task := (x.s.tasks.getD ti default).id) h)
         (EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl)
       exact KeepsDone.mk h rfl (hr.2.2.1.trans h.2.2.1.symm) (hr.2.1.trans h.2.1.symm)
     · exact h
