@@ -32,10 +32,10 @@ const (
 )
 
 var (
-	// journalIssueEvents are the issue events of a pull request the journal records, each under
-	// its GitHub name.
+	// journalIssueEvents are the issue events of a pull request that R12 names, each under its
+	// GitHub name. A move in GitHub's merge queue is no event of R12, though the journal records one.
 	journalIssueEvents = []string{"base_ref_changed", "closed", "reopened", "convert_to_draft", "ready_for_review",
-		"labeled", "unlabeled", "added_to_merge_queue", "removed_from_merge_queue", "review_dismissed"}
+		"labeled", "unlabeled", "review_dismissed"}
 	// reviewKinds is the journal's kind of each review state it records; a review that only
 	// comments writes no row.
 	reviewKinds = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested"}
