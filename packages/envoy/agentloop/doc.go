@@ -14,7 +14,8 @@
 // The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
 // Without the required SDK registered, Run refuses the request before any model call.
 // The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither
-// SDK.
+// SDK. The registry keeps both SDKs out of a binary that links agentloop without running those
+// protocols, such as cmd/dispatch-seed, which links it through the reviewer.
 //
 // Nothing here comes from the environment: neither a base URL nor a key, and none of the
 // organization, the project and the custom headers a vendor client would otherwise read for

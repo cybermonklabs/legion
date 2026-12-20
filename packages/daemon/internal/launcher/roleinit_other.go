@@ -32,8 +32,8 @@ func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }
 
 // A read that cannot be contained is not made.
-func containWorkspaceRead(RoleCover, string, bool) (string, error) {
-	return "", errRoleNamespacesNeedLinux
+func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
+	return "", nil, errRoleNamespacesNeedLinux
 }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }

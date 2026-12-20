@@ -266,11 +266,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	for _, name := range names {
 		run.processes[name].waitHealthy(t)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 	run.publisher = publisher
 	testwait.Until(t, "a process to bind the delivery intake", func() (withOutput[string], bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)

@@ -78,3 +78,28 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 		})
 	}
 }
+
+// The goal check counts the bot's runs: ci.yaml's push runs on the bot's staging branches and the
+// queue's merge group runs. A push of another branch, and a dispatch, are not the bot's.
+func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	staging := "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+	runs := []workflowRun{
+		{ID: 1, Event: "push", HeadBranch: staging, CreatedAt: at},
+		{ID: 2, Event: "push", HeadBranch: "feature", CreatedAt: at},
+		{ID: 3, Event: "workflow_dispatch", HeadBranch: staging, CreatedAt: at},
+		{ID: 4, Event: "merge_group", HeadBranch: "gh-readonly-queue/main/pr-1-abc", CreatedAt: at},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
+	defer server.Close()
+	client := apiClient{http: server.Client(), github: server.URL}
+	got, err := client.goalRuns(t.Context(), "acme/widgets", at.Add(-time.Hour), at.Add(time.Hour))
+	ids := []int64{}
+	for _, run := range got {
+		ids = append(ids, run.ID)
+	}
+	if err != nil || fmt.Sprint(ids) != "[1 4]" {
+		t.Fatalf("goal runs = %v, %v; want the staging push run 1 and the merge group run 4", ids, err)
+	}
+}
