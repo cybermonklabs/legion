@@ -273,7 +273,7 @@ export function noteWork<T extends ChildTimes>(
   const ended =
     named !== undefined &&
     named.state !== "running" &&
-    work.ended(named.job, { state: named.state });
+    work.ended(named.job, { at: record.at, state: named.state });
   if (record.toolName === "wait") {
     noteSnapshots(work, fields(record.details)?.jobs, record.at, keeper);
   }
@@ -356,7 +356,10 @@ function noteSnapshots<T extends ChildTimes>(
     if (job === undefined || state === undefined) continue;
     if (job.type !== undefined && job.type !== "task") {
       const id = text(job.jobId) ?? text(job.id);
-      if (id !== undefined && state !== "running") work.ended(id, { state });
+      // Dated by the record, so a record of an earlier process's job under a reused id is older
+      // news than the new job's start (`AgentWork.jobStarted`).
+      const settledAt = isTime(job.settledAtMs) ? job.settledAtMs : at;
+      if (id !== undefined && state !== "running") work.ended(id, { at: settledAt, state });
       continue;
     }
     const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";

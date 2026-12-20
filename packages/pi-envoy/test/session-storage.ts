@@ -27,12 +27,15 @@ export class RowSessionStorage implements HostSessionStorage {
   readonly rows = new Map<string, string>();
   /** The keys read, each once. */
   readonly read = new Set<string>();
+  /** Reads of each key held back until its promise settles, for a row that orders a late read. */
+  readonly held = new Map<string, Promise<void>>();
 
   append(key: string, text: string): void {
     this.rows.set(key, (this.rows.get(key) ?? "") + text);
   }
 
   readonly readText = async (key: string): Promise<string> => {
+    await this.held.get(key);
     this.read.add(key);
     const row = this.rows.get(key);
     if (row === undefined) throw new Error(`no session row at ${key}`);

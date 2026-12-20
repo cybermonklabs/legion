@@ -614,7 +614,6 @@ export class OmpAgentStreamTools {
     if (calls === undefined || branch === undefined || !current()) return undefined;
     const { messages } = transcriptMessages(branch, branch.slice(transcriptHistoryStart(branch)));
     found.fileCalls = calls.slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls);
-    console.error("DBG", child, this.#host.live.entries(child)?.length, JSON.stringify(calls));
     this.#scope = {
       calls: new Map(calls.map((call) => [call.toolCallId, call])),
       child,
@@ -868,7 +867,6 @@ export class OmpAgentStreamTools {
           : streaming
             ? "pending"
             : this.#scope?.calls.get(call.id)?.status;
-    console.error("DBG2", call.id, streaming, this.#scope?.child, status);
     const view = callView(call.name, call.arguments);
     return {
       kind: ompToolKind(call.name, call.arguments),

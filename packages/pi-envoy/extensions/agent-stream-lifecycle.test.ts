@@ -2371,6 +2371,145 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["in_progress", "incomplete"]);
   });
 
+  /** The records an earlier process wrote at `t0` of a child G whose own task call started G.L,
+   *  and G.L's own session under G's (`task/structured-subagent.ts:814-821`), whose records
+   *  `grandchildJob` writes. */
+  function earlierGrandchild(host: Host, t0: number): Journal {
+    const child = earlierTask(host, ["G"], t0).get("G");
+    if (child === undefined) throw new Error("no child session");
+    written(child, "user", "Task G", t0 + 10);
+    const task = [{ arguments: { tasks: ["G.L"] }, id: "tg", name: "task", type: "toolCall" }];
+    written(child, "assistant", task, t0 + 11);
+    child.add(
+      {
+        message: {
+          content: [],
+          details: {
+            async: { jobId: "G.L", state: "running", type: "task" },
+            progress: [{ assignment: "Task G.L", id: "G.L", index: 0, status: "running" }],
+          },
+          isError: false,
+          role: "toolResult",
+          timestamp: t0 + 12,
+          toolCallId: "tg",
+          toolName: "task",
+        },
+        type: "message",
+      },
+      t0 + 12
+    );
+    return new Journal(
+      "G.L-",
+      path.join(child.file.slice(0, -".jsonl".length), "G.L.jsonl"),
+      "G.L-session",
+      host.write
+    );
+  }
+
+  /** G.L backgrounding a command as the earlier process's job bg_3 at `t0 + 22`. */
+  function grandchildJob(grandchild: Journal, t0: number): void {
+    written(grandchild, "user", "Task G.L", t0 + 20);
+    const bash = [
+      { arguments: { command: "sleep 900" }, id: "gl1", name: "bash", type: "toolCall" },
+    ];
+    written(grandchild, "assistant", bash, t0 + 21);
+    grandchild.add(
+      {
+        message: {
+          content: [],
+          details: { async: { jobId: "bg_3", state: "running", type: "bash" } },
+          isError: false,
+          role: "toolResult",
+          timestamp: t0 + 22,
+          toolCallId: "gl1",
+          toolName: "bash",
+        },
+        type: "message",
+      },
+      t0 + 22
+    );
+  }
+
+  /** The end the newest tool-result frame of `toolCallId` gives it. */
+  function endOf(at: View, toolCallId: string): number | undefined {
+    const result = at.frames.findLast(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
+    );
+    return result?.kind === "tool-result" ? result.result.endedAt : undefined;
+  }
+
+  test("after a restart, a bash call the release backgrounds under the job id a grandchild's job had before the restart is a new job: running, then a wait lists it running, then its async-result ends it completed at that record's time, the grandchild's own job staying incomplete", async () => {
+    const host = await omp("reused-job-grandchild", "ses_lc_reused_gc");
+    const seen: unknown[] = [];
+    try {
+      const t0 = Date.now() - 60_000;
+      grandchildJob(earlierGrandchild(host, t0), t0);
+      await host.main.hook("session_start");
+      await replay(host);
+      await until("the grandchild's own call read", async () => {
+        return cardCalls(await view(host), "G.L")?.length === 1;
+      });
+      // The new process numbers its jobs from bg_1 again (`async/job-manager.ts:1146`).
+      host.jobs.running.push(bashJob("bg_3", "Main"));
+      await host.main.background("b3", "bg_3");
+      seen.push(statusOf(await view(host), "b3"));
+      await host.main.call("w1", "wait");
+      await host.main.result("w1", "wait", {
+        jobs: [{ id: "bg_3", jobId: "bg_3", status: "running", type: "bash" }],
+      });
+      seen.push(statusOf(await view(host), "b3"));
+      const ended = Date.now();
+      await host.main.jobsEnded(
+        [{ id: "bg_3", jobId: "bg_3", status: "completed", type: "bash" }],
+        ended
+      );
+      const after = await view(host);
+      seen.push(statusOf(after, "b3"), endOf(after, "b3") === ended, cardCalls(after, "G.L"));
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["in_progress", "in_progress", "completed", true, ["incomplete"]]);
+  });
+
+  test("a grandchild's job of an earlier process read after this process's job took the same id stays apart: its own record of its end ends it, and changes nothing of the new job", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("reused-job-late", "ses_lc_reused_late", { storage });
+    const seen: unknown[] = [];
+    try {
+      const t0 = Date.now() - 60_000;
+      const grandchild = earlierGrandchild(host, t0);
+      grandchildJob(grandchild, t0);
+      // The earlier process's own record of that job's end, in the grandchild's session: it failed,
+      // which no other record of it says.
+      grandchild.add(
+        {
+          content: "Background jobs ended.",
+          customType: "async-result",
+          details: { jobs: [{ id: "bg_3", jobId: "bg_3", status: "failed", type: "bash" }] },
+          display: true,
+          type: "custom_message",
+        },
+        t0 + 30
+      );
+      // The grandchild's session is read only after this process's job took the same id.
+      const late = Promise.withResolvers<void>();
+      storage.held.set(grandchild.file, late.promise);
+      await host.main.hook("session_start");
+      await replay(host);
+      host.jobs.running.push(bashJob("bg_3", "Main"));
+      await host.main.background("b3", "bg_3");
+      late.resolve();
+      const read = await until("the grandchild's own call read", async () => {
+        const at = await view(host);
+        return cardCalls(at, "G.L")?.length === 1 ? at : undefined;
+      });
+      seen.push(statusOf(read, "b3"), cardCalls(read, "G.L"));
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["in_progress", ["failed"]]);
+  });
+
   test("a move of a child's records to another branch keeps its own child's live facts: that grandchild's agent_end still ends it", async () => {
     const host = await omp("branch-move", "ses_lc_branch");
     let seen: unknown;

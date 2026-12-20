@@ -313,10 +313,13 @@ export class AgentWork<T> {
    * is the child whose own call started it: that child's end ends it too. One whose owner has
    * already ended, at or after its start, ends at once as the owner's end ends it, and so does one
    * started at or before the newest dated end of the process, as that end ended its work.
-   * `start.scope` is as `child`'s. An id the module knows for an ended job another call started
-   * names a new job: a runtime numbers each process's jobs anew (Oh My Pi's `bg_<n>`,
-   * `async/job-manager.ts:1146`), so the ended one is let go of by id, its counts staying with
-   * its call.
+   * `start.scope` is as `child`'s. A job id names a job only within one process: a runtime numbers
+   * each process's jobs anew (Oh My Pi's `bg_<n>`, `async/job-manager.ts:1146`). So where the
+   * module knows the id for a job another call started, a job started after that one ended takes
+   * the id, the ended one let go of by id, its counts staying with its call, and every later
+   * record naming the id reads the new one; and a job started before the known one, an earlier
+   * process's read late, is kept apart under its call, which only a record dated before the new
+   * one's start reaches (`ended`).
    * Whether it is new: false for an id the module knows otherwise.
    */
   jobStarted(
@@ -329,15 +332,16 @@ export class AgentWork<T> {
     } = {}
   ): boolean {
     const known = this.#work(id);
+    let key = id;
     if (known !== undefined) {
-      if (
-        known.child ||
-        known.toolCallId === toolCallId ||
-        !agentStreamSubagentEnded(known.state)
-      ) {
+      if (known.child || known.toolCallId === toolCallId) return false;
+      if (start.at !== undefined && known.startedAt !== undefined && start.at < known.startedAt) {
+        key = `${id}\u0000${toolCallId}`;
+      } else if (agentStreamSubagentEnded(known.state)) {
+        this.#letGo(known);
+      } else {
         return false;
       }
-      this.#letGo(known);
     }
     const { at, owner } = start;
     const work: Work = {
@@ -345,7 +349,7 @@ export class AgentWork<T> {
       endedAt: undefined,
       goneAt: undefined,
       recorded: false,
-      id,
+      id: key,
       message: undefined,
       owner,
       namedAt: at,
@@ -360,7 +364,7 @@ export class AgentWork<T> {
     this.#endIfGone(work, at);
     if (owner !== undefined) {
       const jobs = this.#owned.get(owner) ?? new Set<string>();
-      jobs.add(id);
+      jobs.add(key);
       this.#owned.set(owner, jobs);
       const parent = this.#work(owner);
       if (
@@ -395,7 +399,8 @@ export class AgentWork<T> {
     id: string,
     end: { readonly state: AgentWorkEnd; readonly message?: string; readonly at?: number }
   ): boolean {
-    const work = this.#work(id);
+    let work = this.#work(id);
+    if (work !== undefined && older(work, end.at) && !work.child) work = this.#apart(id, end.at);
     if (work === undefined || older(work, end.at)) return false;
     if (!ends(work, end.state)) {
       if (
@@ -1024,6 +1029,23 @@ export class AgentWork<T> {
     const jobs = this.#owned.get(work.owner);
     jobs?.delete(work.id);
     if (jobs?.size === 0) this.#owned.delete(work.owner);
+  }
+
+  /** The job of an earlier process that started under `id` at or before `at` and was kept apart
+   *  from the one holding the id now (`jobStarted`), the latest such. */
+  #apart(id: string, at: number | undefined): Work | undefined {
+    let found: Work | undefined;
+    for (const [key, work] of this.#remembered) {
+      if (!key.startsWith(`${id}\u0000`)) continue;
+      if (at !== undefined && work.startedAt !== undefined && work.startedAt > at) continue;
+      if (
+        (found?.startedAt ?? Number.NEGATIVE_INFINITY) <=
+        (work.startedAt ?? Number.NEGATIVE_INFINITY)
+      ) {
+        found = work;
+      }
+    }
+    return found;
   }
 
   /** Counts `count` children the file of `path`'s last child recorded among those forgotten past
