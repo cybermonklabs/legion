@@ -550,6 +550,17 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	}
 	g.mu.Unlock()
 	codeOwnersPass(t, r)
+	// The oversized refusal is no answer: one listing of #11, no retry at 10 a page, no record.
+	g.mu.Lock()
+	refusedReads := g.fileReads[11]
+	g.mu.Unlock()
+	var recorded bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (select from pull_request_window_files where repo = 'acme/widgets' and number = 11)`).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if refusedReads != 1 || recorded {
+		t.Fatalf("after the first pass #11 was listed %d times and recorded %t; want one listing and no record", refusedReads, recorded)
+	}
 	pulls := codeOwnersPass(t, r)
 	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	requireOwners(t, "#7", pulls[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
