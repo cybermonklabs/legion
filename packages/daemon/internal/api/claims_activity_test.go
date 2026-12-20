@@ -57,6 +57,9 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	if recorder.Code != http.StatusNoContent || recorder.Body.Len() != 0 {
 		t.Fatalf("activity = %d with body %s, want 204 and nothing", recorder.Code, recorder.Body)
 	}
+	if lines := h.serverLog.lines("refused a session activity report", string(token)); len(lines) != 0 {
+		t.Errorf("successful activity logged a refusal: %q", lines)
+	}
 
 	stored := readActivity(t, h, token)
 	if !stored.at.Equal(read) {
@@ -111,6 +114,9 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
+	if lines := h.serverLog.lines("activity", string(token), "retired"); len(lines) != 1 {
+		t.Errorf("retired activity log = %q, want one line naming the claim and retirement", lines)
+	}
 	wrong := report
 	wrong.Secret = "wrong secret"
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), http.StatusConflict, "CLAIM_RETIRED")
@@ -171,6 +177,9 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	if wrongSecret.Code != claim.InvalidSecret.Status {
 		t.Errorf("a wrong secret = %d, want %d; body %s", wrongSecret.Code, claim.InvalidSecret.Status, wrongSecret.Body)
 	}
+	if lines := h.serverLog.lines("activity", string(token), "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("wrong-secret activity log = %q, want one line naming the claim and reason", lines)
+	}
 
 	unknown := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: "legion-legion-legion-999-implementer", SessionID: "ses_other",
@@ -178,6 +187,9 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	}, nil)
 	if unknown.Code != claim.InvalidSecret.Status {
 		t.Errorf("a claim the daemon does not hold = %d, want %d; body %s", unknown.Code, claim.InvalidSecret.Status, unknown.Body)
+	}
+	if lines := h.serverLog.lines("activity", "legion-legion-legion-999-implementer", "Invalid session secret"); len(lines) != 1 {
+		t.Errorf("unknown-claim activity log = %q, want one line naming the claim and reason", lines)
 	}
 
 	nameless := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
@@ -192,6 +204,12 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	}, nil)
 	if undated.Code != http.StatusBadRequest {
 		t.Errorf("a report with no reading time = %d, want 400; body %s", undated.Code, undated.Body)
+	}
+	if lines := h.serverLog.lines("activity", string(token), "activity.at is required"); len(lines) != 1 {
+		t.Errorf("undated activity log = %q, want one line naming the claim and reason", lines)
+	}
+	if lines := h.serverLog.lines("activity", "not-the-secret"); len(lines) != 0 {
+		t.Errorf("activity logs disclose the supplied secret: %q", lines)
 	}
 
 	if stored := readActivity(t, h, token); !stored.at.IsZero() {

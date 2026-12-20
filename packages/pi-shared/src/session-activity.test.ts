@@ -139,25 +139,25 @@ test("the reported wake is the armed reminder's", async () => {
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
 });
 
-// The claim token the request carries is the one the daemon minted for this claim; a pane with no
-// project cannot spell one, and sends nothing rather than throwing inside a host's hook.
-test("the request is the claim's own, and is left unbuilt when no token can be spelled", () => {
+test("the request carries the registered claim's identity and activity", () => {
   const report = sessionActivity([], { nextReminderAt: null }, AT);
 
-  expect(sessionActivityRequest({ project: "legion", claim: implementer, report })).toEqual({
+  expect(sessionActivityRequest({ claim: implementer, report })).toEqual({
     claimToken: "legion-legion-legion-208-implementer",
     sessionId: "ses_implementer",
     secret: "secret",
     activity: report,
   });
-  expect(
-    sessionActivityRequest({ project: undefined, claim: implementer, report })
-  ).toBeUndefined();
-  expect(
-    sessionActivityRequest({
-      project: "legion",
-      claim: { ...implementer, issue: "not an issue key" },
-      report,
-    })
-  ).toBeUndefined();
+});
+
+test("an agent-named worker's activity request uses its registered claim token", () => {
+  const report = sessionActivity([], { nextReminderAt: null }, AT);
+  const claim = { ...implementer, claimToken: "legion-legion-legion-208-implementer-2" };
+
+  expect(sessionActivityRequest({ claim, report })).toEqual({
+    claimToken: "legion-legion-legion-208-implementer-2",
+    sessionId: "ses_implementer",
+    secret: "secret",
+    activity: report,
+  });
 });
