@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -67,19 +66,19 @@ var ownerStepKey = []byte(`"ownerStep":`)
 // ownerStepOfRow is the run that row tells where row is an owner-step (record.Notice.OwnerStep),
 // and nil for every other row: what the finish of a row reads to end the notice (finishOwnerStep).
 // Only a notice row whose payload holds the owner-step's key is decoded, so the finish of every
-// other row decodes nothing the executor decoded already. A payload that does not decode is no
-// owner-step here: the executor refused it before.
-func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
+// other row decodes nothing the executor decoded already. It reads only a row the runner claimed,
+// and the claim leases only a row that decodes (record.Store.ClaimRow), so a notice this build
+// cannot read answers an error, never a run: its finish then writes nothing.
+func ownerStepOfRow(row record.OutboxRow) (*record.NoticeStep, error) {
 	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, ownerStepKey) {
-		return nil
+		return nil, nil
 	}
-	var notice struct {
-		OwnerStep *record.NoticeStep `json:"ownerStep"`
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return nil, fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
-	if err := json.Unmarshal(row.Payload, &notice); err != nil {
-		return nil
-	}
-	return notice.OwnerStep
+	notice, _ := payload.(record.Notice)
+	return notice.OwnerStep, nil
 }
 
 // finishOwnerStep finishes row, an owner-step of the run step names, in tx, and records the

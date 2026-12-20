@@ -697,7 +697,9 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
 //   - any other row found gone, the idle release's check included, which never finishes its own
-//     row, was finished by another lane after this lease lapsed, at Warn.
+//     row, was finished by another lane after this lease lapsed, at Warn;
+//   - a row found gone whose check this build cannot read says so with the error, at Warn: no
+//     claimed row is one (finishesItsOwnRow).
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
 	var held, gone bool
 	until := now.Add(outboxLease)
@@ -719,10 +721,15 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 		return
 	}
 	attrs := []any{"row", row.ID, "kind", row.Kind, "issue", row.Issue}
-	switch {
-	case !gone:
+	if !gone {
 		r.log.Warn("outbox row lease lost; the row runs on to its end and its finish or retry fences on the token", attrs...)
-	case finishesItsOwnRow(row):
+		return
+	}
+	finishes, err := finishesItsOwnRow(row)
+	switch {
+	case err != nil:
+		r.log.Warn("outbox row gone while its run goes on, and this build cannot read it to say what finished it; the run's finish or retry fences on the token", append(attrs, "error", err)...)
+	case finishes:
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
@@ -735,14 +742,19 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 // check (record.IssueWorkspaceCheck.LeftPodClose: CloseRoles, or the launcher's check with Close
 // where no role runs in the pod), which finishes its row in the transaction that records what it
 // decided (checkLeftPodWorkspace). The idle release's check, and the launcher's check of a pod no
-// claim owns, are the same kind and never do.
-func finishesItsOwnRow(row record.OutboxRow) bool {
+// claim owns, are the same kind and never do. It reads only a row the runner claimed, and the claim
+// leases only a row that decodes (record.Store.ClaimRow), so a check this build cannot read answers
+// an error, never a verdict.
+func finishesItsOwnRow(row record.OutboxRow) (bool, error) {
 	if row.Kind != record.OutboxKindIssueBundle {
-		return false
+		return false, nil
 	}
-	payload, err := record.DecodeOutboxPayload(row)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return false, fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
+	}
 	check, ok := payload.(record.IssueWorkspaceCheck)
-	return err == nil && ok && check.LeftPodClose()
+	return ok && check.LeftPodClose(), nil
 }
 
 // warnHeld is one tick's look at the lifecycle rows of the row's issue held behind it

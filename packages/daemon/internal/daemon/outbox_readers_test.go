@@ -195,24 +195,91 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			t.Fatalf("unreadable earlier notice held a later notice: id=%d due=%v held=%v", id, due, held)
 		}
 	})
+	// The four readers below never see a row this build cannot read, since each reads only a row
+	// the runner claimed, and the claim leases only a row that decodes (record.Postgres.ClaimRow).
+	// So each answers an error for such a row if it is handed one (R6), and writes nothing.
 	t.Run("finishesItsOwnRow", func(t *testing.T) {
-		row := record.OutboxRow{Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
-		if !finishesItsOwnRow(row) {
-			t.Fatal("readable close check should finish itself")
+		row := record.OutboxRow{ID: 9, Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
+		if finishes, err := finishesItsOwnRow(row); err != nil || !finishes {
+			t.Fatalf("readable close check = %v, %v; want it to finish itself", finishes, err)
 		}
-		row.Payload = []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"],"crit":["probeKey"],"probeKey":1}`)
-		if finishesItsOwnRow(row) {
-			t.Fatal("unreadable row counted as one that finishes itself")
+		idle := row
+		idle.Payload = []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester"}`)
+		if finishes, err := finishesItsOwnRow(idle); err != nil || finishes {
+			t.Fatalf("readable idle release's check = %v, %v; want one that does not finish itself", finishes, err)
+		}
+		for name, unreadable := range map[string]record.OutboxRow{
+			"crit":  criticalReaderRow(t, row),
+			"shape": readerRowWith(t, row, "closeRoles", `5`),
+		} {
+			if finishes, err := finishesItsOwnRow(unreadable); err == nil {
+				t.Errorf("close check unreadable by %s = %v and no error; a reader that never sees such a row answers an error", name, finishes)
+			}
 		}
 	})
 	t.Run("ownerStepOfRow", func(t *testing.T) {
-		readable := record.OutboxRow{Kind: record.OutboxKindNotice, Payload: []byte(`{"ownerStep":{"task":"default","kind":"step","place":1,"starts":2}}`)}
-		if got := ownerStepOfRow(readable); got == nil || got.Starts != 2 {
-			t.Fatalf("readable owner step = %#v", got)
+		readable := mustOutboxRow(t, "LEGION-208", ownerStepOf("default", 2, 0), time.Now())
+		readable.ID = 9
+		if step, err := ownerStepOfRow(readable); err != nil || step == nil || step.Starts != 2 {
+			t.Fatalf("readable owner step = %#v, %v; want run 2", step, err)
 		}
-		row := record.OutboxRow{Kind: record.OutboxKindNotice, Payload: []byte(`{"ownerStep":5}`)}
-		if ownerStepOfRow(row) != nil {
-			t.Fatal("malformed owner step was read")
+		plain := mustOutboxRow(t, "LEGION-208", record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect}, time.Now())
+		if step, err := ownerStepOfRow(plain); err != nil || step != nil {
+			t.Fatalf("readable notice with no owner step = %#v, %v; want none", step, err)
+		}
+		for name, unreadable := range map[string]record.OutboxRow{
+			"crit":  criticalReaderRow(t, readable),
+			"value": readerRowWith(t, readable, "kind", `"probe-kind"`),
+			"shape": readerRowWith(t, readable, "ownerStep", `5`),
+		} {
+			if step, err := ownerStepOfRow(unreadable); err == nil {
+				t.Errorf("owner step unreadable by %s = %#v and no error; a reader that never sees such a row answers an error", name, step)
+			}
+		}
+	})
+	t.Run("refusedNoReaderEnd", func(t *testing.T) {
+		reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
+		r := &outbox{}
+		for _, payload := range []record.OutboxPayload{
+			record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason},
+			record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason},
+		} {
+			row := mustOutboxRow(t, "LEGION-1", payload, time.Now())
+			row.ID = 9
+			if write, err := r.refusedNoReaderEnd(row, "refused"); err != nil || write == nil {
+				t.Fatalf("readable %s of a pod no path can read = write %t, %v; want its record's end written", row.Kind, write != nil, err)
+			}
+			if write, err := r.refusedNoReaderEnd(criticalReaderRow(t, row), "refused"); err == nil || write != nil {
+				t.Errorf("unreadable %s of a pod no path can read = write %t, %v; want no write and an error", row.Kind, write != nil, err)
+			}
+		}
+	})
+	t.Run("expediteNextRoleMessage", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		now := time.Now().UTC()
+		later := now.Add(time.Hour)
+		role := string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+		finishing := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: role, Body: "CI settled at head"}, now)
+		finishing.ID = enqueueReaderRow(t, pool, records, finishing)
+		next := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: role, Body: "the next message"}, later)
+		next.ID = enqueueReaderRow(t, pool, records, next)
+		runner := &outbox{log: quietLogger(), pool: pool, records: records, now: func() time.Time { return now }}
+		expedite := func(row record.OutboxRow) (bool, error) {
+			err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return runner.expediteNextRoleMessage(ctx, tx, row)
+			})
+			var nextAt time.Time
+			if readErr := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, next.ID).Scan(&nextAt); readErr != nil {
+				t.Fatal(readErr)
+			}
+			return nextAt.Before(later), err
+		}
+		if due, err := expedite(criticalReaderRow(t, finishing)); err == nil || due {
+			t.Fatalf("unreadable finishing role message made the next one due: %t, %v; want it left waiting and an error", due, err)
+		}
+		if due, err := expedite(finishing); err != nil || !due {
+			t.Fatalf("readable finishing role message made the next one due: %t, %v; want it due", due, err)
 		}
 	})
 	t.Run("claimed-row-refusals", func(t *testing.T) {
@@ -458,6 +525,22 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	}
 	t.Logf("stored outbox reader sites: %d", stored)
 	t.Run("statements", everyOutboxChangeHasReadableGuard)
+}
+
+// readerRowWith is row with its payload's top-level key set to the JSON value raw.
+func readerRowWith(t *testing.T, row record.OutboxRow, key, raw string) record.OutboxRow {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields[key] = json.RawMessage(raw)
+	var err error
+	row.Payload, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
 }
 
 var (
