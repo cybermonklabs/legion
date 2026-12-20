@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test, tool_step_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -9,7 +9,9 @@ with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages 
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
+with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test.
 
@@ -33,7 +35,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -271,15 +273,21 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, checkout = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
-    runfiles' main tree copied into real files, the harness run there by its own path), under
-    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. parts and
-    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
-    src, and the variable each part reads its deadline from. A tool's own repository is not
-    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
-    (with_tools_test), with tools = [] where it runs no tool."""
+    runfiles' main tree copied into real files, the harness run there by its own path), or with
+    checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
+    tools first on PATH and sets their variables before the run.
+    src is a file of this package; data, every file it reads; args, its arguments. checkout,
+    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
+    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
+    list its parts, each one call of src; and the variable each part reads its deadline from. A
+    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
+    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    if checkout and parts:
+        fail("%s: checkout and parts are two runners; a harness takes one" % name)
+    if checkout and "no-sandbox" not in tags:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
@@ -288,10 +296,30 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
-        test = "//bazel/sh:harness.sh",
+        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+    """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
+    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
+    the tools first on PATH and sets their variables before the step. command, directory, data,
+    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
+    bounds the whole run (with_tools_test)."""
+    if "no-sandbox" not in tags:
+        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:checkout.sh",
+        tools = tools,
+        args = step_args(command, directory),
+        data = data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

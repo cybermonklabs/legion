@@ -4,6 +4,7 @@ evidence, the graph checks, the change base and fetches, and the Go and Bun reco
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
@@ -244,8 +245,9 @@ def ci_run_targets():
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
     # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
-    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
-    harness_test(
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list. It reads
+    # ci.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
@@ -257,6 +259,7 @@ def ci_run_targets():
             "//packages/envoy/cmd/merge-bot-check:staging.go",
             "//packages/envoy/internal/dispatch/mergebot:ready.go",
         ],
+        tools = ["pyyaml"],
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
@@ -266,8 +269,8 @@ def ci_run_targets():
     # step and composite-action step a merge group runs that the merge bot's staging push runs too,
     # each step that push runs, the runner's own included, placed as setup (mergebot's
     # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
-    # through ci.yaml's wiring.
-    harness_test(
+    # through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
@@ -285,6 +288,7 @@ def ci_run_targets():
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
+        tools = ["pyyaml"],
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
