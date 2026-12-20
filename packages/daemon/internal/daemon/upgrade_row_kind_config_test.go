@@ -27,17 +27,19 @@ import (
 const rowKDeployedImage = "ghcr.io/cybermonklabs/legion-worker@sha256:65228db123a485da3cb12e49aa0be82a8e05ce81a63d540a6f591657568b0ba0"
 
 // rowKFile is what one boot of the pod-replacement driver configures: the project, the addresses
-// the run's own services answer on, the cluster and the worker image of the boot, and the
-// implementer's Claude Code model route. Every path is absolute.
+// the run's own services answer on, the cluster and the worker image of the boot, the
+// implementer's Claude Code model route, and the run's secrets broker (kindBroker). Every path is
+// absolute.
 type rowKFile struct {
-	Dir, Project, StateDir, DSN                     string
-	Bind, AdvertiseHost                             string
-	Port, WorkerStreamPort                          int
-	DaemonURL, EnvoyURL, DispatchURL                string
-	NatsURLs                                        []string
-	EnvoyTokenFile, OperatorTokenFile, DispatchFile string
-	Image, Kubeconfig, Context                      string
-	PodEnv, ProviderKeys                            map[string]string
+	Dir, Project, StateDir, DSN       string
+	Bind, AdvertiseHost               string
+	Port, WorkerStreamPort            int
+	DaemonURL, EnvoyURL, DispatchURL  string
+	NatsURLs                          []string
+	EnvoyTokenFile, OperatorTokenFile string
+	Image, Kubeconfig, Context        string
+	PodEnv, ProviderKeys              map[string]string
+	Broker                            kindBroker
 }
 
 // The driver's clocks. The round's bound is the one the run stages its Sends at: four minutes is
@@ -59,7 +61,7 @@ func writeRowKConfig(t testing.TB, f rowKFile) string {
 		"project": f.Project, "controller": string(config.ControllerLaunchOperator), "postgres_dsn": f.DSN, "state_dir": f.StateDir,
 		"bind": f.Bind, "advertise_host": f.AdvertiseHost, "port": f.Port, "worker_stream_port": f.WorkerStreamPort,
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
-		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_file": f.DispatchFile,
+		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0, "admission_cap": 10,
 		"pod_update_grace_minutes": rowKRoundGraceMinutes,
 		"projects":                 map[string]any{f.Project: map[string]any{}},
@@ -73,8 +75,9 @@ func writeRowKConfig(t testing.TB, f rowKFile) string {
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN",
-			"resources": map[string]any{"issue": kindSmallResources}, "pod": map[string]any{"env": f.PodEnv},
-			"idle_release": map[string]int{"idle_minutes": rowKIdleMinutes, "backstop_minutes": rowKBackstopMinutes},
+			"resources": map[string]any{"issue": kindSmallResources}, "pod": f.Broker.trustedBy(map[string]any{"env": f.PodEnv}),
+			"agent_secrets": f.Broker.agentSecrets(),
+			"idle_release":  map[string]int{"idle_minutes": rowKIdleMinutes, "backstop_minutes": rowKBackstopMinutes},
 		}},
 	}
 	body, err := yaml.Marshal(file)
@@ -89,8 +92,8 @@ func writeRowKConfig(t testing.TB, f rowKFile) string {
 }
 
 // Each boot's file of the case K driver passes the loader `legion start` runs: the boot's worker
-// image, the implementer on Claude Code with its model route, the round's bound and the release
-// clocks.
+// image, the implementer on Claude Code with its model route, the round's bound, the release
+// clocks and the run's secrets broker.
 func TestTheUpgradeRowKindFilesLoad(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -107,8 +110,8 @@ func TestTheUpgradeRowKindFilesLoad(t *testing.T) {
 		DaemonURL: "http://172.18.0.9:18080", EnvoyURL: "http://172.18.0.9:18083", DispatchURL: "http://172.18.0.9:18084",
 		NatsURLs:       []string{"nats://172.18.0.9:4222"},
 		EnvoyTokenFile: write("envoy-token", "placeholder-envoy\n"), OperatorTokenFile: write("operator-token", "placeholder-operator\n"),
-		DispatchFile: write("dispatch-token", "placeholder-dispatch\n"),
-		Kubeconfig:   write("kubeconfig", "apiVersion: v1\nkind: Config\n"), Context: "kind-upgrade-row-k",
+		Broker:     kindBroker{URL: "https://172.18.0.2:30443", TokenFile: write("broker-token", "placeholder-broker\n")},
+		Kubeconfig: write("kubeconfig", "apiVersion: v1\nkind: Config\n"), Context: "kind-upgrade-row-k",
 		PodEnv: map[string]string{
 			"ANTHROPIC_BASE_URL": "http://172.18.0.9:18085", "ANTHROPIC_MODEL": "claude-model",
 			"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
@@ -135,8 +138,11 @@ func TestTheUpgradeRowKindFilesLoad(t *testing.T) {
 		if k.IdleRelease != (config.IdleReleaseConfig{IdleMinutes: rowKIdleMinutes, BackstopMinutes: rowKBackstopMinutes}) {
 			t.Errorf("the release clocks are %+v", k.IdleRelease)
 		}
-		if !maps.Equal(k.Pod.Env, f.PodEnv) {
-			t.Errorf("the Claude Code model environment is %v, want %v", k.Pod.Env, f.PodEnv)
+		if want := f.Broker.trustedBy(map[string]any{"env": f.PodEnv})["env"].(map[string]string); !maps.Equal(k.Pod.Env, want) {
+			t.Errorf("the Claude Code model environment is %v, want %v", k.Pod.Env, want)
+		}
+		if !cfg.DispatchTokenBroker || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience != kindBrokerExchangeAudience {
+			t.Errorf("the case K file is not on the broker: dispatch_token_broker %t, agent_secrets %+v", cfg.DispatchTokenBroker, k.AgentSecrets)
 		}
 	}
 }

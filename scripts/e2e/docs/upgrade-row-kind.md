@@ -33,7 +33,7 @@ The driver prints `upgrade row: K/<Send> <verdict>, …` as its last line, and `
 ## The Sends
 
 Every Send is a person's: the driver posts it to the run's real Dispatch (`POST /api/v1/agents/<session>/messages`, as the trusted header's person), which delivers it through the run's Envoy listener to the session's claude-envoy.
-Every call a pod makes to Dispatch reaches that same Dispatch.
+Every call a pod makes to Dispatch reaches that same Dispatch, under the token its role traded at the run's secrets broker.
 
 |Send|when|what it stages|
 |:---|:---|:---|
@@ -83,11 +83,13 @@ A round whose workspace read finds work that origin does not hold keeps the pod 
 
 The driver is `TestUpgradeRowCaseKLive` in `packages/daemon/internal/daemon/upgrade_row_kind_live_test.go` (`-tags e2e`), with its stand-in, its Dispatch front, the Sends and the table in `upgrade_row_kind_world_live_test.go`, and each boot's `legion.yaml` in `upgrade_row_kind_config_test.go`, whose `TestTheUpgradeRowKindFilesLoad` loads both boots' files through the real loader with no cluster.
 It boots the daemon through `overrides.runtime` with `burstableLiveRuntime`, as [`claude-plugin-layout-kind.sh`](./claude-plugin-layout-kind.md) does: the image's own Claude Code, bridge and claude-envoy run, and no image probe runs, since the deployed image's plugins speak an older contract than this daemon and only the probe refuses that.
-The pods' Dispatch credential is the run's Dispatch's agent token.
+The daemon is on `dispatch_token_broker`: it trades its own Dispatch token at the driver's broker, and its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, where it registers each role's session for its pod.
+Each role, on either image, trades its pod's exchange identity there for a Dispatch token of its own session; no launch carries a Dispatch token.
 The task's repository is the public `octocat/Hello-World`, cloned with no credential.
 
-The run's Dispatch is this checkout's `cmd/dispatch`, built static by the script and started by `startScratchDispatchOn` in the driver's container on its own database, as `controller_exchange_live_test.go` starts one.
+The run's Dispatch is this checkout's `cmd/dispatch`, built static by the script and started by `startScratchDispatchOn` in the driver's container on its own database.
 It serves on loopback, and the `dispatch_url` of both boots, every pod's `DISPATCH_URL`, is a front on the kind network: the daemon's own calls, which carry the `legion-daemon/` user agent, reach the run's board as the role-profile proofs' Dispatch answers them, and every other call reaches the real Dispatch unchanged, logged in `dispatch-pod-calls.log`.
+The run's Dispatch reads every broker token back at that same broker (`DISPATCH_AGENT_SECRETS_URL`), and takes a DPoP proof that names the front's origin (`DISPATCH_PROOF_ORIGINS`), since a pod signs each request for the URL it calls.
 Dispatch presents an identity of its own to the listener, as a deployment gives it one and as [`lib/dispatch-identity.sh`](../lib/dispatch-identity.sh) gives the tmux rigs theirs: `dev-oidc-issuer`, built static by the script, keeps Dispatch's token for the audience `envoy-listener-e2e` in a file (`ENVOY_ACCOUNT_TOKEN_FILE`), and the listener verifies it against that issuer and takes `system:serviceaccount:e2e:dispatch` as Dispatch's principal (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL`).
 A Dispatch with no identity refuses every person's Send before it calls the listener.
 
@@ -112,11 +114,13 @@ Once the old pod is gone the driver lets every hold go, so a redelivered Send is
 |`sends/`, `dispatch/`|each Send as posted, and Dispatch's record of it|
 |`boot-1/`, `boot-2/`|each boot's `legion.yaml` and daemon log|
 |`dispatch.log`, `dispatch-pod-calls.log`, `listener.log`, `nats.log`|the run's services|
+|`fake-broker.log`|the secrets broker's log: each registration of a role's session for its pod and each pod's trade|
 |`failure/`, `*-at-failure.json`|on a failure: each pod's metadata, status and roles-container log, the Sandboxes' metadata and status, and the namespace's events; no PodSpec or Sandbox spec|
 
 ## Host and time bounds
 
-The host needs amd64 Linux, `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `timeout`.
+The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `timeout`.
+`bun` bundles the fake broker, which the cluster serves over https under a CA `openssl` makes; the script's `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The driver's deadline is 100 minutes; the outer guard sends TERM at 135 minutes and allows five more, and the hosted row allows 150.
 These are hang guards, not measured latency.

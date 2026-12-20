@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2154 # lib/kind-sandbox.sh assigns the kind_* variables
+# shellcheck disable=SC2154 # lib/kind-sandbox.sh and lib/kind-broker.sh assign the kind_* variables
 # The first replacement of a Claude Code worker pod across the upgrade, on a kind cluster of its
 # own with Agent Sandbox v1.0.3 and gVisor: from the worker image every deployment on record runs
 # (built at f050e034, whose bridge keeps no journal) onto the image of this checkout's head, through
@@ -12,18 +12,24 @@
 # each Send is and why the bound is where a Send can be in flight, and
 # scripts/e2e/docs/upgrade-row-kind.md lists its steps and its evidence.
 #
-# Run on an amd64 Linux host with docker, go, git, jq, kubectl, curl, zstd, GNU tar (with --zstd),
-# awk, sha256sum, sha512sum and timeout, as `bash scripts/e2e/upgrade-row-kind.sh`. The images
-# supply the real pinned Claude Code, its plugins, the bridge and the launcher of each side; the
-# model is the driver's stand-in, so no secret or model service is used. The run's Dispatch, Envoy
-# listener and NATS are this checkout's, in the driver's container on the kind network beside a
-# private Postgres. The head's image is the one ghcr.io/cybermonklabs/legion-worker publishes for
-# the checkout's commit (sha-<first 12 hex>), which e2e.yaml's head-worker-image job builds first.
+# Run on an amd64 Linux host with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar
+# (with --zstd), awk, sha256sum, sha512sum and timeout, as `bash scripts/e2e/upgrade-row-kind.sh`.
+# The images supply the real pinned Claude Code, its plugins, the bridge and the launcher of each
+# side; the model is the driver's stand-in, so no secret or model service is used. The run's
+# Dispatch, Envoy listener and NATS are this checkout's, in the driver's container on the kind
+# network beside a private Postgres. The daemon is on dispatch_token_broker: it trades its own
+# Dispatch token at the driver's broker, and its runtime.kubernetes.agent_secrets is
+# lib/kind-broker.sh's fake broker, served over https in the cluster under a CA of the run's, where
+# it registers each role's session for its pod and each role trades its pod's exchange identity for
+# the token the run's Dispatch reads back there. The head's image is the one
+# ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>),
+# which e2e.yaml's head-worker-image job builds first.
 #
 # The outer guard sends TERM at 135 minutes and allows five more for termination; the driver's own
 # bound is 100 minutes, and the hosted row's 150 adds ten for workflow setup and upload.
-# UPGRADE_ROW_KIND_EVIDENCE_DIR names the kept evidence directory (default under TMPDIR). The
-# cluster, the containers and the private work directory are deleted on exit.
+# UPGRADE_ROW_KIND_EVIDENCE_DIR names the kept evidence directory (default under TMPDIR), which
+# holds the broker's log beside the driver's evidence. The cluster, the containers and the private
+# work directory are deleted on exit.
 set -euo pipefail
 
 if [ "${1:-}" != --bounded-proof ]; then
@@ -41,6 +47,8 @@ evidence=$(cd "$evidence" && pwd)
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh disable=SC1091 # followed under shellcheck -x
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh disable=SC1091 # followed under shellcheck -x
@@ -82,6 +90,7 @@ cleanup() {
     kind_k -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || true
   fi
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown 0 "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
@@ -92,7 +101,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the run needs amd64 (x86_64): the deployed image, gVisor's release and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git jq kubectl curl zstd tar awk sha256sum sha512sum timeout; do
+for tool in docker go git bun openssl jq kubectl curl zstd tar awk sha256sum sha512sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
@@ -167,6 +176,10 @@ for arm in deployed head; do
 done
 pass
 
+begin broker
+kind_broker_start "$root" "$work" "$image"
+pass
+
 begin store
 docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" \
   -c pg_textsearch.compress_segments=off >/dev/null
@@ -190,9 +203,10 @@ docker run --rm --name "$driver" --cpus 4 --memory 8g --network kind --user "$(i
   -e LEGION_E2E_CAPTURE_DIR="$evidence" -e LEGION_E2E_REPO_ROOT="$root" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" --env-file "$work/driver.env" \
+  -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" -e LEGION_E2E_KUBECTL_BIN="$work/bin/kubectl" \
   -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" -e UPGRADE_ROW_KIND_DISPATCH_BIN="$work/bin/dispatch" \
-  -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 -e LEGION_STALL_WAITING_MS=7200000 \
+  -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=100m -test.v -test.run "^$1\$"' \
   "$work/upgrade-row-kind.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "the driver failed; its steps and the per-Send table so far are in $evidence"
 missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing"
@@ -202,5 +216,12 @@ begin table
 [ -s "$evidence/table.md" ] || fail "the driver wrote no per-Send table"
 cat "$evidence/table.md"
 grep '^upgrade row: ' "$evidence/proof.log" || fail "the driver printed no verdict line"
+pass
+
+# The proof went through the broker: the daemon registered at least one role's session there.
+begin broker-registrations
+registrations=$(kind_broker_registrations)
+[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+note "the broker wrote $registrations registrations of pods' sessions"
 pass
 run_end

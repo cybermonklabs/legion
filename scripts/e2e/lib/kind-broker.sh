@@ -39,9 +39,12 @@ kind_broker_exchange_audience=legion-broker-exchange
 # the proofs runs as (kindBrokerPodAccount), which legion-daemon launches and which trades. A
 # namespace's default account would do neither: the broker refuses it in every setting, since every
 # pod of the namespace that names no account runs as it. Its one exchange entry names the project
-# KIND, and no Dispatch of the proofs reads a token a pod trades for its project: the scratch
+# KIND. Only the Dispatch of upgrade-row-kind.sh reads back a token a pod trades, at this broker,
+# and every write a pod makes there (a Send's acceptance, its receipts, its replies and its held
+# reports) is its session's, which Dispatch holds to that session and to no project. The scratch
 # Dispatch of first-message-pod-kind.sh reads broker tokens back only at the driver's own broker,
-# and the other proofs' Dispatch front answers no pane's call.
+# and the Dispatch front of role-profile-kind.sh, claude-plugin-layout-kind.sh and
+# automatic-upgrade-kind.sh answers no pane's call.
 kind_broker_registrar=system:serviceaccount:legion:legion-daemon
 kind_broker_pod_account=system:serviceaccount:legion:legion-worker
 kind_broker_url=
