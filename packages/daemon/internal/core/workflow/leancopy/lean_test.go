@@ -338,7 +338,7 @@ func TestLean_agent_available(t *testing.T) { proofs.Check(t, "Workflow.agent_av
 
 var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
 	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
-	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run",
+	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_reads_own_task",
 	"Workflow.Witnesses.busy_retro_start_empties_told_record", "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
 
 func TestLean_Witnesses_busy_retro_start_empties_told_record(t *testing.T) {
@@ -357,8 +357,8 @@ func TestLean_Witnesses_held_pass_ends_run(t *testing.T) {
 func TestLean_Witnesses_late_review_reports_step(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.late_review_reports_step")
 }
-func TestLean_Witnesses_row_falls_back_to_latest_run(t *testing.T) {
-	restated.Check(t, "Workflow.Witnesses.row_falls_back_to_latest_run")
+func TestLean_Witnesses_row_reads_own_task(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.row_reads_own_task")
 }
 
 func TestLean_valid_report_advances_coverage_0(t *testing.T) {
