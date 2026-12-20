@@ -198,6 +198,10 @@ func seed(ctx context.Context, pool *pgxpool.Pool, s *Shapes, at time.Time, work
 	}
 	var mu sync.Mutex
 	var firstErr error
+	// The seed is the run's longest silent stretch, and the pod's output directory is gone when
+	// the Job ends, so each day says when it is done: a seed a deadline kills still says how far
+	// it came.
+	done := 0
 	work := make(chan dayPlan)
 	var wg sync.WaitGroup
 	for range workers {
@@ -211,6 +215,8 @@ func seed(ctx context.Context, pool *pgxpool.Pool, s *Shapes, at time.Time, work
 				for k, v := range rows {
 					summary.Rows[k] += v
 				}
+				done++
+				fmt.Printf("seed: %d of %d days, %s in\n", done, len(plans), time.Since(started).Round(time.Second))
 				mu.Unlock()
 			}
 		})
@@ -223,6 +229,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool, s *Shapes, at time.Time, work
 	if firstErr != nil {
 		return summary, firstErr
 	}
+	fmt.Printf("seed: the days are in, %s so far; the askable heads and the given-up rows follow\n", time.Since(started).Round(time.Second))
 	rows, err := seedAskable(ctx, pool, summary.Askable, headNext, at)
 	if err != nil {
 		return summary, err
