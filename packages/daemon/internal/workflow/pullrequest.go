@@ -2055,9 +2055,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 
 // StoppedAncestor identifies a recorded ancestor in the issue's own tree whose status stops
 // background work. An ancestor of another tree is not read: an orphan admission carried into a
-// tree of its own keeps its Dispatch parent, which stands in the tree the orphan left. The Legion
-// label is read on the tree's root alone, which the label hands to Legion: a member inside the
-// tree needs none of its own (record.Issue.HandedOver).
+// tree of its own keeps its Dispatch parent, which stands in the tree the orphan left.
 func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (string, error) {
 	ancestors, err := store.AncestorsOf(ctx, tx, issue.Project, []string{issue.Key})
 	if err != nil {
@@ -2067,7 +2065,7 @@ func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 		if ancestor.Key == issue.Key || ancestor.Tree != issue.Tree {
 			continue
 		}
-		if ancestor.Key == issue.Tree && !ancestor.HandedOver {
+		if !ancestor.HandedOver {
 			return fmt.Sprintf("ancestor %s no longer carries the Legion label", ancestor.Key), nil
 		}
 		if !record.InWorkflow(ancestor) {
