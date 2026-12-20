@@ -125,8 +125,9 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // directory (workspace.ReviewRootOf), with git's argv, its environment and the clone, through the
 // sweep's start, the launcher's pid guard (newGitLockSweep), in a process group of its own whose
 // stop at its bound's end is SIGTERM to the group, then SIGKILL after procgroup.StopGrace where
-// the group is still there (procgroup.Configure): git's handler removes its own lock files on the
-// SIGTERM, one of the five signals it is set for, and none runs on the SIGKILL (diedUnhandled).
+// the group is still there (procgroup.ConfigureOn, on the wall clock unless a test holds the
+// grace, graceNow): git's handler removes its own lock files on the SIGTERM, one of the five
+// signals it is set for, and none runs on the SIGKILL (diedUnhandled).
 // The init passes on every one of the five it is sent to git, and the SIGKILL that ends it ends
 // git with its namespace. In a microVM pod (microVM) the init is cloned with no PID namespace and
 // told --microvm, so that SIGKILL does not reach git, in a process group of its own, and nothing
@@ -219,10 +220,14 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	cmd.ExtraFiles = []*os.File{write}
-	// The process group is the init's, so Configure's stop reaches the init, which passes the stop's
+	// The process group is the init's, so the stop reaches the init, which passes the stop's
 	// SIGTERM on to git, running in a group of its own inside the namespace so that it gets it once
 	// (PackRefs).
-	killed := procgroup.Configure(cmd)
+	graceNow := s.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(cmd, graceNow)
 	if err := applyRoleNamespace(cmd.SysProcAttr, s.microVM); err != nil {
 		_ = write.Close()
 		failed("did not start: %q", err.Error())

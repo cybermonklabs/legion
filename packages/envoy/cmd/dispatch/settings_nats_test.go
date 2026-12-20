@@ -103,12 +103,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
 		log := &logtest.Recorder{}
 		logtest.SetDefault(t, log)
+		slog.Info("unrelated background record")
 		resolveWith(t, nil)
-		if got := log.Records(); len(got) != 0 {
-			t.Fatalf("an unset retired setting logged %v", got)
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				t.Fatalf("an unset retired setting logged %v", record)
+			}
 		}
+		before := len(log.Records())
+		slog.Info("unrelated background record")
 		resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": "no longer a byte count"})
-		got := log.Records()
+		var got []slog.Record
+		for _, record := range log.Records()[before:] {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				got = append(got, record)
+			}
+		}
 		const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)

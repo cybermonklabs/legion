@@ -28,6 +28,16 @@
     },
     "size": {
       "type": "integer"
+    },
+    "waits": {
+      "enum": [
+        "ruleset_not_cut_over",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
@@ -37,7 +47,8 @@
     "members",
     "size",
     "left_out",
-    "mode"
+    "mode",
+    "waits"
   ],
   "type": "object"
 }
