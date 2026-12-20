@@ -84,6 +84,7 @@ docs/kubernetes/the-tools-a-roles-own-work-needs.md	no
 docs/kubernetes/the-ways-back-a-rollback-runs.md	no
 docs/kubernetes/trust-model-the-provisioning-token.md	no
 docs/kubernetes/upgrading-a-deployment-with-running-trees.md	no
+docs/kubernetes/watchman-in-the-pod.md	no
 docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md	no
 docs/kubernetes/who-reads-the-state.md	no
 docs/kubernetes/worker-image.md	no
