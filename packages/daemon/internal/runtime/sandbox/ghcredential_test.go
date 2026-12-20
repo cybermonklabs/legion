@@ -1691,6 +1691,12 @@ func (i installedOnOwners) InstalledOwners(context.Context, appauth.AppRole) ([]
 	return slices.Clone(i), nil
 }
 
+type changingInstalledOwners struct{ owners atomic.Pointer[[]string] }
+
+func (i *changingInstalledOwners) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	return slices.Clone(*i.owners.Load()), nil
+}
+
 // A controller's refresh goes on when the last live issue of its default owner closes: a project
 // whose small owner, alpha, goes from two live issues to none while its other owner, zeta, keeps
 // three. The controller's launch defaulted to alpha, the first owner sorted. The refresh still
@@ -1736,6 +1742,89 @@ func TestAControllersRefreshGoesOnWhenItsDefaultOwnerLeavesTheProject(t *testing
 	want := map[string]string{"alpha": "ghs_expired_alpha", "zeta": leaseNamed(appauth.Review, "zeta", "read")}
 	if got := hostsTokens(t, g.secret(name), "alpha", "zeta"); !maps.Equal(got, want) {
 		t.Errorf("the refresh left the controller's directories holding %v, want %v: zeta's lease fresh, alpha's as it was", got, want)
+	}
+}
+
+// A controller pod that Agent Sandbox makes again outside a launch keeps the Secret of the pod
+// before it, and the default owner that Secret records. Where the controller's bundle no longer
+// holds that owner (alpha's last live repository closed, the review App left alpha, or the project
+// has no owner left), the next launch replaces the pod, keeps its Sandbox and so its volume, writes
+// a fresh default, and resumes the session in the new pod. Before, each such launch was refused,
+// "the credential holds no directory for the Secret's default owner alpha", until the launch
+// budget ran out. Where the bundle still holds the default, the launch keeps the pod.
+func TestARecreatedControllerPodWhoseDefaultOwnerLeftIsReplacedAtLaunch(t *testing.T) {
+	t.Parallel()
+	both := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("zeta/two")}
+	for _, tc := range []struct {
+		name      string
+		live      []ghrepo.Repository // the project's repositories once the pod is made again
+		installed []string            // the owners the review App is installed on then
+		replaced  bool
+		want      string // the default the Secret records after the launch
+	}{
+		{"alpha's last repository closed", both[1:], []string{"alpha", "zeta"}, true, "zeta"},
+		{"the review App left alpha", both, []string{"zeta"}, true, "zeta"},
+		{"the project has no owner left", []ghrepo.Repository{}, []string{"alpha", "zeta"}, true, ""},
+		{"alpha is still served", both, []string{"alpha", "zeta"}, false, "alpha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			installations := &changingInstalledOwners{}
+			initial := []string{"alpha", "zeta"}
+			installations.owners.Store(&initial)
+			var live atomic.Pointer[[]ghrepo.Repository]
+			live.Store(&both)
+			listed := func() []ghrepo.Repository { return *live.Load() }
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				served := servesOneOf(listed)
+				installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
+				apps := sourceOf(&namedLeases{}, installations)
+				o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, listed, o.Log)
+				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
+					return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, listed, roles, repo)
+				}
+			}))
+			spec := controllerSpec(t)
+			first := g.spawn(spec)
+			sandboxUID := g.sandbox(first.Sandbox.Name).UID
+			secretName := roleSecretName(first.Sandbox.Name, claim.RoleController)
+			if got := string(g.secret(secretName).Data[GitHubDefaultKey]); got != "alpha" {
+				t.Fatalf("the controller's launch recorded the default %q, want alpha, the first owner sorted", got)
+			}
+
+			live.Store(&tc.live)
+			installations.owners.Store(&tc.installed)
+			recreated := g.recreatePod(first.Sandbox.Name, first.Sandbox.PodUID)
+			if handler, _, reason := g.r.LauncherResolver()(rigLauncherHello(g, first.Sandbox.Name, recreated, claim.RoleController)); handler == nil {
+				t.Fatalf("the recreated controller's hello was refused: %s", reason)
+			}
+			g.connect(spec.Claim)
+			wantBound(t, g, first.Sandbox.Name, recreated, claim.RoleController)
+			g.clearActions()
+
+			next := g.resumeNext(first, &spec)
+
+			if replaced := next.Sandbox.PodUID != recreated; replaced != tc.replaced {
+				t.Fatalf("the launch replaced the recreated pod %s: %t, want %t", recreated, replaced, tc.replaced)
+			}
+			if got := g.sandbox(first.Sandbox.Name).UID; got != sandboxUID {
+				t.Errorf("the controller's Sandbox changed from %s to %s, taking its volume", sandboxUID, got)
+			}
+			if got := string(g.secret(secretName).Data[GitHubDefaultKey]); got != tc.want {
+				t.Errorf("the Secret records the default %q after the launch, want %q", got, tc.want)
+			}
+			start := lastStart(t, g, controllerToken)
+			wantDir := GHConfigDir
+			if tc.want != "" {
+				wantDir += "/" + tc.want
+			}
+			if got := startEnv(start)["GH_CONFIG_DIR"]; got != wantDir {
+				t.Errorf("the resumed controller's GH_CONFIG_DIR is %q, want %q", got, wantDir)
+			}
+			if start.ResumeFile != resumeSession {
+				t.Errorf("the resumed controller's session is %q, want %q", start.ResumeFile, resumeSession)
+			}
+		})
 	}
 }
 
