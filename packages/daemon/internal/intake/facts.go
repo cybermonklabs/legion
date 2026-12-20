@@ -3576,6 +3576,20 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
+// LateReportOfStoppedTask is the 409 TASK_STOPPED refusal of a report of step, run by role, of task
+// of issue, which was stopped at that step for reason, the stop reason the task stores
+// (record.PlanTask.StoppedReason): the stop ended the step's run, and the report moves nothing.
+// The completion route answers it before it writes the report's handoff record, since the
+// workflow core takes no report of a stopped task (api's stoppedTaskReport), so nothing is
+// recorded. Its first sentence is the stored reason (stoppedSentence). The task's row holds no stop
+// time, so the text names none, and it names no result, because the daemon holds no record of how
+// that run ended: the step record in Dispatch does (dispatch steps).
+func LateReportOfStoppedTask(issue, task, reason string, step int, role string) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
+		"%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
+		stoppedSentence(issue, task, reason), step, role, issue)}
+}
+
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
 // reason the task stores: the reason itself where it names the task already, as an owner's stop
 // does, and otherwise that the task was stopped for it, as a failed step's stop does.

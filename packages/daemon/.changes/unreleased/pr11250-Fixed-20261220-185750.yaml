@@ -1,0 +1,5 @@
+kind: Fixed
+body: A report of the step that a stop of its task ended is refused 409 TASK_STOPPED again, before the daemon writes its handoff record, as release v30.25.4 refused it. Since the workflow core landed, the daemon answered it 409 HANDOFF_NOT_CURRENT_PHASE.
+time: 2026-12-20T18:57:50.440387978Z
+custom:
+    Issue: pr11250

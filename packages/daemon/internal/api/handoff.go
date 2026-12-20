@@ -566,6 +566,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	// A stop of the task ended the step's run, and the workflow core takes no report of a stopped
+	// task, so its report is refused here, past the key a retry of a report taken before the stop is
+	// answered by, and before the record is written.
+	if refusal := stoppedTaskReport(position, role, of); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
@@ -1571,6 +1578,22 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 	}
 	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
+}
+
+// stoppedTaskReport is the 409 TASK_STOPPED refusal of role's completion of the step a stop of its
+// task ended (intake.LateReportOfStoppedTask): the completing task stands stopped at a step of its
+// plan, held from of, the phase the completion is of, and that step is role's. It is nil for every
+// other completion, a report of another step of a stopped task among them.
+func stoppedTaskReport(p completionPosition, role claim.Role, of phase.Phase) *intake.Refusal {
+	if p.taskState != record.TaskStopped || !record.HeldForOf(p.phase, p.hold, record.HoldTaskStopped) || p.hold.From != of {
+		return nil
+	}
+	step, found := record.StepOfPlace(p.steps, p.at)
+	if !found || p.at.Kind != record.PlaceStep || claim.Role(step.Role) != role {
+		return nil
+	}
+	task, _ := p.plan.TaskOf(p.task)
+	return intake.LateReportOfStoppedTask(p.issue.Key, p.task, task.StoppedReason, p.at.Position, step.Role)
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal
