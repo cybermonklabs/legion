@@ -453,8 +453,8 @@ type architectureSyncV2Input struct {
 // exist before any is imported, and each is imported whatever another's import did. A failure
 // recorded on its row - an access failure among them, which the one-source route of /api/v1
 // answers 409 SOURCE_ACCESS - is that row's last_error at 200; only one that could not be recorded
-// is a 500, and a named source removed while the sync runs is the 404 of a source the project does
-// not hold (sourceHeldRefusal), once those before it are imported.
+// is a 500 (writeUnrecordedImport), and a named source removed while the sync runs is the 404 of a
+// source the project does not hold (sourceHeldRefusal), once those before it are imported.
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -488,8 +488,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if ended == importFailed {
-			s.writeHandlerError(w, r, unrecordedImport(r))
+		if s.writeUnrecordedImport(w, r, ended) {
 			return
 		}
 		sources = append(sources, synced)

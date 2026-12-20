@@ -2341,7 +2341,6 @@ walk docs.LoggedError	caller a function literal in docs.Service.refuseGuardedLat
 walk docs.LoggedError	caller api.blockContent	1
 walk docs.LoggedError	caller api.calledFootnotes	1
 walk docs.LoggedError	caller api.footnoteParseOf	1
-walk docs.LoggedError	caller api.logUnrecordedImport	1
 walk docs.LoggedError	caller api.readDocumentBlocks	1
 walk docs.LoggedError	caller api.server.anchorBlock	1
 walk docs.LoggedError	caller api.server.approvalIssueCoverage	1
