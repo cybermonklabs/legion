@@ -382,11 +382,14 @@ func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 
 // A sweep given a window that a limit or a hold stops before it finishes a page owes its whole
 // window, and keeps it, so the next sweep given a window reads it after its own: a hold longer than
-// the gap between such sweeps loses no failure. Here each sweep looks back 30 minutes, every 30
-// minutes, and the first meets a limit before it lists anything.
+// the gap between such sweeps loses no failure. It keeps the window's bound too, so the next sweep
+// reads back to that bound and no further. Here each sweep looks back 30 minutes, every 30
+// minutes, and the first meets a limit before it lists anything; one failure lies inside its
+// window and one 10 minutes before it.
 func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	h.fail("guid-before-the-window", http.StatusServiceUnavailable, 40*time.Minute)
 	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
 	if err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute); err != nil {
 		t.Fatalf("record the sweep's limit: %v", err)
@@ -398,7 +401,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
 	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
-		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed", got, want)
+		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed, and not the one before that window", got, want)
 	}
 	if slices.Contains(h.keys(), "since") {
 		t.Fatal("the sweep that read the owed window left the progress in the bucket")
