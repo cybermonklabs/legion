@@ -155,8 +155,8 @@ func installationsOf(routed []routedSecret) []githubAccount {
 			held = append(held, githubAccount{Secret: secret.Name})
 			continue
 		}
-		for _, account := range secret.Accounts {
-			held = append(held, githubAccount{Secret: secret.Name, Account: account})
+		for _, value := range secret.Values {
+			held = append(held, githubAccount{Secret: secret.Name, Account: value.account})
 		}
 	}
 	return held

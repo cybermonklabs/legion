@@ -51,8 +51,8 @@ func (c *githubOwnerCache) known(id int64, routed []routedSecret) (string, bool)
 		return "", false
 	}
 	for _, secret := range routed {
-		for _, token := range secret.Tokens {
-			if slices.Contains(owner.readers, sha256.Sum256([]byte(token))) {
+		for _, value := range secret.Values {
+			if slices.Contains(owner.readers, sha256.Sum256([]byte(value.token))) {
 				return owner.fullName, true
 			}
 		}
@@ -109,13 +109,11 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 	}
 	var unanswered error
 	for _, secret := range routed {
-		for i, token := range secret.Tokens {
+		for _, value := range secret.Values {
+			token := value.token
 			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
 			if l.line != nil {
-				asked := ownerAsk{secret: secret.Name, slot: secret.Slots[i], installation: secret.Installations[i], repositoryID: repositoryID, status: status}
-				if secret.App {
-					asked.account = secret.Accounts[i]
-				}
+				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
 				if err != nil {
 					asked.reason = err.Error()
 				}

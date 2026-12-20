@@ -122,18 +122,23 @@ func (a githubAccount) callFields() []any {
 // routedSecret is one name of the grant the chooser may hand a request to: its name, the
 // repositories it serves ("owner/*" or "owner/repo", lowercased), whether it is an App (its value
 // one installation token per account, in the slot requests.GitHubSlot(account)) or a token (its
-// value slot), the accounts an App holds a slot of, in slot order, and the tokens an owner lookup
-// is asked under: each slot token of an App, in slot order, or the token's value, with each
-// token's slot and the installation it is of (0 for a stored token), which the lookup's own call
-// line names. Tokens are real values, never written to a line.
+// value slot), and the tokens an owner lookup is asked under (Values): each slot token of an App,
+// in slot order, or the token's value. Tokens are real values, never written to a line.
 type routedSecret struct {
-	Name          string
-	Serves        []string
-	App           bool
-	Accounts      []string
-	Tokens        []string
-	Slots         []string
-	Installations []int64
+	Name   string
+	Serves []string
+	App    bool
+	Values []routedValue
+}
+
+// routedValue is one token of a routed secret, with what the lookup's own call line names of it:
+// its slot, the account of an App's slot ("" for a stored token), and the installation it is of
+// (0 for a stored token).
+type routedValue struct {
+	token        string
+	slot         string
+	account      string
+	installation int64
 }
 
 // repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
@@ -234,14 +239,12 @@ func routedOf(name string, serves []string, app bool, secret requests.AirlockSec
 		account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix)
 		switch {
 		case app && installation:
-			routed.Accounts = append(routed.Accounts, account)
 		case !app && slot == requests.SlotValue:
+			account = ""
 		default:
 			continue
 		}
-		routed.Tokens = append(routed.Tokens, secret.Slots[slot])
-		routed.Slots = append(routed.Slots, slot)
-		routed.Installations = append(routed.Installations, secret.GitHubScopes[slot].InstallationID)
+		routed.Values = append(routed.Values, routedValue{token: secret.Slots[slot], slot: slot, account: account, installation: secret.GitHubScopes[slot].InstallationID})
 	}
 	return routed
 }
