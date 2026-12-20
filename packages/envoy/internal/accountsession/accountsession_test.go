@@ -150,9 +150,9 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 }
 
 // A call waits for the session, which another call holds through a trade, only while its own
-// context lives: once that ends it answers its context's error, holding nothing, while the
-// holder's trade still waits on the broker, and the call that holds the session is released once
-// the broker answers its trade.
+// context lives: once that ends it answers its context's error within its own deadline, holding
+// nothing, while the holder's trade still waits on the broker, and the call that holds the session
+// is released once the broker answers its trade.
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
 	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
@@ -167,12 +167,14 @@ func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
+	meter := testwait.StartStallMeter(t)
+	began := time.Now()
 	waiter := make(chan error, 1)
 	go func() {
 		_, err := session.AirlockGrant(ctx, "PROFILE_B")
 		waiter <- err
 	}()
-	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
+	err := testwait.EndsByItsDeadline(t, meter, "the waiter's answer once its own context ended", began, 100*time.Millisecond, waiter)
 	require.Empty(t, holder, "the waiter answered at its own context's end, while the holder's trade still waited on the broker")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, rig.Requests(), "the waiter asked for nothing")
