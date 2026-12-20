@@ -190,7 +190,6 @@ func Build(in Input) Group {
 	return group
 }
 
-// memberOf is pr as a member of the group, on the layer below it in its run.
 func memberOf(pr mergewindow.PullRequest, run []int) Member {
 	m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank}
 	if len(run) > 1 {

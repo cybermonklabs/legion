@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// landingMemberReady reads member of the landing of s again right before its unit merges, in the
-// latest window read seen: at its tested head, admitted by the window, and ready on its issue's
-// facts.
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
 	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
 	if idx < 0 {

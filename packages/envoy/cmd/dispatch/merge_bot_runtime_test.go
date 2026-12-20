@@ -354,12 +354,12 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		pulls := slices.Clone(h.pulls)
 		h.mu.Unlock()
 		var ended bool
-		err := h.database.Pool.QueryRow(h.t.Context(), `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, h.repo(), staging.ID).Scan(&ended)
+		err := h.database.Pool.QueryRow(h.t.Context(), `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, runtimeRepo, staging.ID).Scan(&ended)
 		for _, m := range staging.Members {
 			var journal int64
 			var commit string
 			read := h.database.Pool.QueryRow(h.t.Context(), `select a.id,l->>'commit' from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, h.repo(), staging.ID, m.Number, m.Head).Scan(&journal, &commit)
+				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, runtimeRepo, staging.ID, m.Number, m.Head).Scan(&journal, &commit)
 			i := slices.IndexFunc(pulls, func(p runtimePull) bool { return p.Number == m.Number })
 			if read == nil && i >= 0 && pulls[i].Merged && pulls[i].Head == m.Head && pulls[i].MergeCommit == commit {
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
@@ -502,7 +502,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if err := json.Unmarshal(b, &record); err != nil {
 		h.t.Fatal(err)
 	}
-	record["repo"] = h.repo()
+	record["repo"] = runtimeRepo
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
@@ -519,7 +519,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
 	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
-	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
+	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", runtimeRepo, "--github-api", h.githubURL, "--from-file", fixture))
 	h.assert("required-job-set-and-cache", "c-staging-runtime", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
 

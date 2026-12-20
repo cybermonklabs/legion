@@ -133,7 +133,6 @@ type runtimeScenario struct {
 	NoRetrySetting            bool
 	Members                   int
 	Stacked                   bool
-	Repo                      string
 	// Gates is the open verdict published for a member's issue, by pull-request number; every other
 	// member's issue publishes an open gate, as its Legion daemon would.
 	Gates map[int]bool
@@ -187,13 +186,6 @@ type runtimeAssertion struct {
 	Controls []string `json:"controls"`
 	Passed   bool     `json:"passed"`
 	Observed string   `json:"observed"`
-}
-
-func (h *mergeBotRuntime) repo() string {
-	if h.scenario.Repo != "" {
-		return h.scenario.Repo
-	}
-	return runtimeRepo
 }
 
 // writerApp is the App GitHub names as the actor of the bot's writes: in a mode that writes, the
@@ -306,10 +298,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
-	owner, name, ok := strings.Cut(h.repo(), "/")
-	if !ok {
-		t.Fatalf("invalid runtime repo %q", h.repo())
-	}
+	owner, name := runtimeOwner, runtimeName
 	if err := os.MkdirAll(filepath.Join(serverRoot, owner), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +326,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, runtimeRepo); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
@@ -454,7 +443,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if fast {
 		claimAge = time.Second
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, h.repo(), claimAge.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimAge.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
@@ -519,7 +508,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost}
 	if h.fast {
@@ -581,8 +570,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	owner, name, _ := strings.Cut(h.repo(), "/")
-	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
+	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
@@ -637,14 +625,14 @@ func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	}
 }
 func (h *mergeBotRuntime) stagings() []mergebot.Staging {
-	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), h.day)
+	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, h.day)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	// A scenario can start before midnight and write its staging after it.
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if !today.Equal(h.day) {
-		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), today)
+		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, today)
 		if err != nil {
 			h.t.Fatal(err)
 		}

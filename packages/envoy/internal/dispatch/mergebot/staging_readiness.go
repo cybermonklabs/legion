@@ -95,9 +95,6 @@ func readinessFact(r Readiness) string {
 	return string(r.Reason)
 }
 
-// memberAdmission is pull request number's admission at head in e: its entry on the admission
-// list, or else the window's hold, which the window records as the pull request's verdict at its
-// head (Held, in Evaluation.Heads) and lists no admission for, so a held member reads as held.
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
 	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
 		return e.Admissions[i], true
