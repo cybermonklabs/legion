@@ -4,7 +4,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { createProject } from "./api";
-import { servedStagedCreatableSince } from "./block-schema";
 import type { DocumentFrame } from "./document-frames";
 import {
   barAction,
@@ -74,13 +73,7 @@ test("the mounted editor's update frames for each typed kind and plain blocks", 
   await mkdir(directory, { recursive: true });
 
   for (const kind of kinds) {
-    // The store creates a kind this build does not create yet for the seed's write alone, and
-    // the shipped schema is back before the page opens (`kindIssue`).
-    const issue = await kindIssue(
-      kind,
-      { project: "FRAMES", title: `Frames of ${kind}` },
-      (since) => expect.poll(servedStagedCreatableSince).toBe(since)
-    );
+    const issue = await kindIssue(kind, { project: "FRAMES", title: `Frames of ${kind}` });
     const artifactId = issue.primary_artifact_id;
     const body = `Edit the ${kind} body.`;
     const editor = documentEditor(page);
