@@ -120,3 +120,61 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		})
 	}
 }
+
+// A known limit, on the safe side: the CI record keeps one run per check name
+// (cistore.Store.applyCheckRun keys runs by name) and the window's view the run of highest id of
+// each name (delivery.applyWindowChecks), so a newer run of lint by another App replaces the
+// Actions run that passed. The head then reads not ready, though GitHub's ruleset, which takes
+// lint from Actions alone, would accept it. Plan task t-ci-record-app keeps the newest run per
+// name and App, and turns the second group's want to #1 as a member. The first group is the
+// control: with the Actions run alone, #1 is ready.
+func TestMergeBotReadyLosesThePinnedRunToANewerRunOfAnotherApp(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	w := newBotWindow(t, mergebot.ModePrint)
+	actions := strconv.FormatInt(actionsApp, 10)
+	w.h.Exec(`update merge_window_repositories set required_checks = $1, required_check_apps = $2::jsonb, merge_queue = false where repo = $3`,
+		[]string{"lint"}, `{"lint": [`+actions+`]}`, mergewindowtest.Repo)
+	state, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)
+	if err != nil || !present {
+		t.Fatalf("initial CI record: present=%v, err=%v", present, err)
+	}
+	state.Number = "1"
+	var snapshot mergewindow.Snapshot
+	onEvaluation := w.h.Evaluator.OnEvaluation
+	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		snapshot = s
+		onEvaluation(ctx, repo, s, e)
+	}
+	// judge delivers the record with lint's run, then runs a pass and a step of the bot, and
+	// answers the group the step recorded.
+	judge := func(lint cistore.Check, passes int32) mergebot.Group {
+		t.Helper()
+		state.Checks["lint"] = lint
+		state.Generation++
+		body, err := json.Marshal(cistore.SummaryOf(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		w.h.Deliver(payload)
+		w.h.Pass()
+		w.requireHooked(t, "a pass after lint's run", passes)
+		w.bot.Step(t.Context())
+		groups := w.groups(t)
+		if len(groups) != int(passes) {
+			t.Fatalf("recorded groups = %+v, want %d", groups, passes)
+		}
+		return groups[len(groups)-1]
+	}
+	if g := judge(cistore.Check{Name: "lint", CheckRunID: 11, AppID: actions, Status: "completed", Conclusion: "success"}, 1); !slices.Equal(botMembers(g), []int{1}) {
+		t.Fatalf("control: with the Actions run of lint alone, #1 must be ready: %+v", g)
+	}
+	other := strconv.FormatInt(mergebot.MergeBotApp, 10)
+	g := judge(cistore.Check{Name: "lint", CheckRunID: 12, AppID: other, Status: "completed", Conclusion: "success"}, 2)
+	pr := snapshot.PullRequests[0]
+	requireLeftOut(t, g, mergebot.LeftOut{Number: 1, Head: pr.Head, Rank: pr.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"})
+}
