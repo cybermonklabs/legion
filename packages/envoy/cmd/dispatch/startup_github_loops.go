@@ -108,9 +108,9 @@ func (startup *startupState) startGitHubLoops() {
 		// verify retry wait and this loop's MinGap. It answers any requests under a lease of its
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
-		// Woken loop: RunWoken schedules the verify poll without a notification wake.
 		reconciler.VerifyLeases = leases.jobs[jobCIVerify]
 		reconciler.VerifyEvery = boot.LeaseInterval
+		// Woken loop: RunWoken schedules the verify poll without a notification wake.
 		runner.startJob(jobCIVerify, func() {
 			duty.RunWoken(ctx, duty.WokenLoop{MinGap: cmp.Or(boot.LeaseInterval, cireconcile.VerifyInterval), Pass: reconciler.Verify})
 		})

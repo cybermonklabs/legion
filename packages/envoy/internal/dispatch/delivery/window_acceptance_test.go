@@ -46,7 +46,7 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 		}
 		got = append(got, line)
 		if fields := strings.Fields(line); fields[1] == "APPROVED" {
-			approvals = append(approvals, mergewindow.Approval{Reviewer: fields[0], Commit: fields[2], Proof: mergewindow.Readiness{Ready: true}})
+			approvals = append(approvals, mergewindow.Approval{Reviewer: fields[0], Commit: fields[2]})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -119,11 +119,7 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 	}
-	// The snapshot's #7, its approval at its head proved as the evaluator proves one.
 	pr := windowPullRequest(read.PullRequests[i])
-	for j := range pr.Approvals {
-		pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
-	}
 	if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok is still running at h1" {
 		t.Fatalf("Ready(#7) = %+v, want not ready while its required ci-ok runs", ready)
 	}

@@ -43,6 +43,7 @@ const (
 	jobSearchItemsWorker
 	jobSearchItemsFill
 	jobSearchIndexBuild
+	jobIndexRetirement
 	jobPriorityMembersFill
 	jobPriorityMembersFieldsFill
 	jobPriorityMembersOrderFill
@@ -80,6 +81,7 @@ const (
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
+	jobEventStoreMigrations
 )
 
 const (
@@ -121,6 +123,7 @@ var jobs = [...]struct {
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
 	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}, []string{"search-items-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
+	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobPriorityMembersFill:            {"priority members fill", workerRole, nil, nil},
 	jobPriorityMembersFieldsFill:      {"priority members fields fill", workerRole, nil, nil},
 	jobPriorityMembersOrderFill:       {"priority members order fill", workerRole, nil, nil},
@@ -159,6 +162,8 @@ var jobs = [...]struct {
 	jobMaintenanceSweep: {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:   {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:    {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
+	// It holds its advisory key on a session of the shared pool (store.WithClickHouseMigrationKey).
+	jobEventStoreMigrations: {"event store migrations", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

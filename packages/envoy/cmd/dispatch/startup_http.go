@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -145,6 +146,7 @@ func (state *startupState) prepareServer() {
 	// a tenth of the database time this process charged in the minute that ended
 	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
 	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	// Per-process worker.
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }
 	// exitAfterIntakes ends a process that started its intakes, keyword fill, counts loop,
@@ -202,7 +204,9 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuerHealth, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.

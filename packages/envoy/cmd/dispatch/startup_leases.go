@@ -20,10 +20,6 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 		}
 	}
 	runner = jobRunner{roles: boot.Roles}
-	// A leased pass takes a named session advisory lock (duty.Exclusive) on its own connection,
-	// not a request connection, so boot reserves the lease pool's callers before it opens any
-	// pool. main.go defines the classes of background work; each start in this command names its
-	// own class.
 	leaseCallers = store.NewLeaseCallers(boot.Roles)
 	var err error
 	leases, err = reserveBootLeases(boot.Roles, leaseCallers)
