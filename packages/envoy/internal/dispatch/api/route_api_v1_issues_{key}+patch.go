@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1IssuesKey = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/issues/{key}",
 	Auth:    authAny,

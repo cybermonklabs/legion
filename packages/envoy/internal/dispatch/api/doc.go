@@ -48,9 +48,15 @@
 // types from @legion/contracts and v2 types from @legion/contracts/dispatch-api-v2. Do not write a
 // second set of types when you add a route.
 //
-// # Route files and the route adopter
+// # Routes and route files
 //
-// Use one route_<path>+<method>.go file per declaration. A v1 route uses declareRoute and sets
+// A route is one operation file in its module's operation package and one binding in its
+// module's handler package. Its policy comes from the operation or the module's defaults, and its
+// entries go in the module's own test files. A route still in this package keeps its route file
+// here until its module moves.
+//
+// Such a route file is route_<path>+<method>.go, one per declaration, named by the rule that the
+// code-rule analyzer routefiles holds. A v1 route uses declareRoute and sets
 // Successor when it has one. A v2 row uses declareRow and names its facts in the row’s columns.
 //
 // The shared delivery and Legion rows declare both versions in their v2 route file. A test hook
@@ -58,8 +64,6 @@
 //
 // A v1 route added after the v2 freeze has no Successor until its v2 route exists.
 // testdata/v1-awaiting-v2-routes.txt lists those routes.
-//
-// See the dispatch-route-adopt command documentation in cmd/dispatch-route-adopt/main.go.
 //
 // # Rules for API v2
 //
@@ -592,6 +596,12 @@
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
+//
+// Each write of an access group appends access_group.changed (access.PutGroup, access.DeleteGroup).
+// The payload contains only name and change. The change is created, updated or deleted. The event
+// has no issue or project owner. It has null issue_key, empty project and zero seq. It sends no
+// wake or NATS subject. The dashboard reads every question map again, as it does on
+// project.access_changed.
 //
 // github_repository.invalidated carries repository_ids and every_repository. The delivery intake
 // appends it as the system actor github-events, in the transaction that applies a verified GitHub

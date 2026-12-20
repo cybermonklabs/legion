@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyStatusChange = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/status-change",
 	Auth:    authAny,
@@ -35,9 +35,13 @@ var _ = declareRoute(routeDecl{
 		"would leave. relation is parent or child. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
 		"If every attempt finds that the issues changed, it applies nothing.",
-	Handler:    (*server).changeIssueStatus,
-	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: scopeProject,
+	Handler:          (*server).changeIssueStatus,
+	Replay:           statusChangeReplay,
+	Resumes:          true,
+	RefuseKey:        (*server).refuseStatusChangeKey,
+	StatusChangeForm: true,
+	Successor:        successorIs(http.MethodPatch, "/issues/{key}"),
+	WriteClass:       scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: statusChangeAnswer{}, Request: statusChangeInput{},
 		Refusals: []routeAnswer{

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routeDeleteMessagesId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +

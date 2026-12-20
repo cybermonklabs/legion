@@ -121,7 +121,7 @@ var searchRecordsList = listBounds{Default: 100, Max: 500}
 // searchedAtPosition is the read's position, as every log route has one: a record's searched_at,
 // and its id to break a tie between two searches of one instant, as the index on the two orders
 // them.
-var searchedAtPosition = positionField{Field: "searched_at,id", Type: positionTimeAndID}
+var searchedAtPosition = positionField{Field: "searched_at,id", Type: PositionTimeAndID}
 
 // searchRecordsWindowMax is the widest window one read of the records takes. Every reader reads
 // one UTC day at a time, and the bound holds the page's exact total, which counts every record the

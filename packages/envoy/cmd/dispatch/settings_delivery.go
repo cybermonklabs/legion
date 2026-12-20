@@ -24,7 +24,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 137,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
-			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds, cancels a staging whose run has not started after 10 seconds and binds a CI send's run after 2 seconds, in place of a deployment's minute, 2 minutes, 10 minutes and 2 minutes, for an end-to-end test whose holds, verdicts, tree checks and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
+			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 

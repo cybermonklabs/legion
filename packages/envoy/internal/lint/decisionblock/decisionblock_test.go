@@ -11,15 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// census is the rows' census: the testdata's ask route exempt, its handoff's /api/v2 route exempt
-// though it checks its body, a route the testdata does not serve exempt, and the comment, message
-// and broadcast writes seen.
+// census is the rows' census: the comment, message and broadcast writes seen. The testdata's
+// exemptions are its declarations' own: its ask route, by a constant; its handoff row, though it
+// checks its body, by a constant expression; and its GET, which the server keys at neither mount.
 var census = Census{
-	Exempt: []Exemption{
-		{"POST /api/v1/asks", "asks are left alone"},
-		{"POST /api/v2/handoffs", "a handoff's body is JSON"},
-		{"POST /api/v1/retired", "a retired route"},
-	},
 	Sees: []string{"POST /api/v1/comments", "POST /api/v2/messages", "POST /api/v2/broadcasts"},
 }
 
@@ -36,20 +31,34 @@ func unchecked(root string, line int, route string) string {
 	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores an ask block unrefused", root, line, route)
 }
 
+// declared is each report of the testdata's own exemptions, as root reports them: the handoff
+// row's at both its mounts, since it reaches the check, and the GET's, which the server keys at
+// neither of its mounts.
+func declared(root string) []string {
+	return []string{
+		fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:87: decisionblock: POST /api/v1/handoffs reaches api.blockBoundError(itemblocks.Check(...)), so its declaration's DecisionBlockExempt (a handoff's body is JSON) is false", root),
+		fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:87: decisionblock: POST /api/v2/handoffs reaches api.blockBoundError(itemblocks.Check(...)), so its declaration's DecisionBlockExempt (a handoff's body is JSON) is false", root),
+		fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:91: decisionblock: GET /api/v1/comments states DecisionBlockExempt (a read), but the server keys no route its declaration serves", root),
+	}
+}
+
 // In each root that
 // holds api: a keyed route whose request carries a body string and reaches no check is reported
 // at its declaration: the plant, an edit whose check is gone, at both its
 // mounts; an arm of a kind union that a package-level variable holds, whose body is named under
 // tag options, at its /api/v2 mount, the one the server keys; a DELETE at its /api/v2 mount, the
 // one the server keys; a test hook's POST at both its mounts; and a route that words a refusal of
-// its own beside a check it does not hand the helper. An exemption whose route reaches the check
-// is reported at its declaration, and one whose route the server does not serve at api's clause.
-// What the rule leaves is not: a check in the handler, in a helper, in a function literal handed
-// to a call, in a function a field holds, in the method an interface's call reaches, and under a
-// condition; a request whose body is read through a pointer or promoted from an embedded struct
-// and checked; a request whose body is a member of an embedded struct a json tag names; the arms
-// of a state union that carry no body; a keyed route with no request type; a member named body in
-// Go and something else in JSON; a body that is no string; an exempt route; a GET; a row of the
+// its own beside a check it does not hand the helper. An exemption a declaration states is
+// reported at its declaration where its route reaches the check, and where the server keys no
+// route of the declaration. What the rule leaves is not: a check in the handler, in a helper, in a
+// function literal handed to a call, in a function a field holds, in the method an interface's
+// call reaches, and under a condition; a request whose body is read through a pointer or promoted
+// from an embedded struct and checked; a request whose body is a member of an embedded struct a
+// json tag names; the arms of a state union that carry no body; a keyed route with no request
+// type; a member named body in Go and something else in JSON; a body that is no string; a route
+// its declaration exempts; a keyed route its declaration exempts whose request carries no body
+// string, which the rule does not judge; a row of both versions that states an exemption and is
+// keyed at /api/v2 alone, whose unkeyed /api/v1 mount is no stale exemption; a GET; a row of the
 // INFRA-979 tree; and a route api's own test file declares. The census's three seen routes hold.
 //
 // The request types here: none at all (the pin), no body (the ask's state), the comment write, the
@@ -61,16 +70,15 @@ func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 	var want []string
 	for _, root := range rootNames {
 		want = append(want,
-			fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:3: decisionblock: decisionblock.Exempt names POST /api/v1/retired, which the server does not serve as a keyed route", root),
-			unchecked(root, 58, "PATCH /api/v1/comments/{id}"),
-			unchecked(root, 58, "PATCH /api/v2/comments/{id}"),
-			unchecked(root, 73, "PUT /api/v2/marks/{id}"),
-			fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:85: decisionblock: POST /api/v2/handoffs reaches api.blockBoundError(itemblocks.Check(...)), so its exemption in decisionblock.Exempt (a handoff's body is JSON) is false", root),
-			unchecked(root, 95, "POST /api/v1/_test/seed"),
-			unchecked(root, 95, "POST /api/v2/_test/seed"),
-			unchecked(root, 99, "POST /api/v1/wordings"),
-			unchecked(root, 101, "DELETE /api/v2/notes/{id}"),
+			unchecked(root, 60, "PATCH /api/v1/comments/{id}"),
+			unchecked(root, 60, "PATCH /api/v2/comments/{id}"),
+			unchecked(root, 75, "PUT /api/v2/marks/{id}"),
+			unchecked(root, 97, "POST /api/v1/_test/seed"),
+			unchecked(root, 97, "POST /api/v2/_test/seed"),
+			unchecked(root, 101, "POST /api/v1/wordings"),
+			unchecked(root, 103, "DELETE /api/v2/notes/{id}"),
 		)
+		want = append(want, declared(root)...)
 	}
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Unmatched, roots...), want...)
@@ -78,25 +86,25 @@ func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 
 // A seen route the
 // table does not serve, at api's clause; one whose request carries no body string, and one that
-// reaches no check (the plant, the edit whose check is gone), at their declarations. With no
-// exemption the ask route, which takes a body and checks nothing, is reported as well.
+// reaches no check (the plant, the edit whose check is gone), at their declarations. The
+// declarations' own exemptions stand whatever the census says: the ask route is not reported.
 func TestASeenRouteTheRuleDoesNotSeeIsReported(t *testing.T) {
 	t.Parallel()
 	blind := Census{Sees: []string{"POST /api/v1/gone", "POST /api/v1/reasons", "PATCH /api/v2/comments/{id}"}}
 	root := "cmd/server"
 	want := []string{
 		root + ": internal/dispatch/api/routes_table.go:3: decisionblock: the rule reads no keyed route POST /api/v1/gone (decisionblock.Sees) off api's route table",
-		unchecked(root, 58, "PATCH /api/v1/comments/{id}"),
-		unchecked(root, 58, "PATCH /api/v2/comments/{id}"),
-		root + ": internal/dispatch/api/routes_table.go:58: decisionblock: the rule does not reach api.blockBoundError(itemblocks.Check(...)) from PATCH /api/v2/comments/{id} (decisionblock.Sees), which calls it",
-		unchecked(root, 73, "PUT /api/v2/marks/{id}"),
-		root + ": internal/dispatch/api/routes_table.go:79: decisionblock: the rule reads no body string on POST /api/v1/reasons (decisionblock.Sees), the route that stores one",
-		unchecked(root, 83, "POST /api/v1/asks"),
-		unchecked(root, 95, "POST /api/v1/_test/seed"),
-		unchecked(root, 95, "POST /api/v2/_test/seed"),
-		unchecked(root, 99, "POST /api/v1/wordings"),
-		unchecked(root, 101, "DELETE /api/v2/notes/{id}"),
+		unchecked(root, 60, "PATCH /api/v1/comments/{id}"),
+		unchecked(root, 60, "PATCH /api/v2/comments/{id}"),
+		root + ": internal/dispatch/api/routes_table.go:60: decisionblock: the rule does not reach api.blockBoundError(itemblocks.Check(...)) from PATCH /api/v2/comments/{id} (decisionblock.Sees), which calls it",
+		unchecked(root, 75, "PUT /api/v2/marks/{id}"),
+		root + ": internal/dispatch/api/routes_table.go:81: decisionblock: the rule reads no body string on POST /api/v1/reasons (decisionblock.Sees), the route that stores one",
+		unchecked(root, 97, "POST /api/v1/_test/seed"),
+		unchecked(root, 97, "POST /api/v2/_test/seed"),
+		unchecked(root, 101, "POST /api/v1/wordings"),
+		unchecked(root, 103, "DELETE /api/v2/notes/{id}"),
 	}
+	want = append(want, declared(root)...)
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(blind), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
 }
@@ -128,20 +136,22 @@ func TestAGoneRefusalIsReported(t *testing.T) {
 }
 
 // A route declaration whose method, pattern, handler, test-hook mark, shape, versions, INFRA-979
-// mark or body the route reader cannot read is reported at that field, one row each.
+// mark, body or decision-block exemption the route reader cannot read is reported at that field,
+// one row each.
 func TestAFieldTheReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
 	at := func(line int, field, why string) string {
 		return fmt.Sprintf("cmd/server: internal/dispatch/api/routes_table.go:%d: decisionblock: the route reader cannot read the %s of a route of package api (%s", line, field, why)
 	}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "unread"), newAnalyzer(Census{}), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
-		at(67, "Method", "a Method that is no Method constant of net/http"),
-		at(69, "Pattern", "a Pattern that is neither a string literal nor a string constant"),
-		at(71, "Handler", "a Handler that is no method of package api"),
-		at(73, "TestHook", "a TestHook that is no constant"),
-		at(75, "Shape", "a Shape that is no routeShape literal"),
-		at(78, "Versions", "Versions that are no constant"),
-		at(82, "OfINFRA979", "an OfINFRA979 that is no constant"),
-		at(86, "Body", "a Body that is no requestBody literal"),
+		at(69, "Method", "a Method that is no Method constant of net/http"),
+		at(71, "Pattern", "a Pattern that is neither a string literal nor a string constant"),
+		at(73, "Handler", "a Handler that is no method of package api"),
+		at(75, "TestHook", "a TestHook that is no constant"),
+		at(77, "Shape", "a Shape that is no routeShape literal"),
+		at(80, "Versions", "Versions that are no constant"),
+		at(84, "OfINFRA979", "an OfINFRA979 that is no constant"),
+		at(88, "Body", "a Body that is no requestBody literal"),
+		at(91, "DecisionBlockExempt", "a DecisionBlockExempt that is no string constant"),
 	)
 }

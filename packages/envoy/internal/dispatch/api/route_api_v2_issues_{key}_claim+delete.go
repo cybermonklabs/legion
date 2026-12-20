@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routeDeleteIssuesKeyClaim = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
 		Description: "Release the issue's claim: its holder, a caller whose credential holds the person scope, or " +

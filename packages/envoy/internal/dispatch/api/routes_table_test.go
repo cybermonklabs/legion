@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -92,86 +91,9 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 
 }
 
-// WriteRouteIndex is what `envoy-dispatch routes` prints and the docs site's API reference is
-// generated from: every route of one version, as GET /api/v1 or GET /api/v2 serves it, and no test
-// hook. Each index lists its own version's routes alone, and GET /api/v2 answers them all on one
-// page.
-func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		prefix := versionPrefix(version)
-		t.Run(prefix, func(t *testing.T) {
-			var output bytes.Buffer
-			if err := WriteRouteIndex(&output, int(version)); err != nil {
-				t.Fatal(err)
-			}
-			type printedEntry struct {
-				Method      string    `json:"method"`
-				Path        string    `json:"path"`
-				Auth        routeAuth `json:"auth"`
-				Description string    `json:"description"`
-			}
-			var printed struct {
-				Routes []printedEntry `json:"routes"`
-				Items  []printedEntry `json:"items"`
-				Total  int            `json:"total"`
-				Limit  int            `json:"limit"`
-				Offset int            `json:"offset"`
-			}
-			if err := json.Unmarshal(output.Bytes(), &printed); err != nil {
-				t.Fatalf("decode %q: %v", output.String(), err)
-			}
-			entries := printed.Routes
-			if version == apiV2 {
-				entries = printed.Items
-				if printed.Routes != nil || printed.Total != len(entries) || printed.Limit != len(entries) || printed.Offset != 0 {
-					t.Errorf("GET /api/v2 answers routes %v, total %d, limit %d, offset %d over %d items; want every route on one page",
-						printed.Routes, printed.Total, printed.Limit, printed.Offset, len(entries))
-				}
-			}
-			table := servedAt(version, (&server{}).routes())
-			if len(entries) != len(table) {
-				t.Fatalf("printed %d routes, %s serves %d", len(entries), prefix, len(table))
-			}
-			byKey := make(map[string]printedEntry, len(entries))
-			for _, entry := range entries {
-				byKey[entry.Method+" "+entry.Path] = entry
-			}
-			for _, route := range table {
-				entry, ok := byKey[route.Method+" "+route.Pattern]
-				if !ok {
-					t.Errorf("%s %s missing from the printed index", route.Method, route.Pattern)
-					continue
-				}
-				if entry.Auth != route.Auth || entry.Description != route.Description {
-					t.Errorf("%s %s printed as auth %q, description %q; the table says %q, %q", route.Method, route.Pattern, entry.Auth, entry.Description, route.Auth, route.Description)
-				}
-			}
-			for _, entry := range entries {
-				if strings.Contains(entry.Path, "/_test") {
-					t.Errorf("printed index carries test hook %s %s", entry.Method, entry.Path)
-				}
-				if entry.Path != prefix && !strings.HasPrefix(entry.Path, prefix+"/") {
-					t.Errorf("the %s index lists %s %s", prefix, entry.Method, entry.Path)
-				}
-			}
-
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, prefix, nil))
-			if served := response.Body.String(); served != output.String() {
-				t.Fatalf("printed index differs from GET %s:\nprinted %s\nserved  %s", prefix, output.String(), served)
-			}
-		})
-	}
-	if err := WriteRouteIndex(io.Discard, 3); err == nil {
-		t.Error("WriteRouteIndex printed an index of version 3, which the API does not have")
-	}
-}
-
-// The table is the registration: every row is mounted, every row is described, and no row is
-// listed twice.
+// routesTablePinsEveryRegisteredRoute is TestRoutesTablePinsEveryRegisteredRoute's walk of routes,
+// the composed routes, and hooked, the composed routes with the test hooks in. The table is the
+// registration: every row is mounted, every row is described, and no row is listed twice.
 //
 // No count is pinned. A count is one number two branches cannot both be right about: a branch
 // that adds a route updates it, and the base that added one first then makes that branch's
@@ -180,9 +102,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 // records that failure: "routes() has 147 rows, want 146: the base had added a route"). A route
 // added or removed is a file added or removed, which a diff shows by its name, and two branches
 // that each add one merge two new files.
-func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
-	t.Parallel()
-	routes := (&server{}).routes()
+func routesTablePinsEveryRegisteredRoute(t *testing.T, routes, hooked []apiRoute) {
 	seen := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
@@ -205,12 +125,12 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	// The table with the test hooks is this one and the hooks, each by name at its /api/v1 path
 	// and at its /api/v2/_test path, so a table that loses one row and gains another fails naming
 	// both, where a count of its rows would pass.
-	hooked := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		hooked[route.Method+" "+route.Pattern] = true
+	hookedNames := map[string]bool{}
+	for _, route := range hooked {
+		hookedNames[route.Method+" "+route.Pattern] = true
 	}
 	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
-	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
+	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hookedNames, want)
 }
 
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
@@ -261,10 +181,11 @@ func duplicateRoutes(routes []routeDecl) []string {
 // declaration planted a second time names it, and names nothing else.
 func TestNoRouteIsDeclaredTwice(t *testing.T) {
 	t.Parallel()
-	if len(routeRegistry) == 0 {
+	declarations := packageRegistries().declarations()
+	if len(declarations) == 0 {
 		t.Fatal("the registry holds no route, so this walk read nothing")
 	}
-	if duplicates := duplicateRoutes(routeRegistry); len(duplicates) > 0 {
+	if duplicates := duplicateRoutes(declarations); len(duplicates) > 0 {
 		t.Fatalf("routes declared more than once:\n%s", strings.Join(duplicates, "\n"))
 	}
 
@@ -274,7 +195,7 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 			t.Fatal("no route declares POST /api/v1/issues/{key}/comments")
 		}
 		planted.Description = "a second declaration, written in another file"
-		duplicates := duplicateRoutes(append(slices.Clone(routeRegistry), planted))
+		duplicates := duplicateRoutes(append(slices.Clone(declarations), planted))
 		want := []string{"POST /api/v1/issues/{key}/comments is declared 2 times"}
 		if !slices.Equal(duplicates, want) {
 			t.Fatalf("the walk answered %q, want %q", duplicates, want)
@@ -781,7 +702,7 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		}
 	}
 	scoped := 0
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		if len(route.OAuthScopes) > 0 {
 			scoped++
 		}

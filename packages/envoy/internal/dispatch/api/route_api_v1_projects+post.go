@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1Projects = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/projects",
 	Auth:    authAny,

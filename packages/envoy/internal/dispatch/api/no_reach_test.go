@@ -71,25 +71,27 @@ var contractsOf = map[apiVersion]versionContracts{
 	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
 }
 
-// TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
-// tuple store is a second way to hold what Dispatch already held, so the risk it carries is
-// reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
-func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
-	t.Parallel()
-	t.Run("the person read is one route and takes no kind, filter or traversal", onePersonRead)
+// theStoreAddsNoReachAndNoReadChangesShape is TestTheStoreAddsNoReachAndNoReadChangesShape's walk
+// of served and hooked, the composed routes without the test hooks and with them, and is this
+// child's negative control. The node and tuple store is a second way to hold what Dispatch already
+// held, so the risk it carries is reach: a new read that answers more than the read it stands
+// beside, or an old read that quietly answers something else. Each sub-test holds one half of that.
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served, hooked []apiRoute) {
+	t.Run("the person read is one route and takes no kind, filter or traversal", func(t *testing.T) { onePersonRead(t, hooked) })
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("every route the table held before this child keeps the shape the contracts declare", declaredShapesUnchanged)
-	t.Run("a declared shape is not an authorization", threeBadRequests)
+	t.Run("every route the table held before this child keeps the shape the contracts declare", func(t *testing.T) {
+		declaredShapesUnchanged(t, hooked)
+	})
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("the comment read and the block read are unchanged, in answer and in plan", readsUnchanged)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
 
-// onePersonRead: the store's one new read is one row of the table, with its own description and
-// its own auth mode, and nothing in it lets a caller choose what the store is asked.
-func onePersonRead(t *testing.T) {
-	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+// onePersonRead: the store's one new read is one row of rows, the composed routes with the test
+// hooks in, with its own description and its own auth mode, and nothing in it lets a caller choose
+// what the store is asked.
+func onePersonRead(t *testing.T, rows []apiRoute) {
 	var found []apiRoute
 	for _, route := range rows {
 		if strings.HasPrefix(route.Pattern, "/api/v1/people/") {
@@ -337,11 +339,11 @@ func routeNames(routes []apiRoute) []string {
 	return names
 }
 
-// routesBeforeThisChild is every row of the table but the one this child added.
-func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
+// routesBeforeThisChild is every row of table, the composed routes, but the one this child added.
+func routesBeforeThisChild(t *testing.T, table []apiRoute) []apiRoute {
 	t.Helper()
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range table {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -353,7 +355,8 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	return rows
 }
 
-// declaredShapesUnchanged walks every route the table held before this child and reads the shape
+// declaredShapesUnchanged walks every route of table, the composed routes with the test hooks in,
+// that the table held before this child, and reads the shape
 // it answers out of what the contracts package declares for the version it is mounted under: an
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
 // /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
@@ -369,9 +372,9 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // every schema of each document, field for field. And the version's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
 // answers.
-func declaredShapesUnchanged(t *testing.T) {
+func declaredShapesUnchanged(t *testing.T, table []apiRoute) {
 	root := repositoryRoot(t)
-	routes := routesBeforeThisChild(t, true)
+	routes := routesBeforeThisChild(t, table)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		files := contractsOf[version]
 		documentPath := openAPIDocumentPathOf(version)
@@ -474,16 +477,17 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     without them, status and rows alike, as the base build answered it; and a route the /api/v2
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
-func threeBadRequests(t *testing.T) {
+func threeBadRequests(t *testing.T, table []apiRoute) {
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
-	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
-	// a route the server does not serve answers 404 to every caller rather than refusing one.
-	rows := routesBeforeThisChild(t, false)
+	// The production table, the composed routes without the test hooks: a test hook is mounted
+	// only where Deps.TestHooksEnabled is set, and a route the server does not serve answers 404 to
+	// every caller rather than refusing one.
+	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
 		if route.Auth == authPublic {
@@ -661,7 +665,7 @@ func threeBadRequests(t *testing.T) {
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal queryKeyUnknownBody
+			var refusal QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := declaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
@@ -690,62 +694,11 @@ func threeBadRequests(t *testing.T) {
 // with what it would need, of each version. Their traversal probe still runs, and still has to
 // answer as the plain read answers - or, on a route the /api/v2 decoder reads, the refusal of an
 // undeclared key - but reads nothing.
-var routesNoSeedAnswers = map[string]string{
-	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
-	"GET /api/v1/delivery/timeline":                                      "delivery settings",
-	"GET /api/v1/delivery/measures":                                      "delivery settings",
-	"GET /api/v1/delivery/pipeline":                                      "delivery settings",
-	"GET /api/v1/delivery/runs/{id}":                                     "a delivery run",
-	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
-	"GET /api/v1/handoffs/{id}":                                          "a handoff",
-	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
-	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
-	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
-	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
-	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
-	"GET /api/v1/signins":                                                "the agent-secrets broker",
-	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
-	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
+var routesNoSeedAnswers = map[string]string{}
 
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
-	"GET /api/v2/delivery/timeline":                            "delivery settings",
-	"GET /api/v2/delivery/measures":                            "delivery settings",
-	"GET /api/v2/delivery/pipeline":                            "delivery settings",
-	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
-	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
-	"GET /api/v2/handoffs/{id}":                                "a handoff",
-	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
-	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
-	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
-	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
-	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
-	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
-	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
-	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
-	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
-	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
-
-	// Served at both versions by one row each.
-	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
-
-	// Served at both versions by one row; every caller of the probe is a header identity.
-	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
-	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
-
-	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
-	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
+// AddRoutesNoSeedAnswers adds entries to routesNoSeedAnswers, each from the module file of its route (addToMap).
+func AddRoutesNoSeedAnswers(entries map[string]string) struct{} {
+	return addToMap("routesNoSeedAnswers", routesNoSeedAnswers, entries, servedAsKeyed)
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -852,10 +805,11 @@ func routeProbeQueries(owned crossProject) map[string]string {
 // object, whose shape is its keys (answerShape), which a row added beneath it leaves as they were:
 // search, the replies, the answers, a person's nodes, the related checks. The /api/v2 reads of
 // the event log need no bound: the decoder refuses their walked read before it reads a row.
-var growingReads = map[string]func(answered []byte) (string, bool){
-	"GET /api/v1/events/log":            eventLogBound,
-	"GET /api/v1/issues/{key}/events":   eventFeedBound,
-	"GET /api/v1/artifacts/{id}/events": eventFeedBound,
+var growingReads = map[string]func(answered []byte) (string, bool){}
+
+// AddGrowingReads adds entries to growingReads, each from the module file of its route (addToMap).
+func AddGrowingReads(entries map[string]func(answered []byte) (string, bool)) struct{} {
+	return addToMap("growingReads", growingReads, entries, servedAsKeyed)
 }
 
 // eventFeedBound holds a read of one issue's or one project document's events to the events

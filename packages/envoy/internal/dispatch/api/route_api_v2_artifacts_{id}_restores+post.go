@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Auth: authAny,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +

@@ -79,7 +79,7 @@ const askRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 // v2AskList is the List of the ask lists: no bounds of their own, so 50 and 200
-// (listBounds.limits), which each list's description words its page from.
+// (ListBounds.Limits), which each list's description words its page from.
 var v2AskList = listBounds{}
 
 // askWriteV2 is the ask a /api/v2 write of one answers and the core of a read of one (askV2): the
@@ -144,7 +144,7 @@ type askListV2Query struct {
 	// Project keeps the asks of these projects.
 	Project []string `query:"project"`
 	// WaitingOn is me, a person's email, or none: the asks no step names anybody for.
-	WaitingOn queryFilter[string] `query:"waiting_on"`
+	WaitingOn QueryFilter[string] `query:"waiting_on"`
 	// AuthorSession keeps the asks one session asked.
 	AuthorSession string `query:"author_session"`
 	// Source is `<kind>:<id>`, a reference source whose document's question map the list reads.
@@ -155,7 +155,7 @@ type askListV2Query struct {
 	// Include adds thread, which renders each listed row whole (renders), and mark.
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 	// Sort is priority (the Inbox's order) or created_at.
-	Sort querySort `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort QuerySort `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 // askListV2 is the body GET /api/v2/asks answers.
@@ -605,7 +605,7 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 // (listInbox): the issue's priority, unset last, then whose turn it is, a person's before an
 // agent's ('human' sorts after 'agent', so descending), then the latest activity, newest first;
 // a sort descending after a - reverses every key of it.
-func askListOrder(sort querySort) string {
+func askListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
 		return "a.created_at desc, a.id desc"

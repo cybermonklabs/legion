@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -240,7 +241,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, dispatchapp.MountAPI)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work to end once the test's lifetime ended", background.Wait)
 	})
@@ -435,7 +436,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),

@@ -36,7 +36,7 @@ func TestEveryRouteThatNamesABlockToReplyToTakesItsQuote(t *testing.T) {
 		"POST /api/v2/messages/{id}/replies",
 	}
 	var found []string
-	routes := slices.SortedFunc(slices.Values(routeRegistry), func(a, b routeDecl) int {
+	routes := slices.SortedFunc(slices.Values(packageRegistries().declarations()), func(a, b routeDecl) int {
 		return cmp.Compare(a.Method+" "+a.Pattern, b.Method+" "+b.Pattern)
 	})
 	requests := map[string]any{}

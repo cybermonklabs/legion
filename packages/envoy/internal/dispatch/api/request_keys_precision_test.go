@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -265,40 +266,27 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	}
 }
 
-// Every route the keyed layer's own tables name - those that replay a recovery point, read the
-// post a kept answer holds again, never keep their answer, take an upload's body, or read a body
-// of their own size (handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute) - is a route
-// the server registers and keys (keyedMethod): a pattern spelled wrong would silently turn its rule
-// off.
+// Every route whose declaration states a keyed-layer fact - a recovery point a repeat replays
+// (Replay), the post a kept answer holds read again (Reread), a write whose steps a repeat resumes
+// (Resumes), an answer no key keeps (AnswerHoldsSecret) or a body bound of its own (BodyLimit) - is
+// a route the server keys (keyedMethod): such a fact on a route the keyed layer never runs would be
+// a rule nothing applies.
 func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	t.Parallel()
-	registered := map[string]bool{}
 	for _, route := range (&server{}).routes() {
-		if keyedMethod(route) {
-			registered[route.Method+" "+route.Pattern] = true
-		}
-	}
-	tables := map[string][]string{}
-	for route := range (&server{}).keyedReplays() {
-		tables["keyedReplays"] = append(tables["keyedReplays"], route)
-	}
-	for route := range answerHoldsSecret {
-		tables["answerHoldsSecret"] = append(tables["answerHoldsSecret"], route)
-	}
-	for route := range keyedRereads {
-		tables["keyedRereads"] = append(tables["keyedRereads"], route)
-	}
-	for route := range keyedUploads {
-		tables["keyedUploads"] = append(tables["keyedUploads"], route)
-	}
-	tables["handoffWriteRoute"] = []string{handoffWriteRoute}
-	tables["markdownRoundTripRoute"] = []string{markdownRoundTripRoute}
-	tables["fileRoundTripRoute"] = []string{fileRoundTripRoute}
-	for table, routes := range tables {
-		for _, route := range routes {
-			if !registered[route] {
-				t.Errorf("%s names %q, which is no registered route the server keys", table, route)
+		var states []string
+		for fact, stated := range map[string]bool{
+			"Replay": route.Replay != nil, "Reread": route.Reread != nil, "Resumes": route.Resumes,
+			"AnswerHoldsSecret": route.AnswerHoldsSecret,
+			"BodyLimit":         !route.columns && route.BodyLimit != jsonBodyLimit,
+		} {
+			if stated {
+				states = append(states, fact)
 			}
+		}
+		if len(states) > 0 && !keyedMethod(route) {
+			slices.Sort(states)
+			t.Errorf("%s %s states %s, and the server does not key it", route.Method, route.Pattern, strings.Join(states, ", "))
 		}
 	}
 }

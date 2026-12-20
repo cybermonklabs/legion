@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ArtifactsIdApprovalRequests = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/approval-requests",
 	Auth:    authAny,

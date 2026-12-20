@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchAsksId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Change an open ask: reword it, " +
@@ -34,5 +34,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 		),
+		DecisionBlockExempt: askEditExemption,
 	}
 })

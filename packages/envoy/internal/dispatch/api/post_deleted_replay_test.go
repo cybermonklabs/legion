@@ -1,6 +1,6 @@
 // post_deleted_replay_test.go holds R3 of dispatch://INFRA-1523 on the keyed path: a repeat of a
 // key whose first answer holds a post's body is answered with the post as it stands now
-// (keyedRereads, request_keys.go), so a post deleted since gives the repeat no part of its body.
+// (routeDecl.Reread, request_keys.go), so a post deleted since gives the repeat no part of its body.
 package api
 
 import (

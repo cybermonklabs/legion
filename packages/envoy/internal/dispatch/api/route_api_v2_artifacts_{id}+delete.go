@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routeDeleteArtifactsId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Remove a document of an open issue that is still untouched: made by typing a title and never " +

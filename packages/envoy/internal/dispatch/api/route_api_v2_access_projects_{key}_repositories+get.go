@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Auth: authAny, Versions: onlyV2,
 		// Reads the project's row, the parent chains of its issues and their pull requests in one
 		// read-only snapshot, for the listed service accounts alone.
 		Read: readNoHistory,

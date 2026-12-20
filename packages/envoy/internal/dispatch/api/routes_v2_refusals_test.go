@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestV2Refusals is c-refusals of dispatch://INFRA-4071 as far as the api
-// package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
+// v2Refusals is TestV2Refusals' walk, on a tour whose routes are table's, the composed routes with
+// their test hooks in (routeTour.walking), and holds the /api/v2 refusals as far as the api package
+// reaches them: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
 // missing-objects subtest covers every route whose path names an object Dispatch stores; a route
 // whose path names a session, and the app-installation read, answer as /api/v1 does; and a parent
 // loop and a dependency loop are declared with one code and answer it, each sent to PATCH
@@ -20,9 +21,8 @@ import (
 // /api/v1 answers; one condition with one code is TestOneConditionOneCode; the unknown path,
 // /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
 // package.
-func TestV2Refusals(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
+func v2Refusals(t *testing.T, table []apiRoute) {
+	tour := newRouteTour(t).walking(table)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {
 		response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/NOPE-9/comments", nil, "alice")
@@ -43,7 +43,7 @@ func TestV2Refusals(t *testing.T) {
 		}
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			for _, wildcard := range patternWildcards(route.Pattern) {
+			for _, wildcard := range PatternWildcards(route.Pattern) {
 				if !namesAStoredObject(route, wildcard) {
 					continue
 				}

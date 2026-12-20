@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/design-gate-changes"] = rowDrive{
-		target:    "/api/v2/design-gate-changes?day=2026-12-07",
-		statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`),
-	}
-}
-
 // designGateChangeCount is how many changes design_gate_changes holds for issue.
 func designGateChangeCount(t *testing.T, database *store.Store, issue string) int64 {
 	t.Helper()

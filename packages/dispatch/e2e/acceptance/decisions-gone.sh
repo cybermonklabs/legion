@@ -901,9 +901,9 @@ for sentence in "${planted[@]}"; do
 done
 pass words "the matcher flags each of the ${#planted[@]} planted sentences"
 
-# Each route is declared in a file of its own, route_<path>+<method>.go
-# (packages/envoy/internal/dispatch/routefile says how a pattern is written into the name), whose
-# routeDecl states the route's description on one line: `Description: "...",`.
+# Each route is declared in a file of its own, route_<path>+<method>.go, named by the rule that
+# the code-rule analyzer routefiles holds, and that file's routeDecl states the route's
+# description on one line: `Description: "...",`.
 readonly api_dir="$root/packages/envoy/internal/dispatch/api"
 readonly page_path=docs/site/src/content/docs/dispatch/issues-and-projects.md
 for named in \

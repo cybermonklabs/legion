@@ -18,13 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
-// without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST route whose declaration
-// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
-// server's own - on a server seeded with one object of each kind, settles every document the
-// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
-// read, which names any row left without a node, with no project, or with another than its row's.
+// everyCreateStoresItsNode is TestEveryCreateStoresItsNode's walk of routes, the composed routes
+// with the test hooks in. It holds every write route to leaving no row of a project-owned kind
+// without its node in the project, or between the parties, the row belongs to (the node a read
+// limited to a project depends on). It calls every POST route whose declaration states a write
+// class (routeDecl.WriteClass) - read from the declarations the composed routes were mounted
+// from, so the set is the server's own - on a server seeded with one object of each kind, settles
+// every document the calls left owing a settlement, then asks graphcensus.ProjectComplete, the
+// census's completeness read, which names any row left without a node, with no project, or with
+// another than its row's.
 //
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
@@ -42,14 +44,13 @@ import (
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
-func TestEveryCreateStoresItsNode(t *testing.T) {
-	t.Parallel()
+func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for _, route := range routeRegistry {
+	for _, route := range declarationsOf(routes) {
 		if route.Method == http.MethodPost && route.WriteClass != "" {
 			posts = append(posts, route.Method+" "+route.Pattern)
 		}
@@ -305,106 +306,9 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 // block each, and the status change, whose include_children moves the fixture's child, a comment
 // of Dispatch's system actor on the child and one on the issue it names; every other route
 // creates none.
-var postCalls = map[string]postCall{
-	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
-	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
-	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
-	"POST /api/v1/issues/{key}/asks":            {succeeds: true, body: map[string]any{"question": "Does the issue's ask name its project?"}},
-	"POST /api/v1/artifacts/{id}/asks":          {succeeds: true, body: map[string]any{"question": "Does the document's ask name its project?"}},
-	"POST /api/v1/issues/{key}/comments":        {succeeds: true, body: map[string]any{"body": "A remark on the issue."}},
-	"POST /api/v1/issues/{key}/status-change":   {succeeds: true, body: map[string]any{"status": "in_progress", "include_children": true}},
-	"POST /api/v1/artifacts/{id}/comments":      {succeeds: true, body: map[string]any{"body": "A remark on the document."}},
-	"POST /api/v1/issues/{key}/messages":        {succeeds: true, body: map[string]any{"body": "A message on the issue."}},
-	"POST /api/v1/agents/{session_id}/messages": {succeeds: true, body: map[string]any{"body": "Another direct message.", "delivery": "btw"}},
-	"POST /api/v1/broadcasts":                   {succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}},
-	"POST /api/v1/comments/{id}/reply": {succeeds: true, session: true, body: map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it ships."}},
-	"POST /api/v1/messages/{id}/reply": {succeeds: true, session: true, body: map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "All green."}},
-	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
-	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
+var postCalls = map[string]postCall{}
 
-	"POST /api/v1/artifacts/{id}/edits":                  askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":   askBlockEdit("every-create-spec-edit", "Does an edited spec's ask name its project?"),
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits": askBlockEdit("every-create-slug-edit", "Does an ask edited in by slug name its project?"),
-	"POST /api/v1/comments/{id}/accept":                  {succeeds: true, askBlock: acceptedAskBlock},
-	"POST /api/v1/artifacts/{id}/rebuild": {succeeds: true, askBlock: rebuiltAskBlock, body: map[string]any{
-		"markdown": "# Unloadable\n\n" + askBlockMarkdown(rebuiltAskBlock, "Does a rebuilt document's ask name its project?")}},
-	"POST /api/v1/artifacts/{id}/versions":                  {succeeds: true, body: map[string]any{"summary": "The project document, named."}},
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {succeeds: true, body: map[string]any{"summary": "The spec, named."}},
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named by its slug."}},
-
-	"POST /api/v1/issues/{key}/claim":            noObject,
-	"POST /api/v1/issues/{key}/results":          noObject,
-	"POST /api/v1/issues/{key}/results/dry-run":  noObject,
-	"POST /api/v1/issues/{key}/handoffs/{phase}": noObject,
-	"POST /api/v1/results/{id}/retract":          noObject,
-	// The reasoning nodes, a node's state and the pre-mortem conversion:
-	// each writes nodes and tuples of the store alone and no row of a project-owned table, and the
-	// fixture's paths name no node of the issue under {id} and no pre-mortem under {slug}, so each
-	// is called with the empty body and refused.
-	"POST /api/v1/issues/{key}/lenses":                                     noObject,
-	"POST /api/v1/issues/{key}/risks":                                      noObject,
-	"POST /api/v1/issues/{key}/constraints":                                noObject,
-	"POST /api/v1/issues/{key}/nodes/{id}/findings":                        noObject,
-	"POST /api/v1/issues/{key}/nodes/{id}/pointers":                        noObject,
-	"POST /api/v1/issues/{key}/nodes/{id}/state":                           noObject,
-	"POST /api/v1/issues/{key}/nodes/{id}/settle":                          noObject,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":         noObject,
-	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": noObject,
-	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
-	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
-	"POST /api/v1/projects/{key}/related":                                  noObject,
-	"POST /api/v1/projects/{key}/delivery-rank":                            noObject, // Reads a rank decision; creates no object.
-	"POST /api/v1/projects/{key}/results":                                  noObject,
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
-	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                noObject,
-	"POST /api/v1/artifacts/{id}/plan-reviews":                             noObject,
-	"POST /api/v1/artifacts/{id}/_test/outside-schema":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
-	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
-	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
-	"POST /api/v1/asks/{id}/answer":                                        noObject,
-	"POST /api/v1/asks/{id}/resolve":                                       noObject,
-	"POST /api/v1/asks/{id}/decline":                                       noObject,
-	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
-	"POST /api/v1/definitions":                                             noObject,
-	"POST /api/v1/comments/{id}/resolve":                                   noObject,
-	"POST /api/v1/comments/{id}/reopen":                                    noObject,
-	"POST /api/v1/comments/{id}/deliveries":                                noObject,
-	"POST /api/v1/comments/{id}/reject":                                    noObject,
-	"POST /api/v1/messages/{id}/deliveries":                                noObject,
-	"POST /api/v1/going/requests":                                          noObject,
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
-	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
-	"POST /api/v1/me/agent-tokens":                                         noObject,
-	"POST /api/v1/me/inbox/read":                                           noObject,
-	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
-	"POST /api/v1/me/inbox/dismiss":                                        noObject,
-	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
-	"POST /api/v1/projects":                                                noObject,
-	"POST /api/v1/priorities":                                              noObject,
-	"POST /api/v1/deploys":                                                 noObject,
-	"POST /api/v1/delivery/session-groups":                                 noObject,
-	"POST /api/v1/delivery-rank":                                           noObject, // Reads a rank order across projects; creates no object.
-	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
-	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
-	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
-	"POST /api/v1/credential-requests/machine-lookup":                      noObject,
-	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
-	"POST /api/v1/machine-logins/{id}/revoke":                              noObject,
-	"POST /api/v1/signins/{id}/revoke":                                     noObject,
-	"POST /api/v1/live/_test/disconnect":                                   noObject,
-	"POST /api/v1/live/_test/rotate":                                       noObject,
-	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
-	"POST /api/v1/artifacts/_test/schema-recheck":                          noObject,
-	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
-	"POST /api/v1/settings/new-issue/_test":                                noObject,
-	"POST /api/v1/writes/_test/slow":                                       noObject,
-	"POST /api/v1/github/_test/age":                                        noObject,
-	"POST /api/v1/markdown/round-trip":                                     noObject,
-	"POST /api/v1/markdown/file-round-trip":                                noObject,
+// AddPostCalls adds entries to postCalls, each from the module file of its route (addToMap).
+func AddPostCalls(entries map[string]postCall) struct{} {
+	return addToMap("postCalls", postCalls, entries, servedAsKeyed)
 }

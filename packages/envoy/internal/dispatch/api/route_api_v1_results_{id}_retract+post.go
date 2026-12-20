@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ResultsIdRetract = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/results/{id}/retract",
 	Auth:        authAny,

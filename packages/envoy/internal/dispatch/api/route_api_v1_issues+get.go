@@ -3,9 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -74,4 +76,7 @@ var _ = declareRoute(routeDecl{
 		// (issue_page.go).
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.IssueSummaryPage{}}},
 	},
+	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
+	// counts an issue's open asks: a count gives no ask's wording.
+	AbsentFields: slices.Concat(asof.IssueListingFields("/*"), asof.IssueListingFields("/issues/*")),
 })

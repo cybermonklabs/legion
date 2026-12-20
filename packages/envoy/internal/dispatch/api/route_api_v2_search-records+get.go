@@ -11,7 +11,7 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
-	least, fallback, most := searchRecordsList.limits()
+	least, fallback, most := searchRecordsList.Limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.

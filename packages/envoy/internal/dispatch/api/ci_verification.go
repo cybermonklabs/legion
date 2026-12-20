@@ -60,7 +60,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[ciVerificationQuery](r)
 	owner, repo, err := refs.SplitGitHubRepo(query.Owner + "/" + query.Repo)
 	// The decoder holds a given number to min but leaves an absent one 0: `required` only documents
-	// the key (decode_v2.go, queryField.required).
+	// the key (decode_v2.go, QueryField.Required).
 	if err != nil || !text.IsIssueKey(query.Issue) || query.Number < 1 || !resultCommitSHA.MatchString(query.SHA) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and a 40-character lowercase hex head commit"))

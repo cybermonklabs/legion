@@ -359,37 +359,39 @@ var (
 	}
 )
 
-// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
+// MultipartSchema is the multipart body of the v1 and v2 upload routes. The file is the only
 // required part. Multipart uploads refuse primary and content, so neither is here.
-var openAPIMultipartSchema = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"file": map[string]any{
-			"type": "string", "format": "binary",
-			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
+func MultipartSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"file": map[string]any{
+				"type": "string", "format": "binary",
+				"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
+			},
+			"name": map[string]any{
+				"type":        "string",
+				"description": "the artifact's name, trimmed",
+			},
+			"summary": map[string]any{
+				"type":        "string",
+				"description": "what this version changed, trimmed",
+			},
+			"actor": map[string]any{
+				"type":        "string",
+				"description": "the acting session as one JSON object, as the JSON body's `actor` field",
+			},
+			"precondition": map[string]any{
+				"type": "string",
+				"description": "the base this upload replaces as one JSON object, as the JSON body's " +
+					"`precondition` field",
+			},
+			contracts.DispatchUploadSourceField: map[string]any{
+				"type": "string",
+				"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+					"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
+			},
 		},
-		"name": map[string]any{
-			"type":        "string",
-			"description": "the artifact's name, trimmed",
-		},
-		"summary": map[string]any{
-			"type":        "string",
-			"description": "what this version changed, trimmed",
-		},
-		"actor": map[string]any{
-			"type":        "string",
-			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-		},
-		"precondition": map[string]any{
-			"type": "string",
-			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-				"`precondition` field",
-		},
-		contracts.DispatchUploadSourceField: map[string]any{
-			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-		},
-	},
-	"required": []any{"file"},
+		"required": []any{"file"},
+	}
 }

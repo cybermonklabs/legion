@@ -24,7 +24,6 @@ go_library(
 go_test(
     name = "asof_test",
     srcs = [
-        "absent_fields_test.go",
         "bind_test.go",
         "cut_test.go",
         "events_shadow_test.go",
@@ -61,5 +60,8 @@ go_test(
 # keep
 exports_files(
     ["testdata/absent-fields.json"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/dispatch/app:__pkg__",
+    ],
 )

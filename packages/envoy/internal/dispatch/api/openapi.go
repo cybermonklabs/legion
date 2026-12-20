@@ -16,6 +16,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -42,9 +43,9 @@ const (
 	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
 )
 
-// openAPISchemaPrefix is where a schema is referenced from, which is also what decides the name
+// SchemaPrefix is where a schema is referenced from, which is also what decides the name
 // its TypeScript export carries.
-const openAPISchemaPrefix = "#/components/schemas/"
+const SchemaPrefix = "#/components/schemas/"
 
 // openAPISessionParameter is the one query parameter every operation carries. It is read by
 // actingPerson (server.go) on every route that resolves a person rather than by any one handler,
@@ -119,11 +120,17 @@ type openAPIEmitter struct {
 	// and the /api/v1 document states none of these.
 	version   apiVersion
 	reflector *openapi31.Reflector
-	// schemas is the schema of each Go type already reflected. Reflect builds a fresh context
-	// and walks the whole reachable type graph every call, and the routes reflect one type
-	// over and over: errorBody once per route. A returned map is read, wrapped or marshalled
-	// by its callers and never written, so one value serves every caller of its type.
+	// schemas is the schema of each Go type already reflected. The routes reflect one type over
+	// and over: errorBody once per route. A returned map is read, wrapped or marshalled by its
+	// callers and never written, so one value serves every caller of its type.
 	schemas map[reflect.Type]map[string]any
+	// declared is each schema name define has declared, and declaredAs the name of each Go type
+	// it declared one for, the type behind its pointers. Reflect builds a fresh context for every
+	// root and walks all the root reaches, though an earlier root has declared most of it: errorBody,
+	// model.Actor and every shared answer. So a later reflection refers to what is declared rather
+	// than walking it again (referDeclared), and nothing is declared twice.
+	declared   map[string]bool
+	declaredAs map[reflect.Type]string
 	// schemaOwners is the Go type each schema name was taken by, which is how a second type
 	// wanting one name is caught: jsonschema-go would otherwise resolve the clash by suffixing
 	// the second name, and a TypeScript consumer would import a type called `IssueSummaryType2`.
@@ -157,11 +164,14 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		declared:      map[string]bool{},
+		declaredAs:    map[reflect.Type]string{},
 		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == apiV2 {
 		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
@@ -177,9 +187,10 @@ func (e *openAPIEmitter) fail(format string, args ...any) {
 
 // defName decides the schema name of every Go type the document declares: the type's own name with
 // its first letter upper-cased (model.Issue to Issue, api.issueCheckResults to IssueCheckResults),
-// or the name schemaNames gives it. A name two distinct types want fails the emit, naming both.
+// or the name schemaNames gives it (documentSchemaName). A name two distinct types want fails the
+// emit, naming both.
 func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
-	name := openAPISchemaName(t)
+	name := documentSchemaName(t)
 	if name == "" {
 		return defaultDefName
 	}
@@ -188,48 +199,56 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
 		e.schemaOwners[name] = t
 	case owner != t:
 		e.fail("schema name %s is wanted by both %s and %s: name one of them in schemaNames",
-			name, openAPIGoTypeName(owner), openAPIGoTypeName(t))
+			name, GoTypeName(owner), GoTypeName(t))
 	}
 	return name
 }
 
-// openAPISchemaName is the schema name of one Go type, which is the name its TypeScript export
-// carries. An instance of a generic type is named for the type and its arguments, since its Go
-// name is no identifier (openAPIGenericName).
-func openAPISchemaName(t reflect.Type) string {
+// documentSchemaName is the schema name the document declares one Go type under: the name
+// schemaNames gives it, else its own (SchemaName).
+func documentSchemaName(t reflect.Type) string {
 	if name, overridden := schemaNames[t]; overridden {
 		return name
 	}
+	return SchemaName(t)
+}
+
+// SchemaName is the schema name of one Go type, which is the name its TypeScript export carries.
+// An instance of a generic type is named for the type and its arguments, since its Go name is no
+// identifier (GenericName).
+func SchemaName(t reflect.Type) string {
 	name := t.Name()
 	if name == "" {
 		return ""
 	}
 	if strings.Contains(name, "[") {
-		return openAPIGenericName(name)
+		return GenericName(name)
 	}
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
 // openAPIQualifier matches a type argument's import path and the dot after it, in the name reflect
 // gives an instance of a generic type: page[github.com/sjawhar/envoy/internal/dispatch/api.askV2].
-var openAPIQualifier = regexp.MustCompile(`[\w./-]*\.(\w+)`)
+func openAPIQualifier() *regexp.Regexp {
+	return regexp.MustCompile(`[\w./-]*\.(\w+)`)
+}
 
-// openAPIGenericName names an instance of a generic type from the name reflect gives it: the
+// GenericName names an instance of a generic type from the name reflect gives it: the
 // type's own name, `Of`, and each type argument's name without its package, each word
 // upper-cased and every other character dropped, so page[api.askV2] is PageOfAskV2 and
 // page[[]string] PageOfString.
-func openAPIGenericName(name string) string {
+func GenericName(name string) string {
 	base, arguments, _ := strings.Cut(name, "[")
-	arguments = openAPIQualifier.ReplaceAllString(arguments, "$1")
+	arguments = openAPIQualifier().ReplaceAllString(arguments, "$1")
 	var named strings.Builder
-	named.WriteString(openAPICamel(base))
+	named.WriteString(Camel(base))
 	named.WriteString("Of")
-	named.WriteString(openAPICamel(arguments))
+	named.WriteString(Camel(arguments))
 	return named.String()
 }
 
-// openAPIGoTypeName names a Go type as its package writes it, for a refusal a reader must act on.
-func openAPIGoTypeName(t reflect.Type) string {
+// GoTypeName names a Go type as its package writes it, for a refusal a reader must act on.
+func GoTypeName(t reflect.Type) string {
 	if path := t.PkgPath(); path != "" {
 		return path[strings.LastIndexByte(path, '/')+1:] + "." + t.Name()
 	}
@@ -287,7 +306,7 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		if route.decoded() {
 			// The decoder's refusal of an undeclared query key, which every such route answers
 			// (responses).
-			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
+			openAPIReach(reflect.TypeFor[QueryKeyUnknownBody](), response, nil)
 		}
 	}
 	// The default answer every refusal richer than it rides on (responses).
@@ -700,7 +719,7 @@ func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 				return fmt.Errorf("rawFieldSchemas row %s names neither a Go type nor a schema", key)
 			}
 			if row.Nullable {
-				schema = openAPINullable(schema)
+				schema = NullableSchema(schema)
 			}
 			e.rawFragments[key] = schema
 		}
@@ -780,7 +799,7 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	}
 	reflected, err := e.reflector.Reflect(value,
 		jsonschema.RootRef,
-		jsonschema.DefinitionsPrefix(openAPISchemaPrefix),
+		jsonschema.DefinitionsPrefix(SchemaPrefix),
 		jsonschema.CollectDefinitions(e.define),
 	)
 	if err != nil {
@@ -794,26 +813,53 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	return simple, nil
 }
 
-// define declares one schema the reflection named.
+// define declares one schema the reflection named, once: referDeclared keeps a later reflection
+// from walking a declared type again, and the declaration a type that writes its own schema
+// (jsonschema.RawExposer) makes at each reflection that reaches it is the same one. So the
+// first declaration stands, with the write_recipients member recipientAnswer adds to it in place.
 func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
+	if e.declared[name] {
+		return
+	}
 	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
-	components := e.reflector.SpecEns().ComponentsEns()
-	// Reflecting another root can redeclare a shared write-answer component.
-	if properties, ok := simple["properties"].(map[string]any); ok {
-		if previous, ok := components.Schemas[name]["properties"].(map[string]any); ok {
-			if recipients, present := previous["write_recipients"]; present {
-				properties["write_recipients"] = recipients
-			}
-		}
+	e.declared[name] = true
+	if schema.ReflectType != nil {
+		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
 	}
-	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
-		simple["description"] = writeRecipientAnswerDescription
+	if name == documentSchemaName(reflect.TypeFor[model.WriteRecipients]()) {
+		simple["description"] = WriteRecipientAnswerDescription
 	}
-	components.WithSchemasItem(name, simple)
+	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+}
+
+// referDeclared answers, in place of the walk of a value whose Go type define has declared, the
+// reference to that declaration: the bare reference (jsonschema.Ref.Schema) the reflector answers
+// for a type it reaches a second time within one reflection, with nothing walked or declared
+// again. Only a reflection that collects its definitions (schema) refers to them; one that inlines
+// every schema (queryParameters) walks each value as it did.
+func (e *openAPIEmitter) referDeclared(params jsonschema.InterceptSchemaParams) (bool, error) {
+	rc := params.Context
+	if params.Processed || !params.Value.IsValid() || rc.InlineRefs || rc.CollectDefinitions == nil {
+		return false, nil
+	}
+	name, declared := e.declaredAs[openAPIIndirect(params.Value.Type())]
+	if !declared {
+		return false, nil
+	}
+	*params.Schema = jsonschema.Ref{Path: rc.DefinitionsPrefix, Name: name}.Schema()
+	return true, nil
+}
+
+// openAPIIndirect is the Go type behind t's pointers, the type the reflector names (refl.DeepIndirect).
+func openAPIIndirect(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -822,34 +868,10 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
-	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
+	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
-
-	extensions := map[string]any{"x-auth": string(route.Auth)}
-	if route.Scope != "" {
-		extensions["x-write-scope"] = string(route.Scope)
-	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
-	}
-	if hook {
-		extensions["x-test-hook"] = true
-	}
-	if route.v2Bound() {
-		maps.Copy(extensions, openAPIV2Members(route))
-	}
-	if route.Version == apiV2 {
-		switch {
-		case len(route.CLI) > 0:
-			extensions["x-cli"] = map[string]any{"bindings": route.CLI}
-		case route.NoCommand != "":
-			extensions["x-cli"] = map[string]any{"no_command": route.NoCommand}
-		}
-		if len(route.DataChecks) > 0 {
-			extensions["x-data-checks"] = route.DataChecks
-		}
-	}
-	operation.WithMapOfAnything(extensions)
+	facts := routeFactsOf(route, hook)
+	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {
@@ -872,7 +894,7 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 		operation.RequestBody = &openapi31.RequestBodyOrReference{RequestBody: body}
 	}
 
-	responses, err := e.responses(route, shape)
+	responses, err := e.responses(route, shape, facts)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -880,29 +902,100 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	return operation, nil
 }
 
-// openAPIV2Members are the members a /api/v2 row's operation carries beside those of every
+// RouteFacts are the facts of one mounted route that its published extensions read beside its
+// Policy: what the mount decides rather than the declaration, and what package api reads off the
+// route's query and body types (routeFactsOf).
+type RouteFacts struct {
+	// Method is the route's HTTP method.
+	Method string
+	// V2 is a route mounted under /api/v2, and Decoded one whose request the decoder reads: a
+	// route that is both is bound by /api/v2's rules.
+	V2      bool
+	Decoded bool
+	// TestHook is a test hook's route, which a server mounts only with its test hooks on.
+	TestHook bool
+	// ApproveStates are the states an approve-only token may send a route that takes several by
+	// its body's state, which the approve list stamps on the mount; nil on every other route.
+	ApproveStates []string
+	// List is a list's limit bounds as GET /api/v2 writes them, nil for a route whose query takes
+	// no limit, and Offset a route whose query takes an offset.
+	List   *RouteIndexList
+	Offset bool
+	// Position is a log's position field as GET /api/v2 writes it, nil for a route that is no log.
+	Position *RouteIndexPosition
+	// Body is how the route's request body is written, and BodyNamesWriter a body that names its
+	// writer in an actor member.
+	Body            BodyKind
+	BodyNamesWriter bool
+	// AddressesSessions is a write into one session's rows, by its path or by its body.
+	AddressesSessions bool
+	// ActsAsPerson is a route that acts as the person on every request: its OAuthScopes hold
+	// person.
+	ActsAsPerson bool
+	// Keyed is a write that takes an Idempotency-Key.
+	Keyed bool
+	// Tagged is a GET the conditional-read layer serves, which answers 304 to the ETag of its
+	// answer (apiRoute.tagsItsAnswers).
+	Tagged bool
+	// ReportsRecipients is a route whose successes name who its write reaches
+	// (reportsWriteRecipients).
+	ReportsRecipients bool
+}
+
+// Extensions are the members an operation of the route carries beside OpenAPI's own: who may call
+// it (x-auth), what its write belongs to (x-write-scope), the scopes it needs (x-oauth-scopes) and
+// a test hook's mark (x-test-hook); on a route /api/v2's rules bind, the declarations a client
+// reads to call it (v2Extensions); and on every route mounted under /api/v2, its command bindings
+// (x-cli) and its data checks (x-data-checks).
+func Extensions(p Policy, facts RouteFacts) map[string]any {
+	extensions := map[string]any{"x-auth": string(p.Auth)}
+	if p.Scope != "" {
+		extensions["x-write-scope"] = string(p.Scope)
+	}
+	if len(p.OAuthScopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(p.OAuthScopes)
+	}
+	if facts.TestHook {
+		extensions["x-test-hook"] = true
+	}
+	if facts.V2 && facts.Decoded {
+		maps.Copy(extensions, v2Extensions(p, facts))
+	}
+	if facts.V2 {
+		switch {
+		case len(p.CLI) > 0:
+			extensions["x-cli"] = map[string]any{"bindings": p.CLI}
+		case p.NoCommand != "":
+			extensions["x-cli"] = map[string]any{"no_command": p.NoCommand}
+		}
+		if len(p.DataChecks) > 0 {
+			extensions["x-data-checks"] = p.DataChecks
+		}
+	}
+	return extensions
+}
+
+// v2Extensions are the members a /api/v2 row's operation carries beside those of every
 // operation, each a declaration of the row's that a client reads to call it: the refusal codes it
 // can answer, each with its status (x-refusal-codes), and where the row declares them, its log's
 // position field, its list's limit bounds, the fields it windows on in time, and the authority
 // each value of a request needs (R1 and R6 of dispatch://INFRA-4071). The position and the bounds
-// are written as GET /api/v2 writes them (routeIndexV2Entries), so the index and the document
-// cannot disagree.
-func openAPIV2Members(route apiRoute) map[string]any {
-	members := map[string]any{"x-refusal-codes": openAPIOperationCodes(route)}
-	entry := routeIndexV2Entries([]apiRoute{route})[0]
-	if entry.Position != nil {
-		members["x-position"] = *entry.Position
+// are the ones GET /api/v2 writes (RouteFacts), so the index and the document cannot disagree.
+func v2Extensions(p Policy, facts RouteFacts) map[string]any {
+	members := map[string]any{"x-refusal-codes": RefusalCodes(p, facts)}
+	if facts.Position != nil {
+		members["x-position"] = *facts.Position
 	}
-	if entry.List != nil {
-		members["x-list"] = *entry.List
+	if facts.List != nil {
+		members["x-list"] = *facts.List
 	}
-	if len(route.TimeFields) > 0 {
-		members["x-time-fields"] = slices.Clone(route.TimeFields)
+	if len(p.TimeFields) > 0 {
+		members["x-time-fields"] = slices.Clone(p.TimeFields)
 	}
-	if len(route.Authorities) > 0 {
-		authorities := make([]openAPIAuthority, 0, len(route.Authorities))
-		for _, rule := range route.Authorities {
-			authorities = append(authorities, openAPIAuthority{
+	if len(p.Authorities) > 0 {
+		authorities := make([]authorityExtension, 0, len(p.Authorities))
+		for _, rule := range p.Authorities {
+			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
 				Scopes: slices.Clone([]string(rule.Scopes)),
 			})
@@ -912,11 +1005,11 @@ func openAPIV2Members(route apiRoute) map[string]any {
 	return members
 }
 
-// openAPIAuthority is one authority rule of a row (authorityRule) as the document writes it: the
+// authorityExtension is one authority rule of a row (AuthorityRule) as the document writes it: the
 // part of the request and the member or key it reads, the value that needs the scopes (none for a
 // rule on a member's presence), absent for a rule that holds where the query key names no value,
 // and the scopes, every one of which the credential must hold (gateV2Authorities).
-type openAPIAuthority struct {
+type authorityExtension struct {
 	In     string   `json:"in"`
 	Name   string   `json:"name"`
 	Value  string   `json:"value,omitempty"`
@@ -924,33 +1017,35 @@ type openAPIAuthority struct {
 	Scopes []string `json:"scopes"`
 }
 
-// callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
+// CallerCodes are the codes the resolution of a request's caller can answer (optionalActor,
 // through writeAuthenticationError): a bearer that is no token or a revoked one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
 // (brokerTokenActor), and the identity layer's own (identity.Refusal).
-var callerCodes = []apicode.Code{
-	apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
-	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
-	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+func CallerCodes() []apicode.Code {
+	return []apicode.Code{
+		apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
+		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+	}
 }
 
-// openAPIOperationCodes are the refusal codes one /api/v2 route can answer, by name, each with its
-// status: the refusals its row declares, the codes a layer the mount runs the route behind
-// (routeHandler) can write, under the condition that layer runs in, and the codes of the writer's
-// resolution a handler runs that a row's body or scopes say it runs:
+// RefusalCodes are the refusal codes one /api/v2 route can answer, by name, each with its status:
+// the refusals its row declares, the codes a layer the mount runs the route behind (routeHandler)
+// can write, under the condition that layer runs in, and the codes of the writer's resolution a
+// handler runs that a row's body or scopes say it runs:
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
-//     a read without that mark that holds no history (asOfNoHistory), which refuses a token
-//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
+//     a read without that mark that holds no history (AsOfNoHistory), which refuses a token
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, AsOfMemberReads,
 //     leaves that refusal in each member's body, not the envelope's code list); a route without
 //     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
 //     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
-//     every code that resolution answers (callerCodes);
+//     every code that resolution answers (CallerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
@@ -976,50 +1071,46 @@ var callerCodes = []apicode.Code{
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
-func openAPIOperationCodes(route apiRoute) map[string]any {
+func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
-	for _, refusal := range route.Refusals {
+	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !route.CallerIntrospection {
+	if !p.CallerIntrospection {
 		// A route the approve list names whole never answers it; one it names by state answers it for
-		// every other state (apiRoute.ApproveStates).
-		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
+		// every other state (RouteFacts.ApproveStates).
+		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
 		// The limited-token gate answers a results token on every route that states neither
 		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
-		if !route.ResultsScope {
+		if !p.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}
-		if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
+		if p.Read.Writes != ReadWritesNothing || p.Read.RefuseReadOnly {
 			codes = append(codes, apicode.ReadOnlyToken)
 		}
-		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
+		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
 	}
-	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
-		codes = append(codes, callerCodes...)
+	gated := len(p.OAuthScopes) > 0 || len(p.Authorities) > 0
+	if p.Auth != AuthPublic || gated {
+		codes = append(codes, CallerCodes()...)
 	}
-	if query, err := compileV2Query(route.Query); err == nil {
-		for _, field := range query.fields {
-			switch field.kind {
-			case queryLimit:
-				codes = append(codes, apicode.InvalidLimit)
-			case queryOffset:
-				codes = append(codes, apicode.InvalidOffset)
-			}
-		}
+	if facts.List != nil {
+		codes = append(codes, apicode.InvalidLimit)
+	}
+	if facts.Offset {
+		codes = append(codes, apicode.InvalidOffset)
 	}
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := route.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if ids := p.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
 		codes = append(codes, apicode.IDAmbiguous)
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
@@ -1027,63 +1118,86 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			}
 		}
 	}
-	tooLarge := route.bodyLimit().TooLarge
-	if route.Method != http.MethodGet {
+	tooLarge := p.BodyLimit.Code
+	if facts.Method != http.MethodGet {
 		// The run layer answers a write whose Dispatch-Going-Run names a run that is not live,
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
-		switch route.Scope {
-		case scopeProject:
+		switch p.Scope {
+		case ScopeProject:
 			// The project layer's refusal for the class it mounts. A row that names its project in
-			// its body (scopeProjectInBody) answers a project out of reach in a 404 of its own,
+			// its body (ScopeProjectInBody) answers a project out of reach in a 404 of its own,
 			// which the row declares.
 			codes = append(codes, apicode.ProjectScope)
-		case scopeDeployment:
+		case ScopeDeployment:
 			codes = append(codes, apicode.ProjectScopeDeployment)
 		}
-		if tooLarge != nil {
-			// The bound a body is held to, and its refusal, are the route's own (routeRow.bodyLimit).
-			codes = append(codes, tooLarge.code)
+		if !tooLarge.IsZero() {
+			// The bound a body is held to, and its refusal, are the route's own (Policy.BodyLimit).
+			codes = append(codes, tooLarge)
 		}
 	}
-	if addressesOneSession(route) || addressesSessions(route.Body) {
+	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)
 	}
-	switch route.Body.Kind {
-	case bodyJSON, bodyStateUnion, bodyKindUnion:
+	switch facts.Body {
+	case BodyJSON, BodyStateUnion, BodyKindUnion:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable)
-	case bodyUpload:
+	case BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
 	}
-	switch route.Body.Kind {
-	case bodyStateUnion:
+	switch facts.Body {
+	case BodyStateUnion:
 		codes = append(codes, apicode.StateInvalid)
-	case bodyKindUnion:
+	case BodyKindUnion:
 		codes = append(codes, apicode.InvalidKind)
 	}
-	if tooLarge != nil && route.Body.Kind != bodyNone {
-		codes = append(codes, tooLarge.code)
+	if !tooLarge.IsZero() && facts.Body != BodyNone {
+		codes = append(codes, tooLarge)
 	}
-	if route.RefusesClosedOwner {
+	if p.RefusesClosedOwner {
 		codes = append(codes, apicode.IssueClosed, apicode.IssueNotFound)
 	}
-	if keyedMethod(route) {
+	if facts.Keyed {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
-	if namesWriter || actsAsPerson {
+	if facts.BodyNamesWriter || facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if namesWriter && !actsAsPerson {
+	if facts.BodyNamesWriter && !facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
 	named := map[string]any{}
 	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
+		named[code.Name()] = CodeStatus(code)
 	}
 	return named
+}
+
+// mountedPolicy is the Policy route is mounted under (apiRoute.policy), with the bound its body is
+// held to (routeRow.bodyLimit).
+func mountedPolicy(route apiRoute) Policy {
+	policy := route.policy()
+	policy.BodyLimit = route.bodyLimit()
+	return policy
+}
+
+// routeFactsOf is route's RouteFacts, hook marking a test hook's route.
+func routeFactsOf(route apiRoute, hook bool) RouteFacts {
+	facts := RouteFacts{
+		Method: route.Method, V2: route.Version == apiV2, Decoded: route.decoded(), TestHook: hook,
+		ApproveStates: route.ApproveStates, List: routeIndexListOf(route), Position: routeIndexPositionOf(route),
+		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
+		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),
+		ActsAsPerson:      slices.Contains(route.OAuthScopes, model.ScopePerson), Keyed: keyedMethod(route),
+		Tagged: route.tagsItsAnswers(), ReportsRecipients: reportsWriteRecipients(route),
+	}
+	if query, err := compileV2Query(route.Query); err == nil {
+		_, facts.Offset = query.Field("offset")
+	}
+	return facts
 }
 
 // bodyNamesWriter reports whether a body of this declaration, or of one of its arms, names the
@@ -1100,9 +1214,9 @@ func bodyNamesWriter(body requestBody) bool {
 	})
 }
 
-// openAPICodeStatus is the status a code answers with as the document writes it: the status, or
+// CodeStatus is the status a code answers with as the document writes it: the status, or
 // `*` for the code whose status is the call's (ANSWER_NOT_KEPT), as v1-codes.txt writes it.
-func openAPICodeStatus(code apicode.Code) any {
+func CodeStatus(code apicode.Code) any {
 	if code.StatusFromCall() {
 		return "*"
 	}
@@ -1121,7 +1235,7 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
 		if !code.InV2() {
 			continue
 		}
-		status := openAPICodeStatus(code)
+		status := CodeStatus(code)
 		if listed, named := codes[code.Name()]; named && listed != status {
 			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), listed, status)
 		}
@@ -1134,30 +1248,30 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
 	spec.Components = nil
 }
 
-// openAPIOperationID names one operation, from its method and its pattern alone: the method
+// OperationID names one operation, from its method and its pattern alone: the method
 // lower-cased, then every segment of the path, a literal segment camel-cased with its separators
 // dropped and a {brace} segment written `By` and the parameter's name. The handler's own name will
 // not do, since getArtifact serves four rows. GET /api/v1 is getApiV1, GET /api/v1/issues/{key} is
 // getApiV1IssuesByKey, and POST /api/v1/agents/{session_id}/stream/_test/publish is
 // postApiV1AgentsBySessionIdStreamTestPublish.
-func openAPIOperationID(method, pattern string) string {
+func OperationID(method, pattern string) string {
 	id := strings.ToLower(method)
 	for _, segment := range strings.Split(strings.TrimPrefix(pattern, "/"), "/") {
 		if segment == "" {
 			continue
 		}
 		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			id += "By" + openAPICamel(segment[1:len(segment)-1])
+			id += "By" + Camel(segment[1:len(segment)-1])
 			continue
 		}
-		id += openAPICamel(segment)
+		id += Camel(segment)
 	}
 	return id
 }
 
-// openAPICamel turns one path segment into one upper camel-cased word: every run of characters
+// Camel turns one path segment into one upper camel-cased word: every run of characters
 // that are not letters or digits ends a word.
-func openAPICamel(segment string) string {
+func Camel(segment string) string {
 	var word strings.Builder
 	upper := true
 	for _, letter := range segment {
@@ -1296,32 +1410,32 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 // INVALID_OFFSET) and what it reads an absent key as. A required tag documents a key whose
 // presence the handler checks. None can be null. The limit of a list whose include names members
 // that render each listed row (`renders`) says in its description the page it takes with them
-// (holdIncludedPage), which no schema keyword states beside the list's own bounds.
+// (HoldIncludedPage), which no schema keyword states beside the list's own bounds.
 func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error) {
 	query, err := compileV2Query(route.Query)
 	if err != nil {
 		return nil, err
 	}
-	fields := slices.Clone(query.fields)
-	slices.SortFunc(fields, func(left, right queryField) int { return slices.Compare(left.index, right.index) })
+	fields := slices.Clone(query.Fields)
+	slices.SortFunc(fields, func(left, right QueryField) int { return slices.Compare(left.Index, right.Index) })
 	parameters := make([]openapi31.ParameterOrReference, 0, len(fields))
 	for _, field := range fields {
 		parameter := &openapi31.Parameter{
-			Name:   field.key,
+			Name:   field.Key,
 			In:     openapi31.ParameterInQuery,
 			Schema: openAPIQueryFieldSchema(field, route.List),
 		}
-		if field.required {
+		if field.Required {
 			parameter.WithRequired(true)
 		}
-		if field.comma {
+		if field.Comma {
 			// The key repeats, and each of its values is a comma list as well (R1.9): no style
 			// OpenAPI names reads both, so the document says so beside the form style.
 			parameter.WithMapOfAnythingItem("x-comma-list", true)
 		}
-		if field.kind == queryLimit && query.rendering != nil {
-			parameter.WithDescription(includedPageText(route.List, query.rendering.renders) +
-				rendersEachRowText(query.rendering.renders) + ".")
+		if field.Kind == QueryLimit && query.Rendering != nil {
+			parameter.WithDescription(IncludedPageText(route.List, query.Rendering.Renders) +
+				RendersEachRowText(query.Rendering.Renders) + ".")
 		}
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
@@ -1329,11 +1443,11 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 }
 
 // openAPIQueryFieldSchema is the schema of one key of a query the decoder reads, as it reads it
-// (queryField.decode).
-func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any {
-	switch field.kind {
-	case queryLimit:
-		least, fallback, most := bounds.limits()
+// (QueryField.Decode).
+func openAPIQueryFieldSchema(field QueryField, bounds listBounds) map[string]any {
+	switch field.Kind {
+	case QueryLimit:
+		least, fallback, most := bounds.Limits()
 		schema := map[string]any{"type": "integer", "minimum": least}
 		if !bounds.Whole {
 			// A catalogue read whole takes any limit of 1 or more, and every item where the
@@ -1341,14 +1455,14 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 			schema["maximum"], schema["default"] = most, fallback
 		}
 		return schema
-	case queryOffset:
+	case QueryOffset:
 		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
-	case querySortValue:
-		values := make([]string, 0, 2*len(field.enum))
-		for _, sortable := range field.enum {
+	case QuerySortValue:
+		values := make([]string, 0, 2*len(field.Enum))
+		for _, sortable := range field.Enum {
 			values = append(values, sortable, "-"+sortable)
 		}
-		order := field.fallback.Interface().(querySort)
+		order := field.Fallback.Interface().(QuerySort)
 		fallback := order.Field
 		if order.Descending {
 			fallback = "-" + fallback
@@ -1356,15 +1470,15 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 		return map[string]any{"type": "string", "enum": values, "default": fallback}
 	}
 	scalar := openAPIQueryScalarSchema(field)
-	switch field.kind {
-	case queryList:
+	switch field.Kind {
+	case QueryList:
 		return map[string]any{"type": "array", "items": scalar}
-	case queryFilterValue:
+	case QueryFilterValue:
 		// `none` is the unset value of the field the filter reads (R1.6).
-		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": queryNone}}}
-	case queryOne:
-		if field.hasFallback {
-			scalar["default"] = field.fallback.Interface()
+		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": QueryNone}}}
+	case QueryOne:
+		if field.HasFallback {
+			scalar["default"] = field.Fallback.Interface()
 		}
 	}
 	return scalar
@@ -1372,25 +1486,25 @@ func openAPIQueryFieldSchema(field queryField, bounds listBounds) map[string]any
 
 // openAPIQueryScalarSchema is the schema of one value of a query key: an RFC3339 time, a string
 // and the values its enum takes, a boolean, or an integer and the bounds its tags name.
-func openAPIQueryScalarSchema(field queryField) map[string]any {
+func openAPIQueryScalarSchema(field QueryField) map[string]any {
 	switch {
-	case field.scalar == timeType:
+	case field.Scalar == TimeType():
 		return map[string]any{"type": "string", "format": "date-time"}
-	case field.scalar.Kind() == reflect.String:
+	case field.Scalar.Kind() == reflect.String:
 		schema := map[string]any{"type": "string"}
-		if len(field.enum) > 0 {
-			schema["enum"] = slices.Clone(field.enum)
+		if len(field.Enum) > 0 {
+			schema["enum"] = slices.Clone(field.Enum)
 		}
 		return schema
-	case field.scalar.Kind() == reflect.Bool:
+	case field.Scalar.Kind() == reflect.Bool:
 		return map[string]any{"type": "boolean"}
 	}
 	schema := map[string]any{"type": "integer"}
-	if field.min != nil {
-		schema["minimum"] = *field.min
+	if field.Min != nil {
+		schema["minimum"] = *field.Min
 	}
-	if field.max != nil {
-		schema["maximum"] = *field.max
+	if field.Max != nil {
+		schema["maximum"] = *field.Max
 	}
 	return schema
 }
@@ -1436,7 +1550,7 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 		body.Content["application/json"] = openapi31.MediaType{Schema: schema}
 	}
 	if shape.Multipart {
-		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchema}
+		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: MultipartSchema()}
 	}
 	if !shape.OptionalRequest {
 		body.WithRequired(true)
@@ -1444,39 +1558,14 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 	return body, nil
 }
 
-// unionBody is the body of a route the decoder reads whose body is a union (Body.Arms): a state
-// body, keyed by its `state` member, and a mark, keyed by its `kind` (decode_v2.go, armOf). Each
-// distinct arm type is one member of the union, holding the values of the key that pick it, so a
-// body that names a value matches the one arm it is decoded into, and the discriminator maps each
-// value to its arm's schema (R6: each transition body is a union keyed by state). Where the
-// route's path holds the key - PATCH /api/v2/me/marks/{kind}/{id} - the body carries no member to
-// discriminate by, so the union is the arms alone, and x-discriminator names the path parameter
-// whose value picks the arm.
+// unionBody is the body of a route the decoder reads whose body is a union (UnionBody), required
+// unless the route takes an empty body.
 func (e *openAPIEmitter) unionBody(route apiRoute) (*openapi31.RequestBody, error) {
-	key := "state"
-	if route.Body.Kind == bodyKindUnion {
-		key = "kind"
-	}
-	arms, err := e.unionArms(route.Body.Arms)
+	arms, mapping, err := e.unionArms(route.Body.Arms)
 	if err != nil {
 		return nil, err
 	}
-	members := make([]any, 0, len(arms.types))
-	var union map[string]any
-	if patternNames(route.Pattern, key) {
-		for _, arm := range arms.types {
-			members = append(members, arms.refs[arm])
-		}
-		union = map[string]any{
-			"anyOf":           members,
-			"x-discriminator": map[string]any{"in": "path", "name": key, "mapping": arms.mapping},
-		}
-	} else {
-		union = map[string]any{
-			"oneOf":         arms.keyedMembers(key),
-			"discriminator": map[string]any{"propertyName": key, "mapping": arms.mapping},
-		}
-	}
+	union := UnionBody(route.Body, route.Pattern, arms, mapping)
 	body := &openapi31.RequestBody{Content: map[string]openapi31.MediaType{"application/json": {Schema: union}}}
 	if !route.Body.Optional {
 		body.WithRequired(true)
@@ -1484,55 +1573,100 @@ func (e *openAPIEmitter) unionBody(route apiRoute) (*openapi31.RequestBody, erro
 	return body, nil
 }
 
-// openAPIArms are a union's arms as the document writes them: each distinct arm type once, in
-// the order of the first value that picks it, with its schema (a reference) and the values that
-// pick it, and the mapping of each value to its arm's schema.
-type openAPIArms struct {
-	types   []reflect.Type
-	picks   map[reflect.Type][]string
-	refs    map[reflect.Type]map[string]any
-	mapping map[string]any
+// UnionBody is the schema of a union body (RequestBody.Arms), written as UnionSchema writes it: a
+// state body, keyed by its `state` member, and a mark, keyed by its `kind` (decode_v2.go, armOf),
+// whose key the path holds where pattern names it.
+func UnionBody(body RequestBody, pattern string, arms []UnionArm, mapping map[string]any) map[string]any {
+	key := "state"
+	if body.Kind == BodyKindUnion {
+		key = "kind"
+	}
+	return UnionSchema(arms, mapping, key, PatternNames(pattern, key))
 }
 
-// unionArms reflects the arms of a union by the values that pick them, in the values' order. An
-// arm is a named struct, since each is a schema of its own that the union refers to.
-func (e *openAPIEmitter) unionArms(byValue map[string]any) (openAPIArms, error) {
-	arms := openAPIArms{
-		picks: map[reflect.Type][]string{}, refs: map[reflect.Type]map[string]any{}, mapping: map[string]any{},
-	}
-	for _, value := range slices.Sorted(maps.Keys(byValue)) {
-		arm := byValue[value]
-		goType := reflect.TypeOf(arm)
-		schema, err := e.schema(arm)
-		if err != nil {
-			return openAPIArms{}, err
+// UnionArm is one distinct arm of a union as the document writes it: its schema, a reference, and
+// the values of the union's key that pick it.
+type UnionArm struct {
+	Ref   map[string]any
+	Picks []string
+}
+
+// UnionSchema is the schema of a union body keyed by key, whose arms are each distinct arm in the
+// order of the first value that picks it, and whose mapping maps each value to its arm's schema.
+// Each arm is one member of the union, holding the values of the key that pick it, so a body that
+// names a value matches the one arm it is decoded into, and the discriminator maps each value to
+// its arm's schema (R6: each transition body is a union keyed by state). Where the route's path
+// holds the key (keyInPath) - PATCH /api/v2/me/marks/{kind}/{id} - the body carries no member to
+// discriminate by, so the union is the arms alone, and x-discriminator names the path parameter
+// whose value picks the arm.
+func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath bool) map[string]any {
+	if !keyInPath {
+		return map[string]any{
+			"oneOf":         KeyedMembers(arms, key),
+			"discriminator": map[string]any{"propertyName": key, "mapping": mapping},
 		}
+	}
+	members := make([]any, 0, len(arms))
+	for _, arm := range arms {
+		members = append(members, arm.Ref)
+	}
+	return map[string]any{
+		"anyOf":           members,
+		"x-discriminator": map[string]any{"in": "path", "name": key, "mapping": mapping},
+	}
+}
+
+// unionArms reflects the arms of a union by the values that pick them, in the values' order
+// (GroupArms).
+func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
+	return GroupArms(slices.Sorted(maps.Keys(byValue)),
+		func(value string) reflect.Type { return reflect.TypeOf(byValue[value]) },
+		func(value string) (map[string]any, error) { return e.schema(byValue[value]) })
+}
+
+// GroupArms groups the values of a union's key, in their order, into the union's distinct arms,
+// each the Go type typeOf gives a value: an arm comes in the order of the first value that picks
+// it, with the schema schemaOf gives that value and every value that picks it. The mapping maps
+// each value to its arm's schema. An arm is a named struct, whose schema is a reference, since
+// each is a schema of its own that the union refers to.
+func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {
+	var arms []UnionArm
+	index := map[reflect.Type]int{}
+	mapping := map[string]any{}
+	for _, value := range values {
+		schema, err := schemaOf(value)
+		if err != nil {
+			return nil, nil, err
+		}
+		goType := typeOf(value)
 		reference, named := schema["$ref"].(string)
 		if !named {
-			return openAPIArms{}, fmt.Errorf("the %s arm %T is no named struct, and a union's arm is a schema of its own", value, arm)
+			return nil, nil, fmt.Errorf("the %s arm %s is no named struct, and a union's arm is a schema of its own", value, goType)
 		}
-		arms.mapping[value] = reference
-		if _, seen := arms.picks[goType]; !seen {
-			arms.types = append(arms.types, goType)
-			arms.refs[goType] = schema
+		mapping[value] = reference
+		at, seen := index[goType]
+		if !seen {
+			at = len(arms)
+			index[goType] = at
+			arms = append(arms, UnionArm{Ref: schema})
 		}
-		arms.picks[goType] = append(arms.picks[goType], value)
+		arms[at].Picks = append(arms[at].Picks, value)
 	}
-	return arms, nil
+	return arms, mapping, nil
 }
 
-// keyedMembers are the members of a union whose JSON carries its key: each distinct arm's schema
+// KeyedMembers are the members of a union whose JSON carries its key: each distinct arm's schema
 // with key required beside it, holding the values that pick that arm, so a value matches the one
 // arm it is decoded into.
-func (arms openAPIArms) keyedMembers(key string) []any {
-	members := make([]any, 0, len(arms.types))
-	for _, arm := range arms.types {
+func KeyedMembers(arms []UnionArm, key string) []any {
+	members := make([]any, 0, len(arms))
+	for _, arm := range arms {
 		members = append(members, map[string]any{"allOf": []any{
-			arms.refs[arm],
+			arm.Ref,
 			map[string]any{
 				"type":       "object",
 				"required":   []any{key},
-				"properties": map[string]any{key: map[string]any{"enum": arms.picks[arm]}},
+				"properties": map[string]any{key: map[string]any{"enum": arm.Picks}},
 			},
 		}})
 	}
@@ -1541,7 +1675,7 @@ func (arms openAPIArms) keyedMembers(key string) []any {
 
 // writeItemUnions adds to the schema of each type itemUnions names, where this document declares
 // it, the union its JSON is beside the type's own members: oneOf its arms, each keyed by the
-// values of its key that pick it (keyedMembers), so an item matches the one arm its key names. It
+// values of its key that pick it (KeyedMembers), so an item matches the one arm its key names. It
 // names its key in x-discriminator, not in discriminator: openapi-typescript writes a
 // discriminator's value into each schema the mapping names, and an arm is a body of its own
 // elsewhere that carries no key (PATCH /api/v2/me/marks/{kind}/{id} takes a mark's arm with its
@@ -1549,21 +1683,21 @@ func (arms openAPIArms) keyedMembers(key string) []any {
 func (e *openAPIEmitter) writeItemUnions() error {
 	schemas := e.reflector.SpecEns().ComponentsEns().Schemas
 	for _, goType := range itemUnionTypes() {
-		name := openAPISchemaName(goType)
+		name := documentSchemaName(goType)
 		own, declared := schemas[name]
 		if !declared || e.schemaOwners[name] != goType {
 			continue
 		}
 		union := itemUnions[goType]
 		if properties, _ := own["properties"].(map[string]any); properties[union.Key] == nil {
-			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", openAPIGoTypeName(goType), union.Key)
+			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", GoTypeName(goType), union.Key)
 		}
-		arms, err := e.unionArms(union.Arms)
+		arms, mapping, err := e.unionArms(union.Arms)
 		if err != nil {
-			return fmt.Errorf("%s: %w", openAPIGoTypeName(goType), err)
+			return fmt.Errorf("%s: %w", GoTypeName(goType), err)
 		}
-		own["oneOf"] = arms.keyedMembers(union.Key)
-		own["x-discriminator"] = map[string]any{"propertyName": union.Key, "mapping": arms.mapping}
+		own["oneOf"] = KeyedMembers(arms, union.Key)
+		own["x-discriminator"] = map[string]any{"propertyName": union.Key, "mapping": mapping}
 	}
 	return nil
 }
@@ -1573,196 +1707,305 @@ func (e *openAPIEmitter) writeItemUnions() error {
 func itemUnionTypes() []reflect.Type {
 	types := slices.Collect(maps.Keys(itemUnions))
 	slices.SortFunc(types, func(left, right reflect.Type) int {
-		return strings.Compare(openAPISchemaName(left), openAPISchemaName(right))
+		return strings.Compare(documentSchemaName(left), documentSchemaName(right))
 	})
 	return types
 }
 
-// openAPIAnswer is one status of one operation while it is being built: every schema the route
-// answers at that status, and the content types its bytes are served as. anyOf marks a status
-// whose shapes may overlap, a refusal's richer body beside errorBody, which the status answers as
-// one of them or more rather than as exactly one.
-type openAPIAnswer struct {
-	schemas     []map[string]any
-	description string
-	opaque      []string
-	anyOf       bool
+// AnswerSet is every answer one operation gives beside its default refusal: its success at Status
+// with the zero value of the Go type it carries (Response, nil for no body), the headers it sets,
+// whether it may be the JSON null and the advice it carries beside its payload; its other answers
+// (Also) and its refusals richer than errorBody (Refusals); for a success whose bytes Dispatch does
+// not model, why (Opaque) and the media types they are served as; and the conditional-read layer's
+// reasons (NoETag, TaggedAtV1). routeShape says what each holds.
+type AnswerSet struct {
+	Status             int
+	Response           any
+	Headers            map[string]string
+	Nullable           bool
+	Advice             any
+	OtherAdvice        []any
+	Also, Refusals     []StatusBody
+	Opaque             string
+	OpaqueContentTypes []string
+	NoETag, TaggedAtV1 string
 }
 
-// responses are every answer the row gives: its success with the shapes that ride it, each of the
-// row's other answers, each refusal richer than errorBody, and the default answer every other
-// refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
-// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
-// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
-// that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
-// of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
-// refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it. A GET that the
-// conditional-read layer serves (apiRoute.tagsItsAnswers) - a /api/v2 one, or a /api/v1 one whose
-// row names TaggedAtV1 - and whose success is JSON at 200 answers a 304 with no body too, in the
-// document of its version, whether the layer tags its answer or its handler sets an ETag of its
-// own (conditional_reads.go).
-func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
-	answers := map[int]*openAPIAnswer{}
+// answerSetOf is the answer half of shape.
+func answerSetOf(shape routeShape) AnswerSet {
+	return AnswerSet{
+		Status: shape.Status, Response: shape.Response, Headers: shape.Headers, Nullable: shape.Nullable,
+		Advice: shape.Advice, OtherAdvice: shape.OtherAdvice, Also: shape.Also, Refusals: shape.Refusals,
+		Opaque: shape.Opaque, OpaqueContentTypes: shape.OpaqueContentTypes,
+		NoETag: shape.NoETag, TaggedAtV1: shape.TaggedAtV1,
+	}
+}
+
+// ResponseEntry is one status an operation answers, as a builder writes it: the bodies it
+// carries, in order, each with its advice. Plain is a status where errorBody joins them, after the
+// first PlainAt of them; the status then answers one of its shapes or more (anyOf), since a
+// refusal's richer body carries code and error too, and otherwise exactly one (oneOf). Nullable is
+// a first body, the success, that may be the JSON null, and Recipients a status each of whose
+// bodies names who its write reaches beside it. Description replaces the status's own text where
+// it is set, ContentTypes are the media types of a success whose bytes Dispatch does not model,
+// and Headers are the headers the success sets.
+type ResponseEntry struct {
+	Status       int
+	Bodies       []StatusBody
+	Plain        bool
+	PlainAt      int
+	Nullable     bool
+	Recipients   bool
+	Description  string
+	ContentTypes []string
+	Headers      map[string]string
+}
+
+// DefaultRefusalDescription describes the default answer of every operation, errorBody.
+const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
+	"not give a richer body writes (writeError)."
+
+// ResponseSet is every status an operation answers but its default refusal, which each builder
+// writes as errorBody under DefaultRefusalDescription, sorted by status: its success with the
+// shapes that ride it, each of its other answers, and each refusal richer than errorBody. An
+// operation the decoder reads, at /api/v2 or at a both-version row's /api/v1 path, also answers
+// its refusal of an undeclared query key at 400, one more refusal richer than errorBody. A status
+// a row gives a richer refusal at (the set's Refusals, and that 400) answers errorBody beside it
+// in both documents, since its handler writes plain refusals at that status too (an issue PATCH's
+// 409 ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN; at 400, a body it cannot decode). Each
+// refusal status of a /api/v2 row's operation answers errorBody beside the richer bodies it
+// declares, since other refusals share that status: the v2 document's schemas are closed
+// (closeObject), so a status that named the richer body alone would refuse every errorBody
+// answered at it. A GET that the conditional-read layer serves (RouteFacts.Tagged) and whose
+// success is JSON at 200 answers a 304 with no body too, in the document of its version, whether
+// the layer tags its answer or its handler sets an ETag of its own (conditional_reads.go). A
+// success, and each other answer at a 2xx status, of a route that reports write recipients names
+// them beside its body.
+func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
+	entries := map[int]*ResponseEntry{}
 	var order []int
-	answer := func(status int) *openAPIAnswer {
-		if answers[status] == nil {
-			answers[status] = &openAPIAnswer{}
+	at := func(status int) *ResponseEntry {
+		if entries[status] == nil {
+			entries[status] = &ResponseEntry{Status: status,
+				Recipients: facts.ReportsRecipients && (status == set.Status || status >= 200 && status < 300)}
 			order = append(order, status)
 		}
-		return answers[status]
+		return entries[status]
 	}
-	add := func(status int, body any) error {
-		at := answer(status)
-		if body == nil {
-			return nil
+	add := func(answer StatusBody) *ResponseEntry {
+		entry := at(answer.Status)
+		if answer.Body != nil {
+			entry.Bodies = append(entry.Bodies, answer)
 		}
-		schema, err := e.schema(body)
-		if err != nil {
-			return err
-		}
-		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return err
-			}
-		}
-		return at.hold(schema)
+		return entry
 	}
 
-	success := answer(shape.Status)
-	if shape.Response != nil {
-		schema, err := e.advisedAnswer(shape.Response, shape.Advice, shape.OtherAdvice)
-		if err != nil {
-			return nil, err
-		}
-		if shape.Nullable {
-			schema = openAPINullable(schema)
-		}
-		if reportsWriteRecipients(route) {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := success.hold(schema); err != nil {
-			return nil, err
-		}
+	success := add(StatusBody{Status: set.Status, Body: set.Response, Advice: set.Advice, OtherAdvice: set.OtherAdvice})
+	success.Nullable = set.Nullable && set.Response != nil
+	success.Headers = set.Headers
+	if set.Opaque != "" {
+		success.Description = set.Opaque
+		success.ContentTypes = set.OpaqueContentTypes
 	}
-	if shape.Opaque != "" {
-		if len(shape.OpaqueContentTypes) == 0 {
-			return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
-				"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
-		}
-		success.description = shape.Opaque
-		success.opaque = append(success.opaque, shape.OpaqueContentTypes...)
+	for _, also := range set.Also {
+		add(also)
 	}
-	for _, also := range shape.Also {
-		if also.Advice == nil {
-			if err := add(also.Status, also.Body); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		schema, err := e.advisedAnswer(also.Body, also.Advice, also.OtherAdvice)
-		if err != nil {
-			return nil, err
-		}
-		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := answer(also.Status).hold(schema); err != nil {
-			return nil, err
-		}
-	}
-	if route.tagsItsAnswers() && shape.Status == http.StatusOK &&
-		(shape.Response != nil || slices.Contains(shape.OpaqueContentTypes, "application/json")) {
-		answer(http.StatusNotModified).description = "The answer the caller holds under the ETag it sent in " +
+	if facts.Tagged && set.Status == http.StatusOK &&
+		(set.Response != nil || slices.Contains(set.OpaqueContentTypes, "application/json")) {
+		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	// A status that answers a richer refusal answers writeError's plain body as well: the default
-	// answer below covers only the statuses the document does not name, and a route's handler
-	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
-	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
-	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
-	// analyzer errorbody).
+	// The decoder's refusal of an undeclared query key is appended to a clipped copy, so that the
+	// set's own slice is never written.
+	refusals := set.Refusals
+	if facts.Decoded {
+		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+	}
+	for _, refusal := range refusals {
+		if entry := add(refusal); !entry.Plain {
+			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
+		}
+	}
+	sort.Ints(order)
+	sorted := make([]ResponseEntry, 0, len(order))
+	for _, status := range order {
+		entry := entries[status]
+		if facts.V2 && facts.Decoded && status >= http.StatusBadRequest && !entry.Plain {
+			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
+		}
+		sorted = append(sorted, *entry)
+	}
+	return sorted
+}
+
+// responses are every answer the row gives (ResponseSet), each body reflected into its schema,
+// and the default answer every other refusal writes.
+func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts RouteFacts) (*openapi31.Responses, error) {
+	if shape.Opaque != "" && len(shape.OpaqueContentTypes) == 0 {
+		return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
+			"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
+	}
+	// The zero value names the type alone: only writeVersionedError builds an errorBody (the
+	// code-rule analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
 		return nil, err
 	}
-	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// appended to a clipped copy so that the shape's own slice is never written.
-	refusals := shape.Refusals
-	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
-	}
-	for _, refusal := range refusals {
-		if err := add(refusal.Status, refusal.Body); err != nil {
-			return nil, err
-		}
-		at := answer(refusal.Status)
-		at.anyOf = true
-		if err := at.hold(plain); err != nil {
-			return nil, err
-		}
-	}
 	responses := &openapi31.Responses{}
-	sort.Ints(order)
-	for _, status := range order {
-		at := answers[status]
-		if route.v2Bound() && status >= http.StatusBadRequest {
-			if err := at.hold(plain); err != nil {
-				return nil, err
-			}
-			at.anyOf = true
-		}
-		response, err := at.response(status)
+	for _, entry := range ResponseSet(answerSetOf(shape), facts) {
+		response, err := e.response(entry, plain)
 		if err != nil {
 			return nil, err
 		}
-		if status == shape.Status && len(shape.Headers) != 0 {
-			// Add standard Header Objects while retaining all modeled response fields.
-			encoded, err := json.Marshal(response)
-			if err != nil {
-				return nil, err
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(encoded, &fields); err != nil {
-				return nil, err
-			}
-			headers := map[string]any{}
-			for name, description := range shape.Headers {
-				headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-			}
-			fields["headers"] = headers
-			encoded, err = json.Marshal(fields)
-			if err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal(encoded, response); err != nil {
-				return nil, err
-			}
-		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
-			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
+			fmt.Sprintf("%d", entry.Status), openapi31.ResponseOrReference{Response: response})
 	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
 		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
-	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
-		"not give a richer body writes (writeError).")})
+	}).WithDescription(DefaultRefusalDescription)})
 	return responses, nil
 }
 
+// response renders one status (StatusResponse), each of its bodies reflected into its schema:
+// advised, the first that body or the JSON null where the entry is Nullable, and then naming its
+// write's recipients where the status does. plain is errorBody's schema.
+func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
+	bodies := make([]map[string]any, 0, len(entry.Bodies))
+	for index, body := range entry.Bodies {
+		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Nullable && index == 0 {
+			schema = NullableSchema(schema)
+		}
+		if entry.Recipients {
+			if schema, err = e.recipientAnswer(schema); err != nil {
+				return nil, err
+			}
+		}
+		bodies = append(bodies, schema)
+	}
+	object, err := StatusResponse(entry, bodies, plain)
+	if err != nil {
+		return nil, err
+	}
+	return openAPIResponse(object)
+}
+
+// StatusResponse is the response object of one status as JSON, from its entry, the schema of
+// each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
+// answers, beside every content type its bytes are served as, with the headers its success sets.
+// A status answers each shape once, since two of its bodies can name one shape (two rows of Also,
+// a refusal beside errorBody), and errorBody comes at its place among the bodies (PlainAt).
+func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
+	var schemas []map[string]any
+	hold := func(schema map[string]any) error {
+		held, err := json.Marshal(schema)
+		if err != nil {
+			return fmt.Errorf("compare the schemas of one status: %w", err)
+		}
+		for _, existing := range schemas {
+			encoded, err := json.Marshal(existing)
+			if err != nil {
+				return fmt.Errorf("compare the schemas of one status: %w", err)
+			}
+			if string(encoded) == string(held) {
+				return nil
+			}
+		}
+		schemas = append(schemas, schema)
+		return nil
+	}
+	for index, schema := range bodies {
+		if entry.Plain && index == entry.PlainAt {
+			if err := hold(plain); err != nil {
+				return nil, err
+			}
+		}
+		if err := hold(schema); err != nil {
+			return nil, err
+		}
+	}
+	if entry.Plain && entry.PlainAt >= len(bodies) {
+		if err := hold(plain); err != nil {
+			return nil, err
+		}
+	}
+
+	description := http.StatusText(entry.Status)
+	if entry.Description != "" {
+		description = entry.Description
+	}
+	response := map[string]any{"description": description}
+	content := map[string]any{}
+	switch {
+	case len(schemas) == 1:
+		content["application/json"] = map[string]any{"schema": schemas[0]}
+	case len(schemas) > 1:
+		shapes := make([]any, 0, len(schemas))
+		for _, schema := range schemas {
+			shapes = append(shapes, schema)
+		}
+		combinator := "oneOf"
+		if entry.Plain {
+			combinator = "anyOf"
+		}
+		content["application/json"] = map[string]any{"schema": map[string]any{combinator: shapes}}
+	}
+	for _, contentType := range entry.ContentTypes {
+		if _, modelled := content[contentType]; modelled {
+			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", entry.Status, contentType)
+		}
+		content[contentType] = map[string]any{}
+	}
+	if len(content) > 0 {
+		response["content"] = content
+	}
+	if len(entry.Headers) != 0 {
+		headers := map[string]any{}
+		for name, description := range entry.Headers {
+			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+		}
+		response["headers"] = headers
+	}
+	return response, nil
+}
+
+// openAPIResponse is a response object StatusResponse wrote, as the document's type. Its schemas
+// stay the maps the emitter built: components change after an operation is built
+// (writeItemUnions, a later route's recipientAnswer), and a response that holds a component's own
+// map shows those changes. A response with headers is decoded through JSON whole, which builds
+// its Header Objects.
+func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
+	if _, headed := object["headers"]; headed {
+		encoded, err := json.Marshal(object)
+		if err != nil {
+			return nil, err
+		}
+		response := &openapi31.Response{}
+		if err := json.Unmarshal(encoded, response); err != nil {
+			return nil, err
+		}
+		return response, nil
+	}
+	description, _ := object["description"].(string)
+	response := &openapi31.Response{Description: description}
+	if content, ok := object["content"].(map[string]any); ok {
+		response.Content = make(map[string]openapi31.MediaType, len(content))
+		for contentType, media := range content {
+			schema, _ := media.(map[string]any)["schema"].(map[string]any)
+			response.Content[contentType] = openapi31.MediaType{Schema: schema}
+		}
+	}
+	return response, nil
+}
+
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside
-// it (routeShape.Advice, routeAnswer.Advice), that advice: one of its shapes, the first and each
-// of the others. /api/v1 writes it as openAPIAdvised's allOf, /api/v2 as a schema of its own
-// (advisedSchema).
+// it (routeShape.Advice, StatusBody.Advice), that advice: one of its shapes, the first and each of
+// the others (AdviceSchema). /api/v1 writes it as AdvisedV1's allOf, /api/v2 as a schema of its
+// own (advisedSchema).
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {
 	schema, err := e.schema(body)
 	if err != nil || advice == nil {
@@ -1776,81 +2019,30 @@ func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map
 		}
 		advices = append(advices, reflected)
 	}
-	carried := advices[0]
-	if len(advices) > 1 {
-		arms := make([]any, 0, len(advices))
-		for _, arm := range advices {
-			arms = append(arms, arm)
-		}
-		carried = map[string]any{"anyOf": arms}
-	}
 	if e.version == apiV2 {
-		return e.advisedSchema(body, schema, advices, carried)
+		return e.advisedSchema(body, schema, advices, AdviceSchema(advices))
 	}
-	return openAPIAdvised(schema, carried), nil
+	return AdvisedV1(schema, AdviceSchema(advices)), nil
 }
 
-// hold adds one schema to a status, leaving a repeat of a schema the status already answers out:
-// two rows of Also can name one shape, and a status answers each shape once.
-func (a *openAPIAnswer) hold(schema map[string]any) error {
-	held, err := json.Marshal(schema)
-	if err != nil {
-		return fmt.Errorf("compare the schemas of one status: %w", err)
+// AdviceSchema is the schema of the advice an answer carries: its one advice shape, or any of
+// them where it carries several.
+func AdviceSchema(advices []map[string]any) map[string]any {
+	if len(advices) == 1 {
+		return advices[0]
 	}
-	for _, existing := range a.schemas {
-		encoded, err := json.Marshal(existing)
-		if err != nil {
-			return fmt.Errorf("compare the schemas of one status: %w", err)
-		}
-		if string(encoded) == string(held) {
-			return nil
-		}
+	arms := make([]any, 0, len(advices))
+	for _, arm := range advices {
+		arms = append(arms, arm)
 	}
-	a.schemas = append(a.schemas, schema)
-	return nil
+	return map[string]any{"anyOf": arms}
 }
 
-// response renders one status: the shape it answers, or one of the shapes it answers, beside every
-// content type its bytes are served as.
-func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
-	response := &openapi31.Response{Description: http.StatusText(status)}
-	if a.description != "" {
-		response.Description = a.description
-	}
-	content := map[string]openapi31.MediaType{}
-	switch {
-	case len(a.schemas) == 1:
-		content["application/json"] = openapi31.MediaType{Schema: a.schemas[0]}
-	case len(a.schemas) > 1:
-		shapes := make([]any, 0, len(a.schemas))
-		for _, schema := range a.schemas {
-			shapes = append(shapes, schema)
-		}
-		// A refusal status's rich body carries code and error too, so it also reads as errorBody:
-		// the shapes overlap, and the body matches at least one of them, not exactly one.
-		combinator := "oneOf"
-		if a.anyOf {
-			combinator = "anyOf"
-		}
-		content["application/json"] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
-	}
-	for _, contentType := range a.opaque {
-		if _, modelled := content[contentType]; modelled {
-			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", status, contentType)
-		}
-		content[contentType] = openapi31.MediaType{}
-	}
-	if len(content) > 0 {
-		response.Content = content
-	}
-	return response, nil
-}
-
-// openAPIAdvised is the success shape of a route that carries write advice: the payload with an
+// AdvisedV1 is the success shape of a route that carries write advice: the payload with an
 // `advice` sibling, since advisedResponse writes the payload's own fields and `advice` beside them
 // rather than nesting the payload (write_advice.go). An allOf of the two renders as a TypeScript
 // intersection.
-func openAPIAdvised(payload, advice map[string]any) map[string]any {
+func AdvisedV1(payload, advice map[string]any) map[string]any {
 	return map[string]any{"allOf": []any{
 		payload,
 		map[string]any{
@@ -1861,50 +2053,78 @@ func openAPIAdvised(payload, advice map[string]any) map[string]any {
 }
 
 // advisedSchema is, in the /api/v2 document, the success shape of a route that carries write
-// advice: a schema of its own, <Payload>With<Advice>, and Or<Advice> for each other advice shape
-// the route answers (routeShape.OtherAdvice), declaring the payload's members and `advice` beside
-// them, adviceSchema. openAPIAdvised's allOf cannot serve there: the payload's schema is closed
-// (closeObject), so it would refuse the `advice` member its sibling declares.
+// advice: a reference to a schema of its own (AdvisedName, AdvisedV2), which it declares the first
+// time a route answers it.
 func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any, advices []map[string]any, adviceSchema map[string]any) (map[string]any, error) {
 	payloadReference, _ := payloadSchema["$ref"].(string)
-	payloadName, named := strings.CutPrefix(payloadReference, openAPISchemaPrefix)
+	payloadName, named := strings.CutPrefix(payloadReference, SchemaPrefix)
 	if !named {
 		return nil, fmt.Errorf("%T is advised and no named struct: an advised answer's payload is a schema of its own", payload)
 	}
-	name := payloadName
-	for index, advice := range advices {
+	adviceNames := make([]string, 0, len(advices))
+	for _, advice := range advices {
 		adviceReference, _ := advice["$ref"].(string)
-		adviceName, named := strings.CutPrefix(adviceReference, openAPISchemaPrefix)
+		adviceName, named := strings.CutPrefix(adviceReference, SchemaPrefix)
 		if !named {
 			return nil, fmt.Errorf("%T's advice %v is no named struct: each advice shape is a schema of its own", payload, advice)
 		}
-		name += map[bool]string{true: "With", false: "Or"}[index == 0] + adviceName
+		adviceNames = append(adviceNames, adviceName)
 	}
+	name := AdvisedName(payloadName, adviceNames)
 	if owner, taken := e.schemaOwners[name]; taken {
-		return nil, fmt.Errorf("the advised answer %s is a name %s already takes", name, openAPIGoTypeName(owner))
+		return nil, fmt.Errorf("the advised answer %s is a name %s already takes", name, GoTypeName(owner))
 	}
 	components := e.reflector.SpecEns().ComponentsEns()
 	if _, declared := components.Schemas[name]; !declared {
-		encoded, err := json.Marshal(components.Schemas[payloadName])
+		advised, err := AdvisedV2(components.Schemas[payloadName], adviceSchema)
 		if err != nil {
-			return nil, fmt.Errorf("copy the schema %s: %w", payloadName, err)
+			return nil, fmt.Errorf("%s: %w", payloadName, err)
 		}
-		var advised map[string]any
-		if err := json.Unmarshal(encoded, &advised); err != nil {
-			return nil, fmt.Errorf("copy the schema %s: %w", payloadName, err)
-		}
-		properties, isObject := advised["properties"].(map[string]any)
-		if _, clash := properties["advice"]; !isObject || clash {
-			return nil, fmt.Errorf("%s is no object with room for an advice member beside its own", payloadName)
-		}
-		properties["advice"] = adviceSchema
 		components.WithSchemasItem(name, advised)
 	}
-	return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
+	return map[string]any{"$ref": SchemaPrefix + name}, nil
 }
 
-// openAPINullable is a shape a route answers, or a field holds, as the shape or the JSON literal
+// AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,
+// `With` and its first advice shape's name, and `Or` and each other advice shape's name
+// (routeShape.OtherAdvice).
+func AdvisedName(payload string, advice []string) string {
+	var name strings.Builder
+	name.WriteString(payload)
+	for index, each := range advice {
+		if index == 0 {
+			name.WriteString("With")
+		} else {
+			name.WriteString("Or")
+		}
+		name.WriteString(each)
+	}
+	return name.String()
+}
+
+// AdvisedV2 is the /api/v2 schema of an advised answer, a schema of its own: a copy of the
+// payload's schema with an `advice` member beside the payload's own members. AdvisedV1's allOf
+// cannot serve there: the payload's schema is closed (closeObject), so it would refuse the
+// `advice` member its sibling declares.
+func AdvisedV2(payload, advice map[string]any) (map[string]any, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("copy the payload's schema: %w", err)
+	}
+	var advised map[string]any
+	if err := json.Unmarshal(encoded, &advised); err != nil {
+		return nil, fmt.Errorf("copy the payload's schema: %w", err)
+	}
+	properties, isObject := advised["properties"].(map[string]any)
+	if _, clash := properties["advice"]; !isObject || clash {
+		return nil, errors.New("the payload's schema is no object with room for an advice member beside its own")
+	}
+	properties["advice"] = advice
+	return advised, nil
+}
+
+// NullableSchema is a shape a route answers, or a field holds, as the shape or the JSON literal
 // null.
-func openAPINullable(schema map[string]any) map[string]any {
+func NullableSchema(schema map[string]any) map[string]any {
 	return map[string]any{"anyOf": []any{schema, map[string]any{"type": "null"}}}
 }

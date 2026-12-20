@@ -768,7 +768,7 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 // priorityActsV2Query is GET /api/v2/priorities/{id}/acts's query.
 type priorityActsV2Query struct {
 	pageQuery
-	Sort querySort `query:"sort" enum:"at" default:"-at"`
+	Sort QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 // listPriorityActsV2 answers GET /api/v2/priorities/{id}/acts: one page of the acts GET

@@ -60,19 +60,19 @@ func pageOf[T any](items []T, query pageQuery) page[T] {
 	return newPage(items[start:end:end], total, pageQuery{Limit: limit, Offset: query.Offset})
 }
 
-// includedPageMax is the largest page a list answers with an include member that renders each
+// IncludedPageMax is the largest page a list answers with an include member that renders each
 // listed row whole, which the list's query names in its include field's `renders` tag and the
-// decoder holds (holdIncludedPage). A
-// page of maxListLimit could hold 200 of them at once.
-const includedPageMax = 20
+// decoder holds (QuerySchema.HoldIncludedPage). A page of MaxListLimit could hold 200 of them at
+// once.
+const IncludedPageMax = 20
 
 // includedPageDefault is the page a list with bounds reads where a request names a member that
-// renders each listed row and no limit: the list's own default, held to includedPageMax, and
-// includedPageMax for a catalogue read whole, whose default is every item.
-func includedPageDefault(bounds listBounds) int {
-	_, fallback, _ := bounds.limits()
-	if fallback == 0 || fallback > includedPageMax {
-		return includedPageMax
+// renders each listed row and no limit: the list's own default, held to IncludedPageMax, and
+// IncludedPageMax for a catalogue read whole, whose default is every item.
+func includedPageDefault(bounds ListBounds) int {
+	_, fallback, _ := bounds.Limits()
+	if fallback == 0 || fallback > IncludedPageMax {
+		return IncludedPageMax
 	}
 	return fallback
 }
@@ -90,20 +90,20 @@ func includeMembersText(members []string, conjunction string) string {
 	return strings.Join(words[:len(words)-1], ", ") + " " + conjunction + " " + words[len(words)-1]
 }
 
-// rendersEachRowText is what a refusal and the document say after members, include members that
+// RendersEachRowText is what a refusal and the document say after members, include members that
 // render each listed row: ", which renders each listed row", or of several ", which render each
 // listed row".
-func rendersEachRowText(members []string) string {
+func RendersEachRowText(members []string) string {
 	if len(members) > 1 {
 		return ", which render each listed row"
 	}
 	return ", which renders each listed row"
 }
 
-// includedPageText words the page a list with bounds takes with any of members, the members that
+// IncludedPageText words the page a list with bounds takes with any of members, the members that
 // render each listed row: "1 to 20 (default 20) with include=text or include=blocks".
-func includedPageText(bounds listBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", includedPageMax, includedPageDefault(bounds), includeMembersText(members, "or"))
+func IncludedPageText(bounds ListBounds, members []string) string {
+	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, includedPageDefault(bounds), includeMembersText(members, "or"))
 }
 
 // includedPageLimitText is what the description of a list says of its page, from bounds, the row's
@@ -117,10 +117,10 @@ func includedPageLimitText(bounds listBounds, query any) string {
 	if err != nil {
 		panic(fmt.Sprintf("includedPageLimitText(%T): %v", query, err))
 	}
-	if schema.rendering == nil {
+	if schema.Rendering == nil {
 		panic(fmt.Sprintf("includedPageLimitText(%T): its query names no include member that renders each listed row (renders)", query))
 	}
-	least, fallback, most := bounds.limits()
+	least, fallback, most := bounds.Limits()
 	return fmt.Sprintf("limit %d to %d (default %d), and %s, and offset;", least, most, fallback,
-		includedPageText(bounds, schema.rendering.renders))
+		IncludedPageText(bounds, schema.Rendering.Renders))
 }

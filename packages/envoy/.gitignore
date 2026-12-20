@@ -19,7 +19,6 @@ deploy/compose/nats/nats-*.conf
 /dev-proxy-stands
 /architecture-check
 /dev-oidc-issuer
-/dispatch-route-adopt
 /dispatch-seed
 /natsprobe
 /natstail

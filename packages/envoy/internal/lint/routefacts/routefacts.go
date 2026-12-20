@@ -1,8 +1,8 @@
 // Package routefacts holds the rule that no table outside the route files of the Dispatch
 // server's package api is keyed by an /api/v2 route: no key of a composite literal in a non-test
-// file of internal/dispatch/api that is no route file (internal/dispatch/routefile.Is) reads as
-// "<method> /api/v2", alone or with a path after it, for the method GET, POST, PUT, PATCH or
-// DELETE.
+// file of internal/dispatch/api that is no route file (as the route file name rule's Is tells)
+// reads as "<method> /api/v2", alone or with a path after it, for the method GET, POST, PUT, PATCH
+// or DELETE.
 //
 // Every fact of an /api/v2 route is a field of its own row file, route_api_v2_<path>+<method>.go,
 // so two changes that add different routes edit no line in common, where a table outside the row

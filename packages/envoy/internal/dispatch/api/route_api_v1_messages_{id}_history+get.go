@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -26,4 +27,7 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{},
 	},
+	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
+	// and the text of the block that a reply names, a part of an ask too, is left out at every cut.
+	AbsentFields: []asof.AbsentField{},
 })

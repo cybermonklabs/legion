@@ -29,15 +29,6 @@ var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
 // over beside the actor; the cap itself is checked on the decoded body.
 const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
 
-// handoffWritePattern is the handoff write's route pattern, and handoffWriteRoute that route:
-// with the two markdown round trips, one of the three JSON routes whose body limit is its own
-// rather than maxJSONRequestBytes (routeBody), with errHandoffTooLarge the refusal past it, so the
-// drain, the keyed layer and createHandoff answer a body too large for it alike.
-const (
-	handoffWritePattern = "/api/v1/issues/{key}/handoffs/{phase}"
-	handoffWriteRoute   = http.MethodPost + " " + handoffWritePattern
-)
-
 var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
@@ -75,7 +66,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input createHandoffInput
-	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge); err != nil {
+	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, errHandoffTooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

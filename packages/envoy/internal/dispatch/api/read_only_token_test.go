@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // readOnlyProbePath is routeProbePath with every wildcard it leaves filled too - a test hook's
@@ -45,7 +44,7 @@ import (
 // pattern matches rather than at a literal brace.
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -248,7 +247,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
-		if !rule.holdsFor(probe) {
+		if !holdsFor(rule, probe) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
@@ -270,7 +269,7 @@ func declaredClass(route apiRoute) readEntry {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}
 	name := route.Method + " " + route.Pattern
-	for _, declaration := range routeRegistry {
+	for _, declaration := range packageRegistries().declarations() {
 		if declaration.Method+" "+declaration.Pattern == name ||
 			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
 			return declaration.Read
@@ -519,7 +518,14 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 
 // registerRefusal is the refusal Register panics with on the table as it stands, and empty when
 // it mounts the table.
-func registerRefusal(t *testing.T) (refusal string) {
+func registerRefusal(t *testing.T) string {
+	t.Helper()
+	return registerRefusalOf(t, packageRegistries())
+}
+
+// registerRefusalOf is the refusal register panics with on the table registries declare, and
+// empty when it mounts the table.
+func registerRefusalOf(t *testing.T, registries routeRegistries) (refusal string) {
 	t.Helper()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -529,18 +535,26 @@ func registerRefusal(t *testing.T) (refusal string) {
 			}
 		}
 	}()
-	Register(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
+	registerWith(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")}, registries)
 	return ""
 }
 
-// withRouteRegistry replaces the package's route declarations for the length of a test, so a
-// negative control can mount a table no route file declares. It is not parallel with anything
-// that reads the registry.
-func withRouteRegistry(t *testing.T, routes []routeDecl) {
-	t.Helper()
-	kept := routeRegistry
-	routeRegistry = routes
-	testcleanup.Add(t, func() { routeRegistry = kept })
+// withRouteRegistry is a fresh pair of registries that holds routes in place of the route files'
+// declarations, beside api's rows, so a negative control can mount a table no route file declares
+// while the package's own registries stay sealed.
+func withRouteRegistry(routes []routeDecl) routeRegistries {
+	fresh := routeRegistries{
+		api:      &routeRegistry{module: apiRegistry.module, defaults: apiRegistry.defaults, rows: apiRegistry.rowBuilders()},
+		v1Legacy: &routeRegistry{module: v1LegacyRegistry.module, defaults: v1LegacyRegistry.defaults},
+	}
+	for _, route := range routes {
+		if route.TestHook {
+			fresh.api.decls = append(fresh.api.decls, route)
+		} else {
+			fresh.v1Legacy.decls = append(fresh.v1Legacy.decls, route)
+		}
+	}
+	return fresh
 }
 
 // routeChange is one change a negative control makes to the declaration of route, named
@@ -551,13 +565,10 @@ type routeChange struct {
 }
 
 // plantedRefusal is register's refusal of the package's route declarations with changes made,
-// each to its route's declaration, which it installs for the length of the test
-// (withRouteRegistry). It copies the declarations as they stand, so a test calls it once a
-// subtest: the subtest's cleanup restores the route files' declarations, and the next call's
-// changes are made to those and not stacked on the last.
+// each to its route's declaration, installed through fresh registries (withRouteRegistry).
 func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	t.Helper()
-	planted := slices.Clone(routeRegistry)
+	planted := slices.Clone(packageRegistries().declarations())
 	for _, change := range changes {
 		index := slices.IndexFunc(planted, func(route routeDecl) bool { return route.Method+" "+route.Pattern == change.route })
 		if index < 0 {
@@ -565,22 +576,20 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 		}
 		change.change(&planted[index])
 	}
-	withRouteRegistry(t, planted)
-	return registerRefusal(t)
+	return registerRefusalOf(t, withRouteRegistry(planted))
 }
 
 // TestRegisterRefusesARouteThatIsNotClassed: a GET route stating no class is one nobody has read
 // for what it writes, and a route that is not a GET stating one would open a write to a credential
 // minted only to read, so Register refuses a table holding either, naming the route: a GET route
 // stating nothing, one whose Writes is no class, a GET that writes stating no WriteNote, and a
-// write stating a class. With all four at once, the one refusal names every one of them. It
-// replaces the package's declarations for its length, so it is not parallel.
+// write stating a class. With all four at once, the one refusal names every one of them. Each
+// table is installed through fresh registries while the package's own stay sealed.
 //
 // There is no "a class naming no route" case, which the map beside the table needed: a class is a
 // field of the route's own declaration.
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (withRouteRegistry).
+	t.Parallel()
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}

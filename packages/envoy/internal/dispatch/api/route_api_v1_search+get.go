@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -56,6 +57,10 @@ var _ = declareRoute(routeDecl{
 	Successor: deletedFor(http.MethodGet, "/search-results"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
+	// The snippet tree is in the list for an ask hit alone, whose wording at the cut no record may
+	// give: a past-time search draws every other snippet tree from the headline of the text at the
+	// cut.
+	AbsentFields: asof.SearchFields(),
 })
 
 // searchTimingDescription states the deployment's bounds: a server the deployment builds sets no

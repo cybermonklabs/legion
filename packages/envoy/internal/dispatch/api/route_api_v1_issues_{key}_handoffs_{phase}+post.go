@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyHandoffsPhase = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/handoffs/{phase}",
 	Auth:    authBearer,
@@ -25,9 +25,11 @@ var _ = declareRoute(routeDecl{
 		contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
 	),
 	Handler:    (*server).createHandoff,
+	BodyLimit:  handoffBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/handoffs"),
 	WriteClass: scopeProject,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.HandoffSummary{}, Request: createHandoffInput{},
 	},
+	DecisionBlockExempt: handoffExemption,
 })

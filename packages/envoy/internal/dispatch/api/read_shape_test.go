@@ -238,10 +238,10 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 		if multiForm {
 			forms = append(forms, form{query: atTheCut, noted: asOfParameter + "=set"})
 		}
-		for _, field := range schema.fields {
-			member, classed := familyQueryMembers[field.key]
+		for _, field := range schema.Fields {
+			member, classed := familyQueryMembers[field.Key]
 			if !classed {
-				t.Errorf("%s declares the query member %s, which familyQueryMembers does not class: say whether it changes what the route reads", name, field.key)
+				t.Errorf("%s declares the query member %s, which familyQueryMembers does not class: say whether it changes what the route reads", name, field.Key)
 				continue
 			}
 			multiForm = multiForm || member.changesTheRead
@@ -252,24 +252,24 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 			switch {
 			case member.filter:
 				if sent == "" {
-					sent = map[string]string{"issue": issue.Key, "slug": slug}[field.key]
+					sent = map[string]string{"issue": issue.Key, "slug": slug}[field.Key]
 				}
 				noted = "set"
-			case sent == "" && len(field.enum) > 0:
-				sent = field.enum[0]
+			case sent == "" && len(field.Enum) > 0:
+				sent = field.Enum[0]
 				noted = sent
 			default:
 				noted = sent
 			}
 			if sent == "" {
-				t.Errorf("%s declares the query member %s, and the test has no value to send it with", name, field.key)
+				t.Errorf("%s declares the query member %s, and the test has no value to send it with", name, field.Key)
 				continue
 			}
 			value := ""
 			if member.filter {
 				value = sent
 			}
-			forms = append(forms, form{query: url.Values{field.key: {sent}}.Encode(), noted: field.key + "=" + noted, value: value})
+			forms = append(forms, form{query: url.Values{field.Key: {sent}}.Encode(), noted: field.Key + "=" + noted, value: value})
 		}
 		if !multiForm {
 			continue

@@ -26,7 +26,7 @@ func documentPathOf(route apiRoute) projectPath {
 	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
 		return projectPathProject
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return projectPathMarkedDocument
+		return ProjectPathMarkedDocument
 	}
 	return projectPathNone
 }
@@ -94,7 +94,7 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler ht
 // id (requireMarkTarget). A test hook's {id} that names a live room rather than a stored document
 // (idRoute.Reason) is read by no such read.
 func readsDocumentByID(route apiRoute, of projectPath) bool {
-	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
+	return of == ProjectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 // hiddenDocumentKey is the request-context key of the document a request's path names by its id
@@ -136,7 +136,7 @@ func hidesDocument(ctx context.Context, id string) bool {
 func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
 	var missing func(*http.Request) error
 	switch {
-	case of == projectPathArtifact, of == projectPathMarkedDocument:
+	case of == projectPathArtifact, of == ProjectPathMarkedDocument:
 		code, message := apicode.ArtifactNotFound, "artifact not found"
 		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
 			code = route.IDs.NotFound

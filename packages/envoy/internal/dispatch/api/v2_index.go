@@ -30,26 +30,26 @@ type routeIndexV2Entry struct {
 	// TimeFields are the fields a read over time windows on (routeRow.TimeFields).
 	TimeFields []string `json:"time_fields"`
 	// Position is the field a log's after and before read; null for a route that is no log.
-	Position *routeIndexPosition `json:"position"`
-	// List is a list's limit bounds (listBounds.limits); null for a route whose query takes no
+	Position *RouteIndexPosition `json:"position"`
+	// List is a list's limit bounds (ListBounds.Limits); null for a route whose query takes no
 	// limit, which is no list.
-	List *routeIndexList `json:"list"`
+	List *RouteIndexList `json:"list"`
 	// CrossProject is a read across projects, filtered by a repeatable project (R1.3).
 	CrossProject bool `json:"cross_project"`
 }
 
-// routeIndexPosition is a log's position field in the index (positionField).
-type routeIndexPosition struct {
+// RouteIndexPosition is a log's position field in the index (PositionField).
+type RouteIndexPosition struct {
 	Field string `json:"field"`
 	Type  string `json:"type"`
 }
 
-// routeIndexList is a list's limit bounds in the index (listBounds): the limit a request that
+// RouteIndexList is a list's limit bounds in the index (ListBounds): the limit a request that
 // names none is answered with, the largest it may name, and the least, which is 0 for a list
-// whose limit 0 answers its total and what stands beside items alone (listBounds.Counts) and 1 for
+// whose limit 0 answers its total and what stands beside items alone (ListBounds.Counts) and 1 for
 // every other. The first two are null for a catalogue read whole, which answers every item when
 // no limit is named and takes any limit of 1 or more.
-type routeIndexList struct {
+type RouteIndexList struct {
 	DefaultLimit *int `json:"default_limit"`
 	MaxLimit     *int `json:"max_limit"`
 	MinLimit     int  `json:"min_limit"`
@@ -67,7 +67,7 @@ type routeIndexV2 struct {
 func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 	entries := make([]routeIndexV2Entry, len(routes))
 	for index, route := range routes {
-		entry := routeIndexV2Entry{
+		entries[index] = routeIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
 			Auth:         route.Auth,
@@ -77,26 +77,42 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 			Kind:         string(route.Kind),
 			Key:          route.Key,
 			TimeFields:   append([]string{}, route.TimeFields...),
+			Position:     routeIndexPositionOf(route),
+			List:         routeIndexListOf(route),
 			CrossProject: route.CrossProject,
 		}
-		if route.Position != (positionField{}) {
-			entry.Position = &routeIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
-		}
-		if query, err := compileV2Query(route.Query); err == nil {
-			if _, pages := query.field("limit"); pages {
-				least, fallback, most := route.List.limits()
-				entry.List = &routeIndexList{MinLimit: least}
-				if !route.List.Whole {
-					entry.List.DefaultLimit, entry.List.MaxLimit = &fallback, &most
-				}
-			}
-		}
-		entries[index] = entry
 	}
 	slices.SortFunc(entries, func(left, right routeIndexV2Entry) int {
 		return cmp.Or(strings.Compare(left.Path, right.Path), strings.Compare(left.Method, right.Method))
 	})
 	return entries
+}
+
+// routeIndexPositionOf is route's position field as the index writes it, nil for a route that is
+// no log.
+func routeIndexPositionOf(route apiRoute) *RouteIndexPosition {
+	if route.Position == (PositionField{}) {
+		return nil
+	}
+	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+}
+
+// routeIndexListOf is route's limit bounds as the index writes them, nil for a route whose query
+// takes no limit.
+func routeIndexListOf(route apiRoute) *RouteIndexList {
+	query, err := compileV2Query(route.Query)
+	if err != nil {
+		return nil
+	}
+	if _, pages := query.Field("limit"); !pages {
+		return nil
+	}
+	least, fallback, most := route.List.Limits()
+	list := &RouteIndexList{MinLimit: least}
+	if !route.List.Whole {
+		list.DefaultLimit, list.MaxLimit = &fallback, &most
+	}
+	return list
 }
 
 // routeIndexV2Docs is the docs member of GET /api/v2 and of `envoy-dispatch routes --version 2`:

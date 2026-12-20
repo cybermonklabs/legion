@@ -189,7 +189,9 @@ type AppContextOptions struct {
 	Lifetime context.Context
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
@@ -318,6 +320,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		Files:                    opts.Files,
+		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
@@ -494,17 +497,22 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
-// New returns an http.Handler that serves all dispatch routes, and the API server's background
-// work (api.Background): its Wait returns once every keyed write's handler and every delivery a
-// request left running past its answer has settled, and the delivery hub, every live socket and
-// their subscriptions, and the event stream relay have ended after the process lifetime is
-// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
-// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// APIMount mounts the API's routes on a mux and answers the API server's background work: the
+// composition of the modules (app.MountAPI) in a process, which package routes cannot import,
+// since no package below app imports app, or api.Register in a test of routes' own.
+type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
+
+// New returns an http.Handler that serves all dispatch routes, the API's mounted by mount, and the
+// API server's background work (api.Background): its Wait returns once every keyed write's handler
+// and every delivery a request left running past its answer has settled, and the delivery hub,
+// every live socket and their subscriptions, and the event stream relay have ended after the
+// process lifetime is cancelled. ArmExit sets the deadline for agent-stream subscription joins and
+// queued-message publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass the
+// maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext) (http.Handler, api.Background) {
+func New(ctx *AppContext, mount APIMount) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux)
+	r, background := mountOn(ctx, mux, mount)
 	// The end of /api/v1 sits outside the cookie-origin guard, so once it has passed it answers
 	// every path under /api/v1, a cross-origin write's included, and until then each refusal the
 	// guard writes there carries the version's headers too.
@@ -515,10 +523,18 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 	return r.resolveClientAddress(handler), background
 }
 
-// mount builds New's router and mounts every route the server serves on mux, the API's table
-// among them (api.Register), so a mux that keeps what is mounted on it reads the server's routes
-// from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
-func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
+// MountOn mounts every route New's router serves on mux, the API's by mount, and answers the API
+// server's background work, so a mux that keeps what is mounted on it reads the server's routes
+// from the mounting itself.
+func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) api.Background {
+	_, background := mountOn(ctx, mux, mount)
+	return background
+}
+
+// mountOn builds New's router and mounts every route the server serves on mux, the API's by
+// mount, so a mux that keeps what is mounted on it reads the server's routes from the mounting
+// itself (TestAKeyedWriteNeverRunsUnkeyed).
+func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) (*router, api.Background) {
 	r := newRouter(ctx)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
 	// dashboard's own files, served by staticHandler, write none.
@@ -539,7 +555,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// gate goes on a copy: the context's own dependencies stay as BuildAppContext parsed them.
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
-	background := api.Register(mux, r.ctx.lifetime, deps)
+	background := mount(mux, r.ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

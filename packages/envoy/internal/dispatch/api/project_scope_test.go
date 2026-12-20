@@ -235,9 +235,10 @@ func addressedWrites() []addressedWrite {
 	}
 }
 
-// unexercisedProjectAddresses names every mounted project write, a mutating row classed
+// unexercisedProjectAddresses names, sorted, every mounted project write, a mutating row classed
 // scopeProject, whose pattern addresses no prefix one of writes names: an address the check
-// resolves a project through that no write drives.
+// resolves a project through that no write drives. The composed routes are in the order of the
+// module list, not the table's, so the names are sorted rather than read in the routes' order.
 func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []string {
 	var unexercised []string
 	for _, route := range routes {
@@ -250,19 +251,19 @@ func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []s
 			unexercised = append(unexercised, route.Method+" "+route.Pattern)
 		}
 	}
+	slices.Sort(unexercised)
 	return unexercised
 }
 
-// TestEveryProjectAddressHasAnAddressedWrite: every address a mounted project write resolves its
-// project through is named by a row of addressedWrites, so
+// everyProjectAddressHasAnAddressedWrite is TestEveryProjectAddressHasAnAddressedWrite's walk of
+// routes, the composed routes with their test hooks in: every address a mounted project write
+// resolves its project through is named by a row of addressedWrites, so
 // TestAProjectScopedTokenWritesAnotherProjectsObjects drives an object of each kind the check
 // resolves, and a kind added later fails here until a row drives it too. Each row names a prefix
 // the check resolves a project through, and its path addresses that prefix. The sub-test is the
 // negative control: the same walk without the check result's row names the retraction route.
-func TestEveryProjectAddressHasAnAddressedWrite(t *testing.T) {
-	t.Parallel()
+func everyProjectAddressHasAnAddressedWrite(t *testing.T, routes []apiRoute) {
 	served := &server{deps: Deps{TestHooksEnabled: true}}
-	routes := served.routes()
 	probe := projectFixture{
 		key: "KEY", issue: "KEY-1", document: "document", ask: "ask", comment: "comment", message: "message", result: "result",
 	}

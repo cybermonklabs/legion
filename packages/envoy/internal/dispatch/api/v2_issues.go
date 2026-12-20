@@ -42,9 +42,10 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 // stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at " +
-	"when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run " +
-	"holds none"
+	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
+	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
+	"where the run holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -205,7 +206,7 @@ type issueFiltersV2 struct {
 	pageQuery
 	// Sort is status, the default, or rank, the one board order across every project
 	// (issuelist.SortRank); -status and -rank read each backwards.
-	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Sort   QuerySort `query:"sort" enum:"status,rank" default:"status"`
 	Status []string  `query:"status"`
 	Parent string    `query:"parent"`
 	Label  []string  `query:"label"`
@@ -334,11 +335,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+// patchIssueKeyedFor keys the issue PATCH's status-change form by the status change's keyed facts,
+// bound once with the row, and leaves every other PATCH to the row's own.
+func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
+	statusChange := s.statusChangeKeyedRoute()
+	return func(r *http.Request) (keyedRoute, bool) {
+		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+			return keyedRoute{}, false
+		}
+		return statusChange, true
 	}
-	return s.statusChangeKeyedRoute(), true
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
@@ -1384,7 +1390,8 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // member sent leaves out, or sends null or "", states nothing (stepRecordInput), and stands as
 // sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
 // as the record's answers, null where the record holds none, since [] states a run whose agent
-// made no call.
+// made no call. A body that states either half of the pull request stands as the record's pair,
+// both null where the record holds none, since the two are one value (stepRecordInput.write).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
@@ -1411,6 +1418,12 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 				answers[index] = stepAnswerInput(answer)
 			}
 			held.Answers = &answers
+		}
+	}
+	if deref(sent.Repo) != "" || sent.PullRequest != nil {
+		held.Repo, held.PullRequest = nil, nil
+		if stored.PullRequest != nil {
+			held.Repo, held.PullRequest = &stored.PullRequest.Repo, &stored.PullRequest.Number
 		}
 	}
 	return held

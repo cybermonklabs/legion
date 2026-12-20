@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePutAsksIdState = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Move an ask to a state, its body by state. state: answered" +
@@ -70,5 +70,6 @@ var _ = declareRow(func(s *server) routeRow {
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),
+		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them (dispatch://INFRA-1201/artifact/decisions-md)",
 	}
 })

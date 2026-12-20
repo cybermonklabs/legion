@@ -36,8 +36,11 @@ type pastAnswerKey struct{}
 // never read it.
 type pastAnswer struct {
 	http.ResponseWriter
-	route string
-	cut   asof.Cut
+	// route names the route ("<method> <pattern>") in a report of a misnamed member, and absent is
+	// the members its declaration says a past-time answer can leave out (routeRow.AbsentFields).
+	route  string
+	absent []asof.AbsentField
+	cut    asof.Cut
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
 	// which panics only in an opted-in test binary.
 	// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed replaces it, so that it sees the
@@ -63,15 +66,16 @@ type pastAnswer struct {
 	answeredInternal bool
 }
 
-// serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>").
-// It records where the cut came from on the request's line (accesslog.NoteCut), and the line
-// names the read as one at a cut (as_of=set, noteReadShape), so every route of kind asOfAnswers
-// tells its reads at a cut apart from its reads of the present, whose line names no as_of. The
-// store binds every statement next sends to the cut (asof.WithCut), and every answer next writes
-// carries the headers of a past-time answer with the members it left out taken out.
-func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
+// serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>"),
+// whose declaration says its past-time answer can leave out absent. It records where the cut came
+// from on the request's line (accesslog.NoteCut), and the line names the read as one at a cut
+// (as_of=set, noteReadShape), so every route of kind asOfAnswers tells its reads at a cut apart
+// from its reads of the present, whose line names no as_of. The store binds every statement next
+// sends to the cut (asof.WithCut), and every answer next writes carries the headers of a
+// past-time answer with the members it left out taken out.
+func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
-	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
+	(&pastAnswer{ResponseWriter: w, route: route, absent: absent, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
 }
 
 // serve runs next under the answer's cut, behind the answer, and ends the answer once next
@@ -86,10 +90,10 @@ func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 // leaveOut names members that the answer of the request ctx serves leaves out, because the
 // records at the cut do not give them (decision 5). Each member is its place in the answer, an
 // RFC 6901 JSON Pointer such as /open_asks/1/revision, in which * stands for every member of an
-// array; asof.AbsentFields must hold a pointer for it, for the route (asof.AbsentPointer). The
-// writer takes each member out of the answer and names it in Dispatch-As-Of-Absent, so a handler
-// names a member only where the answer leaves it out, and before it writes the answer. A request
-// served at no cut leaves out nothing, and the call does nothing.
+// array; the route's list must hold a pointer for it (asof.AbsentPointer). The writer takes each
+// member out of the answer and names it in Dispatch-As-Of-Absent, so a handler names a member
+// only where the answer leaves it out, and before it writes the answer. A request served at no
+// cut leaves out nothing, and the call does nothing.
 func leaveOut(ctx context.Context, members ...string) {
 	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
 	if answer == nil {
@@ -116,12 +120,11 @@ func (a *pastAnswer) leave(members []string) {
 	}
 }
 
-// misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
-// for its route, that cannot be taken out of the answer, or that the handler names after the
-// answer's status was decided: a programming error. An opted-in test binary panics in the
-// handler. A server logs it, and the writer refuses the answer (refuse, finish): it sends none
-// of the handler's body, which can hold the present value of a member that the records at the
-// cut do not give.
+// misnamedAbsent reports a past-time answer that names a member its route's list does not hold,
+// that cannot be taken out of the answer, or that the handler names after the answer's status
+// was decided: a programming error. An opted-in test binary panics in the handler. A server logs
+// it, and the writer refuses the answer (refuse, finish): it sends none of the handler's body,
+// which can hold the present value of a member that the records at the cut do not give.
 func misnamedAbsent(route, problem string) {
 	if misnamedAbsentPanics {
 		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
@@ -181,8 +184,8 @@ func isAnswer(status int) bool {
 
 // WriteHeader decides the answer: for an answer it writes the headers of a past-time answer and,
 // when members are left out, holds the status until finish; a refusal and an informational status
-// go out as they are. An answer that leaves out a member asof.AbsentFields does not hold for the
-// route is refused 500 (refuse).
+// go out as they are. An answer that leaves out a member the route's list does not hold is refused
+// 500 (refuse).
 func (a *pastAnswer) WriteHeader(status int) {
 	if status < http.StatusOK {
 		a.ResponseWriter.WriteHeader(status)
@@ -205,7 +208,7 @@ func (a *pastAnswer) WriteHeader(status int) {
 		a.ResponseWriter.WriteHeader(status)
 		return
 	}
-	if err := asof.WriteHeaders(a.Header(), a.route, a.cut, members); err != nil {
+	if err := asof.WriteHeaders(a.Header(), a.route, a.absent, a.cut, members); err != nil {
 		a.misnamed(a.route, err.Error())
 		a.refuse()
 		return

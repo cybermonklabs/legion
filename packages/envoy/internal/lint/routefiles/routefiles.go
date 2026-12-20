@@ -1,5 +1,5 @@
 // Package routefiles holds the rule that each route of the Dispatch server's package api is
-// declared in the file that internal/dispatch/routefile.Name names for its method and pattern,
+// declared in the file that the route file name rule's Name names for its method and pattern,
 // and that file declares that route alone: a routeDecl at its /api/v1 pattern, and a routeRow at
 // /api/v2 and its version-free pattern (internal/dispatch/api/routes_table.go, routeDecl).
 //
@@ -31,7 +31,7 @@ import (
 // names.
 var Analyzer = &analysis.Analyzer{
 	Name:     "routefiles",
-	Doc:      "reports a route declared in a non-test file of internal/dispatch/api that is not declared alone in the route file internal/dispatch/routefile.Name names for its method and pattern, and a declaration whose method or pattern the rule cannot read",
+	Doc:      "reports a route declared in a non-test file of internal/dispatch/api that is not declared alone in the route file the route file name rule's Name names for its method and pattern, and a declaration whose method or pattern the rule cannot read",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }

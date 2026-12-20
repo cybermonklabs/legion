@@ -25,8 +25,12 @@ var _ = declareRoute(routeDecl{
 		"and leaves the suggestion open. If it removes the change after rendering but before the version " +
 		"reaches the room, the accept stands and returns 200 with lost: true.",
 	Handler:    (*server).acceptComment,
+	Reread:     (*server).rereadComment,
 	Successor:  successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusOK, Response: acceptedComment{}, Request: actorInput{}, OptionalRequest: true},
+	Shape: routeShape{
+		Status: http.StatusOK, Response: acceptedComment{}, Request: actorInput{}, OptionalRequest: true,
+		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+	},
 })

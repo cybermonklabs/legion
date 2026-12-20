@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1028,31 +1027,11 @@ type unknownIDRouteProbe struct {
 // unknownIDRouteProbes is each resolving route whose default probe - routeProbeBody as a cookie
 // caller - is refused before the route reads the id, with what it takes to reach that read.
 // Every other row is driven with that default, and no row is left out of the test.
-var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}": {body: map[string]any{"question": "Which way?"}},
-	// The hand-on reads who it hands the ask to before it reads the ask (the pool refuses a
-	// second connection under the transaction), so its probe names a person who has signed in.
-	"PUT /api/v1/asks/{id}/asked-of": {body: map[string]any{"asked_of": "alice"}},
-	// The agree mark refuses a body that names no answer before it reads the ask.
-	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
-	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
-	// past the run on that clock.
-	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
-		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
-	}},
-	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
-	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
-	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
-	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
-	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},
-	"POST /api/v1/messages/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
-	"POST /api/v1/artifacts/{id}/rebuild":                    {body: map[string]any{}},
-	"PATCH /api/v1/artifacts/{id}":                           {body: map[string]any{"name": "Launch notes"}},
-	"POST /api/v1/artifacts/{id}/versions":                   {body: map[string]any{"summary": "A named version"}},
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     {body: map[string]any{"text_sha256": strings.Repeat("0", 64)}},
-	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
+var unknownIDRouteProbes = map[string]unknownIDRouteProbe{}
+
+// AddUnknownIDRouteProbes adds entries to unknownIDRouteProbes, each from the module file of its route (addToMap).
+func AddUnknownIDRouteProbes(entries map[string]unknownIDRouteProbe) struct{} {
+	return addToMap("unknownIDRouteProbes", unknownIDRouteProbes, entries, servedAsKeyed)
 }
 
 // unknownIDRouteRequest sends one probe of a resolving route: a cookie caller, or the agent
@@ -1080,6 +1059,9 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	return response
 }
 
+// everyResolvingIDRouteAnswersTheNotFoundItNames is
+// TestEveryResolvingIDRouteAnswersTheNotFoundItNames's walk of table, the composed routes with
+// their test hooks in, whose /api/v2 half runs on a tour that walks table too (routeTour.walking).
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
 // file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
 // prefix that names none with that code, copied there by hand (resolvePathValue). This drives
@@ -1091,8 +1073,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
-	t.Parallel()
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRoute) {
 	// Every route the table mounts, the test hooks' one that takes a document id included.
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
@@ -1105,10 +1086,10 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		// Each /api/v2 route is driven by the route tour, below.
-		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
+		if route.Version != apiV1 || route.IDs == nil || !resolves(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -1153,7 +1134,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		stepOf := func(name, param string) (tourStep, bool) {
 			var first *tourStep
@@ -1176,7 +1157,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		driven := 0
 		for _, name := range slices.Sorted(maps.Keys(tour.routes)) {
 			route := tour.routes[name]
-			if route.IDs == nil || !route.IDs.resolves() {
+			if route.IDs == nil || !resolves(*route.IDs) {
 				continue
 			}
 			driven++
