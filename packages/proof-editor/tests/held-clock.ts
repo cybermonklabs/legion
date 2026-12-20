@@ -10,9 +10,25 @@ interface HeldTimer {
   readonly id: number;
 }
 
+/** The clock `createHeldClock` makes. */
+export interface HeldClock {
+  /** Stands in for the global `clearTimeout`. */
+  readonly clearTimeout: (id: number | undefined) => void;
+  /** Runs the earliest due timer and a turn of the real event loop; false when none remains. */
+  readonly runNext: () => Promise<boolean>;
+  /** Stands in for the global `setTimeout`. */
+  readonly setTimeout: (
+    callback: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => number;
+  /** Advances the clock while a synchronous task (such as a batch) holds the thread. */
+  readonly spend: (ms: number) => void;
+}
+
 /** A stand-in clock for the bare global `setTimeout` and `clearTimeout`, so a row fixes the
  *  order timers run in and how long a batch holds the thread. */
-export function createHeldClock() {
+export function createHeldClock(): HeldClock {
   let now = 0;
   let nextId = 1;
   const scheduled: HeldTimer[] = [];
