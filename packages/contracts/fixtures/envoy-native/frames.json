@@ -4937,8 +4937,8 @@
       "service_frame_header_max_bytes": 10927
     },
     {
-      "context_cap": 870,
-      "service_frame_header_max_bytes": 63317
+      "context_cap": 869,
+      "service_frame_header_max_bytes": 63252
     }
   ],
   "fanout_markers": [
