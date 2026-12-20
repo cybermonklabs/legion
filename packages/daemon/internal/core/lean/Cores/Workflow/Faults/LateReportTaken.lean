@@ -145,15 +145,14 @@ theorem facts :
   decide +kernel
 
 
-/-- The copy takes the late report, naming `a` or not; its current counterpart naming `a` also stands and records the
-defect of `a`, and the current one naming nothing records none, since the request for changes on GitHub fails no work on
-main (spec v135, "A review round"). With `a`'s pull request open the late report is taken by both the copy and the old
-rule. -/
+/-- The copy takes the late report, naming `a` or not, and its settle no longer joins `c` again for the request for
+changes its row holds: every input `c` attests is on main, so GitHub does not decide its step (`rowRejects`, spec v135,
+"A review round"). Its current counterpart naming `a` also stands and records the defect of `a`, and the current one
+naming nothing records none, since the request for changes on GitHub fails no work on main. With `a`'s pull request open
+the late report is taken by both the copy and the old rule. -/
 theorem controls :
-    ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) =
-      [EffectReportStep, EffectReadInputs, EffectJoin] ∧
-    ((step lateState (NewReport 200 lateNamed)).2.map (·.kind)) =
-      [EffectReportStep, EffectReadInputs, EffectJoin] ∧
+    ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) = [EffectReportStep] ∧
+    ((step lateState (NewReport 200 lateNamed)).2.map (·.kind)) = [EffectReportStep] ∧
     (((step currentState (NewReport 200 lateNamed)).2.filter (fun f => f.kind == EffectRecordDefect)).map
       (fun f => f.defect.task)) = ["a"] ∧
     (step currentState (NewReport 200 lateReport)).2.all (fun f => f.kind != EffectRecordDefect) = true ∧
