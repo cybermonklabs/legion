@@ -235,3 +235,9 @@ func (m Module) RoundTrip(kind uint32, value []byte) ([]byte, error) {
 	}
 	return out, nil
 }
+
+// plantedCgocall is the control: cgocall reports passing a Go pointer to a slice to C.
+func plantedCgocall(m Module) {
+	var s []byte
+	C.ll_load(m.LoadFn, unsafe.Pointer(&s), 0)
+}
