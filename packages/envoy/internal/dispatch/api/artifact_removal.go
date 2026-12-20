@@ -31,9 +31,9 @@ import (
 // writer of the issue waits its turn for it. The removal waits on purpose for a room's own writer
 // - a batch of browser updates, a compaction, a snapshot - to let the room's lock go, so that it
 // reads what that writer stored and refuses (artifactIsUntouched). It is five seconds, the bound
-// legion-envoy-v36.7.0's lock_timeout gives that wait inside its transaction, and not the 200 ms
-// of a search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can
-// do without: 200 ms would refuse a removal behind any room writer that ran longer.
+// legion-envoy-v36.7.0's lock_timeout gives that wait inside its transaction, and not a try like a
+// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
+// without: a try would refuse a removal behind any room writer at all.
 const artifactRemovalLockWait = 5 * time.Second
 
 // removalRoomHold is the room's lock of a removal whose row passes the refusals the row alone

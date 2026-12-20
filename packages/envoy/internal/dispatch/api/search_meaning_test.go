@@ -1561,13 +1561,15 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 }
 
 // The third way the progress read can go wrong, and the one that costs a search time rather
-// than rows: the row is there, readable, and locked. The read then waits for the lock, and
-// behind an ACCESS EXCLUSIVE one it waited out the whole bound the server holds on a meaning
-// statement (searchStatementBound, 15 s) before degrading to the joined statement -
-// 15,002 ms measured at this change's head against 202 ms with a lock_timeout of 200 ms
-// (INFRA-988). A search whose answer is the same either way must not spend a quarter of a
-// minute learning that, so the savepoint bounds its own wait
+// than rows: the row is there, readable, and locked. A read that waited for the lock would wait
+// inside the search's transaction for as long as the other session held it, up to the bound the
+// server holds on a meaning statement (searchStatementBound, 15 s), and then serve the joined
+// statement a refused read serves at once. So the read's lock is a try
 // (embeddingProjectKeysFilledLockWait).
+//
+// The scoped search runs on a backend of its own, which a sampler reads in pg_locks every 50 ms
+// (storetest.SampleHeldWait): a try is out of the lock's queue within one sample, and a read that
+// waits longer than one is seen queued in two or more.
 //
 // The page is asserted too, because a short answer that lost the project's rows would be no
 // better than a slow one. Which bound ended the read is the one the read's own failure names: a
@@ -1597,7 +1599,8 @@ func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t
 func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	const project = "LCKD"
 	records := &logtest.Recorder{}
-	handler, database, _, issueKey, messageID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
+	handler, database, deps, issueKey, messageID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
+	searchHandler, pid := oneConnectionHandler(t, deps)
 	ctx := context.Background()
 	// The lock is held for the search and released with this transaction, which is rolled back
 	// whatever the test does next: a lock left on that table would stall every later test of
@@ -1614,11 +1617,12 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
 	// The scoped search's reads are the records from here on, not the keyword search's before it.
 	before := len(records.Records())
+	stop := storetest.SampleHeldWait(t, database, pid)
 	var searched time.Time
 	if lane == benchtime.OnTheClock {
 		searched = time.Now()
 	}
-	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
+	response := searchResponse(t, searchHandler, "q=wibbleflorp&project="+project)
 	if lane == benchtime.OnTheClock {
 		took := time.Since(searched)
 		t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
@@ -1626,6 +1630,12 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 			t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
 				took.Round(time.Millisecond))
 		}
+	}
+	samples := stop()
+	t.Logf("the scoped search's backend %d was waiting for a lock in %d of %d samples across %v", pid, samples.Waiting, samples.Samples, samples.Span.Round(time.Millisecond))
+	if samples.Waiting > 1 {
+		t.Errorf("the scoped search's backend %d was waiting for a lock in %d samples 50 ms apart, want at most one: its read of the fill's progress row waited in the search's transaction for the lock another session holds, longer than a try (embeddingProjectKeysFilledLockWait)",
+			pid, samples.Waiting)
 	}
 	var ended []string
 	for _, record := range records.Records()[before:] {
@@ -1681,7 +1691,7 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 //
 // The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
 // read before it, so a release that kept the read's `set local` would fail here, and the
-// statements after the read would give up on any lock they wait for after 200 ms.
+// statements after the read would give up at once on any lock they meet held.
 //
 // Each transaction is the one each caller opens - a meaning search of the present, one at a cut,
 // a related-item check - and each is read with the fill done, still labelling, and behind a lock

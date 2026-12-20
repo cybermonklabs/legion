@@ -3894,14 +3894,12 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // of them is a fact about the deployment, which is why the read says so and answers the
 // complete page rather than failing the request.
 //
-// The savepoint also carries the bound on how long that read may wait. The row is one row of a
-// one-row table, so the only wait it can take is a lock somebody else holds on the table, and
-// behind an ACCESS EXCLUSIVE lock the read waited out searchStatementBound's whole 15
-// seconds before it degraded - 15,002 ms measured at this change's head, against 202 ms with
-// the setting below (INFRA-988). A search that is going to answer from the joined statement
-// anyway must not spend a quarter of a minute learning that, so the savepoint sets
-// embeddingProjectKeysFilledLockWait before the read and the rollback to it takes it back off
-// the transaction the meaning statement then runs on.
+// The savepoint also carries the read's lock bound. The row is one row of a one-row table, so the
+// only wait the read can take is for a lock another session holds on the table, and a search's
+// transaction waits inside itself for no lock another process can hold. A read refused at once
+// answers what a read that waited and gave up would - false, the joined statement - so the
+// savepoint sets embeddingProjectKeysFilledLockWait, a try, before the read, and the rollback to
+// it takes it back off the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
 // the lock bound, and the rollback to the savepoint sent together with its release, which go
@@ -3980,13 +3978,11 @@ const (
 	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
 )
 
-// embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
-// queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms
-// is far above what taking an uncontended lock on a one-row table costs and far below the 15
-// seconds a search may not spend on a flag: a read that waits that long is behind a lock
-// somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
-// release - and the answer it would give is the one a failed read already gives.
-const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
+// embeddingProjectKeysFilledLockWait makes the progress read's lock a try, set inside the
+// savepoint that read runs in (embeddingProjectKeysFilled). The one lock the read can queue behind
+// is one somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
+// release - and a read refused at once answers what a read that waited and gave up would.
+const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '1ms'`
 
 // embeddingProjectKeysFilledQuery reads that row's done and nothing else of it: the kind and id
 // beside it are the pass's keyset cursor, which the pass alone reads
