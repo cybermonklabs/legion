@@ -244,7 +244,7 @@ func TestServedRowsSeamBridge(t *testing.T) {
 		}
 	}()
 	cfg.journalFile = func(name string, flag int, perm os.FileMode) (journalFile, error) {
-		file, err := os.OpenFile(name, flag, perm)
+		file, err := os.OpenFile(name, flag, perm&^0o111)
 		if err != nil {
 			return nil, err
 		}

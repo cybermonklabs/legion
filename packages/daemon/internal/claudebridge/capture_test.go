@@ -521,7 +521,7 @@ type captureFailingFile struct {
 }
 
 func (f *captureSyncFailures) open(name string, flag int, perm os.FileMode) (journalFile, error) {
-	file, err := os.OpenFile(name, flag, perm)
+	file, err := os.OpenFile(name, flag, perm&^0o111)
 	if err != nil {
 		return nil, err
 	}

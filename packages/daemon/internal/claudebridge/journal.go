@@ -597,8 +597,10 @@ type journalFile interface {
 	Close() error
 }
 
+// The journal is data that nothing runs, so its mode never holds an execute bit; the mask says so
+// where testexec.Unguarded reads the open.
 func openJournalFile(name string, flag int, perm os.FileMode) (journalFile, error) {
-	file, err := os.OpenFile(name, flag, perm)
+	file, err := os.OpenFile(name, flag, perm&^0o111)
 	if err != nil {
 		return nil, err
 	}
