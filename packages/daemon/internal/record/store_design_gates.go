@@ -294,7 +294,9 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // only in hash mode (scanGate). A gate with no basis writes every basis column null, its root
 // version among them, which is how a basis that ended leaves the row, and a gate in version mode
 // writes every verdict column null. digest_owed is the database's to derive, and no write names it.
-// It is the single writer of every gate change, so it is also the only place ever_opened can rise.
+// It is the one upsert of a gate row, so it is also the only place ever_opened can rise: a
+// generation's clear (clearGates) deletes rows, and the boot's reset (ResetGatesAfterEarlierRelease)
+// rewrites the hash gate's columns, and neither writes ever_opened.
 //
 // It is also where a write moves the gate's answer (GateOpen). With the state events on
 // (PublishState), the write is compared with the row it replaces, as an issue's is (PutStanding):

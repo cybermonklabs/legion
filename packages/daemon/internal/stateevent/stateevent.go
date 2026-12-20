@@ -110,10 +110,10 @@ type Admission struct {
 
 // Boot is a daemon run's first state event: the settings the state route serves (api.SettingsOf),
 // as raw JSON for the reason Admission's block is, and SchemaVersion, the highest migration version
-// the store records once that boot's migrations ran (store.SchemaVersion), which the state route
-// serves as `daemon.schemaVersion`. A reader compares it with the version its starting point holds:
-// a boot that moved the schema can have rewritten what Dispatch observes outside every write that
-// queues a state event. Project and Run are a Change's.
+// the store records once that boot's migrations ran (store.Store.SchemaVersionTx, read in the
+// boot's record), which the state route serves as `daemon.schemaVersion`. A reader compares it with
+// the version its starting point holds: a boot that moved the schema can have rewritten what
+// Dispatch observes outside every write that queues a state event. Project and Run are a Change's.
 type Boot struct {
 	Project       string          `json:"project"`
 	Run           string          `json:"run"`
