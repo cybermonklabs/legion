@@ -248,28 +248,6 @@ func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	})
 }
 
-// A name whose only runs at the head are ones Dispatch writes itself, which the record's input left
-// out (Head.DispatchWrote), reads absent, and its detail says a run Dispatch writes proves no check;
-// a name with no run at all keeps the plain detail (dispatch://INFRA-7388/comment/a7ac99d8-aeaa-47c7-88e0-2c5df0a504f1,
-// condition 2). Mutant: the detail not told (the absent row loses the sentence; fails).
-func TestANameOnlyDispatchWroteReadsAbsentSayingSo(t *testing.T) {
-	t.Parallel()
-	wrote := openHead(t, "", nil)
-	wrote.DispatchWrote = map[string]bool{selectName: true}
-	checkRows(t, []selectRow{
-		{
-			name: "a name only Dispatch wrote runs of reads absent, saying such a run proves no check",
-			head: wrote,
-			want: answerWant{ciCase: CaseAbsent, says: []string{selectName, "Dispatch writes", "proves no check"}},
-		},
-		{
-			name: "a name with no run reads absent with the plain detail",
-			head: openHead(t, "", nil),
-			want: answerWant{ciCase: CaseAbsent, says: []string{"No CI run named " + selectName}},
-		},
-	})
-}
-
 func TestRunsOfTwoWorkflowsOfOneNameReadAsAmbiguous(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{

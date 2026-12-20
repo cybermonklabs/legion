@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -404,11 +403,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 }
 
 // dispatchChecks is the check runs Dispatch writes itself, which no read counts as CI evidence
-// (api.Deps.DispatchChecks, cievents.NewDispatchChecks): the merge window's own runs by name,
-// legion-verdict by the verdict App (DISPATCH_VERDICT_APP_ID, whose malformed former value names
-// none), and the approval check the window reads (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), by both its name and its App, where both are set.
+// (api.Deps.DispatchChecks, cievents.DispatchChecks): the verdict App as DISPATCH_VERDICT_APP_ID
+// gives it, and the approval check the window reads (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID).
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	verdictApp, _ := strconv.ParseInt(boot.VerdictAppID, 10, 64)
-	return cievents.NewDispatchChecks(verdictApp, boot.MergeWindowApprovalCheck)
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
 }

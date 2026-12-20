@@ -146,17 +146,29 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 // the settler and the merge bot gate all do: the selection (cichecks.Select) gets the record's runs
 // but those Dispatch writes itself (dispatch) and its gaps (cievents.SelectionInput), the CI checks
 // map of the head's repository, and current, whether head is an open pull request's current head.
-// byID holds each run of the record, by id, with the parts a derived result is made of
-// (ciAnswerOfSelection).
+// A name whose only runs there are Dispatch's own reads absent, and its detail says a run Dispatch
+// writes proves no check (ciDispatchWritesNoProof). byID holds each run of the record, by id, with
+// the parts a derived result is made of (ciAnswerOfSelection).
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
-	input := cievents.SelectionInput(recorded, dispatch)
+	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
 	byID := make(map[int64]*ciRun, len(recorded.Runs))
 	for _, run := range recorded.Runs {
 		byID[run.ID] = ciRunOfRecord(run)
 	}
-	return cichecks.Select(input, names), byID
+	answers := cichecks.Select(input, names)
+	for _, name := range writtenOnly {
+		if answer, asked := answers[name]; asked && answer.Case == cichecks.CaseAbsent {
+			answer.Detail += " " + ciDispatchWritesNoProof
+			answers[name] = answer
+		}
+	}
+	return answers, byID
 }
+
+// ciDispatchWritesNoProof is the words a check's detail adds where its only runs at the head are
+// ones Dispatch writes itself (cievents.DispatchChecks).
+const ciDispatchWritesNoProof = "Its only runs there are ones Dispatch writes itself, and a run Dispatch writes proves no check."
 
 // ciRunOfRecord is run, a run of Dispatch's CI record, with the parts a derived result is made of:
 // its output title and summary, cut together to cievidence.OutputRunes as the record keeps them,

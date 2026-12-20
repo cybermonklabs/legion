@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -223,12 +224,12 @@ func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testi
 		{"merge-window", dispatchApp, true},
 		{"ci-ok", 15368, false},
 	} {
-		if got := checks.Holds(row.name, row.app); got != row.holds {
-			t.Errorf("Dispatch's own checks %+v hold a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
+		if got := checks.Written(cievidence.CheckRun{Name: row.name, AppID: row.app}); got != row.holds {
+			t.Errorf("Dispatch's own checks %+v write a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
 		}
 	}
-	if alone, _ := checksOf(production); alone.Holds(approval, approvalApp) {
-		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which hold a run %q of App %d", alone, approval, approvalApp)
+	if alone, _ := checksOf(production); alone.Written(cievidence.CheckRun{Name: approval, AppID: approvalApp}) {
+		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which write a run %q of App %d", alone, approval, approvalApp)
 	}
 }
 

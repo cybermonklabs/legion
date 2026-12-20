@@ -43,7 +43,10 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 		},
 		Missing: []Gap{{SuiteID: 9001, Name: "unit-tests", Reason: GapUnresolved}},
 	}
-	input := SelectionInput(head, nil)
+	input, writtenOnly := SelectionInput(head, DispatchChecks{})
+	if len(writtenOnly) != 0 {
+		t.Errorf("SelectionInput names %v written only; want none", writtenOnly)
+	}
 	want := []cichecks.Run{
 		{
 			ID: 100, Name: "unit-tests", AppID: 15368, AppSlug: "github-actions", SuiteID: 9001, Status: "completed",
@@ -71,7 +74,7 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	if reason, touched := input.Unread("CodeQL"); touched {
 		t.Errorf("CodeQL, which no gap touches, reads touched for %q", reason)
 	}
-	empty := SelectionInput(Head{}, nil)
+	empty, _ := SelectionInput(Head{}, DispatchChecks{})
 	if empty.Unread == nil {
 		t.Fatal("SelectionInput of a head with no row gives no gap")
 	}
@@ -81,31 +84,26 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 }
 
 // A run Dispatch writes itself is no CI evidence (dispatch://INFRA-7388/comment/a7ac99d8-aeaa-47c7-88e0-2c5df0a504f1):
-// a `Legion verification` success of App 5341240, the verification writer's App, at a head does
-// not make that name pass, though the CI checks map gives the name that App; it reads absent,
-// saying a run Dispatch writes proves no check. legion-verdict by the verdict App, and the merge
-// window's own runs by name (merge-window, Legion merge order, merge-bot) by any App, are left out
-// the same way; a run of legion-verdict or Legion verification by another App, and every other
-// run, stay. Mutant: the list not applied (SelectionInput keeps every run; the name passes).
+// a `Legion verification` success of App 5341240, the approval App, at a head does not make that
+// name pass, though the CI checks map gives the name that App: it reads absent, and SelectionInput
+// names it written only. legion-verdict by the verdict App, and the merge window's own runs by name
+// (merge-window, Legion merge order, merge-bot) by any App, are left out the same way; a run of
+// legion-verdict by another App, and every other run, stay. Mutant: the list not applied
+// (SelectionInput keeps every run; the name passes).
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
-	checks := NewDispatchChecks(verdictApp, mergewindow.ApprovalCheck{Name: "Legion verification", AppID: legionApp})
-	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
-	run := func(id int64, name string, app int64) cievidence.CheckRun {
-		return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
-			StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
-	}
+	checks := DispatchChecks{VerdictAppID: "5341241", Approval: mergewindow.ApprovalCheck{Name: "Legion verification", AppID: legionApp}}
 	head := Head{Known: true, Runs: []cievidence.CheckRun{
-		run(1, "Legion verification", legionApp),
-		run(2, "merge-window", windowApp),
-		run(3, "legion-verdict", verdictApp),
-		run(4, "legion-verdict", 15368),
-		run(5, "lint", legionApp),
-		run(6, "Legion merge order", windowApp),
-		run(7, "merge-bot", legionApp),
+		successRun(1, "Legion verification", legionApp),
+		successRun(2, "merge-window", windowApp),
+		successRun(3, "legion-verdict", verdictApp),
+		successRun(4, "legion-verdict", 15368),
+		successRun(5, "lint", legionApp),
+		successRun(6, "Legion merge order", windowApp),
+		successRun(7, "merge-bot", legionApp),
 	}}
-	input := SelectionInput(head, checks)
+	input, writtenOnly := SelectionInput(head, checks)
 	var kept []int64
 	for _, r := range input.Runs {
 		kept = append(kept, r.ID)
@@ -113,30 +111,43 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	if want := []int64{4, 5}; !reflect.DeepEqual(kept, want) {
 		t.Errorf("SelectionInput keeps runs %v; want %v, every run Dispatch writes left out", kept, want)
 	}
+	if want := []string{"Legion merge order", "Legion verification", "merge-bot", "merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
+		t.Errorf("SelectionInput names %v written only; want %v (legion-verdict keeps another App's run)", writtenOnly, want)
+	}
 	input.Map = cichecks.Map{Apps: map[string]int64{"Legion verification": legionApp}}
 	input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
-	got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]
-	if got.Case != cichecks.CaseAbsent || !strings.Contains(got.Detail, "Dispatch writes") {
-		t.Errorf("a Legion verification success of App %d reads %+v; want absent, saying a run Dispatch writes proves no check", legionApp, got)
+	if got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]; got.Case != cichecks.CaseAbsent {
+		t.Errorf("a Legion verification success of App %d reads %+v; want absent, since Dispatch writes that run", legionApp, got)
 	}
 }
 
+// successRun is run id, named name, of App app, a success in a suite of its own.
+func successRun(id int64, name string, app int64) cievidence.CheckRun {
+	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
+		StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
+}
+
 // The approval check is keyed on its settings' name and App, never on a fixed name: renamed
-// `Dispatch verification`, a run of that name by the approval App is left out, and a `Legion
-// verification` run of the same App then stays; with either setting unset no approval run is on
-// the list. Mutant: the fixed name `Legion verification` (the renamed run counts; fails).
+// `Dispatch verification`, a run of that name by the approval App is written, and a `Legion
+// verification` run of the same App then is not; with either setting unset, as production has both
+// today, no approval run is written. Mutant: the fixed name `Legion verification` (the renamed run
+// counts; fails).
 func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
 	t.Parallel()
 	const app = 5341240
-	renamed := NewDispatchChecks(0, mergewindow.ApprovalCheck{Name: "Dispatch verification", AppID: app})
-	if !renamed.Holds("Dispatch verification", app) || renamed.Holds("Legion verification", app) {
-		t.Errorf("the approval check renamed Dispatch verification gives %+v; want its run of App %d listed and Legion verification not", renamed, app)
+	renamed := DispatchChecks{Approval: mergewindow.ApprovalCheck{Name: "Dispatch verification", AppID: app}}
+	if !renamed.Written(successRun(1, "Dispatch verification", app)) || renamed.Written(successRun(2, "Legion verification", app)) {
+		t.Errorf("the approval check renamed Dispatch verification: want its run of App %d written and Legion verification's not", app)
+	}
+	if renamed.Written(successRun(3, "Dispatch verification", app+1)) {
+		t.Errorf("a Dispatch verification run of another App is written; want it kept")
 	}
 	for _, unset := range []mergewindow.ApprovalCheck{{AppID: app}, {Name: "Legion verification"}, {}} {
-		checks := NewDispatchChecks(0, unset)
+		checks := DispatchChecks{Approval: unset}
 		for _, name := range []string{"Legion verification", "Dispatch verification"} {
-			if checks.Holds(name, app) {
-				t.Errorf("the approval check %+v, with a setting unset, lists a run %q of App %d: %+v", unset, name, app, checks)
+			if checks.Written(successRun(4, name, app)) {
+				t.Errorf("the approval check %+v, with a setting unset, writes a run %q of App %d", unset, name, app)
 			}
 		}
 	}

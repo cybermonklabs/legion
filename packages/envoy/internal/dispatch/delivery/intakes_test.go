@@ -414,6 +414,7 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 		return nil, errors.New("no connection here")
 	}
 	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
 	for _, start := range []struct {
 		what string
 		pool *store.Pool
@@ -421,7 +422,7 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 		{"intakes with no GitHub App and no pool", nil},
 		{"intakes with no GitHub App and a pool", pool},
 	} {
-		stop, err := StartIntakes(ctx, refuse, start.pool, deliveryTestIntakeLeases(t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+		stop, err := StartIntakes(ctx, refuse, start.pool, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 		if err != nil {
 			t.Fatalf("start %s: %v", start.what, err)
 		}

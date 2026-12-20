@@ -3,6 +3,7 @@ package cievents
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,30 +26,37 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 }
 
 // SelectionInput is what INFRA-7388's selection (cichecks.Select) reads of h, built here for every
-// caller of the selection (the results routes, the check states settler and the merge bot gate),
-// so nothing builds a second input: each run the record holds, with its App, suite, start, end,
-// status, conclusion and URL, but each run Dispatch writes itself (dispatch), which is no CI
-// evidence and whose name it notes instead (cichecks.Head.DispatchWrote); each GitHub Actions
-// suite's workflow file, event, workflow run and attempts; and, for each check-run name, the gap
-// that touches it (Head.Touched), worded. A head the record holds no row of touches every name, so
-// missing evidence reads unread, never absent. The caller sets the CI checks map, whether the head
-// is an open pull request's current head, and the words that name the head.
-func SelectionInput(h Head, dispatch DispatchChecks) cichecks.Head {
-	input := cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+// caller of the selection (the results routes and the check states settler, and the merge bot gate
+// through the results read), so nothing builds a second input: each run the record holds, with its
+// App, suite, start, end, status, conclusion and URL, but each run Dispatch writes itself
+// (dispatch.Written), which is no CI evidence; each GitHub Actions suite's workflow file, event,
+// workflow run and attempts; and, for each check-run name, the gap that touches it (Head.Touched),
+// worded. A head the record holds no row of touches every name, so missing evidence reads unread,
+// never absent. writtenOnly is each name, sorted, whose only runs at h are ones Dispatch writes:
+// the selection reads it absent, and its answer says a run Dispatch writes proves no check. The
+// caller sets the CI checks map, whether the head is an open pull request's current head, and the
+// words that name the head.
+func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+	written, kept := map[string]bool{}, map[string]bool{}
 	for _, run := range h.Runs {
-		if dispatch.Holds(run.Name, run.AppID) {
-			if input.DispatchWrote == nil {
-				input.DispatchWrote = map[string]bool{}
-			}
-			input.DispatchWrote[run.Name] = true
+		if dispatch.Written(run) {
+			written[run.Name] = true
 			continue
 		}
+		kept[run.Name] = true
 		input.Runs = append(input.Runs, cichecks.Run{
 			ID: run.ID, Name: run.Name, AppID: run.AppID, AppSlug: run.AppSlug, SuiteID: run.CheckSuiteID,
 			Status: string(run.Status), Conclusion: string(run.Conclusion), StartedAt: run.StartedAt,
 			CompletedAt: run.CompletedAt, URL: run.URL,
 		})
 	}
+	for name := range written {
+		if !kept[name] {
+			writtenOnly = append(writtenOnly, name)
+		}
+	}
+	slices.Sort(writtenOnly)
 	for _, suite := range h.Suites {
 		if suite.Workflow == nil {
 			continue
@@ -64,7 +72,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) cichecks.Head {
 		input.Unread = func(string) (string, bool) {
 			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
 		}
-		return input
+		return input, writtenOnly
 	}
 	input.Unread = func(name string) (string, bool) {
 		gap, touched := h.Touched(name)
@@ -73,7 +81,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) cichecks.Head {
 		}
 		return gap.words(), true
 	}
-	return input
+	return input, writtenOnly
 }
 
 // words says what g lacks, as a detail names it.

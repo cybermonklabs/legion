@@ -81,10 +81,6 @@ type Head struct {
 	// the map where a gap touches a mapped name and no mapped name failed. Nil where no gap touches
 	// any name.
 	Unread func(name string) (reason string, touched bool)
-	// DispatchWrote holds each check-run name of which the head holds a run Dispatch writes itself,
-	// which the input left out as no CI evidence (cievents.SelectionInput): a name with no run that
-	// counts reads absent, and its detail says a run Dispatch writes proves no check.
-	DispatchWrote map[string]bool
 	// Repo names the head's repository, and Place the head (the commit, and the pull request whose
 	// head it is), in the words of a detail.
 	Repo  string
@@ -485,17 +481,11 @@ func mappedState(name string, sub choice) string {
 }
 
 func (s *selection) noRunDetail(name string, app int64, others []Run) string {
-	var detail string
 	if len(others) == 0 {
-		detail = fmt.Sprintf("No CI run named %s is on %s.", name, s.head.Place)
-	} else {
-		detail = fmt.Sprintf("No CI run named %s by App %d is on %s, only runs of it by %s, which prove nothing for it.",
-			name, app, s.head.Place, appNames(others))
+		return fmt.Sprintf("No CI run named %s is on %s.", name, s.head.Place)
 	}
-	if s.head.DispatchWrote[name] {
-		detail += fmt.Sprintf(" A run named %s there is one Dispatch writes itself, and a run Dispatch writes proves no check.", name)
-	}
-	return detail
+	return fmt.Sprintf("No CI run named %s by App %d is on %s, only runs of it by %s, which prove nothing for it.",
+		name, app, s.head.Place, appNames(others))
 }
 
 func (s *selection) ciOKUntestedDetail(run Run) string {
