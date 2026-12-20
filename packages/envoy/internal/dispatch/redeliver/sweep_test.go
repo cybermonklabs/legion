@@ -155,18 +155,6 @@ func (h *harness) sweep(opts redeliver.Options) redeliver.Report {
 	return report
 }
 
-// sweepWith runs one running sweep whose GitHub is github.
-func (h *harness) sweepWith(github redeliver.GitHub) redeliver.Report {
-	h.t.Helper()
-	sweeper := h.sweeper()
-	sweeper.GitHub = github
-	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
-	if err != nil {
-		h.t.Fatalf("sweep: %v", err)
-	}
-	return report
-}
-
 // backoffs is the sweep's doubling backoff from the first request to the sixth: the waits a
 // delivery GitHub keeps refusing passes through before its next request is an hour away, which is
 // the longest the sweep leaves between two requests.
@@ -176,8 +164,8 @@ var backoffs = []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute
 // longest backoff: a sweep at each due time the doubling leaves, from the first request to the
 // sixth, after which the next request is an hour away. A refused request adds no attempt to
 // GitHub's log, so each delivery still has only the attempt it started with, which the listing
-// stops returning within a few sweeps, once it lies below where the running sweep's listing ends:
-// from then on the delivery's index entry is what brings it back at each due time.
+// stops returning within a few sweeps, once it is older than the cursor less cursorOverlap: from
+// then on the delivery's index entry is what brings it back at each due time.
 func (h *harness) toTheLongestBackoff() {
 	h.t.Helper()
 	h.sweep(redeliver.Options{})
@@ -201,93 +189,24 @@ func (h *harness) keys() []string {
 	return held
 }
 
-// storedCursor is the cursor as the bucket records it: the start of the last complete sweep, and
-// the newest attempt its listing judged when GitHub listed it any.
-type storedCursor struct {
-	At     time.Time `json:"at"`
-	Judged *struct {
-		DeliveredAt time.Time `json:"delivered_at"`
-	} `json:"judged"`
-}
-
-// readCursor reads the cursor the bucket holds, the zero value when no sweep has written one.
-func (h *harness) readCursor() storedCursor {
-	h.t.Helper()
-	entry, err := h.state.Get("cursor")
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return storedCursor{}
-	}
-	if err != nil {
-		h.t.Fatalf("read the sweep's cursor: %v", err)
-	}
-	var stored storedCursor
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value(), err)
-	}
-	return stored
-}
-
 // cursor is the start of the last complete sweep as the bucket records it, zero when no sweep has
 // written one.
 func (h *harness) cursor() time.Time {
 	h.t.Helper()
-	return h.readCursor().At
-}
-
-// judgedAt is the time GitHub gave the newest attempt the cursor says the sweeps judged, zero when
-// the bucket holds no cursor or the cursor names none.
-func (h *harness) judgedAt() time.Time {
-	h.t.Helper()
-	if judged := h.readCursor().Judged; judged != nil {
-		return judged.DeliveredAt
+	entry, err := h.state.Get("cursor")
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return time.Time{}
 	}
-	return time.Time{}
-}
-
-// storedProgress is the running sweeps' listing progress as the bucket records it: the id of the
-// newest attempt the sweep that left it judged, and the judged id of each stretch it owes.
-type storedProgress struct {
-	Judged int64 `json:"judged"`
-	Owed   []struct {
-		Judged int64 `json:"judged"`
-	} `json:"owed"`
-}
-
-// readProgress reads the listing progress the bucket holds, failing the test when it holds none.
-func (h *harness) readProgress() storedProgress {
-	h.t.Helper()
-	entry, err := h.state.Get("listing")
 	if err != nil {
-		h.t.Fatalf("read the listing's progress: %v", err)
+		h.t.Fatalf("read the sweep's cursor: %v", err)
 	}
-	var stored storedProgress
+	var stored struct {
+		At time.Time `json:"at"`
+	}
 	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		h.t.Fatalf("decode the listing's progress %q: %v", entry.Value(), err)
+		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value(), err)
 	}
-	return stored
-}
-
-// owedJudged is the judged id of each stretch the listing progress owes, in order.
-func (h *harness) owedJudged() []int64 {
-	h.t.Helper()
-	var judged []int64
-	for _, owed := range h.readProgress().Owed {
-		judged = append(judged, owed.Judged)
-	}
-	return judged
-}
-
-// putProgress writes progress as the running sweeps' listing progress, as an earlier sweep would
-// have left it.
-func (h *harness) putProgress(progress map[string]any) {
-	h.t.Helper()
-	value, err := json.Marshal(progress)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if _, err := h.state.Put("listing", value); err != nil {
-		h.t.Fatalf("write the listing's progress: %v", err)
-	}
+	return stored.At
 }
 
 // indexEntries counts the index entries the bucket holds for guid: the one its record names, and
@@ -449,9 +368,9 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 
 	// The ticks skipped here would each have moved the cursor, and the first of them would have
 	// listed the redelivery and closed the record. Jumping to the last tick before due leaves the
-	// cursor at the seventh request instead, so that tick's listing, which on this quiet webhook
-	// reaches back to two minutes before the request, still holds the redelivery, and the tick
-	// after it is past the due time, when the index brings back a record that is still open.
+	// cursor at the seventh request instead, so that tick's listing, back to two minutes before
+	// the request, still holds the redelivery, and the tick after it is past the due time, when
+	// the index brings back a record that is still open.
 	//
 	// Offset the ticks by a minute so neither lands in the due minute: the loop's tick and jitter
 	// can leave the record to a sweep just past that minute.
@@ -1695,11 +1614,10 @@ func TestASweepReadsOnlyDuePendingEntries(t *testing.T) {
 	h.toTheLongestBackoff()
 
 	// The due delivery fails half a minute after the last sweep above, and the next sweep comes
-	// two and a half minutes after that: its listing, which on this quiet webhook reaches back to
-	// two minutes before the last sweep, holds the failed attempt, so it requests the delivery.
-	// The sweep eight minutes on lists back only to two minutes before that request, which is after
-	// the failed attempt, so by the time the delivery is due its index entry is all that brings it
-	// back.
+	// two and a half minutes after that: its listing, back to two minutes before the last sweep,
+	// holds the failed attempt, so it requests the delivery. The sweep eight minutes on lists back
+	// only to two minutes before that request, which is after the failed attempt, so by the time
+	// the delivery is due its index entry is all that brings it back.
 	h.clock.Advance(30 * time.Second)
 	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
@@ -2546,13 +2464,14 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 
 // The running sweep's summary line counts every outcome, so each delivery it lists is under one of
 // them. A failure GitHub has since recorded OK is counted closed for as long as the listing still
-// returns its failed attempt, which reaches back 30 seconds below the newest attempt the sweep
-// before judged: the failure here is 10 seconds older than its redelivery, the newest attempt the
-// second sweep judged, so the third still lists it.
+// returns its failed attempt, which reaches back to the cursor less two minutes: the sweeps here
+// come a minute apart, so the third still lists it. While the summary left closed out, production
+// logged deliveries=65 with every count at zero for the hour after all 65 were redelivered and
+// delivered.
 func TestTheSweepSummaryCountsEveryOutcome(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-settled", http.StatusServiceUnavailable, 10*time.Second)
+	h.fail("guid-settled", http.StatusServiceUnavailable, time.Minute)
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-settled"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
 	}
