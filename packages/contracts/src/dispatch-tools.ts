@@ -3279,7 +3279,10 @@ export const dispatchToolSpecs = [
       "every head and whatever their event. A skipped run counts for nothing, so it never replaces " +
       "a run of its name. Within one suite, a run whose start, end and conclusion equal those of a " +
       "run of its name with a lower id (GitHub's copy of a job that a partial re-run did not run) " +
-      "counts for nothing; runs that all concluded alike decide; else, where the suite holds one " +
+      "counts for nothing, where the suite's recorded attempts allow it: c such runs, the first " +
+      "in attempt s, are one job's run and its copies only where no other run of the name, " +
+      "skipped or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is " +
+      "dropped; runs that all concluded alike decide; else, where the suite holds one " +
       "job of the name, its newest recorded attempt decides. Where the counting runs stand in " +
       "suites of one workflow file, the suite of the name's latest counting run decides. Else the " +
       "check has no result, with the case ambiguous, and the reading names each run and the " +

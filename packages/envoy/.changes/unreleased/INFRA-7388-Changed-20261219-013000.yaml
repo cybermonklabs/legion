@@ -24,9 +24,12 @@ body: |-
     proves a name only where the map's new `workflows` member names its workflow file. That entry
     holds at every head, and a run of any other workflow proves nothing there.
   - A skipped run counts for nothing. A copy of a job that a partial re-run did not run counts for
-    nothing. Where the counting runs are of one workflow file, the suite of the latest run decides.
-    Within a suite, runs that concluded alike decide, and a re-run decides by the attempt it
-    belongs to.
+    nothing, where the suite's recorded attempts allow it: c runs that share a start, end and
+    conclusion, the first in attempt s, are one job's run and its copies only where no other run
+    of the name, skipped or not, starts in attempts s+1 to s+c-1; else they are two jobs, and none
+    is dropped. Where the counting runs are of one workflow file, the suite of the latest run
+    decides. Within a suite, runs that concluded alike decide, and a re-run decides by the attempt
+    it belongs to.
   - Runs that no rule decides, such as passing and failing runs of two workflow files, or two jobs
     of one name that disagree, read `ambiguous` (state `no_result`, no derived result). The detail
     names each run with its workflow file and URL, and the recovery: a `workflows` entry for runs

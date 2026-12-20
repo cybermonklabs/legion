@@ -231,7 +231,7 @@ func (s *selection) choose(name string) choice {
 		switch {
 		case named && known && suite.Path == workflow:
 			counted = append(counted, run)
-		case named && (known || skipped(run)):
+		case named && ((known && suite.Path != "") || skipped(run)):
 			dropped = append(dropped, run)
 		case named:
 			unknownWorkflow = append(unknownWorkflow, run)
@@ -247,7 +247,7 @@ func (s *selection) choose(name string) choice {
 	case len(unknownWorkflow) > 0:
 		return choice{answer: Answer{Case: CaseReadFailed, Detail: s.unknownWorkflowDetail(name, workflow, unknownWorkflow)}, held: true, app: app, others: others}
 	case len(counted) == 0:
-		return choice{answer: Answer{Case: CaseAbsent, Detail: s.droppedDetail(name, workflow, named, dropped)}, dropped: true, app: app, others: others}
+		return choice{answer: Answer{Case: CaseAbsent, Detail: s.droppedDetail(name, workflow, named, dropped, others)}, dropped: true, app: app, others: others}
 	}
 	return choice{answer: s.decide(name, counted), held: true, app: app, others: others}
 }
@@ -286,7 +286,8 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 func (s *selection) decide(name string, counted []Run) Answer {
 	var ran []Run
 	for _, suite := range suitesOf(counted) {
-		ran = append(ran, withoutCopies(suite)...)
+		facts, _ := s.factsOf(suite[0])
+		ran = append(ran, withoutCopies(suite, recordedAttempts(facts.Attempts))...)
 	}
 	slices.SortFunc(ran, byID)
 	counting := withoutSkipped(ran)
@@ -408,6 +409,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 			notes = append(notes, sub.answer.Detail)
 		case CaseNotCompleted:
 			pending = true
+			notes = append(notes, sub.answer.Detail)
 		case CaseAbsent:
 			absent = true
 			if sub.dropped {
@@ -510,7 +512,9 @@ func (s *selection) ciOKUntestedDetail(run Run) string {
 		run.Name, s.head.Place, run.StartedAt.UTC().Format(time.RFC3339), end)
 }
 
-func (s *selection) droppedDetail(name, workflow string, named bool, dropped []Run) string {
+// droppedDetail is the absent detail of name where the map's workflow or the counted events drop
+// each of dropped, its App's runs, and others are its runs by another App, which R2 left out.
+func (s *selection) droppedDetail(name, workflow string, named bool, dropped, others []Run) string {
 	items := make([]string, len(dropped))
 	for index, run := range dropped {
 		suite, known := s.factsOf(run)
@@ -523,12 +527,18 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped []R
 			items[index] = fmt.Sprintf("check run %d of %s, event %s (%s)", run.ID, suite.Path, suite.Event, run.URL)
 		}
 	}
+	var detail string
 	if named {
-		return fmt.Sprintf("No CI run named %s of %s, the workflow that the repository's %s names for it, is on %s, only %s.",
+		detail = fmt.Sprintf("No CI run named %s of %s, the workflow that the repository's %s names for it, is on %s, only %s.",
 			name, workflow, Path, s.head.Place, joinAnd(items))
+	} else {
+		detail = fmt.Sprintf("No CI run named %s that GitHub counts for a pull request is on %s, only %s. A run that GitHub does not count for the pull request proves a check only through a workflows entry of the repository's %s.",
+			name, s.head.Place, joinAnd(items), Path)
 	}
-	return fmt.Sprintf("No CI run named %s that GitHub counts for a pull request is on %s, only %s. A run that GitHub does not count for the pull request proves a check only through a workflows entry of the repository's %s.",
-		name, s.head.Place, joinAnd(items), Path)
+	if len(others) > 0 {
+		detail += fmt.Sprintf(" Its runs by %s prove nothing for it.", appNames(others))
+	}
+	return detail
 }
 
 func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64) string {
@@ -665,18 +675,48 @@ func suitesOf(runs []Run) [][]Run {
 	return suites
 }
 
-// withoutCopies is suite, the runs of one name in one suite by id, less each run whose start, end
-// and conclusion equal those of a run with a lower id: GitHub's copy of that run, which a partial
-// re-run makes of each job it does not run, and which is no second job.
-func withoutCopies(suite []Run) []Run {
+// withoutCopies is suite, the runs of one name in one suite by id, less GitHub's copies: a partial
+// re-run copies each job it does not run into its attempt, with the run's start, end and
+// conclusion. c runs that share those, whose start falls in attempt s of attempts (the suite's
+// recorded attempts, recordedAttempts), are one job's run and its copies only where no other run
+// of the name, skipped or not, starts in attempts s+1 to s+c-1: a job that later re-runs leave
+// alone has exactly one such run in each attempt from s on. Otherwise two jobs of the name share
+// them, and none is dropped, so the rules for two runs in one attempt decide.
+func withoutCopies(suite []Run, attempts []Attempt) []Run {
+	type shared struct {
+		start, end time.Time
+		conclusion string
+	}
+	groups := map[shared][]int{}
+	for index, run := range suite {
+		if completed(run) && !run.StartedAt.IsZero() && !run.CompletedAt.IsZero() {
+			key := shared{run.StartedAt, run.CompletedAt, run.Conclusion}
+			groups[key] = append(groups[key], index)
+		}
+	}
+	dropped := map[int]bool{}
+	for _, members := range groups {
+		first := attemptOf(suite[members[0]], attempts)
+		last := first + len(members) - 1
+		if len(members) < 2 || first == 0 {
+			continue
+		}
+		alone := true
+		for index, run := range suite {
+			if at := attemptOf(run, attempts); at > first && at <= last && !slices.Contains(members, index) {
+				alone = false
+				break
+			}
+		}
+		if alone {
+			for _, member := range members[1:] {
+				dropped[member] = true
+			}
+		}
+	}
 	var kept []Run
 	for index, run := range suite {
-		copied := completed(run) && !run.StartedAt.IsZero() && !run.CompletedAt.IsZero() &&
-			slices.ContainsFunc(suite[:index], func(earlier Run) bool {
-				return completed(earlier) && earlier.Conclusion == run.Conclusion &&
-					earlier.StartedAt.Equal(run.StartedAt) && earlier.CompletedAt.Equal(run.CompletedAt)
-			})
-		if !copied {
+		if !dropped[index] {
 			kept = append(kept, run)
 		}
 	}

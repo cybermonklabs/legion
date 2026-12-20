@@ -679,6 +679,41 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		requireCI(t, scene.read(t), "pass", "success", scene.head, ambiguousResultOf(passed))
 	})
 
+	t.Run("dispatch results reads ambiguous two jobs that failed in one second, where attempt 2 re-runs one to a pass and copies the other", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 41)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		runs := []map[string]any{
+			scene.run(1, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(2, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(3, second, "twins / test", "success", scene.at(30, 10)),
+			scene.run(4, second, "twins / test", "failure", scene.at(0, 10)),
+		}
+		scene.open(t, "RAW", "Two jobs failed in one second, one re-run to a pass", "twins / test")
+		scene.serve(t, runs...)
+		scene.deliver(t, first, second)
+		ambiguousRequireTwoJobs(t, scene.read(t), scene.head, []int{1, 2}, runs...)
+	})
+
+	t.Run("dispatch results reads ambiguous two jobs that failed in one second, where attempt 2 re-runs the first to a fail and attempt 3 the second to a pass", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 42)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		third := scene.attempt(1, ambiguousCIYAML, "pull_request", 3, scene.at(60, 0), "failure")
+		runs := []map[string]any{
+			scene.run(1, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(2, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(3, second, "twins / test", "failure", scene.at(30, 10)),
+			scene.run(4, second, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(5, third, "twins / test", "success", scene.at(60, 10)),
+			scene.run(6, third, "twins / test", "failure", scene.at(30, 10)),
+		}
+		scene.open(t, "RAW", "Two jobs failed in one second, each re-run in turn", "twins / test")
+		scene.serve(t, runs...)
+		scene.deliver(t, first, second, third)
+		ambiguousRequireTwoJobs(t, scene.read(t), scene.head, []int{1, 2, 3}, runs...)
+	})
+
 	t.Run("dispatch results reads the pass that follows a fail of the name in a suite of another App", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 23)
 		suite := int64(131700000000 + scene.k*100 + 1)
@@ -973,6 +1008,9 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 
 	t.Run("dispatch results still reads unread the name whose head's listing GitHub answered with an error", func(t *testing.T) {
 		requireCI(t, listingFails.read(t), "unread", "read_failed", listingFails.head, "")
+		if listed := ambiguousListings(server, listingFails.repo, listingFails.head); listed != 1 {
+			t.Errorf("GitHub was asked for the workflow runs of %s %d times, want once, by the reconcile's pass", listingFails.head, listed)
+		}
 	})
 
 	t.Run("dispatch results reads unread the named workflow's name whose other suite the listing did not give, and no settle asks again", func(t *testing.T) {

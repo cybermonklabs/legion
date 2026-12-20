@@ -202,8 +202,8 @@ var _ = declareRoute(routeDecl{
 		"issue's repository if none is stored. A writer's read stores the heads GitHub returns. A read-only " +
 		"caller uses them only for that request. At an open pull request's current head where GitHub lists " +
 		"a GitHub Actions run of a check's name whose check suite holds no run in the listener's CI record, " +
-		"a writer's read, the merge gate's read naming no commit included, also asks the CI reconcile for a whole read of that head " +
-		"(pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none.\n\n" +
+		"a writer's read also asks the CI reconcile for a whole read of that head " +
+		"(pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none, and neither of the merge gate's reads asks one.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
 		"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute interval before applying its answer. " +
@@ -283,7 +283,10 @@ var _ = declareRoute(routeDecl{
 		"of that workflow count for the name, at every head and whatever their event. A skipped run counts for " +
 		"nothing, so it never replaces a run of its name. Within one suite, a run whose start, end and " +
 		"conclusion equal those of a run of its name with a lower id (GitHub's copy of a job that a partial " +
-		"re-run did not run) counts for nothing; runs that all concluded alike decide; else, where the suite " +
+		"re-run did not run) counts for nothing, where the suite's recorded attempts allow it: c such runs, " +
+		"the first in attempt s, are one job's run and its copies only where no other run of the name, skipped " +
+		"or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is dropped; " +
+		"runs that all concluded alike decide; else, where the suite " +
 		"holds one job of the name, its newest recorded attempt decides. Where the counting runs stand in " +
 		"suites of one workflow file, the suite of the name's latest counting run decides. Else the check " +
 		"reads no_result with the case ambiguous, and its detail names each run and the recovery: for runs of " +
@@ -345,7 +348,7 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + asOfTypelessVersionAtACut,
 		WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub, as it always has: the pull request heads of a result's commit (pull_request_heads), with the branch commits (branch_commits) and the attribution events (events) that come with them, the issue of a completely attributed head on the pull request's delivery row (delivery_pull_requests, followHeadIssue), the linked read a stored open or merged head makes due (pull_request_link_reads, unparkLinkedRead), and, for a head the write closes or reopens, the former heads of that pull request whose push is no later than the bound it sets (pull_request_former_heads, endHeadLifetime). " +
-			"At each open pull request's current head where GitHub lists a GitHub Actions run of a check CI proves whose check suite holds no run in the listener's CI record, a writer's read, the merge gate's read naming no commit included, also sets that pull request's pull_request_heads.ci_read_whole_sha to the head, every such head of the read in one conditional statement (delivery.RequestCIWholeReads), which asks the CI reconcile for a whole read of each; the gate's read at a head lists no check run and asks none, and the read writes nothing into the CI record itself. " +
+			"At each open pull request's current head where GitHub lists a GitHub Actions run of a check CI proves whose check suite holds no run in the listener's CI record, a writer's read also sets that pull request's pull_request_heads.ci_read_whole_sha to the head, every such head of the read in one conditional statement (delivery.RequestCIWholeReads), which asks the CI reconcile for a whole read of each; neither of the merge gate's reads lists a check run, so neither asks one, and the read writes nothing into the CI record itself. " +
 			"It also records, for every Dispatch process, each claim on a result commit's pull requests that it completed or settled (delivery.RecordCommitPullAnswered): it inserts or updates the pair's commit_pull_reads row, then deletes the rows whose hold has ended. " +
 			"Two of its writes run on a context the request's end does not cancel, so they go on after the caller has left: each record the walk makes, for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " (recordAnsweredBound), and the keep pass of a read cut short (keepFetched), which for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") + " (keepFetchedBound) stores the answers its speculative reads had received whole, with their pull_request_heads, branch_commits, events, delivery_pull_requests, pull_request_link_reads, pull_request_former_heads and commit_pull_reads rows, under claims of its own; each record that pass makes runs on its bound, not on a bound of its own. " +
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
