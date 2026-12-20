@@ -9,7 +9,10 @@ import (
 )
 
 // WorkerEvent is the payload of a worker lane row and the message it publishes on
-// notifications.legion.<token>.worker (legionWorkerMessage in packages/contracts).
+// notifications.legion.<token>.worker (legionWorkerMessage in packages/contracts). Project is the
+// Dispatch project of its events' issue: the daemon's own, or, for a claim the daemon runs of
+// another project's issue, that issue's project (internal/daemon's queueWorkerEvent); the row
+// itself stays on the daemon project's lane.
 type WorkerEvent struct {
 	Project string              `json:"project"`
 	Run     string              `json:"run"`
