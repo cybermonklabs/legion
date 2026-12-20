@@ -48,11 +48,12 @@ import (
 // after it. A step whose table the path wrote at an earlier step is held by a gate
 // (gatedDocsWrites).
 //
-// Neither path enables a graph transaction here: the conversion uses joinAtOnce, whose ledger
-// runs each write immediately and has no writer to enable in runQueue; the catch-up uses its own
-// tracked transaction without a queued ledger. Neither takes graph_document_gates or
-// graph_node_heads. The conversion therefore keeps both version fences below, with the decisions
-// document's complete version write before the spec's fence, and no graph-open step at either.
+// The conversion enables no graph transaction here: it uses joinAtOnce, whose ledger runs each
+// write immediately and has no writer to enable in runQueue, and takes neither
+// graph_document_gates nor graph_node_heads; it therefore keeps both version fences below, with
+// the decisions document's complete version write before the spec's fence, and no graph-open step
+// at either. The catch-up enables one (`catchUpAsk`), whose first batch takes the heads of the
+// ask, each follower session and each answerer; this driver does not hold it to that.
 func TestTheDecisionsStepsWritersTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

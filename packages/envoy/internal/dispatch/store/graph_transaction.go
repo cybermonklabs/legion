@@ -185,7 +185,6 @@ type GraphWriter struct {
 	sessionProven      bool
 	actingCredentialID string
 	service            string
-	summary            string
 }
 
 // PersonGraphWriter is a person's write: their canonical login, the id of the credential that
@@ -205,12 +204,6 @@ func SessionGraphWriter(session string, proven bool, person string) GraphWriter 
 // it.
 func ServiceGraphWriter(service string) GraphWriter {
 	return GraphWriter{kind: "service", service: service}
-}
-
-// WithSummary is w recording summary, a short account of what the transaction does.
-func (w GraphWriter) WithSummary(summary string) GraphWriter {
-	w.summary = summary
-	return w
 }
 
 // valid is whether w names somebody graph_tx_open accepts: a person or a session with an id,
@@ -236,14 +229,13 @@ type graphWriterRecord struct {
 	SessionProven      bool   `json:"session_proven"`
 	ActingCredentialID string `json:"acting_credential_id,omitempty"`
 	Service            string `json:"service,omitempty"`
-	Summary            string `json:"summary,omitempty"`
 	Protocol           int    `json:"protocol"`
 }
 
 func (w GraphWriter) record() graphWriterRecord {
 	return graphWriterRecord{
 		Kind: w.kind, PersonID: w.person, SessionID: w.session, SessionProven: w.sessionProven,
-		ActingCredentialID: w.actingCredentialID, Service: w.service, Summary: w.summary,
+		ActingCredentialID: w.actingCredentialID, Service: w.service,
 	}
 }
 

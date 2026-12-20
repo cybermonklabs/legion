@@ -153,7 +153,7 @@ Both gone-run writers also declare the current non-gone subtree through `RunPlan
 A descendant added later is a named unplanned-node refusal of the whole transaction, not a subset state write.
 The missing-node skip-locked retry discards its first identity and opens another in the next transaction.
 `QueueFrameTuple` registers its interaction from-end on a `store.WriteBatch`; all later batches retain the opening identity and held heads.
-These protocol-zero transactions publish no position, revise no head and link no tuple.
+These protocol-zero transactions publish no position and link no tuple; their commit tail records each changed node's revision on its head (`last_transaction_id`, `last_changed_at`).
 The existing eight site keys, `graphstoretest.WriteFunctions`, lock-step inventory and source-census inventory are unchanged.
 
 ### S — Shared graphstore writer changes

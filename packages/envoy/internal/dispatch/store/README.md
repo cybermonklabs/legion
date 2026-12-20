@@ -240,7 +240,7 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 Migration `20261217103957_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
 The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
-Queued document-ledger transactions open graph identities; other tracked transactions keep their existing writes.
+A transaction opens a graph identity once its writer enables it (`EnableGraphTransaction`) and one of its batches registers graph work; a transaction no writer enables keeps its existing writes.
 No build of this tree writes either protocol column below, so every process and dashboard build advertises graph protocol 0.
 Migration `20261217103958_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
@@ -379,7 +379,7 @@ These observations prove the paths that ran, not every branch; the static reader
 `TestTheReviewedCloseIsTheInstalledInertBody` reads the installed trigger, function body and settings, with a removed-seal-check control.
 `cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
 
-**Document ledgers register one graph plan per transaction.**
+**Graph writers register one graph plan per transaction.**
 `Pool.Begin` and `Pool.BeginTx` wrap every transaction, including transactions `pgx.BeginFunc` and `pgx.BeginTxFunc` begin over the pool.
 `BeginOn(ctx, conn, options)` wraps a transaction it begins on a connection the caller holds pinned, such as one `Connect` opened, the same way: it takes the `BeforeCommit` step and the `as_of` cut its context carries, and its commit path flushes and seals as a pool transaction's does.
 `BeginOn` requires an idle connection and refuses an active or aborted transaction with an error wrapping `ErrGraphForeignTransaction`.
@@ -396,7 +396,6 @@ pgx's nested transaction rolls back to its savepoint and keeps it, so every late
 A later graph open would then insert its identity under a subtransaction id, which the open's top-level check refuses (`GX004`).
 
 `GraphWriter` has private fields and only person, session and service constructors: `PersonGraphWriter`, `SessionGraphWriter` and `ServiceGraphWriter`.
-`WithSummary` adds a summary.
 `WithGraphWriter` carries a writer on a context, and `GraphWriterFrom` reads it.
 The document ledger captures that writer when it joins, or records service `docs` when none was supplied.
 Foreground API joins pass `graphstore.WriterOf` the resolved write actor and carry its result through `WithGraphWriter`.
