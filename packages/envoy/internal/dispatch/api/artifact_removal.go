@@ -540,23 +540,6 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	case versions != 1:
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
-	// An edit that has not settled, in the durable terms a room is read by: a doc_updates row above
-	// the latest version's doc_update_version, the cursor a version's insert stamps
-	// (docs.Ledger.QueueVersion). A live room is not read: a removal from the document's own page
-	// always has its room open, and a room that is merely open stores no update.
-	// doc_settlements_pending and doc_pending_authors are no part of this either, for the same
-	// reason: a settlement pass that writes nothing may leave a row in each, and both cascade with
-	// the artifact row.
-	var unsettled bool
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&unsettled) }, `
-		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2
-			and version >= coalesce((select f.floor from doc_history_floors f where f.artifact_id = $1), 0))
-	`, artifact.ID, settledThrough); err != nil {
-		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
-	}
-	if unsettled {
-		return artifactNotUntouched(artifact, "an edit of it has not settled")
-	}
 	// What points at the document. An ask or a comment of an issue names one of its documents
 	// through its anchor or, for an ask written back as a question block, through
 	// block_artifact_id: asks_one_owner and comments_one_owner keep artifact_id for a project's
