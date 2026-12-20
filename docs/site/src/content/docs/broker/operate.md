@@ -3946,14 +3946,18 @@ GitHub takes no idempotency key for a comment, a review, an issue, a rerun or a 
 write whose answer never reached gh cannot be told from one GitHub never took. So the proxy keys
 each write to `api.github.com`, and a gh run again after a lost answer writes once.
 
-The key is the SHA-256 of the enrollment, the session, the account, the method, the target (the
-REST path, or `graphql:` and the mutation's fields) and the body the command sent. Each attempt is
-a row of `github_write_keys` in the broker's own Postgres, which every pod shares, admitted before
-anything is sent; a unique index holds one open attempt per key. While an attempt is open, an
-identical write joins it instead of being sent: it waits for an attempt being sent, at most two
-minutes, and gets the answer GitHub gave it; it gets the kept answer of an attempt GitHub answered
-whose answer never reached gh. Once GitHub's answer to an attempt has reached gh, the attempt is
-closed, and the same write after it is a deliberate repeat, sent as a new attempt.
+The key is the SHA-256 of the enrollment, the session, the account the request names (as the
+GitHub account chooser reads it), the method, the target (the REST path, or `graphql:` and the
+mutation's fields) and the body the command sent. Each attempt is a row of `github_write_keys` in
+the broker's own Postgres, which every pod shares, admitted before anything is sent; a unique
+index holds one open attempt per key. While an attempt is open, an identical write joins it
+instead of being sent: it waits for an attempt being sent, at most two minutes, and gets the
+answer GitHub gave it; it gets the kept answer of an attempt GitHub answered whose answer never
+reached gh. Once GitHub's answer to an attempt has reached gh, the attempt is closed, and the same
+write after it is a deliberate repeat, sent as a new attempt. The one exception is a 2xx answer
+with no body, such as a workflow dispatch's `204`: the proxy learns that its copy of an answer to
+gh failed only when writing the answer's body, so for 15 minutes after the send the same write is
+given that answer and is not sent again.
 
 An attempt whose outcome GitHub's answer does not say (a 5xx, GraphQL's own timeout, a connection
 lost after the send) is resolved by the next identical write, no earlier than 15 s after its last
@@ -3961,11 +3965,12 @@ send, by its class:
 
 - `marker`: a comment, a review, a review comment or its reply, an issue and a commit comment, and
   GraphQL's `addComment`, `addPullRequestReview`, `addPullRequestReviewComment`,
-  `addPullRequestReviewThread` and `createIssue`, where the secret that serves the write is an App.
-  Each attempt's text ends with a hidden `<!-- cipher-key: <attempt> -->`. The target's newest
-  objects are read for it: one found is the answer, and none found sends the write again under the
-  same attempt. A write served by a token (outside the App's installations), or whose text the
-  marker would take past 65,536 characters, carries no marker and is `unmarked`.
+  `addPullRequestReviewThread` and `createIssue`, where an App installation serves the write (its
+  slot one installation's token). Each attempt's text ends with a hidden
+  `<!-- cipher-key: <attempt> -->`. The target's newest objects are read for it: one found is the
+  answer, and none found sends the write again under the same attempt. A write served by a token,
+  including a github block whose value is a token (outside the App's installations), or whose text
+  the marker would take past 65,536 characters, carries no marker and is `unmarked`.
 - `repeat_safe`: every PUT, PATCH and DELETE; labels, assignees and requested reviewers added; a
   pull request opened; a run cancelled; a ref made; a commit status; and their GraphQL mutations.
   The write is sent again: GitHub takes a repeat as a no-op or refuses it.
@@ -3975,8 +3980,9 @@ send, by its class:
   `409 GITHUB_WRITE_OUTCOME_UNKNOWN`, naming the attempt and its first send, and is not sent again
   until 15 minutes after its last send.
 
-A read of what an attempt made that GitHub does not answer is no "found nothing": the write is
-answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN` and is not sent. A write whose key the broker cannot
+A read of what an attempt made that GitHub does not answer is no "found nothing", and neither is
+a read that stops at its bound (10 pages of 20) with pages left unread: the write is answered
+`409 GITHUB_WRITE_OUTCOME_UNKNOWN` and is not sent. A write whose key the broker cannot
 read or write is answered `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is not sent either. An attempt
 whose pod ended while it was being sent is taken by the next identical write two minutes after it
 was taken, which reads what it made. Rows are deleted a day after their first send, up to 100 at a
