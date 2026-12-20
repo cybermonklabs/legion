@@ -2032,6 +2032,124 @@ never a fixed number of milliseconds.
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
 ```
 
+## Measuring the card on a fixed set of questions
+
+`card-questions.sh` measures the command bar's card on a fixed set of questions with the real chat
+model: how long each answer takes, its model calls, searches and tokens, and whether a fresh reader
+finds it useful. The question set is kept on the Dispatch issue that measures the card, as a TSV
+with a header row and the columns `kind`, `project`, `words` and `where`, the last a link to the
+item that holds the answer, which the grader never sees; a row with other columns is UNKNOWN. This
+repository is public: it holds only the five questions the grading controls quote, which the
+investigation of the card published, and no item's text.
+
+```bash
+packages/envoy/scripts/card-questions.sh read --questions <card-questions.tsv> --out <corpus> \
+  --meaning-query <words> --meaning-project <key> --meaning-hit <href> [--reads 3]
+DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus>
+DATABASE_URL=<that database> DISPATCH_ANSWERER=endpoint DISPATCH_CHAT_...=... packages/envoy/scripts/card-questions.sh ask \
+  --questions <card-questions.tsv> --frozen-hits <corpus>/frozen-search.jsonl [--binary <envoy-dispatch>] \
+  [--tries 3] [--bar 5000] [--delay-first-text 6000] [--need-thinking] [--out <dir>]
+packages/envoy/scripts/card-questions.sh grade-file --out <dir> <dir>/runs.jsonl
+packages/envoy/scripts/card-questions.sh score <dir>/runs.jsonl <grades.tsv>
+```
+
+The corpus is a slice of production, not a copy of it: a copy of the whole database runs only
+where no model can be called, and production's embedder does not answer a developer's box.
+
+- `read` reads it once through Dispatch's API with the operator's own `dispatch api`, so it holds
+  only what that account may read. For each question it keeps production's search answer to the
+  words (`keywords_only=false`, limit 20), read `--reads` times with each read's time and
+  `took_ms`; every item those hits and the `where` column name, as the card reads each kind (an
+  issue with its status, assignee, claim, children and primary document; a document's newest text
+  with its blocks; a comment, an ask or a message); and each project. A read that answers degraded
+  is read again, up to three tries. One that stays degraded makes the corpus UNKNOWN (exit 2), and
+  so does an item the hits or `where` name that could not be read (a hit of a kind the card reads no
+  body of is not one), and a failed meaning control: one query whose hit production finds with
+  `keywords_only=false` and does not find with `keywords_only=true`. `manifest.json` says which
+  projects, how many items of each kind, and when they were read.
+- `load` migrates the empty database by starting the server once, writes the slice into it with
+  production's keys, ids, block ids and read times, each block's text cut by its byte range of the
+  markdown's UTF-8, and then starts the server again and reads each item back through it. It also
+  takes the loaded documents out of the server's re-index queues and records each as indexed and
+  stated at its version: the server's block and references passes would otherwise cut each
+  document again from a tree the slice does not hold, give its unnamed blocks new ids and write
+  production's as deleted. Each block's stored text is checked against the database's own rows
+  once the server has run, not read back through it: the card reads those rows, no route serves
+  them, and the text route renders the document service's tree, which answers an empty document
+  here. A status, assignee, claim holder, child's status, document text, block text or body that
+  differs from production's read is UNKNOWN.
+- `ask` first checks that the frozen answers can seed every question as the server takes them: a
+  line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
+  question named twice, and a question with no answer are UNKNOWN before any server starts. It
+  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
+  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
+  with the question's words takes production's answer, held for that read's `took_ms`, and the
+  server logs which read it served the run; the n-th such search of a question takes read
+  ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is
+  the local keyword search. The server's environment is `PATH`, `TMPDIR` where it is set, the
+  harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
+  `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of the caller's.
+  It asks each question `--tries` times, one run after another, and writes one line per run to
+  `runs.jsonl`:
+  - the client's time to the first text that stays (a `replace` frame voids the text before it) and
+    to the end frame;
+  - the answer, its citations, the seed's hits, the read the server served and the `where` item;
+  - what the run's record (`dispatch: model aid run`) and steps line (`going: the short answer's
+    steps`) logged.
+
+  It prints first text p50 and p90 over every run, a failed run counted as the 30 s window, and
+  exits 1 when p90 is above `--bar`, and for nothing else. It also splits each run's first text
+  into its two parts: the held seed, which is the seeding search step of its steps line
+  (production's search time, which no change to the card's answer moves), and the answer's part,
+  which is the rest. It prints both p90s. Where p90 misses `--bar`, it says the held seed puts it
+  over when the answer's part has p90 within `--answer-share` (default 3,000 ms: the bar less
+  production's 2,000 ms median search once its speed work is live). Otherwise it says the answer's
+  part is over its share. `--delay-first-text` holds each stream's read that long: the control that
+  shows the harness can see a slow card. A run line with no time, no held seed, no frozen read the
+  server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
+  run whose input or output tokens are 0, since the run record writes a count its provider never
+  reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
+  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+
+Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
+answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
+is a missed bar alone.
+
+Every file goes to `--out`, a `mktemp -d` directory when not given, never the repository, and only
+its user may read it.
+
+`grade-file` writes `grading.tsv`, one line per answer: a random id, the words, and the answer as
+the bar shows it, which is its text with markdown's escapes rendered, then the items it links.
+Nothing else goes in: no kind, build, time, hit or `where`. The lines are shuffled with eleven
+controls of the same shape: seven production answers that must grade `nothing`; one reply whose
+words only list links to two items and say nothing about what they hold, which must grade
+`nothing`, so a grader that counts links as an answer fails it; and three answers that state the
+fact asked and link the item that holds it, which must grade `answers`.
+`grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
+reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
+UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
+again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the
+controls over stand-ins, its run record and steps line as a real server logged them
+(`fixtures/card-questions/server-log.txt`); CI runs it as `//packages/envoy/scripts:card_questions_test`.
+
+### The grading rule
+
+The grader is a fresh reader: a model given only `grading.tsv` and this rule, with no repository,
+Dispatch, plan or code, of another model family than the one that answered. For each line it
+writes one grade, and the grade follows what the reply's words say, not the links it carries:
+
+- `answers`: the words state the fact the question asks for (a count, a status, a name, what a
+  thing is, a pull request), with a link to an item.
+- `points`: the words do not state that fact but say where the answer is and why, such as
+  "INFRA-1588's plan, task s3, holds the bar".
+- `nothing`: any other reply, whatever links it carries, such as a reply that says Dispatch holds
+  no answer or that the question needs another surface, a reply of links whose words say nothing
+  about what they hold, a reply to another question, or no reply.
+
+A reply is useful when it grades `answers` or `points`. The reader does not judge whether a fact
+is true: the server's check holds each number to an item or a read, and the set's `where` column
+lets a later reader check a fact.
+
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
