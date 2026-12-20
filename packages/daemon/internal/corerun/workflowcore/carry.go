@@ -450,9 +450,11 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
 // Every other report is a row whose work stands as the core reads it: a completion the record
-// holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
-// moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). A report the record does not hold is an error.
+// holds, or the one the core made from this apply's report and its entry cleared in the same step
+// (cleared rows: a task it returns to the place it stands at carries that report, keepClearedReport),
+// or the reviewer's own approval (ownApproval), on which the core's settle of attestations moves the
+// task on before the reviewer completes, as the engine's settle did (its transition on the
+// reviewer's row). A report neither the record nor that step held is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -461,6 +463,7 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	if err != nil {
 		return record.PhaseRow{}, "", err
 	}
+	rows = append(rows, clearedRows(ctx, on.issue.Key)...)
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
@@ -847,17 +850,68 @@ type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
-// step Save left to the owe_task carrier that enters it, by task; and each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady). owns says the apply opened
-// the engine's fact it settles. Its entries are data the adapter runs by its own methods, not
-// functions, so each write they reach is a call a reader of the code can follow.
+// step Save left to the owe_task carrier that enters it, by task; each move of a task past its
+// last step, whose ready tasks start at the apply's settle (runReady); the report the apply's step
+// applied (keepReport); and each row the core completed from that report and cleared again in the
+// same step (keepCleared). owns says the apply opened the engine's fact it settles. Its entries are
+// data the adapter runs by its own methods, not functions, so each write they reach is a call a
+// reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
 	ready           []passed
+	report          *applied
+	cleared         []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+}
+
+// applied is the report an apply's step applied to the issue subject, at the step's time.
+type applied struct {
+	subject string
+	at      core.Time
+	report  workflow.Report
+}
+
+// keepReport keeps r, the report the apply's step applies to subject at at, for Save
+// (keepClearedReport); without a queue nothing reads it.
+func keepReport(ctx context.Context, subject string, at core.Time, r workflow.Report) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.report = &applied{subject: subject, at: at, report: r}
+	}
+}
+
+// appliedReport is the report the apply's step applied to subject (keepReport).
+func appliedReport(ctx context.Context, subject string) (applied, bool) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok || q.report == nil || q.report.subject != subject {
+		return applied{}, false
+	}
+	return *q.report, true
+}
+
+// keepCleared keeps row, the row the core completed from the apply's report and cleared again in
+// the same step (keepClearedReport), for the carriers that read that report after Save (handoffOf).
+func keepCleared(ctx context.Context, row record.PhaseRow) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.cleared = append(q.cleared, row)
+	}
+}
+
+// clearedRows is each row of issue the core completed and cleared in this apply's step (keepCleared).
+func clearedRows(ctx context.Context, issue string) []record.PhaseRow {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return nil
+	}
+	var rows []record.PhaseRow
+	for _, row := range q.cleared {
+		if row.Issue == issue {
+			rows = append(rows, row)
+		}
+	}
+	return rows
 }
 
 // passed is a move Save wrote of task of subject past its last step, a step of role.

@@ -45,6 +45,9 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return err
 	}
 	lines := linesOf(stored)
+	if err := c.keepClearedReport(ctx, tx, issue.Key, lines, was, next); err != nil {
+		return err
+	}
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
@@ -121,27 +124,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 				return err
 			}
 		}
-		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
-		// one stands, else the role's row of no step, which stands for it until the step's entry moves
-		// it there; a new row of the step only where neither stands.
 		task, place := l.rowKey(row.Place)
-		written := record.PhaseRow{Issue: issue, Role: claim.Role(row.Role), StepTask: task, StepPlace: place}
-		own, noStep := -1, -1
-		for i, stands := range phases {
-			switch {
-			case stands.Role != written.Role:
-			case stands.StepTask == task && stands.StepPlace == place:
-				own = i
-			case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
-				noStep = i
-			}
-		}
-		switch {
-		case own >= 0:
-			written = phases[own]
-		case noStep >= 0:
-			written = phases[noStep]
-		}
+		written := storedRow(phases, issue, claim.Role(row.Role), task, place)
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
@@ -151,6 +135,89 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		}
 	}
 	return nil
+}
+
+// storedRow is the record row of role at the step task and place of issue, as record.RoleRowAt finds
+// it in phases: the step's own row where one stands, else the role's row of no step, which stands
+// for it until the step's entry moves it there; a new row of the step only where neither stands.
+func storedRow(phases []record.PhaseRow, issue string, role claim.Role, task string, place int) record.PhaseRow {
+	own, noStep := -1, -1
+	for i, stands := range phases {
+		switch {
+		case stands.Role != role:
+		case stands.StepTask == task && stands.StepPlace == place:
+			own = i
+		case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
+			noStep = i
+		}
+	}
+	switch {
+	case own >= 0:
+		return phases[own]
+	case noStep >= 0:
+		return phases[noStep]
+	}
+	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
+}
+
+// keepClearedReport keeps, for the carriers after Save (handoffOf, through keepCleared), the row
+// the core completed from the apply's report and cleared again in the same step. A task the core
+// returns to the place it stands at (a failure with no earlier implementation step) enters that place
+// again, and the entry puts a fresh row of the place's role over the reporter's (enteredRow), so next
+// holds no completion of the report the start owed there carries, and the record never held one.
+// The row kept is the reporter's stored row with the report written onto it as the core completes
+// it: the claim, the commit, the verdict, the summary, the record, its version, the body, the session
+// and the step's time. It keeps nothing where the apply holds no report, the report names no run of
+// was, or next keeps the reporter's row completed, which saveRows then writes.
+func (c Core) keepClearedReport(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next workflow.State) error {
+	kept, ok := appliedReport(ctx, issue)
+	if !ok {
+		return nil
+	}
+	r := kept.report
+	run, ok := reportedRun(was.Runs, r)
+	if !ok {
+		return nil
+	}
+	if row, ok := rowIn(next.Rows, run.Task, run.Place, r.Role); ok && row.Completed != 0 {
+		return nil
+	}
+	l, ok := lineOf(lines, run.Task)
+	if !ok || !l.planned {
+		return nil
+	}
+	phases, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	task, place := l.rowKey(run.Place)
+	done := storedRow(phases, issue, claim.Role(r.Role), task, place)
+	done.Claim, done.HandoffCommit, done.Verdict, done.Summary = claim.Token(r.Claim), r.Commit, r.Verdict, r.Summary
+	done.HandoffRecord, done.HandoffVersion, done.CompletedAt = r.Record, int(r.Version), clockOf(kept.at)
+	done.HandoffReport, done.HandoffSession = r.Body, r.Session
+	keepCleared(ctx, done)
+	return nil
+}
+
+// reportedRun is r's own run in runs, as the core's reportedRun reads it: the run of its claim and
+// role at its entry, else its claim's run of the highest entry; none for a report that names no claim.
+func reportedRun(runs []workflow.Run, r workflow.Report) (workflow.Run, bool) {
+	if r.Claim == "" {
+		return workflow.Run{}, false
+	}
+	for _, run := range runs {
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
+			return run, true
+		}
+	}
+	var found workflow.Run
+	ran := false
+	for _, run := range runs {
+		if run.Claim == r.Claim && (!ran || run.Entry > found.Entry) {
+			found, ran = run, true
+		}
+	}
+	return found, ran
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
