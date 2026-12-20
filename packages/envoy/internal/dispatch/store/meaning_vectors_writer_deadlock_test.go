@@ -3,12 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // A transaction embeds a new window before it updates another window which a
@@ -69,13 +70,29 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			}
 			committed := make(chan error, 1)
 			go func() {
+				defer close(committed)
 				_, err := embed.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test', embedded_hash=content_hash where kind='document_block' and id=$1 || '#b2'`, doc)
 				committed <- err
 			}()
+			// The embed update uses its transaction's connection until it ends: release the
+			// rewrite's owner key and let the update end before the deferred rollbacks use that
+			// connection.
+			defer func() {
+				_ = rewrite.Rollback(context.Background())
+				if err := <-committed; err != nil {
+					t.Logf("once released, the embed update answered %v", err)
+				}
+			}()
+			// An embedding's update takes one advisory lock, its document's owner key, so a wait on
+			// an advisory lock is a wait on another writer's owner key.
+			embedWaitsOnAnOwnerKey := func() (bool, error) {
+				var waiting bool
+				err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, embedPID).Scan(&waiting)
+				return waiting, err
+			}
 			if control {
 				testwait.Eventually(t, "the embed trigger to wait for the rewrite's owner lock", func() bool {
-					var waiting bool
-					err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_locks where pid=$1 and locktype='advisory' and not granted)`, embedPID).Scan(&waiting)
+					waiting, err := embedWaitsOnAnOwnerKey()
 					return err == nil && waiting
 				})
 				_, rewriteErr := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b2','two edited',array[]::text[])`, doc)
@@ -93,16 +110,36 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				t.Logf("exclusive writer control: rewrite=%v; embed=%v", rewriteErr, embedErr)
 				return
 			}
-			select {
-			case err := <-committed:
-				if err != nil {
-					t.Fatalf("embed update behind another writer: %v", err)
+			// testwait.Context ends at the moment Until gives up, so a read the context ended reports
+			// the update as still running, and Until fails with its own text.
+			const stillRunning = "running, waiting on no advisory lock"
+			testwait.Until(t, "the embed update to finish beside another writer", func() (string, bool) {
+				if ctx.Err() != nil {
+					return stillRunning + ", when the test's context ended", false
 				}
-			case <-time.After(15 * time.Second):
-				_ = rewrite.Rollback(context.Background())
-				<-committed
-				t.Fatal("embed update waited on another writer's owner key")
-			}
+				select {
+				case err := <-committed:
+					switch {
+					case err == nil:
+						return "finished", true
+					case ctx.Err() != nil:
+						return fmt.Sprintf("ended with the test's context: %v", err), false
+					}
+					t.Fatalf("embed update behind another writer: %v", err)
+				default:
+				}
+				waiting, err := embedWaitsOnAnOwnerKey()
+				if err != nil {
+					if ctx.Err() != nil {
+						return stillRunning + ", when the test's context ended", false
+					}
+					t.Fatal(err)
+				}
+				if waiting {
+					t.Fatal("embed update waited on another writer's owner key")
+				}
+				return stillRunning, false
+			})
 			rewritten := make(chan error, 1)
 			go func() {
 				_, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b2','two edited',array[]::text[])`, doc)
