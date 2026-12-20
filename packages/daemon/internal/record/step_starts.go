@@ -152,17 +152,21 @@ func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }
 
-// RunPullRequestOf is the pull request run worked on, as its step records name it
-// (StepRecord.StepPullRequest): the one given to the run where its entry names one
-// (RunEntry.GivenPull, known and naming a repository and a number), else the own pull request of
-// its branch the run names (Run.PullRequest), and nil where it names neither. A given selection
-// that is a known absence names none, so the run's own pull request stands then.
+// RunPullRequestOf is the pull request run worked on, as the end of its run names it
+// (StepRecord.StepPullRequest, workflow's endRun): the own pull request of its branch the run
+// names (Run.PullRequest), which is the one whose head the end reads where nothing else names its
+// end commit (pullRequestOfRunSQL), so the two are one read's pair; else the one given to the run
+// where its entry names one (RunEntry.GivenPull, known and naming a repository and a number); and
+// nil where it names neither. The own pull request comes first because it follows the branch while
+// the run is open (Postgres.PutPullRequest), where the given selection stays as the start composed
+// it, so a pull request replaced on the branch would leave the selection naming the closed one
+// beside a commit of the new one.
 func RunPullRequestOf(run Run) *StepPullRequest {
-	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
-		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
-	}
 	if own := run.PullRequest; own != nil {
 		return &StepPullRequest{Repo: own.Repo, Number: own.Number}
+	}
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
 	}
 	return nil
 }

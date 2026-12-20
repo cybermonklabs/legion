@@ -411,7 +411,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if !recorded {
 		return nil
 	}
-	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
@@ -421,9 +421,6 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	}
 	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
 	write.PlanRating = &rating
-	if ran {
-		write.StepPullRequest = record.RunPullRequestOf(latest)
-	}
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 

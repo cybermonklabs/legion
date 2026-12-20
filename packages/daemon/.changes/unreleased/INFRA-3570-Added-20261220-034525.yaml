@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Each step record names the pull request its run worked on: the pull request given to the run, else the own pull request of its branch that the run names, and none where it names neither. The start, the end, a late report and a retro's rating of a run each carry it as `repo` and `pull_request` on the record's own write (`PUT /api/v1/issues/{key}/steps/{id}`), and Dispatch keeps the first it is given, so two runs of one task that worked on two pull requests keep their own. A Dispatch before the two members drops them, so deploy Dispatch first.
+  The end of each step's run names the pull request the run worked on: the own pull request of its branch that the run names as its end reads it, whose head is the end's commit where nothing else names one, else the pull request given to the run, and none where it names neither. The end carries it as `repo` and `pull_request` on the record's own write (`PUT /api/v1/issues/{key}/steps/{id}`), so two runs of one task that worked on two pull requests keep their own. A start, a late report and a retro's rating name none, so a running run names no pull request until it ends: a run's own pull request can move while it is open, and Dispatch keeps the first value it is given. A Dispatch before the two members drops them, so deploy Dispatch first.
   Migration `20261220033852_step_pull_request` changes no table; the last paragraph of its header holds its way back, which takes the two keys off each queued step record.
 time: 2026-12-20T03:45:25Z
 custom:

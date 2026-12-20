@@ -379,10 +379,6 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	s.run = run.Ref
-	// The pull request the run worked on is the run's as the store opened it (the start's
-	// decision, else the own pull request of its branch), so it is read off the run the start
-	// returned, not built into the kept start, which the release before decodes.
-	write.StepPullRequest = record.RunPullRequestOf(run)
 	if step.place.Kind == record.PlaceRetro {
 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
 			return err
@@ -434,7 +430,11 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // ending completion's commit), else the head of the pull request the run names (runHead), none
 // where it names none — and the session and the model of one read of the run's claim now, the only
 // write that names either (startStep). It also carries the role profile, set model and answers
-// of the run's own launches (writeCounts).
+// of the run's own launches (writeCounts), and the pull request the run worked on as its end read
+// it (record.RunPullRequestOf over the run its end marked), the one whose head runHead reads, so
+// the pull request and the end commit are the pair that read gave. No other write of a run names
+// a pull request: the run's own pull request moves while it is open (a pull request replaced on its
+// branch, a restart's fresh selection), and Dispatch keeps the first value it is given.
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -500,7 +500,6 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 	}
 	write := stepWrite(issue, drawn, run.Ref.Place(), role, typ, string(run.Claim), run.Ref.Starts())
 	write.Report = new(report)
-	write.StepPullRequest = record.RunPullRequestOf(run)
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
