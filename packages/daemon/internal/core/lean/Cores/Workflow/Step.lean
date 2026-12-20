@@ -405,7 +405,8 @@ is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 202
 own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. A task
 whose work is already on main never returns (R7): where its failure returns none of its inputs, the failure holds no
 task: the defect of its own work is recorded and its row marked, as a failure that names only work on main is
-(`recordMergedDefects`), so no settle rejoins it for that failure, and it goes on as after a pass. -/
+(`recordMergedDefects`), so no settle rejoins it for that failure, the step's agent is told once that its fail stands
+(`tellFailStands`), and it goes on as after a pass. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -419,11 +420,12 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   if onMain t then
     let row := rowAt st.s.rows t.id t.«at» worked.role
     let (entry, ran) := entryRun st.s.runs t.id t.«at» worked.role
-    st := recordDefect st t t.id worked.role carried.head carried.summary worked.record row.reportKey true
+    st := recordDefect st t t worked.role carried.head carried.summary worked.record row.reportKey true
     let row := { row with
       mainFailureRecorded := true, mainFailureNoRun := !ran, mainFailureEntry := entry.entry,
       mainFailureAttempt := t.joinAttempt }
     st := { st with s.rows := putRow st.s.rows row }
+    st := tellFailStands st t worked.role carried.head worked.claim [t.id]
     return goesOnFailed st ti carried ended worked
   let target := returnPlace t returnTo
   if target == 0 then
@@ -548,7 +550,8 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
     -- is neither a rejection nor a review the wait is held for.
     let merged := mergedFailure st.s t row
-    let rejected := (row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) && !merged
+    let rejected := (verdictOf t row.role row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) &&
+      !merged
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
@@ -591,16 +594,6 @@ def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) :
   st := enter st t true default reason default
   return (emit st { (default : Effect) with
     kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
-
-/-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
-def mergedToMain (pr : PullRequest) : Bool :=
-  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
-
-/-- The head that holds the work of `t`, a task whose work is on main, at its own pull request's event `pr`: the merged
-head where `pr` merged to main, else the head of its own pull request where that merged to main, else its passed head,
-which a person merged outside the pull request (`onMain`). -/
-def mainHead (t : Task) (pr : PullRequest) : String :=
-  if mergedToMain pr then pr.head else if onMainByOwnPullRequest t then t.pullHead else t.passedHead
 
 /-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is on main ends by applying the
 task's step as work on main (R7: no more work is asked of a merged task, LEGION 15:49Z). The task at `ti` moves on as
@@ -876,10 +869,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     -- No round can send back work on main (`rejectedAttestation`): a failure of a task on main returns the inputs it names
-    -- that are not on main, as at a test.
+    -- that are not on main, as at a test. Else the report alone decides a step of work on main: its pass moves on whatever
+    -- GitHub holds, and a request for changes there is told, not applied (spec v135, "A review round").
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else if onMain t then moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRound st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

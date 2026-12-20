@@ -686,7 +686,7 @@ instance : Wire Message where
 instance : Wire Defect where
   put x rest := Wire.put x.task <| Wire.put x.role <| Wire.put x.head <| Wire.put x.why <|
     Wire.put x.sourceTask <| Wire.put x.sourcePlace <| Wire.put x.sourceEntry <| Wire.put x.sourceAttempt <|
-    Wire.put x.reportKey <| Wire.put x.allOnMain <| Wire.put x.noRun rest
+    Wire.put x.reportKey <| Wire.put x.allOnMain <| Wire.put x.noRun <| Wire.put x.failureKey rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (role, bs) ← Wire.get (α := String) bs
@@ -699,8 +699,9 @@ instance : Wire Defect where
     let (reportKey, bs) ← Wire.get (α := String) bs
     let (allOnMain, bs) ← Wire.get (α := Bool) bs
     let (noRun, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, role, head, why, sourceTask, sourcePlace, sourceEntry, sourceAttempt, reportKey, allOnMain, noRun⟩,
-      bs)
+    let (failureKey, bs) ← Wire.get (α := String) bs
+    pure (⟨task, role, head, why, sourceTask, sourcePlace, sourceEntry, sourceAttempt, reportKey, allOnMain, noRun,
+      failureKey⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 
@@ -1090,7 +1091,7 @@ instance : Mark Defect where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.head,
     Mark.mark (p + 4) x.why, Mark.mark (p + 5) x.sourceTask, Mark.mark (p + 6) x.sourcePlace,
     Mark.mark (p + 7) x.sourceEntry, Mark.mark (p + 8) x.sourceAttempt, Mark.mark (p + 9) x.reportKey,
-    Mark.mark (p + 10) x.allOnMain, Mark.mark (p + 11) x.noRun⟩
+    Mark.mark (p + 10) x.allOnMain, Mark.mark (p + 11) x.noRun, Mark.mark (p + 12) x.failureKey⟩
 
 instance : Mark Notice where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.task,

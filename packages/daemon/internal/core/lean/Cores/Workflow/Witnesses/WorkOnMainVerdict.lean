@@ -55,11 +55,16 @@ def start (line : List LineStep) (role claim : String) (d : ReviewDecision) (lin
              { (default : Row) with task := "m", place := 2, role, decision := d }],
     linked }
 
-/-- Go's `wovReview`: `m`'s reviewer's completion at `m1` with `verdict`. -/
-def review (verdict : String) : Event :=
+/-- Go's `wovReview`: `task`'s reviewer's completion at `commit` with `verdict`, failing the tasks of `failed`. -/
+def reviewOf (task commit verdict : String) (failed : List String) : Event :=
   NewReport 200 { (default : Report) with
-    key := "rev-1", claim := "v", role := Reviewer, task := "m", generation := 3, serving := 3, entry := 1, commit := "m1",
-    summary := "review", body := "{\"review\":1}", record := "rec-rev", version := 1, session := "s-rev", verdict }
+    key := "rev-1", claim := "v", role := Reviewer, task, generation := 3, serving := 3, entry := 1, commit,
+    summary := "review", body := "{\"review\":1}", record := "rec-rev", version := 1, session := "s-rev", verdict,
+    failedTasks := failed }
+
+/-- Go's `wovReview "m" "m1" verdict`: `m`'s reviewer's completion at `m1` with `verdict`, naming no task. -/
+def review (verdict : String) : Event :=
+  reviewOf "m" "m1" verdict []
 
 /-- Go's `msTesterReport "m" "m1" []`: `m`'s tester's fail at `m1`. -/
 def testFail : Event :=
@@ -69,7 +74,7 @@ def testFail : Event :=
     session := "s-test" }
 
 /-- Go's `wovOutcome`: the refusal's code; each recorded defect (task, role, head); each told record's key; each role
-message (claim, body); the end of `m`'s run (result, returned to); whether the answer waits on the round; and `m`'s
+message (claim, body); the end of `task`'s run (result, returned to); whether the answer waits on the round; and `task`'s
 place, state and pass. -/
 structure Outcome where
   refused : List String
@@ -83,15 +88,43 @@ structure Outcome where
   pass : Int64
   deriving DecidableEq, Repr
 
-def outcome (out : State × List Effect) : Outcome :=
-  let m := (out.1.tasks.find? (·.id == "m")).getD default
+def outcomeOf (task : String) (out : State × List Effect) : Outcome :=
+  let t := (out.1.tasks.find? (·.id == task)).getD default
   { refused := (out.2.filter (·.kind == EffectRefuse)).map (·.refuse.code)
     defects := (out.2.filter (·.kind == EffectRecordDefect)).map fun e => (e.defect.task, e.defect.role, e.defect.head)
     told := out.1.told.map (·.key)
     tells := (out.2.filter (·.kind == EffectRoleMessage)).map fun e => (e.message.to, e.message.body)
-    ended := (out.2.filter fun e => e.kind == EffectEndStep && e.step.task == "m").map fun e => (e.step.result, e.step.returnedTo)
+    ended := (out.2.filter fun e => e.kind == EffectEndStep && e.step.task == task).map fun e => (e.step.result, e.step.returnedTo)
     waits := out.2.any fun e => e.kind == EffectRound || e.kind == EffectNotice && e.notice.kind == NoticeReviewStuck
-    place := m.«at», state := m.state, pass := m.pass }
+    place := t.«at», state := t.state, pass := t.pass }
+
+/-- `outcomeOf` the case task `m`. -/
+def outcome (out : State × List Effect) : Outcome :=
+  outcomeOf "m" out
+
+/-- Go's `wovAttested`: each attestation `attester` keeps of its place `place`, as (task, verdict). -/
+def attested (s : State) (attester : String) (place : Int64) : List (String × String) :=
+  (s.evidence.filter fun a => a.attester == attester && a.position == place).map fun a => (a.task, a.verdict)
+
+/-- Go's `wovIntegration`: `c`, which implements nothing and whose one step reviews `a`: `a` passed at `a1` with its own
+pull request open, `c` joined at `c1` with `a` at `a1`, `c`'s own pull request open at `c1`, and `c`'s reviewer's row
+holding `d`; and the ancestry fact `onMain` on `a`. -/
+def integration (d : ReviewDecision) (onMain : Bool) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
+    pullRequest := { (default : PullRequest) with
+      state := PullRequestOpen, head := "c1", repo := "o/r", number := 12, task := "c", mergeState := MergeStateClean },
+    tasks := [{ (default : Task) with
+                id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
+                joinedInputs := [{ key := "head:a", head := "a1" }], readComparedKnown := true,
+                pullState := PullRequestOpen, pullHead := "a1", passedHeadOnMain := onMain },
+              { (default : Task) with
+                id := "c", line := [reviewStep], «at» := 1, state := TaskRunning, needs := ["a"], joinedHead := "c1",
+                joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1, pullState := PullRequestOpen,
+                pullHead := "c1" }],
+    runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true },
+             { (default : Run) with task := "c", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }],
+    rows := [{ (default : Row) with task := "c", place := 1, role := Reviewer, decision := d }] }
 
 def implTest : List LineStep := [implStep, testStep]
 def implReview : List LineStep := [implStep, reviewStep]
@@ -119,11 +152,13 @@ def moved (ended : List (String × Int64)) (place : Int64) (state : TaskState) :
 
 def returned : Outcome := { moved [(ResultFailed, 1)] 1 TaskRunning with pass := 1 }
 
-/-! ## A pass while GitHub requests changes on `m`'s own pull request records nothing and moves on (G6) -/
+/-! ## A pass while GitHub requests changes on `m`'s own pull request records nothing and moves on (G6)
+
+Its pass attests `m`, so `m` is done, as an approved round leaves it (`approveAttestation`, then `finishAttested`). -/
 
 theorem case_pass_beside_own_request :
     outcome (step (start implReview Reviewer "v" (decision DecisionChangesRequested "m1") [] true true) (review VerdictPass)) =
-      { moved [(ResultPassed, 0)] 2 TaskPassed with told := [ownTold], tells := [("v", ownRequestTell)] } := by
+      { moved [(ResultPassed, 0)] 2 TaskDone with told := [ownTold], tells := [("v", ownRequestTell)] } := by
   decide +kernel
 
 theorem control_pass_beside_own_request :
@@ -144,39 +179,42 @@ theorem control_fail_without_request_no_attest :
       moved [(ResultPassed, 0)] 2 TaskDone := by
   decide +kernel
 
-/-! ## A fail while GitHub approves is taken and records one defect (G5) -/
+/-- Go's `wovReview "m" "m1" VerdictFail "m"`: `m`'s reviewer's fail at `m1`, naming `m`. -/
+def failNamingM : Event := reviewOf "m" "m1" VerdictFail ["m"]
+
+/-! ## A fail naming `m` while GitHub approves is taken and records one defect (G5) -/
 
 theorem case_fail_beside_approval :
-    outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true true) (review VerdictFail)) =
+    outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true true) failNamingM) =
       { moved [(ResultFailed, 0)] 2 TaskPassed with defects := [("m", Reviewer, "m1")], told := [ownTold],
                                                      tells := [("v", ownFailTell)] } := by
   decide +kernel
 
 theorem control_fail_beside_approval :
-    outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true false) (review VerdictFail)) =
+    outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true false) failNamingM) =
       { moved [] 2 TaskRunning with refused := ["FAILED_TASKS_NEED_REJECTION"] } := by
   decide +kernel
 
-/-! ## A pass with no decision on GitHub, or an approval of another head, moves on (G4) -/
+/-! ## A pass with no decision on GitHub, or an approval of another head, moves on, done (G4) -/
 
 theorem case_pass_undecided :
     outcome (step (start implReview Reviewer "v" default [] true true) (review VerdictPass)) =
-      moved [(ResultPassed, 0)] 2 TaskPassed := by
+      moved [(ResultPassed, 0)] 2 TaskDone := by
   decide +kernel
 
 theorem control_pass_undecided :
-    (outcome (step (start implReview Reviewer "v" default [] true false) (review VerdictPass))).waits = true ∧
-      (outcome (step (start implReview Reviewer "v" default [] true false) (review VerdictPass))).ended = [] := by
+    outcome (step (start implReview Reviewer "v" default [] true false) (review VerdictPass)) =
+      { moved [] 2 TaskRunning with waits := true } := by
   decide +kernel
 
 theorem case_pass_approval_other_head :
     outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m0") [] true true) (review VerdictPass)) =
-      moved [(ResultPassed, 0)] 2 TaskPassed := by
+      moved [(ResultPassed, 0)] 2 TaskDone := by
   decide +kernel
 
 theorem control_pass_approval_other_head :
-    (outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m0") [] true false) (review VerdictPass))).waits =
-      true := by
+    outcome (step (start implReview Reviewer "v" (decision DecisionApproved "m0") [] true false) (review VerdictPass)) =
+      { moved [] 2 TaskRunning with waits := true } := by
   decide +kernel
 
 /-! ## A request for changes on a linked pull request records nothing and decides nothing (G1 as ruled at 12:06:10Z) -/
@@ -216,5 +254,344 @@ theorem control_fail_beside_own_request :
     outcome (step (start implReview Reviewer "v" (decision DecisionChangesRequested "m1") [] true false) (review VerdictFail)) =
       returned := by
   decide +kernel
+
+/-! ## The integration case: `c` reviews `a` alone, and `a`'s work is on main (G5 and G6)
+
+A request for changes on `c`'s own pull request makes no fail of `c`'s pass, so it records nothing: `c`'s reviewer is
+told once, in words that name the request and leave the verdict to the agent, and the round waits as a round of work not
+on main does. A fail of `a` beside an approval of `c` is taken, records `a`'s defect, tells `c`'s reviewer once, and `c`
+goes on past its one step, its run ending failed. -/
+
+/-- The told record of a tell at `c1` on `c`'s own pull request. -/
+def integrationTold : String := "L-7:3:c:1:1:task c's pull request:c1"
+
+def inputFailTell : String :=
+  "The fail of task c's step at head c1 stands, and the work of the tasks it fails, [a], is already on main, so no return can take that work back. " ++
+    "Legion recorded a defect of the issue for each, which the issue's next change carries."
+
+def inputRequestTell : String :=
+  "A review of task c's pull request at head c1 requested changes in task c's step, and every task the request fails, [a], " ++
+    "is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict, naming those tasks " ++
+    "if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+
+theorem case_integration_pass_beside_request :
+    outcomeOf "c" (step (integration (decision DecisionChangesRequested "c1") true) (reviewOf "c" "c1" VerdictPass [])) =
+      { moved [] 1 TaskRunning with told := [integrationTold], tells := [("v", inputRequestTell)], waits := true } := by
+  decide +kernel
+
+theorem control_integration_pass_beside_request :
+    outcomeOf "c" (step (integration (decision DecisionChangesRequested "c1") false) (reviewOf "c" "c1" VerdictPass [])) =
+      moved [(ResultFailed, 0)] 1 TaskRunning := by
+  decide +kernel
+
+theorem case_integration_fail_beside_approval :
+    outcomeOf "c" (step (integration (decision DecisionApproved "c1") true) (reviewOf "c" "c1" VerdictFail ["a"])) =
+      { moved [(ResultFailed, 0)] 1 TaskPassed with defects := [("a", Reviewer, "c1")], told := [integrationTold],
+                                                     tells := [("v", inputFailTell)] } := by
+  decide +kernel
+
+theorem control_integration_fail_beside_approval :
+    outcomeOf "c" (step (integration (decision DecisionApproved "c1") false) (reviewOf "c" "c1" VerdictFail ["a"])) =
+      { moved [] 1 TaskRunning with refused := ["FAILED_TASKS_NEED_REJECTION"] } := by
+  decide +kernel
+
+/-! ## A reviewer's pass of work on main attests it
+
+Go's `TestAReviewersPassOfWorkOnMainAttestsIt`: its report alone decides the round, so no approval on GitHub turns its
+read into a pass (`approveAttestation`), and the task's cover at its own finish (`attesterCovered`) holds on the report.
+The control, `m`'s work not on main, keeps the read the round's approval waits for. -/
+
+theorem case_reviewer_pass_attests :
+    attested (step (start implReview Reviewer "v" default [] true true) (review VerdictPass)).1 "m" 2 =
+      [("m", VerdictPass)] := by
+  decide +kernel
+
+theorem control_reviewer_pass_attests :
+    attested (step (start implReview Reviewer "v" default [] true false) (review VerdictPass)).1 "m" 2 =
+      [("m", VerdictRead)] := by
+  decide +kernel
+
+/-! ## A reviewer's verdict on work not on main is read as none
+
+Go's `TestAReviewersVerdictOnWorkNotOnMainIsReadAsNone`: the round stays GitHub's (`verdictOf`; INFRA-3570 plan task
+p-mc-review-pass widens the read), so a completion of `task` at `commit` from `s` with the verdict fail or pass answers
+as one with none, in what it moves, refuses, records, tells and attests. The `guard_` cases hold before the rule too:
+there a request for changes, or a plan that does not attest, already read the verdict as none. -/
+
+def readAsNone (s : State) (task commit : String) (place : Int64) : Prop :=
+  ∀ verdict ∈ [VerdictFail, VerdictPass],
+    outcomeOf task (step s (reviewOf task commit verdict [])) = outcomeOf task (step s (reviewOf task commit "" [])) ∧
+      attested (step s (reviewOf task commit verdict [])).1 task place =
+        attested (step s (reviewOf task commit "" [])).1 task place
+
+instance (s : State) (task commit : String) (place : Int64) : Decidable (readAsNone s task commit place) := by
+  unfold readAsNone; infer_instance
+
+theorem case_none_beside_approval :
+    readAsNone (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true false) "m" "m1" 2 := by
+  decide +kernel
+
+theorem guard_none_beside_request :
+    readAsNone (start implReview Reviewer "v" (decision DecisionChangesRequested "m1") [] true false) "m" "m1" 2 := by
+  decide +kernel
+
+theorem case_none_undecided :
+    readAsNone (start implReview Reviewer "v" default [] true false) "m" "m1" 2 := by
+  decide +kernel
+
+theorem guard_none_beside_approval_no_attest :
+    readAsNone (start implReview Reviewer "v" (decision DecisionApproved "m1") [] false false) "m" "m1" 2 := by
+  decide +kernel
+
+theorem case_none_integration_beside_approval :
+    readAsNone (integration (decision DecisionApproved "c1") false) "c" "c1" 1 := by
+  decide +kernel
+
+/-! ## A review of work on main passes at its report's head
+
+Go's `TestAReviewOfWorkOnMainPassesAtItsReportsHead` (spec v135, "A review round": "The report of the step's agent
+moves the commit that the review step read to the head at which the agent reported"): `m`'s reviewer passes at `m1`
+beside an approval of `m0`, and its run ends at `m1` and `m`'s joined head is `m1` (`endingOf`, `passAttested`). The
+control is the round of work not on main, which GitHub still decides, approved at `m1`, the head its reviewer reports
+at with no verdict. -/
+
+/-- The commit each end of `m`'s run names, and `m`'s joined head. -/
+def endedAt (out : State × List Effect) : List String × String :=
+  ((out.2.filter fun e => e.kind == EffectEndStep && e.step.task == "m").map (·.step.commit),
+    ((out.1.tasks.find? (·.id == "m")).getD default).joinedHead)
+
+theorem case_review_passes_at_report_head :
+    endedAt (step (start implReview Reviewer "v" (decision DecisionApproved "m0") [] true true) (review VerdictPass)) =
+      (["m1"], "m1") := by
+  decide +kernel
+
+theorem control_review_passes_at_report_head :
+    endedAt (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true false) (review "")) =
+      (["m1"], "m1") := by
+  decide +kernel
+
+/-! ## An approved review with a fail verdict is taken as with none
+
+Go's `TestApprovedReviewWithAFailVerdictIsTakenAsWithNone` (`approval_fail_input_test.go`): `d` reviews `a`, which passed
+at `h1`, its reviewer's row approved at `h2`; `d`'s own work is not on main, so its reviewer's verdict gives the step
+nothing yet (LEGION, 2026-12-20 12:42:04Z), and the report with the verdict fail is refused nothing and answers with the
+effects of the report with none. The control is `TestApprovedReviewNamingItsInputFailedIsRefused`: the report that names
+`a` failed is refused FAILED_TASKS_NEED_REJECTION, since GitHub still decides `d`'s round. -/
+
+def approvedReview : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true,
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := MergeStateClean },
+    tasks := [{ (default : Task) with
+                id := "a", «at» := 1, state := TaskPassed, passedHead := "h1",
+                line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim := "i",
+                                                     implements := true }] },
+              { (default : Task) with
+                id := "d", «at» := 1, state := TaskRunning, needs := ["a"],
+                line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v",
+                                                     attests := true }] }],
+    runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true },
+             { (default : Run) with task := "d", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }],
+    rows := [{ (default : Row) with
+               task := "d", place := 1, role := Reviewer,
+               decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2" } }] }
+
+/-- Go's `reviewerReportAt "h1"` with `verdict` and `failed`. -/
+def reviewerAt (verdict : String) (failed : List String) : Event :=
+  NewReport 200 { (default : Report) with
+    key := Reviewer ++ "-1", claim := "v", role := Reviewer, task := "d", generation := 3, serving := 3, entry := 1,
+    commit := "h1", body := "{}", record := "rec", version := 1, session := "s", verdict, failedTasks := failed }
+
+theorem case_fail_verdict_beside_approval_as_none :
+    (step approvedReview (reviewerAt VerdictFail [])).2.all (·.kind != EffectRefuse) = true ∧
+      (step approvedReview (reviewerAt VerdictFail [])).2.map (·.kind) =
+        (step approvedReview (reviewerAt "" [])).2.map (·.kind) := by
+  decide +kernel
+
+theorem control_naming_failed_beside_approval_refused :
+    ((step approvedReview (reviewerAt "" ["a"])).2.filter (·.kind == EffectRefuse)).map (·.refuse.code) =
+      ["FAILED_TASKS_NEED_REJECTION"] := by
+  decide +kernel
+
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_pass_beside_own_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_pass_beside_own_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_pass_beside_own_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_fail_without_request_no_attest' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_fail_without_request_no_attest
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_fail_without_request_no_attest' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_fail_without_request_no_attest
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_fail_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_fail_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_fail_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_fail_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_undecided' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms case_pass_undecided
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_pass_undecided' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms control_pass_undecided
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_approval_other_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_pass_approval_other_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_pass_approval_other_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_pass_approval_other_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_linked_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_pass_beside_linked_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_pass_beside_linked_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_pass_beside_linked_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_tester_fail_tells_once' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_tester_fail_tells_once
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_tester_fail_tells_once' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_tester_fail_tells_once
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_fail_beside_own_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_fail_beside_own_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_fail_beside_own_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_fail_beside_own_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_integration_pass_beside_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_integration_pass_beside_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_integration_pass_beside_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_integration_pass_beside_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_integration_fail_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_integration_fail_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_attests' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_reviewer_pass_attests
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_pass_attests' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_reviewer_pass_attests
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_none_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_none_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_none_beside_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_none_beside_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_none_undecided' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms case_none_undecided
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_none_beside_approval_no_attest' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_none_beside_approval_no_attest
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_none_integration_beside_approval' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_none_integration_beside_approval
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_review_passes_at_report_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_review_passes_at_report_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_review_passes_at_report_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_review_passes_at_report_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_fail_verdict_beside_approval_as_none' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_fail_verdict_beside_approval_as_none
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_naming_failed_beside_approval_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_naming_failed_beside_approval_refused
 
 end Workflow.Witnesses.WorkOnMainVerdict

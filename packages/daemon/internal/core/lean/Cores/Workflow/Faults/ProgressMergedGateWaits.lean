@@ -133,11 +133,12 @@ def returnWorkGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
   if onMain t then
     let row := rowAt st.s.rows t.id t.«at» worked.role
     let (entry, ran) := entryRun st.s.runs t.id t.«at» worked.role
-    st := recordDefect st t t.id worked.role carried.head carried.summary worked.record row.reportKey true
+    st := recordDefect st t t worked.role carried.head carried.summary worked.record row.reportKey true
     let row := { row with
       mainFailureRecorded := true, mainFailureNoRun := !ran, mainFailureEntry := entry.entry,
       mainFailureAttempt := t.joinAttempt }
     st := { st with s.rows := putRow st.s.rows row }
+    st := tellFailStands st t worked.role carried.head worked.claim [t.id]
     return goesOnFailedGate gate st ti carried ended worked
   let target := returnPlace t returnTo
   if target == 0 then

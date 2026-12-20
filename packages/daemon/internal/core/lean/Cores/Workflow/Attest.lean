@@ -71,6 +71,23 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
+/-- Go's `endingOf`: what a move of `t` out of the step it stands at, `stands`, tells and writes: the phase-finished
+notice of the step to the owner, and the end of the step's run (`entry`), from `row`, the step's completion. A review
+decision ends its step at the head the decision names (the engine's `reviewedCommitOf`); a review of a task whose own
+work is on main ends at the head its report names, which alone decides it (spec v135, "A review round"), and at the
+decision's head only where no report names one. -/
+def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
+  let (ending, _) := stepAt t t.«at»
+  let ended : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
+    summary := row.summary, verdict := row.verdict }
+  let mut endCommit := row.commit
+  if stands == Reviewing && row.decision.state != "" && (!onMain t || row.commit == "") then
+    endCommit := row.decision.head
+  return (ended, { (default : StepRecord) with
+    task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
+    commit := endCommit })
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
@@ -279,11 +296,31 @@ def mergedDefectWords (issue task : String) (place : Int64) (role failed summary
   let source := if noRun then s!"record {record}, no run of the step was open" else s!"record {record}"
   s!"Step {place} ({role}) of task {task} of {issue} failed task {failed}, whose work is already on main, so no return can take it back. Its report ({source}): {summary}"
 
-/-- The words told the reviewer of `task` where a review of the pull request `pull` at `head` requested changes and every
-task the review fails, `failed`, is on main by its own pull request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)). -/
-def failureOnMainWords (pull head task : String) (failed : List String) : String :=
-  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task that step fails, {fmtStrings failed}, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " ++
-    "Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
+/-- Go's `ownRequestOnMainWords`: the words told the reviewer of `task`, whose own work is already on main, where a
+review of the pull request `pull` at `head` requested changes: the request on GitHub decides nothing, and the verdict of
+the step's completion does (INFRA-3570 spec v135, "A review round"). -/
+def ownRequestOnMainWords (pull head task : String) : String :=
+  s!"A review of {pull} at head {head} requested changes in task {task}'s step. Task {task}'s own work is already on main, " ++
+    "and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. " ++
+    "A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back."
+
+/-- Go's `inputsRequestOnMainWords`: the words told the reviewer of `task` where a review of the pull request `pull` at
+`head` requested changes and every task the request fails, `failed`, is already on main: no return can take that work
+back, and the verdict of the step's completion decides what it records. -/
+def inputsRequestOnMainWords (pull head task : String) (failed : List String) : String :=
+  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task the request fails, {fmtStrings failed}, is already on main, so no return can take that work back. Nothing was sent back. " ++
+    "Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+
+/-- Go's `failStandsOnMainWords`: the words told the agent of `task`'s step at `head` once its fail stands because
+every task it fails, `failed`, is already on main (`recordMergedDefects`): `task`'s own work where it fails `task`
+alone, else the work of the tasks it fails. -/
+def failStandsOnMainWords (task head : String) (failed : List String) : String :=
+  if failed == [task] then
+    s!"The fail of task {task}'s step at head {head} stands, and task {task}'s own work is already on main, so no return can take that work back. " ++
+      "Legion recorded a defect of the issue for it, which the issue's next change carries."
+  else
+    s!"The fail of task {task}'s step at head {head} stands, and the work of the tasks it fails, {fmtStrings failed}, is already on main, so no return can take that work back. " ++
+      "Legion recorded a defect of the issue for each, which the issue's next change carries."
 
 /-- The words told the reviewer of `task` where a review of the linked pull request `pull` at `head` requested changes and
 `task`'s own pull request holds no decision of the round, so the request names no task (LEGION 2026-12-17 22:48Z, (iv)). -/
@@ -400,26 +437,6 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
-/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
-  let inputs := attestedInputs s t t.«at»
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
-  let failed := (attestationReport t.id inputs r.failedTasks fails).1
-  let expected := (completionInputs s t t.«at»).1
-  let mut kept : List Attestation := []
-  for id in inputs do
-    let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails then
-      verdict := VerdictRead
-    if failed.contains id then
-      verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
-                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
-  return kept
-
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`) and every task it names is on main (`onMain`), an
 implementing task failed by its own tester or reviewer included. Such a failure holds no task (R7 at INFRA-3570's spec
 v129, line 72): no change of that work can answer it, so the defect the issue records of it carries it to the next change
@@ -427,12 +444,54 @@ v129, line 72): no change of that work can answer it, so the defect the issue re
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- Go's `rowSendsBack`: `row`, the completion of `t`'s step at its place, would send `t` back: a test or step that
-failed, or, where `t` stands at its review, the reviewer's row requests changes on `t`'s own pull request, which rejects
-the round (`pullRound`). -/
-def rowSendsBack (t : Task) (row : Row) : Bool :=
-  (standing t == Testing || standing t == StepPhase) && row.verdict == VerdictFail ||
-    standing t == Reviewing && row.decision.state == DecisionChangesRequested
+/-- Go's `githubDecides`: a request for changes on GitHub, or an approval there, counts in the step `t` stands at as a
+verdict on the work of `tasks`: not where `t`'s own work is already on main, nor where every one of `tasks` is. The report
+of the step's agent alone decides a step of work on main (INFRA-3570 spec v135, "A review round": "No review on GitHub
+decides a round or passes the step"). -/
+def githubDecides (s : State) (t : Task) (tasks : List String) : Bool :=
+  !onMain t && !onMainFailure s tasks
+
+/-- Go's `verdictOf`: the verdict a completion of `role` in `t`'s step gives that step: a reviewer's only where `t`'s own
+work is already on main, where its report alone decides the round; elsewhere the round stays GitHub's for now, so a
+reviewer's verdict there gives none (INFRA-3570 plan task p-mc-review-pass widens this read). Every other role's verdict
+is as it reported it. -/
+def verdictOf (t : Task) (role verdict : String) : String :=
+  if role == Reviewer && !onMain t then "" else verdict
+
+/-- Go's `rowSendsBack`: `row`, the completion of `t`'s step at its place, would send `t` back: a test, step or review
+whose verdict is a fail (`verdictOf`), or, where `t` stands at its review and GitHub decides it (`githubDecides`), the
+reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
+def rowSendsBack (s : State) (t : Task) (row : Row) : Bool :=
+  (standing t == Testing || standing t == StepPhase || standing t == Reviewing) &&
+      verdictOf t row.role row.verdict == VerdictFail ||
+    standing t == Reviewing && row.decision.state == DecisionChangesRequested && githubDecides s t [t.id]
+
+/-- Go's `reportFails`: a completion of `role` in `t`'s step whose verdict is `verdict` and that names `failed` is a
+failure of the inputs the step attests: its verdict is a fail (`verdictOf`), or it is a reviewer's that names a task, or
+one beside a request for changes on GitHub where GitHub decides the step (`githubDecides`). -/
+def reportFails (s : State) (t : Task) (inputs : List String) (role verdict : String) (failed : List String)
+    (decision : ReviewDecision) : Bool :=
+  verdictOf t role verdict == VerdictFail || role == Reviewer && (failed.length > 0 ||
+    decision.state == DecisionChangesRequested && githubDecides s t inputs)
+
+/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
+`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval
+of a task whose own work is not on main, else `pass`. -/
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
+  let inputs := attestedInputs s t t.«at»
+  let fails := reportFails s t inputs r.role r.verdict r.failedTasks row.decision
+  let failed := (attestationReport t.id inputs r.failedTasks fails).1
+  let expected := (completionInputs s t t.«at»).1
+  let mut kept : List Attestation := []
+  for id in inputs do
+    let mut verdict := VerdictPass
+    if r.role == Reviewer && !fails && !onMain t then
+      verdict := VerdictRead
+    if failed.contains id then
+      verdict := VerdictFail
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+  return kept
 
 /-- Go's `namedFailed`: each task the completion `row` of `t`'s step at its place fails (R24: "its report names each task
 that it attests and that failed"): at a step place of a plan that attests, whose step attests inputs, the inputs `row`
@@ -441,10 +500,9 @@ that attests nothing, `t` itself where `row` would send it back (`rowSendsBack`)
 def namedFailed (s : State) (t : Task) (row : Row) : List String :=
   let inputs := attestedInputs s t t.«at»
   if !isStepPlace t t.«at» || inputs.length == 0 then
-    if rowSendsBack t row then [t.id] else []
+    if rowSendsBack s t row then [t.id] else []
   else
-    let fails := row.verdict == VerdictFail ||
-      row.role == Reviewer && (row.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+    let fails := reportFails s t inputs row.role row.verdict row.failedTasks row.decision
     let report := attestationReport t.id inputs row.failedTasks fails
     if report.2.1 != "" then [] else report.1
 
@@ -475,29 +533,100 @@ retires the mark. -/
 def mayRejoinAttester (s : State) (t : Task) : Bool :=
   !mergedFailure s t (rowAt s.rows t.id t.«at» (stepRole t))
 
+/-- Go's `prName`: a pull request named by its repository and number. -/
+def prName (repo : String) (number : Int64) : String :=
+  s!"{repo}#{number}"
+
+/-- Go's `cutLast` for a one-character separator, on characters. -/
+def cutLast (s : String) (sep : Char) : String × String × Bool :=
+  match splitOnce sep s.toList.reverse with
+  | none => (s, "", false)
+  | some (afterRev, beforeRev) => (String.ofList beforeRev.reverse, String.ofList afterRev.reverse, true)
+
+def isIssueKey (key : String) : Bool := Id.run do
+  let (project, number, ok) := cutLast key '-'
+  let first := project.toList.headD ' '
+  if !ok || project == "" || number == "" || first < 'A' || first > 'Z' then
+    return false
+  for c in project.toList do
+    if (c < 'A' || c > 'Z') && (c < '0' || c > '9') then
+      return false
+  for c in number.toList do
+    if c < '0' || c > '9' then
+      return false
+  return true
+
+/-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
+def mergedToMain (pr : PullRequest) : Bool :=
+  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
+
+/-- The head that holds the work of `t`, a task whose work is on main, at its own pull request's event `pr`: the merged
+head where `pr` merged to main, else the head of its own pull request where that merged to main, else its passed head,
+which a person merged outside the pull request (`onMain`). -/
+def mainHead (t : Task) (pr : PullRequest) : String :=
+  if mergedToMain pr then pr.head else if onMainByOwnPullRequest t then t.pullHead else t.passedHead
+
+/-- Go's `ownPullName`: how a told record and its words name `task`'s own pull request. -/
+def ownPullName (task : String) : String :=
+  s!"task {task}'s pull request"
+
+/-- Go's `tellOnce`: tell `claim`, the worker of `role` in `t`'s step, `body` once: the told record of `kind` is keyed on
+the issue, its generation, `t`, `entry`, `t`'s join attempt, the pull request `pull` and the head, and a second tell with
+the same key tells nothing. The role message goes only to a claim, and only where the issue's key is an issue key. -/
+def tellOnce (st : Stepping) (t : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    Stepping := Id.run do
+  let told : Told := { kind, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry}:{t.joinAttempt}:{pull}:{head}" }
+  if st.s.told.contains told then
+    return st
+  let mut st := { st with s.told := putTold st.s.told told }
+  if claim != "" && isIssueKey st.s.issue then
+    st := (emit st { (default : Effect) with
+      kind := EffectRoleMessage
+      message := { «to» := claim, role, body } }).2
+  return st
+
+/-- Go's `failureKey`: the key of a failure of `x`'s work on main: the issue, its generation, `x`, `x`'s own pull request
+(repo#number, empty where it has none) and `x`'s head on main (`mainHead`). Every fail of that work at that head in that
+generation, from any step, run or attester, is one defect of the issue (R7: "the defect names the task"); a later head
+of `x` on main is new work. -/
+def failureKey (s : State) (x : Task) : String :=
+  let pull := if x.pullNumber != 0 then prName x.pullRepo x.pullNumber else ""
+  s!"{s.issue}:{s.generation}:{x.id}:{pull}:{mainHead x default}"
+
 /-- Go's `recordDefect`: record a defect of the issue that names `failed`, a task whose work is already on main that step
 `t.at` (`role`) of `t` failed at `head`, holding the step's report, its record and summary; the issue's next change
 carries it (R22). Its source is the run of the finding: entry 0 and `noRun` where the step has no run, which the
-defect's words say. `key` is the report's key where the failure names only work on main (`allOnMain`), else empty. -/
-def recordDefect (st : Stepping) (t : Task) (failed role head summary record key : String) (allOnMain : Bool) :
+defect's words say. `key` is the report's key where the failure names only work on main (`allOnMain`), else empty. The
+defect's failure key is `failed`'s (`failureKey`). -/
+def recordDefect (st : Stepping) (t failed : Task) (role head summary record key : String) (allOnMain : Bool) :
     Stepping :=
   let (entry, ok) := entryRun st.s.runs t.id t.«at» role
   (emit st { (default : Effect) with
     kind := EffectRecordDefect
     defect := {
-      task := failed, role, head, why := mergedDefectWords st.s.issue t.id t.«at» role failed summary record !ok,
+      task := failed.id, role, head, why := mergedDefectWords st.s.issue t.id t.«at» role failed.id summary record !ok,
       sourceTask := t.id, sourcePlace := t.«at», sourceEntry := entry.entry, sourceAttempt := t.joinAttempt,
-      reportKey := key, allOnMain, noRun := !ok } }).2
+      reportKey := key, allOnMain, noRun := !ok, failureKey := failureKey st.s failed } }).2
+
+/-- Go's `tellFailStands`: tell `claim`, the agent of `t`'s step of `role`, once that its fail at `head` stands, every task
+it fails, `failed`, being already on main: the told record is `tellOnce`'s, on `t`'s own pull request at the head of the
+fail, so a request for changes on GitHub at that head and the fail tell once between them (spec v135, "Work on main":
+"it tells the step's agent once that the work is on main"). -/
+def tellFailStands (st : Stepping) (t : Task) (role head claim : String) (failed : List String) : Stepping :=
+  let (entry, _) := entryRun st.s.runs t.id t.«at» role
+  tellOnce st t ToldFailureOnMain entry.entry (ownPullName t.id) head claim role (failStandsOnMainWords t.id head failed)
 
 /-- Go's `recordMergedDefects`: record each named task on main, and mark this run's failure only where all named tasks
 are on main: the marked row keeps the report's key, by which the runner ties the mark to the defect it recorded for
-that report. No other row keeps a key. -/
+that report, and the step's agent is told once that its fail stands (`tellFailStands`). No other row keeps a key. -/
 def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report) : Bool × Stepping :=
   let named := namedFailed st.s t row
   let merged := onMainFailure st.s named
   let key := if merged then r.key else ""
   let ids := named.filter fun id => onMain (taskOf st.s.tasks id).1
-  let st := ids.foldl (fun st id => recordDefect st t id r.role r.commit row.summary row.record key merged) st
+  let tasks := st.s.tasks
+  let st := ids.foldl (fun st id => recordDefect st t (taskOf tasks id).1 r.role r.commit row.summary row.record key merged)
+    st
   let st := if merged then
     -- The row the report wrote, with any head a step wrote after it (`reviewedHead`), gets the marker.
     let row := rowAt st.s.rows row.task row.place row.role
@@ -505,7 +634,7 @@ def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report) : Bo
     let row := { row with
       reportKey := key, mainFailureRecorded := true, mainFailureNoRun := !ok, mainFailureEntry := entry.entry,
       mainFailureAttempt := t.joinAttempt }
-    { st with s.rows := putRow st.s.rows row }
+    tellFailStands { st with s.rows := putRow st.s.rows row } t r.role r.commit r.claim named
   else st
   (merged, st)
 
@@ -541,7 +670,9 @@ def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :
 /-- Go's `attestationOf` (rules 14b and 14c): the evidence a report's taking keeps, and the code and words of its refusal,
 "" where none. Before every other clause, a current completion of an implementation whose own pull request is closed
 without merging, or merged at another head, is refused (`implementsOnSettledPullRequest`). A failure that names work
-already on main is taken as any other: it stands (`recordMergedDefects`). -/
+already on main is taken as any other: it stands (`recordMergedDefects`). Where GitHub does not decide the step
+(`githubDecides`), its decision neither fails nor holds the report, and a reviewer's pass of `t` whose own work is on
+main attests as a pass: the report alone decides. -/
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && implementsOnSettledPullRequest s t r then
@@ -551,12 +682,12 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
   let inputs := attestedInputs s t t.«at»
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let fails := reportFails s t inputs r.role r.verdict r.failedTasks row.decision
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
   if code != "" then
     return ([], code, words)
-  else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
+  else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved &&
+      githubDecides s t failed then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
@@ -986,7 +1117,9 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    -- A review passes at the head its approval names, but a review of a task whose own work is on main at the head
+    -- its report names, since that report alone decides it (spec v135, "A review round").
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && !onMain t then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
