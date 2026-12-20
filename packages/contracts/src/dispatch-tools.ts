@@ -113,6 +113,13 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
+const PRIORITY_SCHEDULING =
+  "Numeric levels do not order delivery rank. " +
+  "The admission line, the merge window and the next issue follow board rank. " +
+  "The following P0 effects remain until a later change retires them: " +
+  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+  "and a holder's resolved level determines which cap counts it. ";
+
 const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
   "It says nobody only for a known empty audience. Unknown never means nobody. " +
@@ -807,28 +814,52 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
-/** The rules a check block naming the CI check run that proves it keeps, written once for the
- *  three tools that write a document. The server holds every document write to them
- *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, run, when or
- *  negative_control it changes. */
+/** The CI-check and repository-applicability rules, shared by the three tools that write a
+ *  document. The server holds every document write to them (`docs.CICheckRuleIn`,
+ *  `docs.refuseCICheckText` and `docs`' `ciRepoRule`), for each check block the write adds or
+ *  whose ci_check, ci_repo, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
-  "A check block whose ci_check names the CI check run that proves it carries no run, keeps when " +
-  "before_merge, names its negative_control, and holds no recorded result. A write that adds a " +
-  "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
-  "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
-  "A check that already holds a result never becomes CI's: write a new check block under a new id.";
+  "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
+  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
+  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
+  "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
+  "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
+  "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
+  "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
+  "new id. " +
+  'A check may carry ci_repo="<owner>/<repo>". It names the GitHub repository at whose pull ' +
+  "request heads Dispatch reads that check. For a CI-derived check, name the repository whose " +
+  "CI runs ci_check. Give ci_repo when the issue has pull requests in more than one repository " +
+  "and the check applies to only one: Dispatch reads it at that repository's heads alone. " +
+  "ci_repo is valid without ci_check and derives no CI result on its own. A ci_repo that is " +
+  "not one valid owner/repo pair is refused with the same 400 INVALID_CI_CHECK.";
 
 const CHECK_BRANCHES_RULE =
   "When present, a check's branches attribute must list one or more entries separated by whitespace. " +
   "Each entry is a Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository name. " +
   "A repository name cannot end in .git, regardless of letter case. " +
-  "Where the block schema lets a write add or change branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
+  "If a write adds or changes branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
+
+/** How a plan defines a role that its tasks' steps name, written into PLAN_TASK_WRITE_RULES. */
+const PLAN_ROLE_WRITE_RULE =
+  'A plan_role block defines a role: write :::plan_role{#<name> type="<type>" model="<model>"}, then the role\'s prompt in markdown, then :::. ' +
+  "Its id is the role's name, type and model are the role's type and model, and its body is the role's prompt; a plan_task's steps may name it. ";
+
+/** The rules a plan_task block's values and the plan_role blocks its steps name keep, written once
+ *  for the three tools that write a document. */
+const PLAN_TASK_WRITE_RULES =
+  "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
+  "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
+  "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
+  PLAN_ROLE_WRITE_RULE;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run, and that holds no recorded result, is proved by CI";
+  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
+  "no recorded result, is proved by CI";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -969,7 +1000,9 @@ export const HANDOFF_PHASE_RULE_WORDS =
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-function isJsonObjectText(text: string): boolean {
+/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
+ *  the Legion daemon's completion `report` refuse any other text. */
+export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
@@ -1272,6 +1305,10 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
+const DELIVERY_RANK_INPUT_RULE =
+  "With project (a valid project key), body requires returned and starting and forbids issues; " +
+  "without project, body requires issues and forbids returned, starting, holding and waiting.";
+
 /** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
  *  `dispatch architecture-sync --repo` in
  *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
@@ -1483,6 +1520,7 @@ export const dispatchToolSpecs = [
       "Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. " +
       "A spec holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK. " +
       CHECK_WRITE_RULES +
+      PLAN_TASK_WRITE_RULES +
       "Create a project only when a person asks for one; work that spans projects goes in the project that owns most of it. " +
       `${RELATED_CHECK_RESULT} With --force, the result also names each issue whose title you forced past. ` +
       `Do not use it when an existing issue already covers the work; read or update that issue instead. ${ISSUE_REFERENCE}`,
@@ -1542,7 +1580,9 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). " +
+            PRIORITY_SCHEDULING +
+            "To set 0, use a credential with the p0 scope " +
             "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
             "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
@@ -1695,7 +1735,9 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. " +
+            PRIORITY_SCHEDULING +
+            "A write that changes the issue's " +
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
             "its project's registered controller uses its own broker credential. The controller's credential must prove " +
@@ -2581,6 +2623,7 @@ export const dispatchToolSpecs = [
       "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include the block each op names or whose text it matches, and for a move the block it moves; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it, naming each block it lacks. A guarded removal is refused when it takes a block that neither the guard names nor a named block contains, such as the nested lists of a list item a find's marker selects: it is refused with PRECONDITION_FAILED and nothing is written, and the refusal's unguarded_blocks, and a line of it, name each such block with the token it carries now. A list or quote a removal empties of blocks the guard covers is taken. A typed block a replace's with of blocks rewrites in place under its own id the guard need not name: the result's unguarded_blocks, and a line of the result, name each such block the guard left out with the token it carried before the edit, and naming it in the guard refuses the edit with PRECONDITION_FAILED if it changed. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. A PRECONDITION_FAILED carrying unguarded_blocks is answered by comparing each block's token there with the token your own read listed for it, never by sending the token it names: where they match, add the block to precondition.blocks at the token you read and send the edit again; where they differ, or your read listed no token for it, another writer changed or added that block since your read, so read the document again before you remove it. Any other PRECONDITION_FAILED means re-read. " +
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
+      PLAN_TASK_WRITE_RULES +
       "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
@@ -3142,7 +3185,8 @@ export const dispatchToolSpecs = [
       "and the fixed maximum size N for that pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
       "Each omitted pull request has a reason code. Merge-group runs appear oldest first, " +
       "with their conclusions, members, each member's outcome and the bot's group beside them. " +
-      "Membership is unknown when no queue read holds the merge group. Each failed run's cause " +
+      "Membership is unknown when no queue read holds the merge group, or the only reads " +
+      "that hold it have places that repeat or skip. Each failed run's cause " +
       "comes from the recorded cause for that run, attempt and merge-group commit, not from " +
       "member outcomes. Missing or unknown causes stay unknown. The comparison gives a bot " +
       "verdict only when the proposed group exactly matches the run's ordered members and heads. " +
@@ -3239,7 +3283,8 @@ export const dispatchToolSpecs = [
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
       "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. The derived result at the open pull request of the highest " +
+      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
+      "check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
@@ -3303,7 +3348,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z
@@ -3347,6 +3392,7 @@ export const dispatchToolSpecs = [
       "In a table row, write every | in a cell as \\|, in code too: a | after two backslashes ends the cell, and a row with more cells than its table is refused. " +
       "Markdown holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK; a new version of a document is held to it only for the asks it writes or changes. " +
       CHECK_WRITE_RULES +
+      PLAN_TASK_WRITE_RULES +
       `${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3481,7 +3527,8 @@ export const dispatchToolSpecs = [
       "Every read ends with `Referenced by:` (what cites or hangs off this node, each with its dispatch:// address, " +
       "an excerpt, and when) and `Links:` (what it cites), so tracing provenance is one call. " +
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
-      "(a `check`'s serves, surface, run, when, negative_control and ci_check; a `plan_task`'s serves and needs), `Changed in version:` " +
+      "(a `check`'s serves, surface, run, when, negative_control, ci_check, subject, program, ci_repo and branches; " +
+      "a `plan_task`'s serves, needs, steps, parent, owner, merges, size, skills, docs and issue), `Changed in version:` " +
       "and `Text:`, then those two sections; a pinned one adds " +
       "the block's text at that version and whether it is unchanged, changed or removed since; on the 404 path, an absent block, unpinned, " +
       "reads `No block <id> in <document>.` Unpinned document-block references follow this rule: " +
@@ -3671,34 +3718,64 @@ export const dispatchToolSpecs = [
     validation: projectKeyValidation,
   },
   {
-    name: "dispatch_delivery_rank",
-    example: {
-      project: "CORE",
-      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
-    },
+    name: "dispatch_next_issue",
+    example: { project: "CORE" },
     description:
-      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
-      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
+      "Exclude issues with open asks or unfinished blocked_by links. " +
+      "Take the issue it prints first. " +
+      "json prints the complete rank answer. " +
+      "With no candidate, print a notice and exit 0. " +
+      "Dispatch refuses more than 2,000 candidates.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose next issue to read, such as CORE."),
+      json: z.boolean().describe("Print the complete rank answer as JSON.").optional(),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: { body: { issues: ["CORE-1", "OPS-2"] } },
+    description:
+      "Read delivery rank from one snapshot and print the complete answer as JSON. " +
+      'With project, send body {"returned":["CORE-1"],"starting":["CORE-2"]}; ' +
+      "holding and waiting are optional arrays, and issues is forbidden. " +
+      'Without project, send body {"issues":["CORE-1","OPS-2"]} to rank keys of any projects; ' +
+      "returned, starting, holding and waiting are forbidden. " +
       "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
       "It answers a decision or unread with a reason, never a partial decision. " +
-      "This POST writes no row and appends no event.",
+      "Both POSTs write no row and append no event.",
     arguments: (z) => ({
-      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      project: z
+        .string()
+        .describe("Project key whose delivery rank to read; omit to rank keys of any projects.")
+        .optional(),
       body: z
         .object(
           {
             returned: z
               .array(z.string())
-              .describe("Issue keys of work that returned, in line order."),
-            starting: z.array(z.string()).describe("Issue keys of new starts."),
+              .optional()
+              .describe("Issue keys of work that returned, in line order; required with project."),
+            starting: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys of new starts; required with project."),
             holding: z
               .array(z.string())
               .optional()
-              .describe("Issue keys that already hold a slot."),
+              .describe("Issue keys that already hold a slot; only with project."),
             waiting: z
               .array(z.string())
               .optional()
-              .describe("Keys in returned or starting that wait for a slot."),
+              .describe("Keys in returned or starting that wait for a slot; only with project."),
+            issues: z
+              .array(z.string())
+              .optional()
+              .describe(
+                "Issue keys of any projects; required without project and forbidden with it."
+              ),
           },
           { strict: true }
         )
@@ -3706,7 +3783,33 @@ export const dispatchToolSpecs = [
           "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
         ),
     }),
-    validation: projectKeyValidation,
+    validation: {
+      check: (value) => {
+        const { project, body } = value as {
+          readonly project?: string;
+          readonly body: {
+            readonly issues?: unknown;
+            readonly returned?: unknown;
+            readonly starting?: unknown;
+            readonly holding?: unknown;
+            readonly waiting?: unknown;
+          };
+        };
+        return project === undefined
+          ? body.issues !== undefined &&
+              body.returned === undefined &&
+              body.starting === undefined &&
+              body.holding === undefined &&
+              body.waiting === undefined
+          : projectKeyValidation.check(value) &&
+              body.returned !== undefined &&
+              body.starting !== undefined &&
+              body.issues === undefined;
+      },
+      message: DELIVERY_RANK_INPUT_RULE,
+      refusal: (value) =>
+        projectKeyValidation.check(value) ? DELIVERY_RANK_INPUT_RULE : projectKeyValidation.message,
+    },
     strict: true,
   },
   {
@@ -4174,6 +4277,9 @@ export const dispatchToolSpecs = [
       "answered and each model with its calls and its share of the step's calls in whole " +
       "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
+      "A run whose record names the role profile its agent's launch ran then prints " +
+      "`profile <profile>`, and one whose record names the pull request the run worked on then " +
+      "prints `pr <owner>/<name>#<number>`. " +
       "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
       "task's head was at when it started and when it ended, each its first 10 characters, or - " +
       "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +

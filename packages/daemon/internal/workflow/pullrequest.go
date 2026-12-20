@@ -477,7 +477,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, &pr, !fact.ForCompletion)
+	kind := "opened"
+	if reopened {
+		kind = "reopened"
+	}
+	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, kind, pr, !fact.ForCompletion, fact.UpdatedAt)
 }
 
 // logOpenedBeside logs, at the commit of the open of pr, one line that names pr and each other open
@@ -504,16 +508,18 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownPullRequestReady moves s's task, which stands in implementing, on its implementer's
-// completion (heldImplementationReady) where pr is that task's own pull request (ownOfTask).
-// Another pull request on the branch, and a linked pull request, move nothing
-// (dispatch://INFRA-5910 decision 5).
-func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
-	own, err := e.ownOfTask(ctx, tx, s, *pr)
-	if err != nil || !own {
+// ownPullRequestReady raises the workflow core's pull_request event of pr for s's task, which
+// stands in implementing, under the key of kind's observation of pr at at, GitHub's clock of the
+// fact (pullRequestEventKey), which is also the event's source time: the core moves the task on its
+// implementer's held completion where pr is that task's own pull request (ownOfTask) at that
+// completion's commit, and tells the architect of another head where tells. Another pull request on
+// the branch, and a linked pull request, move nothing.
+func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
+	own, err := e.ownOfTask(ctx, tx, s, pr)
+	if err != nil {
 		return err
 	}
-	return e.heldImplementationReady(ctx, tx, s, pr, tells)
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -543,9 +549,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // the branch to the recorded head, still names the push its move took, by its sender, while a head
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// implementing a head that arrives at the commit the implementer's held completion reports is the
-// pull request that completion waited for, and a head it moves to at any other commit moves
-// nothing and is told to the architect (heldImplementationReady).
+// implementing the head is the workflow core's pull_request event (ownPullRequestReady): at the
+// commit the implementer's held completion reports it moves the task on, and a head it moves to at
+// any other commit moves nothing and is told to the architect.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
@@ -624,7 +630,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, nil
 	case s.at() == phase.Implementing:
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
+		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 	}
 	return intake.Result{}, nil
 }
@@ -1042,6 +1048,16 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if own && !pr.MergedIntoIssueBase {
 		pr.MergedAsOwn = true
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	// A merge holds no completion. The merge of the task's own
+	// pull request, into any branch, while the task stands in implementing reaches the workflow core as
+	// its pull_request event (ownPullRequestReady): the implementer's completion held at the merged head
+	// applies, and one held at another head ends as the refusal it would have had at its own time, its
+	// implementer owed again with the words that name the merged head.
+	if own && s.at() == phase.Implementing {
+		if err := e.ownPullRequestReady(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1479,8 +1495,10 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
 // and the first read — and tells nobody child-closed, since the member has not closed. It retires
 // nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
-// waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
-// running tree (judgeClose). The set holds the move in a lingering tree as in a running one.
+// waits while the root lingers, until a re-admission or a request on the root clears the linger
+// (D10, startChangeIfDue; a request that waits for its merge read clears it only when the read
+// answers), and its close on its checks comes from the judge, as in a running tree
+// (judgeClose). The set holds the move in a lingering tree as in a running one.
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
@@ -1664,6 +1682,20 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	issue := s.issue
+	// A close holds no completion (a reopen is a new pull
+	// request). The close of the task's own pull request while the task stands in implementing reaches
+	// the workflow core as its pull_request event (ownPullRequestReady): the implementer's completion it
+	// held ends as the refusal it would have had at its own time, closed without merging, its
+	// implementer owed again with those words.
+	own, err := e.ownOfTask(ctx, tx, s, *pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if own && s.at() == phase.Implementing {
+		if err := e.ownPullRequestReady(ctx, tx, s, "closed", *pr, false, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	others, held, err := e.openOthers(ctx, tx, issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
@@ -2148,34 +2180,4 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
-}
-
-// tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the
-// completion its implementer's row holds waits on a pull request at its own commit while pr, the
-// pull request the record holds open for the issue, stands at another head: the issue stays in
-// implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
-// unread). The reason names both heads and the topic of this task's recorded implementer, and
-// says what moves the task on in a way the `legion` tool takes, which
-// holds an implementing round's record to the commit the workspace stands on, `@-`, and that
-// commit to the branch at origin: where the pull request's head holds the completion's commit,
-// the implementer stands on that head and completes there; where the completion's commit is newer,
-// GitHub did not move the pull request onto the push, and the implementer carries it with an empty
-// commit of its own, pushes it and completes there. Its jj commands run in the working copy of the
-// task the pull request's branch is of (Engine.WorkingCopyArg): the issue's for its own branch, and
-// the task's own, as its task text names it, for a branch of its own.
-func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr record.PullRequest) error {
-	issue := s.issue
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
-	if err != nil {
-		return err
-	}
-	working := e.WorkingCopyArg(issue, pr.Branch)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
-			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
-			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
-			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
-			pr.HeadSHA, row.HandoffCommit, working, working, pr.Branch, pr.HeadSHA, row.HandoffCommit, working, issue.Key, issue.Key, issue.Key)})
 }

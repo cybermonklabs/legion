@@ -130,16 +130,23 @@ type windowTestGitHub struct {
 	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
 	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
 	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
-	nodeRefused  map[int]string
-	omitDirect   map[int]bool // omit the alias entirely, without a GraphQL error
-	beforeQuery  func()
-	beforeQueue  func()
-	beforeDirect func() // called before the fake answers a direct read, outside its lock
-	beforeREST   func() // called before the fake answers a head read, outside its lock
-	queue        []any  // the merge queue's entries; none when nil
-	directReads  int
-	queueReads   int  // reads of the merge queue
-	queueRefused bool // GitHub refuses every read of the merge queue
+	nodeRefused map[int]string
+	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
+	beforeQuery func()
+	beforeQueue func()
+	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
+	// arrives, after beforeQueue and outside the fake's lock.
+	beforeQueueOf       func(repo string)
+	beforeDirect        func() // called before the fake answers a direct read, outside its lock
+	beforeDirectContext func(context.Context)
+	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
+	// arrives, outside the fake's lock.
+	beforeDirectOf func(repo string)
+	beforeREST     func() // called before the fake answers a head read, outside its lock
+	queue          []any  // the merge queue's entries; none when nil
+	directReads    int
+	queueReads     int  // reads of the merge queue
+	queueRefused   bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
@@ -286,7 +293,8 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		beforeQuery, beforeQueue, beforeDirect, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeDirect, state.holdReviews
+		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
+		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if beforeQuery != nil {
 			beforeQuery()
@@ -294,8 +302,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
 		}
+		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
+			beforeQueueOf(queueOf)
+		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
+		}
+		if beforeDirectContext != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
+			beforeDirectContext(req.Context())
+		}
+		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
+			beforeDirectOf(queueOf)
 		}
 		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
 			holdReviews()
@@ -644,7 +661,7 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			}
 			p := windowFactsOf(t, r, 7)
 			ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA,
-				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7", Proof: mergewindow.Readiness{Ready: true}}},
+				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7"}},
 				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 			if ready.Ready || (mode == "present") != (ready.Unread == "") {
 				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)
@@ -1471,14 +1488,16 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 }
 
 // The reconcile reads GitHub's own answers as they were captured from cybermonklabs/legion
-// (testdata/window_*.json), the queue by hand through `gh api graphql --input -` and the rest by
-// TestWindowReconcileLive: its merge queue, the first page of its open pull request list served
-// as the last page, a direct read of a merged pull request, and its branch rules. Each listed pull
-// request with an approval at any commit is recorded at its head with each of its opinionated
-// reviews; one with none gets no facts row unless queued. Each queue entry is queued, its head
-// commit, where GitHub builds it a merge group, a merge group, and the queue is recorded whole,
-// each entry with its place and its state; the rules give ci-ok, pr-title and the CodeQL tool,
-// and the merged pull request leaves the retained set.
+// (testdata/window_*.json), the queue and the CODEOWNERS file by hand through `gh api graphql
+// --input -` and the rest by TestWindowReconcileLive: its merge queue, the first page of its open
+// pull request list served as the last page, a direct read of a merged pull request, its branch
+// rules, and its CODEOWNERS file at the queue's base. Each listed pull request with an approval at
+// any commit is recorded at its head with each of its opinionated reviews; one with none gets no
+// facts row unless queued. Each queue entry is queued, its head commit, where GitHub builds it a
+// merge group, a merge group, and the queue is recorded whole, each entry with its place and its
+// state; the rules give ci-ok, pr-title and the CodeQL tool, and one approval with a code owner's
+// review, which the CODEOWNERS file read at the base supplies; and the merged pull request leaves
+// the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1486,6 +1505,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	_, open := windowCapture(t, "open")
 	directVariables, direct := windowCapture(t, "direct")
 	_, rules := windowCapture(t, "rules")
+	_, codeOwners := windowCapture(t, "codeowners")
 	var listed struct {
 		Data windowOpenRead `json:"data"`
 	}
@@ -1571,6 +1591,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			}
 			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
 			mustEncode(t, w, map[string]any{"data": data})
+		case strings.Contains(body.Query, "object(expression:"):
+			_, _ = w.Write(codeOwners)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
 			// beyond the captured list page, which no capture answers, null as a refusal.
@@ -1603,6 +1625,12 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		}
 		ruleResponses <- http.StatusOK
 		_, _ = w.Write(rules)
+	})
+	// No capture answers a pull request's files: each read of them is GitHub's 404, which leaves
+	// that pull request's code owners unread.
+	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/files", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
 	if _, err := pool.Exec(ctx, `
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -1686,6 +1714,17 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
 	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
 		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
+	}
+	var path, content, unread string
+	var approvals int
+	var owners bool
+	if err := pool.QueryRow(ctx, `
+		select o.path, o.content, o.unread, w.required_approving_review_count, w.require_code_owner_review
+		from merge_window_code_owners o join merge_window_repositories w using (repo) where repo = 'cybermonklabs/legion'`).
+		Scan(&path, &content, &unread, &approvals, &owners); err != nil || path != ".github/CODEOWNERS" || !strings.Contains(content, "skills/ @sjawhar") || unread != "" ||
+		approvals != 1 || !owners {
+		t.Fatalf("after revalidation the code owners recorded are %s %q (unread %q) under %d approvals, code owners %t (%v); want .github/CODEOWNERS read, one approval and a code owner's review",
+			path, content, unread, approvals, owners, err)
 	}
 }
 

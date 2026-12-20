@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -254,7 +255,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},
-		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet)
+		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet, workflowtest.Core)
 	admission := admit.New(records, engine, 8, waitProject, quiet)
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick", intake.ControllerTick{}, engine, admission); err != nil {
 		t.Fatalf("run an admission pass: %v", err)
