@@ -966,14 +966,16 @@ type LegionAgentEntry struct {
 	// legionProjectToken in packages/contracts): legion.yaml's project lowercased with every
 	// non-alphanumeric dropped. It is not the Dispatch project.
 	LegionProject string `json:"legion_project"`
-	// Issue is the Dispatch issue key the session works, upper case.
+	// Issue is the Dispatch issue key the session works, upper case; "" for a project's
+	// controller, the one agent of no issue.
 	Issue string `json:"issue"`
 	// Role is one of the six workflow roles (legionclaim.Roles), a role the deployment defines in
-	// its settings or a role the issue's plan defines: a name of the role grammar
-	// ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// its settings, a role the issue's plan defines - a name of the role grammar
+	// ^[a-z][a-z0-9-]{0,31}$ but controller - or controller, the project's controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
+	// claim.NewToken and roleToken build; for the controller, legion-<legion_project>-controller
+	// (claim.ControllerToken).
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
 	Title string `json:"title"`

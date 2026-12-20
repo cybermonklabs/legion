@@ -10,8 +10,9 @@ package main
 // that the caller holds a credential this listener trusts, so a request under either names its
 // own session in its body and is believed; a broker token names the session the broker issued it
 // to, so a write that acts as a session is held to that one (sessionNotBound), and the Legion agent
-// registry's writes, which the daemon makes under a bearer, are refused to it
-// (registryWriteBySession). A session that presents the daemon's bearer instead is not refused.
+// registry's writes, which the daemon makes under a bearer or its own broker token, are refused to
+// every other broker token (registryWriteRule). A session that presents the daemon's bearer
+// instead is not refused.
 
 import (
 	"bufio"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -672,11 +674,11 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 //     projects of the same trade, reaches no route.
 //
 // What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
-// no more: make the clean stop of another session's registration (deleteSessionHandler), and send
-// its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
-// takes something away: a daemon's publish gets no recipient count, and costs none
-// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
-// says which of the three it is.
+// no more: make the clean stop of another session's registration (deleteSessionHandler), send
+// its notices uncounted by the sender limit (senderLimit.take), since they have no sender, and
+// write its own project's Legion agent registry (registryWriteRule). It also takes something
+// away: a daemon's publish gets no recipient count, and costs none (publishHandler), since the
+// daemon reads only the holder of its answer. Each route that reads it says which of these it is.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
@@ -727,10 +729,15 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-// registryWriteBySession is the refusal a write to the Legion agent registry gets from a
-// credential that names a session: empty when the request presented no broker token, and
-// otherwise the message the route answers 403 with. It logs that refusal where it decides it, one
-// line naming the session and the path and never the token, as sessionNotBound does.
+// registryWriteRule is the rule of a write to the Legion agent registry for the credential
+// the request presented: refusal is empty when the request presented no broker token, or a Legion
+// daemon's own (daemonCaller) whose project has a Legion project token, and otherwise the message
+// the route answers 403 with; project is the Legion project token a daemon's own token may write the
+// entries and answering record of (legionclaim.ProjectToken of its one project), "" for any other
+// credential, which refuseRegistryWrite reads as no project held. A daemon whose project has no
+// Legion project token (one of no letter or digit) is refused: "" would let it write every project's.
+// It logs a refusal where it decides it, one line naming the session and the path and never the
+// token, as sessionNotBound does.
 //
 // The registry's writes - an entry (PUT /v1/legion/agents, PUT /v1/legion/agents/sessions/
 // <session_id>) and a project's answering record (PUT /v1/legion/projects/<legion_project>) -
@@ -739,23 +746,34 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 // to a gone S answered by that daemon instead of stored for S. The daemon writes them under a
 // bearer, the shared token or a service account's OIDC token
 // (packages/daemon/internal/registrywrite sends envoy_token_file's token as Authorization:
-// Bearer), neither of which names a session. A broker token always names one
-// (ciphertoken.Caller.Session), so every broker token is refused here, the token of the very
-// session an entry names included.
+// Bearer), neither of which names a session, or, with no envoy_token_file, under its own broker
+// token, which names the daemon's session legion-daemon:<P> and its one project P. Every other
+// broker token names an agent's or a person's session (ciphertoken.Caller.Session), so it is refused
+// here, the token of the very session an entry names included; and a daemon's own writes only its
+// project's, each route holding the entries and the path to project.
 //
-// That closes the broker token's way in, and no other. Every launch also carries the daemon's
-// Envoy bearer, envoy_token_file's token, as its ENVOY_TOKEN launch secret
+// That closes a session's broker token's way in, and no other. Every launch also carries the
+// daemon's Envoy bearer, envoy_token_file's token, as its ENVOY_TOKEN launch secret
 // (packages/daemon/internal/daemon/launchsecrets.go, launchSecrets), which each runtime hands the
 // agent as a file behind ENVOY_TOKEN_FILE (packages/daemon/internal/runtime/paneenv.go). That
 // bearer names no session, so a session that presents it passes this check and writes the
 // registry as the daemon does.
-func registryWriteBySession(r *http.Request, logger *logging.Logger) string {
+func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return ""
+		return "", ""
+	}
+	if daemonCaller(r) {
+		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {
+			return "", project
+		}
+		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
+			slog.String("token_session", caller.Session),
+			slog.String("path", r.URL.Path))
+		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
 		slog.String("path", r.URL.Path))
-	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session)
+	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

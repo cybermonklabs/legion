@@ -523,11 +523,15 @@ the listener sends nothing and answers the `503` with `Retry-After: 1` that says
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. No Legion daemon writes an answering
-record yet, so until one does the listener hands nothing off. A role is handed off to its newest
-session whether its issue has left the workflow or not. A message handed off raises no wake
-report, and costs its sender
-what its publish stored, as a send's own publish does. For a role the registry holds no entry
+the stream's subjects, which it makes every minute. Each Legion daemon with an `envoy_url` writes
+its agents to the registry and its answering record every minute, under its `envoy_token_file`
+bearer or, with none, its own secrets-broker token, which the listener takes for its own project's
+entries and record alone; every other session's broker token is refused. The record says the
+daemon does not answer, as no daemon runs an answer loop, so the listener hands nothing off. A
+role is handed off to its newest session whether its issue has left the workflow or not. A
+message handed off raises
+no wake report, and costs its sender what its publish stored, as a send's own publish does. For a
+role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
 that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
 Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
@@ -577,8 +581,8 @@ targeted message's card warns beside its Retry that sending it in a different mo
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
-refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
-daemon writes an answering record yet, so until one does no lookup carries either field.
+refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
+daemon's answering record says it does not answer, so no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
