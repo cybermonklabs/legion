@@ -209,7 +209,7 @@ bun_test(
     name = "bun_test_preview_postgres",
     srcs = _PREVIEW_POSTGRES_TESTS,
     before = _SAME_TEST_SCRIPT,
-    bun_args = _PREVIEW_POSTGRES_TESTS,
+    bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
     data = _LANE_DATA,
     env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
     script = "test:harness",
