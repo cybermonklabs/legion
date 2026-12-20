@@ -447,17 +447,22 @@ export function ProofDocument({
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
-  // How many of the person's edits the server's last refusal of an update cost, and how many of
-  // those the store keeps: they outlive the connection that closed, until this document is opened
-  // again.
+  // How many of the person's edits the server's last refusal of an update cost, how many of those
+  // are kept, and how many of the kept ones only this tab's memory keeps: they outlive the
+  // connection that closed, until this document is opened again.
   const [refusedEdits, setRefusedEdits] = useState<
-    Pick<RefusalOutcome, "dropped" | "kept"> | undefined
+    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
   >(undefined);
   const shownPending = useMemo<ShownPending | undefined>(
     () =>
       pending === undefined || refusedEdits === undefined
         ? pending
-        : { ...pending, refused: refusedEdits.dropped, refusedKept: refusedEdits.kept },
+        : {
+            ...pending,
+            refused: refusedEdits.dropped,
+            refusedKept: refusedEdits.kept,
+            refusedKeptInTab: refusedEdits.keptInTab,
+          },
     [pending, refusedEdits]
   );
   // Whoever waits for this browser's edits of this document to reach the server
@@ -1262,24 +1267,24 @@ export function ProofDocument({
               // Each edit typed from now on would follow the refused one, so the editor takes
               // none while the pending store keeps apart what the server refused.
               construction?.setAccess("read");
-              void outcome.then(({ changed, dropped, kept }) => {
+              void outcome.then(({ changed, dropped, kept, keptInTab }) => {
                 if (!mounted || document !== connection) {
                   return;
                 }
                 teardown();
+                if (dropped > 0) {
+                  setRefusedEdits({ dropped, kept, keptInTab });
+                }
                 if (changed) {
                   // The refused content is out of what the store sends, so a fresh read and a new
                   // document cannot meet the same refusal: no back-off.
-                  if (dropped > 0) {
-                    setRefusedEdits({ dropped, kept });
-                  }
                   setConnection("connecting");
                   admit();
                   return;
                 }
                 // A refusal that changed nothing - no message named the update, or the store
                 // failed - meets the same refusal at the next admission, so it backs off as a
-                // refused socket does, and stops.
+                // refused socket does, and stops. The notice above still names any edits it cost.
                 backOff(
                   updateRefusals,
                   "the server keeps refusing this page's edits; reload the page to try again"
