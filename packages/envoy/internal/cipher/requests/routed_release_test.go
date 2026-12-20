@@ -300,6 +300,42 @@ func TestARoutedReleaseLeavesOutAnAccountTheAppIsNotInstalledOn(t *testing.T) {
 	}
 }
 
+// TestARoutedAccountsTokenReachesOnlyTheRepositoriesItServes: a routed App profile whose serves
+// names one repository of an account, and not the account's every one, mints that account's token
+// for those repositories alone: GITHUB_SOME, serving acme/proofs and beta/* with no repositories of
+// its own, releases an acme token GitHub answers for acme/proofs and refuses for acme/other, and a
+// beta token of every beta repository. A call the proxy routes to acme is then held by GitHub's own
+// token to what serves routes there. The named revert: requests-routed-part-past-serves, which
+// mints each account's token of every repository the installation reaches.
+func TestARoutedAccountsTokenReachesOnlyTheRepositoriesItServes(t *testing.T) {
+	t.Parallel()
+	some := newRoutedFixture(t, someProfiles)
+	grantID, _ := routedGrant(t, some, "GITHUB_SOME")
+	slots := routedValue(t, some, grantID, "GITHUB_SOME").Slots
+	for _, row := range []struct {
+		account, repository string
+		status              int
+	}{
+		{"acme", "acme/proofs", http.StatusOK},
+		{"acme", "acme/other", http.StatusNotFound},
+		{"beta", "beta/anything", http.StatusOK},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, some.service.URL()+"/repos/"+row.repository, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+slots[requests.GitHubSlot(row.account)])
+		answer, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("read %s with %s's token: %v", row.repository, row.account, err)
+		}
+		_ = answer.Body.Close()
+		if answer.StatusCode != row.status {
+			t.Errorf("GitHub answered a read of %s with %s's token %d; want %d", row.repository, row.account, answer.StatusCode, row.status)
+		}
+	}
+}
+
 // TestARoutedPartNobodyHoldsIsGivenBackAlone: a session's release of a routed profile, whose
 // placeholders it hands over and whose value it holds back, takes acme's part from the scope
 // token a value-token release of acme holds, and mints beta's, which a reread drops while GitHub

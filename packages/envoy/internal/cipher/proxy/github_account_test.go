@@ -528,6 +528,37 @@ func TestRepositoryOwnerIsLookedUpOncePerPod(t *testing.T) {
 	}
 }
 
+// TestAnOwnerAnswerIsReusedOnlyForTheTokenGitHubShowedItTo: the pod holds a repository's owner for
+// the token GitHub answered the lookup under, not for the secret's name: one grant's acme token
+// reads acme/a, and a second grant of the same name whose acme slot holds a token that does not -
+// a narrower target's - names acme/a's pull request by id and is refused
+// GITHUB_REPOSITORY_UNKNOWN, as GitHub's 404 to its own token says, and is never told acme/a's
+// name. The named revert: proxy-owner-cache-by-secret-name.
+func TestAnOwnerAnswerIsReusedOnlyForTheTokenGitHubShowedItTo(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 101, 7))
+	if answer, body := rr.call(http.MethodPost, "/graphql", enqueue, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the first grant's enqueue answered %d %s; want 200", answer.StatusCode, body)
+	}
+	const narrowGrant = "grant-00000009"
+	narrow := placeholder.Prefix + "narrowgrantnarrowgrantnarrowgran"
+	slot := requests.GitHubSlot("acme")
+	conn := testConnection()
+	conn.GrantID = narrowGrant
+	conn.Names = map[string]requests.AirlockGrantName{routedApp: {Type: "github-app", Slots: map[string]string{slot: narrow}}}
+	rr.grants.setConnection(narrow, conn)
+	rr.grants.setValues(narrowGrant, map[string]requests.AirlockSecret{routedApp: {
+		Type: "github-app", GitHubValue: githubname.ValueInstallations, Serves: []string{"acme/*"},
+		Slots:        map[string]string{slot: rr.stand.InstallationToken("upstream")},
+		GitHubScopes: map[string]secrets.TokenScope{slot: {Account: "acme", InstallationID: 7001}},
+	}})
+	answer, body := rr.do(rr.clientAt(rr.addr, narrow), http.MethodPost, "https://"+boundHost+"/graphql", enqueue, "Authorization", "token "+narrow)
+	checkRefused(t, rr.rig, "the narrower grant's enqueue", answer, body, http.StatusBadRequest, refusedUnknown)
+	if strings.Contains(body, "acme/a") {
+		t.Errorf("the narrower grant was answered %q; want acme/a's name kept from it", body)
+	}
+}
+
 // TestANodeIDOfAnotherAccountBesideANamedOneIsRefused: a request's names, its node ids among them,
 // must all be one account (plan D4), so a GraphQL call that names acme/a and also carries the node
 // id of beta's pull request is refused GITHUB_ACCOUNTS_MIXED naming both accounts, and nothing of
