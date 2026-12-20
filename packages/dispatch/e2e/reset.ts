@@ -116,6 +116,12 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // Each project's Legion outage (migration 20261217230838_core_outage_items), keyed by a project
+  // key and an item, which no foreign key reaches, so the closure below does not find it; the
+  // closure takes core_outage_effects, which references it, with it. A row a scenario left would
+  // answer the next scenario's outage join of the same project and item with an issue this reset
+  // deleted, and its open row would refuse that project's next outage.
+  "core_outage_items",
   // The delivery-rank revisions of each issue and each project (migrations
   // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
   // which triggers write when a rank input changes. No foreign key reaches either, so the closure
@@ -240,11 +246,20 @@ const tables = [
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
+  "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_code_owners",
+  "merge_window_decision_inputs",
+  "merge_window_decisions",
+  "merge_window_dispatch_changes",
+  "merge_window_events",
+  "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
+  "merge_window_reconcile_attempts",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
@@ -297,6 +312,7 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
@@ -387,7 +403,7 @@ const storeDeletes = [
 // pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
 // earlier scenario moved it, it would pass over every event of the next one below that id. The copy
 // of document_block_texts into document_block_spans keeps its state in one row (migration
-// 20261220062539), which the copy and the contract migration's constraints read, so the table is
+// 20261220163846), which the copy and the contract migration's constraints read, so the table is
 // never empty: its cursor and verification range name documents the reset deletes, and its
 // mismatches count their keys, so it is written back to what that migration seeds where
 // document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
@@ -440,7 +456,7 @@ const kept: Readonly<Record<string, string>> = {
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_block_spans:
-    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261220062539), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261220163846), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:

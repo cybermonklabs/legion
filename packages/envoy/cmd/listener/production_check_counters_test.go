@@ -357,6 +357,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			covered[row.path] = true
 		}
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newProductionCounterRig(t)
 			productionCounterSamples(t, r.met, true)
 			var orphan string
@@ -517,6 +518,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		})
 	}
 	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
+		t.Parallel()
 		r := newProductionCounterRig(t)
 		productionCounterSamples(t, r.met, true)
 		if r.interestWrites.KeyValue == nil {
@@ -652,7 +654,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				}
 				// The registry's connection is closed, so a connection of its own reads the committed write.
 				reader := testnats.Connect(t, testnats.URL(t))
-				js, err := reader.JetStream()
+				js, err := reader.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
 				}

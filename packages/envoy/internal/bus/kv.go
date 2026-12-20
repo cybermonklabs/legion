@@ -105,6 +105,9 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// createConfirmed is whether the create-only open that built the handle had its own create
+	// confirmed by a cluster's answer, which carries did_create (CreateConfirmedByServer).
+	createConfirmed bool
 	// defaultWait is the wait OpenKeyValueWaiting gave the handle: the default timeout of its
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
@@ -360,6 +363,13 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 // opens its bucket once and keeps it (the webhook redelivery sweep's openState).
 func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
+}
+
+// CreateConfirmedByServer reports whether a successful CreateMissingCopiedBucket got a
+// clustered STREAM.CREATE answer with did_create. A standalone server or a context that
+// hides the field cannot confirm which client created the bucket.
+func (kv KeyValue) CreateConfirmedByServer() bool {
+	return kv.createConfirmed
 }
 
 // WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
@@ -1983,9 +1993,10 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 // then returns its completed result. Its drain reads while Stop runs, joins the stop and
 // keeps the bounded tail (drainAfterStop).
 //
-// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock, so a stopped
-// watcher left unread parks its subscription's goroutine for good. A watcher whose context
-// ended during creation can also leave updates that never close (AbandonedWatcherDrain).
+// nats.go's delivery waits holding the watcher's lock while the 256-entry buffer is full, until
+// the watcher is stopped or the watch's context ends (jetstream/kv.go WatchFiltered's send, since
+// v1.56.0), and then drops what is left. The drain keeps the tail it reads bounded
+// (AbandonedWatcherDrain).
 //
 // WatchKeys' error is returned unchanged. Before the nil entry, ctx ending or updates closing
 // returns complete false with no error. The caller reads its own ctx to distinguish those cases
@@ -2024,9 +2035,9 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 }
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
-// subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
-// watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good.
+// subscription a stop ended has delivered what it held. Since v1.56.0 a stopped watcher's delivery
+// gives up on a full 256-entry buffer instead of parking its subscription's goroutine
+// (jetstream/kv.go WatchFiltered's send), so the read ends soon after the stop.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
 	}
@@ -2037,11 +2048,12 @@ func DrainWatcher(watcher jetstream.KeyWatcher) {
 // firstDelivery) and kvwatch's (retireWithin and scanFirstDelivery). nats.go closes a watcher's
 // updates once its subscription has delivered what it holds, which a stopped subscription does
 // well inside this.
-// But a watch whose context ended after the server answered its consumer's create and before
-// nats.go's WatchFiltered set the handler that closes the updates (jetstream/kv.go 1356-1368) gets
-// a watcher whose updates nothing ever closes, and a read that waited for their close would park
-// for the life of the process. No caller keeps such a watcher, so what it delivers is dropped
-// either way: the bound only ends the read (kvwatch's TestAnAbandonedWatchersDiscardEnds).
+// nats.go v1.55.0 also left a watcher whose updates nothing closed: a watch whose context ended
+// after the server answered its consumer's create and before WatchFiltered set the handler that
+// closes the updates. Since v1.56.0 SetClosedHandler runs a handler set after its subscription
+// closed (nats-io/nats.go b1914724), so nats.go no longer leaves that window. The bound still ends
+// a read of a watcher whose updates nothing closes; no caller keeps such a watcher, so what it
+// delivers is dropped either way (kvwatch's TestAnAbandonedWatchersDiscardEnds).
 const AbandonedWatcherDrain = time.Second
 
 // retireWatcher retires watcher, which no caller holds: a watch a refusal answered first

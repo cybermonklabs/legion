@@ -14,7 +14,7 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, the diff range or search that shows the change cannot affect it, and the earlier negative control.
    - A `ci_check` is CI's: no role records it, and its result is the one CI derives at the head. A job that runs only under a label needs that label on the pull request while a check names the job. Where adding the label starts no run, start the pull request's own run with a close and reopen, never a whole CI run by hand. A check that names a job the pull request's run holds back with no label, or a name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it.
    - Copy each head's `Pull request line` into that head's own pull request body.
-8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it says; call again only if told to.
+8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Call `handoff_complete` with your `implement` handoff as `report`. On a refusal, do what it says; call again only if told to.
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
@@ -22,7 +22,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
-- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
+- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
 - **Retro findings follow the task's route.** Use `skill://legion-retro`: `report_defect` for an ordinary open issue, including after its pull request merged; the root architect's topic for a closed issue or a merge into another issue's branch. An unmet requirement another open sibling carries stays pending.
@@ -35,8 +35,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 | `skill://executing-plans` | Work returns to you. | Its final review is "one whole-branch review", over the fix. |
 | `skill://test-driven-development` | You add or fix a behaviour. | Decide its exceptions yourself: the person behind the issue does not answer them. |
 | `skill://systematic-debugging` | A failure that you do not understand, a flaky test included. | Change approach when attempts fail, and continue the required work. |
-| `skill://verification-before-completion` | Before each claim, push and handoff. | |
+| `skill://verification-before-completion` | Before each claim, push and handoff. | Before the push of a comment-or-prose-only change, as "In every role" defines it, your evidence is your read of its diff: run no local build, test, type check or lint for it. |
 | `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
 | `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | "Build each task of your step" sets the limits for coding in the shared workspace. |
-| `skill://legion-pr-state` | You read the pull request's state, its checks, or a conflict, or you merge the base. | |
 | `skill://legion-retro` | The daemon gives you the retro. | |

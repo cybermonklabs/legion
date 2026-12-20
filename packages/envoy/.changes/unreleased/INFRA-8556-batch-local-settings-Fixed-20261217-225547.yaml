@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The issue read and the read of an ask's counts and parts set their planner and memory settings
+  for their batch with `select set_config(name, value, true)` in place of `set local`. A batch sent
+  on the pool outside an explicit transaction is one implicit transaction, so both forms hold the
+  setting for the batch alone, but Postgres warned of each `set local` there ("SET LOCAL can only
+  be used in transaction blocks"), 370 to 870 times an hour in production; set_config warns of
+  nothing and costs no round trip more.
+time: 2026-12-17T22:55:47Z
+custom:
+  Issue: INFRA-8556

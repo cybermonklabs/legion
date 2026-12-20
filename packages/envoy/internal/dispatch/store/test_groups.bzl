@@ -100,7 +100,6 @@ GROUPS = [
         "TestSearchTableNormalizesNames",
         "TestSearchTableQueuesOnlyMessagesOnAnIssue",
         "TestSearchTextKeepsEveryLexeme",
-        "TestSessionTitlesBootScale",
         "TestTextVersionsAtRefusesACutPastTheReach",
         "TestTextVersionsUnwrittenQueryMatchesMain",
         "TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey",
