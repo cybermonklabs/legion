@@ -292,13 +292,9 @@ type issueWriteResult struct {
 // write names became an issue (errDependencyHoldMoved), or an issue under the written one that the
 // hold did not hold now takes its priority from it (store.ErrHoldIncomplete). Each such attempt
 // rolled back before any wait, and it answers the last of dependencyHoldAttempts. A write of the
-// title that found the issue's embeddings row held (issueVectorRowTake, store.ErrRowsBusy) rolled
-// back too, and it writes again with no attempt counted, its hold waiting for the row outside any
-// transaction first (issueVectorHold); each such rewrite logs rowsHeldRewrite, with writer
-// issue-title-patch and the issue key as owner. A write of the links whose owed merge window read
-// found its row held (delivery.Attributor.QueueLinkedReads, a try) rolled back too: it logs
-// rowsHeldRewrite with writer issue-link-reads, waits for that row outside any transaction
-// (store.Pool.WaitForRefusedTry), and writes again with no attempt counted.
+// links whose owed merge window read found its row held (delivery.Attributor.QueueLinkedReads, a
+// try) rolled back too: it logs rowsHeldRewrite with writer issue-link-reads, waits for that row
+// outside any transaction (store.Pool.WaitForRefusedTry), and writes again with no attempt counted.
 //
 // A reopen's follow of the versions a settlement wrote while the issue was closed can carry an
 // approval (docs.FollowClosedIssueVersions), which takes the lock of a root's list of terms: each
@@ -318,10 +314,6 @@ func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall
 				if waitErr != nil {
 					return written, waitErr
 				}
-				continue
-			}
-			if errors.Is(err, store.ErrRowsBusy) {
-				s.log().Info(rowsHeldRewrite, "writer", "issue-title-patch", "owner", call.key, "error", err)
 				continue
 			}
 			if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
@@ -1042,7 +1034,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
-		if err := writeIssueRow(ctx, tx, key, input.Title != nil, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args); err != nil {
+		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
