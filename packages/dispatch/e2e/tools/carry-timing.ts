@@ -49,7 +49,9 @@
  *  under packages/proof-editor and no entry there is marked assume-unchanged or skip-worktree, and
  *  the file's real path is that checkout's packages/proof-editor/tests/carry-timing-page.ts, which
  *  is the path it then bundles. Where the variable names no file, or one that fails that check, it
- *  times nothing and exits 2.
+ *  times nothing and exits 2. Where c04d7c22's median of a case over the passes is over that case's
+ *  e2-standard gate, the node is too slow to judge: the run judges nothing, prints
+ *  `CARRY-TIMING not run: …`, naming each such case, and exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
@@ -501,14 +503,15 @@ async function podReadings(
 /**
  * The run in `pod`. It times nothing and is refused (exit 2) where what the Job states or what the
  * pod reads itself does not hold (`podReadings`), and where a paired run has no c04d7c22 page or
- * the page fails `baselineProvenance`; and it stops, refused, at the first pass in which Chromium
- * sees other than 8 cores. Only an e2-standard name the metadata server confirms times the head's
- * page once; on a node of any other type, an unconfirmed e2-standard, a cut or `unknown` name
- * included, it times `PASSES` passes, each timing c04d7c22's page, from the real path the check
- * resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`)
- * and answers the line, each gate a case is over, and the exit status. The main block is this
- * on the pod and measurers `podAndMeasurers` makes of the host, with Chromium as the measurers,
- * so a row reaches every choice the tool makes.
+ * the page fails `baselineProvenance`; it stops, refused, at the first pass in which Chromium
+ * sees other than 8 cores; and it judges nothing, refused, where c04d7c22's median of a case is
+ * over that case's e2-standard gate. Only an e2-standard name the metadata server confirms times
+ * the head's page once; on a node of any other type, an unconfirmed e2-standard, a cut or
+ * `unknown` name included, it times `PASSES` passes, each timing c04d7c22's page, from the real
+ * path the check resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the
+ * head (`judge`) and answers the line, each gate a case is over, and the exit status. The main
+ * block is this on the pod and measurers `podAndMeasurers` makes of the host, with Chromium as
+ * the measurers, so a row reaches every choice the tool makes.
  */
 export async function run(
   pod: Pod,
@@ -547,6 +550,7 @@ export async function run(
   }
   const verified = readings.machineType !== undefined;
   const type = readings.machineType ?? nameType ?? "unknown";
+  const typeNamed = `node type ${type}${verified ? "" : " (unverified)"}`;
   const order: string[] = [];
   const head: Measurement[] = [];
   const baseline: Measurement[] = [];
@@ -572,10 +576,23 @@ export async function run(
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
   });
+  // The paired gates are capped at e2-standard's, so where c04d7c22 itself misses a gate the head
+  // would be held to a bound that its own baseline fails on this node, which says nothing of it.
+  const tooSlow = cases.filter(
+    ({ c04d_median_ms, name }) => c04d_median_ms !== null && c04d_median_ms > E2_GATES[name]
+  );
+  if (tooSlow.length > 0) {
+    const misses = tooSlow.map(
+      ({ c04d_median_ms, name }) => `${name} (${c04d_median_ms} ms, gate ${E2_GATES[name]} ms)`
+    );
+    return refuse(
+      `${typeNamed} is too slow to judge: c04d7c22's median is over its e2-standard gate for ${misses.join(", ")}`
+    );
+  }
   const over = cases.flatMap((timing) =>
     timing.over.map(
       ({ bound_ms, ms, pass, run }) =>
-        `CARRY-TIMING ${timing.name} is over its gate on node type ${type}${verified ? "" : " (unverified)"}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
+        `CARRY-TIMING ${timing.name} is over its gate on ${typeNamed}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
   const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));

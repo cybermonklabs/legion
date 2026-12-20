@@ -242,6 +242,42 @@ test("every ratio is capped at 1: where c04d7c22 ran slower on the node than on 
   );
 });
 
+test("a paired run in which c04d7c22's median of a case over the passes is over that case's e2-standard gate is no result, for one case as for every case: the node is too slow to judge, so the run prints no line, says it did not run and exits 2, though the head is at its gates, where c04d7c22 at each gate is judged", async () => {
+  const { commit, env, page } = checkout();
+  const paired = async (c04dOf: (name: string) => number) => {
+    const baseline = measurer(() => flat(c04dOf));
+    const head = measurer(() => flat((name) => E2_GATES[name]));
+    const result = await run(pod(C2D_NODE), {
+      baseline: { commit, env, measure: () => baseline.measure, page },
+      head: head.measure,
+    });
+    return { ...result, calls: [baseline.calls.count, head.calls.count] };
+  };
+  const atGates = await paired((name) => E2_GATES[name]);
+  expect({ calls: atGates.calls, code: atGates.code, stderr: atGates.stderr }).toEqual({
+    calls: [PASSES, PASSES],
+    code: 0,
+    stderr: [],
+  });
+  const tooSlow = (misses: string[]) => ({
+    calls: [PASSES, PASSES],
+    code: 2,
+    stderr: [
+      `CARRY-TIMING not run: node type c2d-highcpu (unverified) is too slow to judge: c04d7c22's median is over its e2-standard gate for ${misses.join(", ")}`,
+    ],
+    stdout: [],
+  });
+  const slow = CASE_NAMES[CASE_NAMES.length - 1];
+  expect(await paired((name) => E2_GATES[name] + (name === slow ? 0.01 : 0))).toEqual(
+    tooSlow([`${slow} (${E2_GATES[slow] + 0.01} ms, gate ${E2_GATES[slow]} ms)`])
+  );
+  expect(await paired((name) => E2_GATES[name] * 2)).toEqual(
+    tooSlow(
+      CASE_NAMES.map((name) => `${name} (${E2_GATES[name] * 2} ms, gate ${E2_GATES[name]} ms)`)
+    )
+  );
+});
+
 test("a pass of either page that misses a case or names one the tool lacks is refused, as are c04d7c22's passes that are not the head's and an even count of passes, so no case goes unjudged", () => {
   const atGate = flat((name) => E2_GATES[name]);
   const judgeHead = (head: Pass[], baseline?: Record<string, number>[]) =>
