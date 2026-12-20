@@ -257,9 +257,9 @@ export function noMarkerLimited(row: Pick<RowPlace, "mergeBase" | "order" | "top
  *  of a reconnecting order to read as its class, which `rowExpectation` gives the no-marker limit
  *  by topology alone: no answer-start message where B's socket is on b, which serves the previous
  *  release, and the answer-start message where it is on a serving this release's head, whose
- *  server writes it once it pins the marker release. Any other Stateless message, such as a
- *  refusal, says nothing of the marker. Answers why a run breaks that, naming the marker, so a run
- *  whose builds do not fit its class fails so, not as a word lost or kept. */
+ *  server writes it. Any other Stateless message, such as a refusal, says nothing of the marker.
+ *  Answers why a run breaks that, naming the marker, so a run whose builds do not fit its class
+ *  fails so, not as a word lost or kept. */
 export function answerStartFault(
   row: Pick<RowPlace, "mergeBase" | "topology">,
   stateless: readonly string[]

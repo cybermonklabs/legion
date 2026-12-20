@@ -1194,8 +1194,7 @@ The order records each message of the answer, with its bytes and what it inserts
 It also fails the row unless those Stateless messages fit the row's class: no answer-start message in `@typist-on-b`, and the answer-start message in `@replacer-on-b` (none there in a merge-base run), naming the marker (`no marker`, `marker present`) rather than a word (`answerStartFault`, `witness/expectations.ts`).
 This release's page reads the answer as one arrival from the answer-start Stateless message that heads it, and a process of the previous release writes none.
 So in `@typist-on-b` B reads the two messages apart, as `main` does, and A's copy brings back the KDROP B cut: the spec's compatibility limit, which the row asserts as `main`'s result (`noMarkerLimit` in `witness/cases.ts`, class `lost as at main`), `K-tab-delete-word`'s as measured at the merge base.
-In `@replacer-on-b` B takes the answer of a, which this release's server heads with the answer-start message once it pins the marker release, and the row asserts KDROP cut.
-Until then that row fails, naming `no marker`.
+In `@replacer-on-b` B takes the answer of a, which this release's server heads with the answer-start message, and the row asserts KDROP cut.
 The case has no rollback row and no writer-alone controls of its own: its sequence is `K-tab-delete-word`'s, whose controls run on one build.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.

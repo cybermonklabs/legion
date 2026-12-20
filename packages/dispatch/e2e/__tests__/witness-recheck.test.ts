@@ -405,13 +405,16 @@ test("a process of this run's own build that serves no re-check counts fails the
   expect(row.reads()).toBe(0);
 });
 
-/** One re-check pass on page A's writer: it closes the writer's connection with 4412 at the
- *  settle's `closeAt`-th store read after another build's window, or as that window starts where
- *  `closeAt` is 0; the page opens its next connection at read `reopenAt`, which the server admits
- *  and sends the room's state at read `answerAt`. */
+/** One re-check pass on page A's writer: it closes the writer's connection with `closeCode`, 4412
+ *  where it names none, at the settle's `closeAt`-th store read after another build's window, or as
+ *  that window starts where `closeAt` is 0; the page opens its next connection at read `reopenAt`,
+ *  which the server admits and sends the room's state at read `answerAt`, or, with `refusedWith`,
+ *  refuses there with that close. */
 interface Pass {
   readonly answerAt: number;
   readonly closeAt: number;
+  readonly closeCode?: number;
+  readonly refusedWith?: number;
   readonly reopenAt: number;
 }
 
@@ -422,11 +425,11 @@ function reconnectingWriter(...passes: readonly Pass[]) {
   let connection = "writer#1";
   const wire = quietWire();
   Object.assign(wire, { current: () => connection });
-  const close = (closed: string) =>
+  const close = (closed: string, code = 4412) =>
     wire.closes.push({
       at: Date.now(),
       by: "server",
-      code: 4412,
+      code,
       connection: closed,
       page: "A",
       unsent: 0,
@@ -450,9 +453,11 @@ function reconnectingWriter(...passes: readonly Pass[]) {
   const row = rig({
     onRead: (read) => {
       for (const [index, pass] of passes.entries()) {
-        if (read === pass.closeAt) close(`writer#${index + 1}`);
+        if (read === pass.closeAt) close(`writer#${index + 1}`, pass.closeCode);
         if (read === pass.reopenAt) connection = `writer#${index + 2}`;
-        if (read === pass.answerAt) answer(`writer#${index + 2}`);
+        if (read !== pass.answerAt) continue;
+        if (pass.refusedWith === undefined) answer(`writer#${index + 2}`);
+        else close(`writer#${index + 2}`, pass.refusedWith);
       }
     },
     otherSource: true,
@@ -460,7 +465,7 @@ function reconnectingWriter(...passes: readonly Pass[]) {
   });
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
   uncounted();
-  windows(passes[0]?.closeAt === 0 ? () => close("writer#1") : undefined);
+  windows(passes[0]?.closeAt === 0 ? () => close("writer#1", passes[0].closeCode) : undefined);
   return row;
 }
 
@@ -487,6 +492,24 @@ test("a writer whose replacement a later re-check pass ends during the settle ho
   );
   await recheckEachProcess(row.driving, []);
   expect(row.reads()).toBeGreaterThan(16);
+});
+
+test("a writer whose replacement a later pass ends with a 1006, the end a page too slow for the 4412 frame reads, holds that settle until the next replacement is answered", async () => {
+  const row = reconnectingWriter(
+    { answerAt: 3, closeAt: 0, reopenAt: 2 },
+    { answerAt: 16, closeAt: 5, closeCode: 1006, reopenAt: 10 }
+  );
+  await recheckEachProcess(row.driving, []);
+  expect(row.reads()).toBeGreaterThan(16);
+});
+
+// A refusal is the server's answer to the replacement: the page opens no next connection, so a
+// settle that waited for one would run to the run's deadline.
+test("a writer whose replacement the server refuses with 4403 lets the settle end a quiet window after the refusal", async () => {
+  const row = reconnectingWriter({ answerAt: 4, closeAt: 0, refusedWith: 4403, reopenAt: 2 });
+  await recheckEachProcess(row.driving, []);
+  expect(row.reads()).toBeGreaterThan(4);
+  expect(row.reads()).toBeLessThan(12);
 });
 
 test("a run of one process that serves its re-check counts and one of another build that serves none waits on the first's count and gives the second a live window", async () => {

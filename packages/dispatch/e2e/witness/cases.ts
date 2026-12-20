@@ -2301,8 +2301,8 @@ export const noMarkerLimitWhy =
  *  closing SyncStep2. B on b, in `@typist-on-b`, reads those two messages apart, and A's copy
  *  brings back the KDROP B cut, as at `main`. `main` has no carry, so no order changes its result:
  *  K-tab-delete-word's, as measured in every order it ran. B on a, in `@replacer-on-b`, takes the
- *  answer of a, which this release's server heads with the answer-start message once it pins the
- *  marker release; B then reads the two messages as one arrival, and its row holds KDROP cut. */
+ *  answer of a, which this release's server heads with the answer-start message; B then reads the
+ *  two messages as one arrival, and its row holds KDROP cut. */
 const noMarkerLimitCase: WitnessCase = {
   atMergeBase: {
     "b-away": {
