@@ -51,6 +51,11 @@ type Store struct {
 	// (executeBaselineWith), and its error fails the run. Only a test sets it, to hold a boot there
 	// while another records a version. Nil, as Open leaves it, runs nothing.
 	beforeBaseline func(ctx context.Context) error
+	// inBaseline runs inside the baseline's transaction once its statements and records are
+	// written, before the commit, while the boot holds the migration key (executeBaselineWith),
+	// and its error rolls the baseline back. Only a test sets it, to hold a boot there while
+	// another boot waits for the key. Nil, as Open leaves it, runs nothing.
+	inBaseline func(ctx context.Context) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
@@ -596,7 +601,13 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
 				return executeError{err}
 			}
-			return pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline)
+			if err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline); err != nil {
+				return err
+			}
+			if s.inBaseline != nil {
+				return s.inBaseline(ctx)
+			}
+			return nil
 		})
 	})
 }

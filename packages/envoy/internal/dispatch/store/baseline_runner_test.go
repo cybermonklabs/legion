@@ -353,6 +353,79 @@ func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {
 	}
 }
 
+// The second of two boots that planned the baseline from one empty table reads the table again
+// under the migration key, once the first boot's baseline has committed, never before it waits for
+// the key. The first boot is held inside its baseline's transaction, its statements and records
+// written and the key held, until the second boot has armed its first pause for the key on its
+// fake clock; only then does the first boot commit, and the test moves the second boot's clock
+// once the first boot has returned. A second boot that read the table before it waited would read
+// it empty and run the baseline again, failing on its first CREATE.
+func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set, _ := baselineRunnerSet(t)
+	adminURL := adminDatabaseURL(t)
+	url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
+	first, second := openStoreAt(t, url), openStoreAt(t, url)
+	fake := FakeClockForTest(second)
+	gate := func() (chan struct{}, func()) {
+		ch, closed := make(chan struct{}), false
+		open := func() {
+			if !closed {
+				closed = true
+				close(ch)
+			}
+		}
+		t.Cleanup(open)
+		return ch, open
+	}
+	planned := make(chan struct{})
+	proceed, openProceed := gate()
+	second.beforeBaseline = func(context.Context) error {
+		close(planned)
+		<-proceed
+		return nil
+	}
+	held := make(chan struct{})
+	release, openRelease := gate()
+	first.inBaseline = func(context.Context) error {
+		close(held)
+		<-release
+		return nil
+	}
+	secondDone, firstDone := make(chan error, 1), make(chan error, 1)
+	go func() { secondDone <- second.migrate(ctx, set) }()
+	select {
+	case <-planned:
+	case err := <-secondDone:
+		t.Fatalf("the second boot returned %v before it planned the baseline", err)
+	}
+	go func() { firstDone <- first.migrate(ctx, set) }()
+	select {
+	case <-held:
+	case err := <-firstDone:
+		t.Fatalf("the first boot returned %v before it held its baseline's transaction", err)
+	}
+	openProceed()
+	pause := NextKeyPollPause(0)
+	fake.AwaitArmedAt(t, "the second boot's first pause for the migration key the first boot holds", fake.Now().Add(pause))
+	openRelease()
+	if err := <-firstDone; err != nil {
+		t.Fatalf("the first boot: %v", err)
+	}
+	fake.Advance(pause)
+	if err := <-secondDone; err != nil {
+		t.Fatalf("the second boot: %v", err)
+	}
+	if ran := checkpointsRan(t, first); !slices.Equal(ran, []int{70}) {
+		t.Errorf("baselines that ran: %v, want [70]", ran)
+	}
+	requireEveryFileOnce(t, first, baselineRunnerOrdinary...)
+	if got, want := versionsOfRows(readVersionRows(t, first)), []int64{10, 20, 25, 30, 40, 50, 60, 70, 80}; !slices.Equal(got, want) {
+		t.Errorf("schema_migrations records %v, want %v", got, want)
+	}
+}
+
 func openStoreAt(t *testing.T, url string) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), url)
@@ -365,36 +438,55 @@ func openStoreAt(t *testing.T, url string) *Store {
 	return store
 }
 
+// A baseline's statements and its records commit together or not at all. The first row fails one of
+// the baseline's own statements. The second fails the records once every statement has run: the
+// baseline's last statement makes every insert into schema_migrations raise, so RecordBaseline
+// fails after the checkpoint table and the trigger exist in the transaction. A runner that
+// committed the statements before writing the records would leave both behind, and a version table
+// that records nothing, on which every later boot runs the baseline's first CREATE again and fails.
 func TestAFailedBaselineLeavesNoSchemaAndNoRecords(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	ordinary := fstest.MapFS{"migrations/0001_f.up.sql": &fstest.MapFile{Data: []byte(baselineRunnerFileSQL(1))}}
 	loaded, err := pgmigrate.LoadBuilt(ordinary, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{
-		"migrations/0001_f.up.sql":        ordinary["migrations/0001_f.up.sql"],
-		"migrations/0002_baseline.up.sql": &fstest.MapFile{Data: []byte(baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}, "create table checkpoint_half ();\nselect 1/0;\n"))},
-	}
-	store := openEmptyTestStore(t)
-	err = store.migrate(ctx, set)
-	if err == nil || !strings.Contains(err.Error(), "apply migration 2") || !strings.Contains(err.Error(), "division by zero") {
-		t.Fatalf("migrate = %v, want the baseline's failure naming version 2", err)
-	}
-	var exists bool
-	if err := store.Pool.QueryRow(ctx, "select to_regclass('checkpoint_half') is not null").Scan(&exists); err != nil {
-		t.Fatal(err)
-	}
-	if exists {
-		t.Error("the failed baseline left its table")
-	}
-	if rows := readVersionRows(t, store); len(rows) != 0 {
-		t.Errorf("schema_migrations records %v after the failed baseline, want nothing", versionsOfRows(rows))
-	}
-	var executeErr executeError
-	if !errors.As(err, &executeErr) {
-		t.Errorf("migrate = %v, want an executeError", err)
+	for name, tc := range map[string]struct {
+		body, failure string
+		executed      bool
+	}{
+		"one of its statements fails": {body: "create table checkpoint_half ();\nselect 1/0;\n", failure: "division by zero", executed: true},
+		"its records fail after its statements ran": {body: "create table checkpoint_half ();\n" +
+			"create function refuse_records() returns trigger language plpgsql as $$ begin raise exception 'the records are refused'; end $$;\n" +
+			"create trigger refuse_records before insert on schema_migrations for each row execute function refuse_records();\n", failure: "the records are refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			set := fstest.MapFS{
+				"migrations/0001_f.up.sql":        ordinary["migrations/0001_f.up.sql"],
+				"migrations/0002_baseline.up.sql": &fstest.MapFile{Data: []byte(baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}, tc.body))},
+			}
+			store := openEmptyTestStore(t)
+			err := store.migrate(ctx, set)
+			if err == nil || !strings.Contains(err.Error(), "apply migration 2") || !strings.Contains(err.Error(), tc.failure) {
+				t.Fatalf("migrate = %v, want the baseline's failure naming version 2 and %q", err, tc.failure)
+			}
+			var table, function bool
+			if err := store.Pool.QueryRow(ctx, "select to_regclass('checkpoint_half') is not null, to_regprocedure('refuse_records()') is not null").Scan(&table, &function); err != nil {
+				t.Fatal(err)
+			}
+			if table || function {
+				t.Errorf("the failed baseline left its table (%v) or its function (%v)", table, function)
+			}
+			if rows := readVersionRows(t, store); len(rows) != 0 {
+				t.Errorf("schema_migrations records %v after the failed baseline, want nothing", versionsOfRows(rows))
+			}
+			var executeErr executeError
+			if errors.As(err, &executeErr) != tc.executed {
+				t.Errorf("migrate = %v; an executeError: %v, want %v", err, !tc.executed, tc.executed)
+			}
+		})
 	}
 }
 
