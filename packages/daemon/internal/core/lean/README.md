@@ -57,7 +57,7 @@ Each fuzz run names its workers: two beside the entry's tests, and four for `<id
 
 `<id>_fixed_seed_test` compares a fixed range of seeds after the entry test's own (`cores.bzl`'s `_FIXED_SEEDS`), with every fuzz target's corpus, and then plants one difference in the core's seed comparison (`LEANCOMPARE_PLANT=1`) and fails unless the comparison reports it. It is a test like any other: its result caches, and CI runs it wherever a change reaches it.
 
-`<id>_seeded_compare` (the comparison over seeds from the run's clock, for 20 minutes) and `<id>_fuzz_compare` (30 minutes of the fuzz target) are run targets, not tests: their seeds are new each run, so no cached result could stand for one. CI's daily run runs them (`.github/workflows/ci.yaml`, job `lean-compare`). A pull request that changes a core or its Lean copy runs them before it merges, off-box, on the build cluster rather than a shared box:
+`<id>_seeded_compare` (the comparison over seeds from the run's clock for `LEANCOPY_DURATION`, default `20m`) and `<id>_fuzz_compare` (the fuzz target for `LEANCOMPARE_FUZZTIME`, default `30m`), both Go durations, are run targets, not tests: their seeds are new each run, so no cached result could stand for one. With neither variable set they keep the coverage of the 20- and 30-minute deep tests they replace; `LEANCOPY_COUNT`, where set, runs that many seeds instead of a duration. CI's daily run runs them with the defaults (`.github/workflows/ci.yaml`, job `lean-compare`). A pull request that changes a core or its Lean copy runs them before it merges, off-box, on the build cluster rather than a shared box:
 
 ```sh
 bazel run //packages/daemon/internal/core/lean:step_workflow_seeded_compare

@@ -33,10 +33,11 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     the seeds _FIXED_SEEDS names, which follow the entry test's own, and every fuzz target's corpus,
     with a control that plants one difference and must see it; its result caches as any test's;
   - `<id>_seeded_compare` and `<id>_fuzz_compare`, run targets (`bazel run`, compare.sh): the
-    comparison over fresh seeds for 20 minutes, and the fuzz target for 30 minutes, each ending in
-    the leancompare line and a non-zero exit on a difference (entry-test.sh). CI's daily run starts
-    them (.github/workflows/ci.yaml, lean-compare), and a pull request that changes a core runs
-    them off-box before it merges (README.md).
+    comparison over fresh seeds for LEANCOPY_DURATION (default 20m), and the fuzz target for
+    LEANCOMPARE_FUZZTIME (default 30m), Go durations, the coverage the deep tests they replace had,
+    each ending in the leancompare line and a non-zero exit on a difference (entry-test.sh). CI's
+    daily run starts them with the defaults (.github/workflows/ci.yaml, lean-compare), and a pull
+    request that changes a core runs them off-box before it merges (README.md).
 - `harness_archive`, `harness_link`, `harness_go_tests` and `harness_test`, the same for the harness
   every copy links (entries/harness/harness.json).
 - `models_test`: every model entry's modules (entries/models/<id>.json) built, and no model entry
