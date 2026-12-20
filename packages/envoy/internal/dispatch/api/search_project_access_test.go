@@ -79,6 +79,12 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
 	database.TextVersionsReachMargin = asOfReachMargin
+	// The write checks below assert what the cross-project leg offers, so the check waits for that
+	// leg up to the shared wait rather than production's 300 ms of wall clock after the meaning
+	// stage (crossProjectGrace), which a loaded run of the whole package can miss: there the leg's
+	// read answered after the check had stopped waiting, and alice's ask was offered no question of
+	// VAULT.
+	served.withRelatedBound(sharedWaitBound(t))
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
 	projects := []string{"OPEN"}
@@ -434,7 +440,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, queryVector())
+			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
 		{"related", func() error {

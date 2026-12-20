@@ -48,7 +48,10 @@ import (
 //     after it checks out the base branch. git lists an include's key whether or not it applies.
 //   - extensions.worktreeConfig on, which gives each worktree a configuration of its own
 //     (.git/worktrees/<name>/config.worktree) that a git run in another worktree reads and this
-//     read does not.
+//     read does not. Every worktree shares the extension, and a sparse checkout keeps its settings
+//     (core.sparseCheckout) in its config.worktree, so unsetting it from any worktree drops them;
+//     the refusal sends the call to a directory in no git repository, where there is nothing to
+//     read, and names unsetting only for a repository no worktree of which keeps settings there.
 //
 // With both refused, every worktree of the repository reads the configuration this read saw, so
 // `gh pr checkout --worktree` and `gh issue develop --worktree`, which reuse only a linked worktree
@@ -103,7 +106,7 @@ func ghRepoGitConfigRefusal(ctx context.Context, env []string) error {
 		case (strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.")) && name == "path":
 			return fmt.Errorf("the repository's git configuration (%s) sets %s, an include whose file, and whether git reads it, can change between this call's read and the git gh runs after it, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)
 		case key == "extensions.worktreeconfig" && gitConfigTrue(value, hasValue):
-			return fmt.Errorf("the repository's git configuration (%s) sets %s, which gives each worktree a configuration of its own that a git gh runs in another worktree reads and this call does not, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)
+			return fmt.Errorf("the repository's git configuration (%s) sets %s, which gives each worktree a configuration of its own that a git gh runs in another worktree reads and this call does not, so it sends nothing; run gh from a directory in no git repository instead, with -R <owner>/<repo> (gh api: name it in the endpoint, repos/<owner>/<repo>/…). Unset it with `git config --unset-all %s` only if no worktree of the repository keeps settings in its config.worktree (`git -C <worktree> config --worktree --list` prints them): every worktree shares it, so unsetting it drops each one's, a sparse checkout's core.sparseCheckout among them", origin, key, key)
 		case strings.HasPrefix(key, "http.") && name == "sslverify" && gitConfigTrue(value, hasValue):
 		case strings.HasPrefix(key, "http.") && (strings.HasPrefix(name, "ssl") || strings.HasPrefix(name, "proxy")):
 			return fmt.Errorf("the repository's git configuration (%s) sets %s, which would let the git gh runs send its token past a certificate check or to a proxy this call cannot see, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)

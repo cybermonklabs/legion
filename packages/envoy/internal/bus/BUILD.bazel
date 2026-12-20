@@ -8,6 +8,7 @@ go_library(
         "bucket_grant.go",
         "callback_lines.go",
         "ci_publish.go",
+        "clickhouse_durable.go",
         "close_settled.go",
         "confirm.go",
         "conn_lives.go",
@@ -17,6 +18,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "intake.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",
@@ -82,6 +84,12 @@ go_library(
     ],
 )
 
+# The census of the module's given-up bucket writes (giveup_census_test.go), which reads the module
+# path from its go.mod and parses every non-test Go file of the module. It runs in
+# bus_giveup_census_test, whose data holds them; bus_test skips it, so an edit to a Go file of the
+# module outside this package's data reaches that part alone.
+GIVEUP_CENSUS = ["TestEveryGivenUpBucketWritePassesItsCallersContext"]
+
 go_test(
     name = "bus_test",
     srcs = [
@@ -104,6 +112,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
+        "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
         "close_core_publish_test.go",
@@ -117,6 +126,7 @@ go_test(
         "conn_lives_handshake_test.go",
         "conn_requester_loss_test.go",
         "conn_status_closed_test.go",
+        "conn_status_record_test.go",
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
@@ -135,6 +145,7 @@ go_test(
         "credential_test.go",
         "credential_wait_test.go",
         "default_logger_test.go",
+        "dial_reach_test.go",
         "dotted_machine_id_test.go",
         "drain_hook_edges_test.go",
         "drain_kv_watcher_test.go",
@@ -200,6 +211,7 @@ go_test(
         "marker_gate_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
+        "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
@@ -317,15 +329,18 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # Every test but the give-up census (GIVEUP_CENSUS), which bus_giveup_census_test runs.
+    args = [
+        "-test.skip",
+        anchored(GIVEUP_CENSUS),
+    ],  # keep
+    data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # Its inner keeps no args, so bus_giveup_census_test (go_test_part's shared) runs this one race
+    # binary with its own args, compiled and linked once.
+    shared_inner = True,  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
@@ -342,8 +357,10 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
@@ -398,6 +415,25 @@ go_test_part(
     ],
     deadline = 480,
     tags = [],
+)
+
+# The give-up census (GIVEUP_CENSUS) on bus_test's race binary (shared), with the files only it
+# reads: the module's go.mod, for the module path, and the module's go_tree, every non-test Go file
+# of the module (bazel/go/defs.bzl).
+# keep
+go_test_part(
+    name = "bus_giveup_census_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(GIVEUP_CENSUS),
+    ],
+    data = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 600,
+    shared = True,
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

@@ -8,5 +8,6 @@
 -- project.
 --
 -- One new index on a table this release created and no earlier one names: nothing is read or
--- rewritten, the create takes SHARE on legion_reads while it runs, and the census answers 0.
+-- rewritten; the create takes SHARE on legion_reads while it runs.
+-- replaces: 20261104093000_legion_reads_read_at.up.sql sha256:7cfbdae5926bd1481357d6437d3755c491ab927137051d0855088f79a06f652a
 create index legion_reads_read_at on legion_reads (read_at);

@@ -1,8 +1,9 @@
 """Just enough shell to find each simple command's first word in a workflow step's `run:`.
 
 check-release-credentials.sh imports it from the repository it checks, running
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root, and
-classifies each command commands_of returns.
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from that
+repository's root, and classifies each command commands_of returns. check-go-work-sum.sh imports
+it the same way.
 
 Command position is found by one quote-aware scan of the `run:` (its `${{ … }}` expressions
 elided first), as bash reads it: a `#` starts a comment only at word start — the start of the run,

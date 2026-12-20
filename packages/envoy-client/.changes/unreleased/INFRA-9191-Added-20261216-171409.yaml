@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session whose environment sets `ENVOY_MACHINE_LABEL` sends it, trimmed, as `machine_label`
+  in each registration, beside `host`; a blank or unset value sends no key. `machineLabel()`
+  reads it. The session list's rows parse `machine_label`, and `sessionsOnMachine`, the filter
+  behind `envoy_sessions`' `machine` argument, matches it as well as `host` and `machine_id`.
+time: 2026-12-16T17:14:09Z
+custom:
+  Issue: INFRA-9191
