@@ -352,11 +352,18 @@ func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clie
 
 // firstMessagePodBroker is the members of the proof's runtime.kubernetes block that put it on b,
 // the broker scripts/e2e/first-message-pod-kind.sh starts (lib/kind-broker.sh), at that block's
-// indent: b as agent_secrets, and a pod block that trusts b's CA and runs as the account b lets
-// trade.
+// indent (kindBrokerMembers), with a pod block of nothing else.
 func firstMessagePodBroker(t *testing.T, b kindBroker) string {
 	t.Helper()
-	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(map[string]any{})})
+	return kindBrokerMembers(t, b, map[string]any{})
+}
+
+// kindBrokerMembers is the members of a kind proof's runtime.kubernetes block that put it on b, at
+// that block's indent: b as agent_secrets, and pod, the proof's own pod block, trusting b's CA and
+// running as the account b lets trade (kindBroker.trustedBy).
+func kindBrokerMembers(t *testing.T, b kindBroker, pod map[string]any) string {
+	t.Helper()
+	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(pod)})
 	if err != nil {
 		t.Fatal(err)
 	}

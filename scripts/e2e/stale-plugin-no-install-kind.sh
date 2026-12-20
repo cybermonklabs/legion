@@ -41,10 +41,10 @@
 # Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
 # cybermonklabs/legion, as
 #   bash scripts/e2e/stale-plugin-no-install-kind.sh
-# with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd. It installs kind
-# v0.33.0 by sha256 and makes the cluster on that release's node image (lib/kind-sandbox.sh's
-# kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary. The head's image is
-# LEGION_E2E_IMAGE, by digest, or, where it is unset, the digest of
+# with docker, go, git, bun, openssl, kubectl, curl, jq, zstd and a tar that supports --zstd. It
+# installs kind v0.33.0 by sha256 and makes the cluster on that release's node image
+# (lib/kind-sandbox.sh's kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary.
+# The head's image is LEGION_E2E_IMAGE, by digest, or, where it is unset, the digest of
 # ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>, which e2e.yaml's
 # head-worker-image job builds before the proof starts. .github/e2e-scripts.json marks it
 # dispatch_only for shared-clone-kind.sh's reason: `gh workflow run e2e.yaml --ref <branch> -f
@@ -56,8 +56,8 @@
 # run's own; every kubectl call names the cluster's kubeconfig and context, so the caller's
 # kubeconfig is never read. Each is deleted on any exit; STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR
 # (default a fresh /tmp directory, kept and printed) keeps the transcript, images.txt, the driver's
-# output, both daemons' logs, both legion.yaml files, and the worker's pod and its roles container's
-# log.
+# output, both daemons' logs, both legion.yaml files, the kind broker's log, and the worker's pod
+# and its roles container's log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -68,6 +68,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -106,6 +108,7 @@ cleanup() {
   local status=$? ended
   ended=$(run_status "$status")
   docker rm -f -v "$cluster-driver" "$pg" "$nats" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$ended" "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
@@ -132,7 +135,7 @@ address_of() {
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the control runs on amd64 (x86_64) only, since the gVisor release it installs and the driver it builds are amd64; this host is $(uname -m)"
-for tool in docker go git kubectl curl jq zstd tar sha256sum sha512sum; do
+for tool in docker go git bun openssl kubectl curl jq zstd tar sha256sum sha512sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then
@@ -227,6 +230,14 @@ kind_sandbox_load_image "$old_image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
+# Each boot is on dispatch_token_broker: it trades its own Dispatch token at the driver's broker,
+# and its runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, where it registers
+# the worker's session for its pod and the pod trades its exchange identity. The broker runs on the
+# older image's bun, the image the node holds.
+begin broker
+kind_broker_start "$root" "$work" "$old_image"
+pass
+
 begin store
 docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
@@ -268,6 +279,7 @@ kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" \
   -e LEGION_E2E_OLD_LEGION="$work/old-bin/legion" \
+  -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_HEAD_CONTRACT="$head_contract" -e LEGION_E2E_OLD_CONTRACT="$old_contract" -e LEGION_E2E_WORK="$work" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_NATS_URL="nats://$nats_address:4222" -- \
@@ -295,6 +307,13 @@ for name in "${checks[@]}"; do
   note "${line#"check $name: pass "}"
   pass
 done
+
+# The proof went through the broker: the older daemon registered the worker's session there.
+begin broker-registrations
+registrations=$(kind_broker_registrations)
+[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+note "the broker wrote $registrations registrations of pods' sessions"
+pass
 
 begin verdict
 [ "$driven" -eq 0 ] || fail "the driver exited $driven after its four checks passed; its output is in $evidence/driver.log"

@@ -226,6 +226,8 @@ The build writes into such a tree: `out/`, `assets/`, the narrowed `.github/go-r
 ## What stands in, and the evidence
 
 The broker is a native `nats-server`, Dispatch is the daemon package's board for the daemon's own calls, and a pane's own Dispatch call is answered 404 and logged.
+A side whose build refuses a daemon on the shared Dispatch bearer boots on `dispatch_token_broker`, in a `legion.yaml` that differs from the other side's in that line alone, and trades its Dispatch token at the daemon package's scratch broker; the front gives that broker's answers to the daemon's `whoami` and controller publication before the board.
+A side whose build predates that refusal boots on the panes' bearer, `dispatch_token_file`, since such a build may not take the broker under tmux.
 Envoy's listener is one server, routed by path (`envoyFront`): a publish and a role read reach the package's `noticeListener`, a role set is recorded there as that role's holder, and every other call reaches the stand-in that answers a registration with the session's own consumer subject.
 GitHub is the loopback HTTPS stand-in `delivery_rank_base_live_test.go` gives an external `legion start`, over a bare `acme/widgets` holding `main` and each issue's branch, and the two Apps' tokens are placeholders.
 The daemons, their tmux runtime, the panes, the plugins and their clients, the store and the children are real.

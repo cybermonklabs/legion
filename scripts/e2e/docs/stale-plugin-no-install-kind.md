@@ -71,9 +71,11 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 |`binaries`|a static test binary of the driver|
 |`cluster`, `agent-sandbox`, `gvisor`|as `burstable-kind.sh`'s, through the lib|
 |`worker-image`|the older image, pulled into the node's containerd; the head's image runs no pod, so it is not pulled|
+|`broker`|`lib/kind-broker.sh`'s fake secrets broker serves over https in the cluster, on the older image's bun|
 |`store`|the Postgres container, with a `sessions` database for the session table the pod's launcher keeps Claude Code's transcript in|
 |`nats`|the NATS server with JetStream|
 |`proof`|the driver ran; its output, both daemons' logs, both `legion.yaml` files, the worker's pod and its `roles` log are copied to the evidence directory|
+|`broker-registrations`|the broker wrote at least one registration of a pod's session|
 |`no-install-register`|the older daemon answered the run's one registration 200 naming the issue's implementer, and its own registration log and the claim record agree on the older contract and generation|
 |`no-install-served`|HEAD answered at least one genuine ready and activity call with 2xx, the store holds post-upgrade activity, no call was refused for its contract, and the operator's post-upgrade task reached a new model request carrying its marker|
 |`no-install-no-relaunch`|the driver's `check no-install-no-relaunch: pass` line: after the second boot, over four drift warnings for the worker's Sandbox (the boot's and three sweeps'), the claim keeps its generation and its process (`PodUID/generation`), records the older contract with a live process, the run holds one registration, and the pod's `roles` container still runs the older image|
@@ -83,13 +85,15 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 The driver prints each of the four as `check <name>: pass <detail>`, or `check <name>: fail <detail>` and ends there, and the script's verdict names the first of the four with no pass line.
 What the control stands in for lies outside the policy:
 Dispatch is the daemon package's board behind `stale-plugin-background.sh`'s front, which hands the board the daemon's own calls and answers each call of the pod's plugins (its session's answers, the open asks) 404, logging it.
+Both boots are on `dispatch_token_broker`, since a daemon with a `dispatch_url` boots on nothing else: each trades its Dispatch token at the daemon package's scratch broker, whose answers to that daemon's `whoami` and controller publication the front gives before the board.
+Each boot's `runtime.kubernetes.agent_secrets` is `lib/kind-broker.sh`'s fake broker, where it registers the worker's session, and both put the pod on that broker's CA and account, so the kept pod's spec is the same at both boots.
 Envoy's listener answers the daemon's publishes and role reads as the package's `noticeListener` does and the pod's session as the plugins' pane harness does.
 GitHub serves the public repository (`octocat/Hello-World`), the token-command fixtures' identity and installation reads, and the shared public leak-check tarball.
 The older daemon's HTTPS requests use the closed `loopbackGitHub` CONNECT fixture and its ephemeral certificate.
-Its `NO_PROXY` names the Kubernetes control-plane host, the driver's own address and loopback; no HTTP proxy handles the plain-HTTP stand-ins.
+Its `NO_PROXY` names the Kubernetes control-plane host, the kind broker's host, the driver's own address and loopback; no HTTP proxy handles the plain-HTTP stand-ins.
 Both boots configure the same leak check, and their GitHub App tokens and the roles' gh files hold placeholders.
 Claude Code's model is a stand-in.
 Oh My Pi's model route is a ConfigMap of the driver's, mounted in every pod and named in `PI_CONFIG_FILES` at both boots, as the role-profile and automatic-upgrade kind proofs mount theirs: a `models.yml` serving the stand-in's model and an overlay that sets every model role to it.
 The older daemon's boot probe runs Oh My Pi in a pod of its own and refuses an image whose prompt-dispatched task agents name a model role (`@deep`, `@oracle`, `@review`) the operator's settings leave unconfigured.
 The loader, the daemon, the runtime, Agent Sandbox's pod, the repository cache, the launcher, Claude Code, claude-envoy, Postgres, NATS and gVisor are the real ones.
-`STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, `images.txt`, `build-older.log`, `old-contracts.txt`, `driver.log`, `old-daemon.log`, `daemon.log`, `dispatch-pod-requests.log`, `legion-boot-older-image.yaml`, `legion-boot-head-image.yaml`, `pod.yaml` and `roles.log`, and on a failure the lib's `cluster-at-failure.txt`.
+`STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, `images.txt`, `build-older.log`, `old-contracts.txt`, `driver.log`, `old-daemon.log`, `daemon.log`, `dispatch-pod-requests.log`, `legion-boot-older-image.yaml`, `legion-boot-head-image.yaml`, `fake-broker.log`, `pod.yaml` and `roles.log`, and on a failure the lib's `cluster-at-failure.txt`.

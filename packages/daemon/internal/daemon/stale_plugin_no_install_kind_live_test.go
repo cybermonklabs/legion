@@ -13,7 +13,11 @@
 //
 // Boot 1 runs the older tree's own legion start as a separate process, with its own worker image
 // and contract. Boot 2 runs HEAD in-process through startDaemonLogging on the same store and
-// worker stream address, configured with HEAD's image, and must keep the older pod.
+// worker stream address, configured with HEAD's image, and must keep the older pod. Both boots are
+// on dispatch_token_broker, since a daemon with a dispatch_url boots on nothing else: each trades
+// its Dispatch token at the package's scratch broker, and its runtime.kubernetes.agent_secrets is
+// the script's kind broker (lib/kind-broker.sh), where it registers the pod's session. Both put the
+// pod on that broker's CA and account (kindBroker.trustedBy), so the kept pod's spec is one spec.
 //
 // The recorder holds the worker's genuine initial claims/ready until HEAD serves: this client
 // sends ready at boot and on Envoy role regain, not on a daemon restart. The authenticated body
@@ -175,6 +179,8 @@ type noInstallKind struct {
 	// kubeconfig and kubeContext are the cluster the script made, as the driver container reads
 	// it (kind's internal kubeconfig).
 	kubeconfig, kubeContext string
+	// broker is the script's kind broker (kindBrokerFromEnv).
+	broker kindBroker
 	// project is the Dispatch project, issue its one issue and token the issue's implementer.
 	project, projectToken, issue string
 	token                        claim.Token
@@ -237,7 +243,8 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	r := &noInstallKind{t: t, ctx: testwait.Context(t), host: env["LEGION_E2E_STREAM_HOST"],
 		dir: filepath.Join(env["LEGION_E2E_WORK"], "stale-plugin-no-install"), oldImage: env["LEGION_E2E_OLD_IMAGE"], headImage: env["LEGION_E2E_IMAGE"],
 		storeDSN: env["LEGION_E2E_STORE_DSN"], sessionDSN: env["LEGION_E2E_SESSION_DSN"], natsURL: env["LEGION_E2E_NATS_URL"],
-		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], oldLegion: env["LEGION_E2E_OLD_LEGION"]}
+		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], oldLegion: env["LEGION_E2E_OLD_LEGION"],
+		broker: kindBrokerFromEnv(t)}
 	var err error
 	if r.oldContract, err = strconv.Atoi(env["LEGION_E2E_OLD_CONTRACT"]); err != nil {
 		t.Fatalf("LEGION_E2E_OLD_CONTRACT %q is no contract: %v", env["LEGION_E2E_OLD_CONTRACT"], err)
@@ -326,7 +333,10 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 // through provider_keys, ANTHROPIC_BASE_URL and ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 // Oh My Pi's route, which the older daemon's image probe reads, is the ConfigMap
 // noInstallRouteConfigMap, mounted in every pod and named in PI_CONFIG_FILES as kindRoutePod
-// does; both boots mount it, so HEAD sees no mount drift on the kept pod.
+// does; both boots mount it, and both put the pod on the kind broker (kindBrokerMembers), so HEAD
+// sees no mount drift on the kept pod. Each boot is on dispatch_token_broker, so neither has a
+// dispatch_token_file: under kubernetes no launch carries a Dispatch token, and the loader
+// refuses that file beside the broker.
 // runtime.kubernetes.plugins names a pair, so the daemon can relaunch onto a plugin
 // (plan.pluginRelaunchable) and the claim is kept by the no-install rule alone; nothing is at the
 // two paths, since no launch of this run may install them. The issue pod's reservation is the
@@ -337,28 +347,26 @@ func (r *noInstallKind) config(name, image string) config.Config {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		r.t.Fatal(err)
 	}
-	for file, content := range map[string]string{
-		"envoy-token": "placeholder-envoy-token", "operator-token": testOperatorToken, "dispatch-token": "placeholder-dispatch-token",
-	} {
+	for file, content := range map[string]string{"envoy-token": "placeholder-envoy-token", "operator-token": testOperatorToken} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(content+"\n"), 0o600); err != nil {
 			r.t.Fatal(err)
 		}
 	}
-	var podEnv strings.Builder
+	env := map[string]string{}
 	for _, pair := range append([]string{"ANTHROPIC_BASE_URL=" + r.model.url, "ANTHROPIC_MODEL=" + stepModelsClaudeModel,
 		"PI_CONFIG_FILES=" + roleProfileOverlayPath}, stepModelsClaudeQuiet...) {
 		variable, value, _ := strings.Cut(pair, "=")
-		fmt.Fprintf(&podEnv, "        %s: %q\n", variable, value)
+		env[variable] = value
 	}
-	route := fmt.Sprintf(`      volumes:
-        - name: %[1]s
-          config_map:
-            name: %[1]s
-            items: [{key: models.yml, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
-      volume_mounts:
-        - {volume: %[1]s, mount_path: %[2]s, sub_path: models.yml}
-        - {volume: %[1]s, mount_path: %[3]s, sub_path: overlay.yml}
-`, noInstallRouteConfigMap, roleProfileModelsPath, roleProfileOverlayPath)
+	broker := kindBrokerMembers(r.t, r.broker, map[string]any{
+		"env": env,
+		"volumes": []any{map[string]any{"name": noInstallRouteConfigMap, "config_map": map[string]any{"name": noInstallRouteConfigMap,
+			"items": []any{map[string]string{"key": "models.yml", "path": "models.yml"}, map[string]string{"key": "overlay.yml", "path": "overlay.yml"}}}}},
+		"volume_mounts": []any{
+			map[string]string{"volume": noInstallRouteConfigMap, "mount_path": roleProfileModelsPath, "sub_path": "models.yml"},
+			map[string]string{"volume": noInstallRouteConfigMap, "mount_path": roleProfileOverlayPath, "sub_path": "overlay.yml"},
+		},
+	})
 	kubeconfig, kubeContext := r.kubeconfig, r.kubeContext
 	setting, err := liveLeakCheckSetting()
 	if err != nil {
@@ -383,7 +391,7 @@ envoy_url: %[8]s
 envoy_token_file: ./envoy-token
 operator_token_file: ./operator-token
 dispatch_url: %[9]s
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true
 nats_urls: [%[10]s]
 worker_boot_timeout_seconds: 300
 projects:
@@ -410,11 +418,9 @@ runtime:
     plugins:
       pi_legion: /opt/legion/stale-plugin-no-install/pi-legion.tgz
       pi_envoy: /opt/legion/stale-plugin-no-install/pi-envoy.tgz
-    pod:
-      env:
-%[15]s%[21]s%[16]s`, r.project, r.storeDSN, filepath.Join(r.dir, "state"), r.host, noInstallAPIPort, noInstallStreamPort,
-		r.answers.url, r.envoyURL, r.board.url, r.natsURL, claudeKeyVariable, image, kubeconfig, kubeContext, podEnv.String(), sharedCloneLiveResources,
-		app("implement"), app("review"), setting.Repository.String(), setting.ManifestSHA256, route)
+%[15]s%[16]s`, r.project, r.storeDSN, filepath.Join(r.dir, "state"), r.host, noInstallAPIPort, noInstallStreamPort,
+		r.answers.url, r.envoyURL, r.board.url, r.natsURL, claudeKeyVariable, image, kubeconfig, kubeContext, broker, sharedCloneLiveResources,
+		app("implement"), app("review"), setting.Repository.String(), setting.ManifestSHA256)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		r.t.Fatal(err)
@@ -494,7 +500,9 @@ func (r *noInstallKind) boot() {
 }
 
 // bootOlder runs the older binary under an isolated home. Only HTTPS uses the closed GitHub
-// fixture; the Kubernetes server and the driver's HTTP stand-ins bypass it.
+// fixture; the Kubernetes server, the kind broker and the driver's HTTP stand-ins bypass it. The
+// daemon trades its Dispatch token at the package's scratch broker (withDaemonIdentity), and reads
+// the kind broker's CA where the script's SSL_CERT_DIR names it.
 func (r *noInstallKind) bootOlder() {
 	r.t.Helper()
 	cfg := r.config("boot-older-image", r.oldImage)
@@ -515,10 +523,14 @@ func (r *noInstallKind) bootOlder() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.oldEnv = append(fixtureenv.Isolated(home), "PATH="+os.Getenv("PATH"),
+	brokerURL, err := url.Parse(r.broker.URL)
+	if err != nil || brokerURL.Hostname() == "" {
+		r.t.Fatalf("LEGION_E2E_BROKER_URL %q names no host: %v", r.broker.URL, err)
+	}
+	r.oldEnv = sharedScratchBroker().withDaemonIdentity(append(fixtureenv.Isolated(home), "PATH="+os.Getenv("PATH"),
 		"HTTPS_PROXY="+proxy, "https_proxy="+proxy, "HTTP_PROXY=", "http_proxy=", "ALL_PROXY=", "all_proxy=",
-		"NO_PROXY="+strings.Join([]string{kubeURL.Hostname(), r.host, "localhost", "127.0.0.0/8", "::1"}, ","), "no_proxy=",
-		"SSL_CERT_FILE="+ca)
+		"NO_PROXY="+strings.Join([]string{kubeURL.Hostname(), brokerURL.Hostname(), r.host, "localhost", "127.0.0.0/8", "::1"}, ","), "no_proxy=",
+		"SSL_CERT_FILE="+ca, "SSL_CERT_DIR="+os.Getenv("SSL_CERT_DIR")))
 	tap := &noInstallDaemonLog{file: evidenceFile(r.t, filepath.Join(r.dir, "old-daemon.log")), logs: r.logs}
 	cmd := exec.Command(r.oldLegion, "start", "--config", r.oldConfig)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = home, r.oldEnv, tap, tap

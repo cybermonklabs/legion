@@ -14,9 +14,10 @@
 // scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt.
 //
 // Both daemons of a run are external `legion start` processes under the tmux runtime, one after
-// the other, over one legion.yaml, one store, one state directory, one TMUX_TMPDIR and one API
-// socket the driver holds from start to end (LEGION_LISTEN_FD, as startBase in
-// delivery_rank_base_live_test.go hands its archived binary). Each daemon gets its own
+// the other, over one legion.yaml but for how each side's build presents itself to Dispatch
+// (writeConfig), one store, one state directory, one TMUX_TMPDIR and one API socket the driver
+// holds from start to end (LEGION_LISTEN_FD, as startBase in delivery_rank_base_live_test.go hands
+// its archived binary). Each daemon gets its own
 // LEGION_OMP_PATH, a wrapper that runs the real Oh My Pi under that side's profile: the tmux server
 // the old daemon forks keeps the old daemon's environment for every later pane, OMP_PROFILE among
 // it, so a profile read from the daemon's environment alone would put the fixed daemon's panes on
@@ -33,8 +34,10 @@
 // with the session's own consumer subject, the subject the race's message is published on. The
 // Dispatch the daemon is told is the run's liveDispatch board; a pane's own Dispatch call is
 // answered 404 and logged to dispatch-pane-requests.log, since the board answers the daemon's
-// calls alone. GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare acme/widgets
-// that holds main and each issue's branch.
+// calls alone. A side on dispatch_token_broker trades its Dispatch token at the package's scratch
+// broker, whose two calls of a daemon on that setting the front answers before the board
+// (servesBrokerDaemon). GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare
+// acme/widgets that holds main and each issue's branch.
 //
 // The main run ends with the limit case (stale_plugin_background_limit_live_test.go): a hold past
 // the run's short `worker_background_hours` tells its owner, once for the hold and once more for a
@@ -245,8 +248,11 @@ type staleBackgroundLive struct {
 	wrappers               map[string]string
 	socket                 *os.File
 	tmuxDir                string
-	configPath             string
-	proxyEnv               []string
+	// configs is the legion.yaml each side boots on, by side ("old", "fixed"), and broker the
+	// sides on dispatch_token_broker (writeConfig).
+	configs  map[string]string
+	broker   map[string]bool
+	proxyEnv []string
 	// faultFile is the failed-read run's fault file, "" in the main run.
 	faultFile string
 
@@ -370,8 +376,8 @@ func TestStalePluginActivityReadFaultLive(t *testing.T) {
 
 // newStaleBackgroundLive readies everything before the old daemon boots: the stand-ins, the
 // Envoy and Dispatch fronts, GitHub over a bare repository of its own, both profiles' models,
-// the overlays, the two Oh My Pi wrappers, legion.yaml, the held API socket, and the seeded claims
-// of specs. fault is the failed-read run, whose fixed daemon is told its fault file.
+// the overlays, the two Oh My Pi wrappers, each side's legion.yaml, the held API socket, and the
+// seeded claims of specs. fault is the failed-read run, whose fixed daemon is told its fault file.
 func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *staleBackgroundLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -468,7 +474,11 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	// is longer than the worker stream's socket shortTempDir budgets for: the directory is measured
 	// against that name, and testtmp.Dir falls back to /tmp, saying so, where TMPDIR leaves no room.
 	r.tmuxDir = testtmp.Dir(t, filepath.Join(fmt.Sprintf("tmux-%d", os.Getuid()), "legion-"+strings.ToLower(r.cfg.Project)))
-	r.configPath = r.writeConfig(overlays)
+	r.configs, r.broker = map[string]string{}, map[string]bool{}
+	for side, legion := range map[string]string{"old": r.oldLegion, "fixed": r.fixedLegion} {
+		r.broker[side] = archivedRefusesTheSharedBearer(t, legion)
+		r.configs[side] = r.writeConfig(overlays, r.broker[side])
+	}
 	r.seed()
 	t.Cleanup(r.takeDown)
 	return r
@@ -631,17 +641,25 @@ func (r *staleBackgroundLive) holdSocket() {
 	r.cfg.DaemonURL = "http://" + listener.Addr().String()
 }
 
-// writeConfig writes the one legion.yaml both daemons run on. The pacing holds one refresh credit
+// writeConfig writes the legion.yaml both daemons run on, with broker the one setting a side's
+// build decides (archivedRefusesTheSharedBearer): a build that refuses a daemon on the shared
+// dispatch_token_file bearer boots only on dispatch_token_broker, and a build from before that
+// refusal may not take the broker under tmux at all, so each side's file is the same but for that
+// line, and two sides of one build read one file. The pacing holds one refresh credit
 // and lets out one wake a minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what
 // makes R's refresh park behind D's. The registration deadline is thirty boot timeouts, an hour,
 // so I's held start is still adopted, not relaunched, when initial-registration lets it go.
 // `worker_background_hours` is the limit case's short limit (staleLimit), and
 // `worker_silence_minutes` a value under that limit, as the loader requires (staleSilence).
-func (r *staleBackgroundLive) writeConfig(overlays map[string]string) string {
+func (r *staleBackgroundLive) writeConfig(overlays map[string]string, broker bool) string {
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
 			role, time.Now().Add(3*time.Hour).UTC().Format(time.RFC3339))
 		return `printf '%s\n' ` + shellQuote(release)
+	}
+	brokerSetting := ""
+	if broker {
+		brokerSetting = "dispatch_token_broker: true\n"
 	}
 	body := fmt.Sprintf(`# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.
 project: %s
@@ -653,7 +671,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 controller: daemon
@@ -673,9 +691,13 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, r.cfg.Bind, r.cfg.Port, r.cfg.DaemonURL, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile,
-		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), staleSilence.Minutes(), staleLimit.Hours(), r.cfg.Project,
+		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, brokerSetting, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), staleSilence.Minutes(), staleLimit.Hours(), r.cfg.Project,
 		overlays["operator"], overlays["operator-models"], overlays["implementer"], overlays["controller"], app("implement"), app("review"))
-	path := filepath.Join(r.work, "legion.yaml")
+	name := "legion.yaml"
+	if broker {
+		name = "legion-broker.yaml"
+	}
+	path := filepath.Join(r.work, name)
 	writeProofFile(r.t, path, body)
 	return path
 }
@@ -735,8 +757,9 @@ func (r *staleBackgroundLive) seed() {
 // startDaemon starts one side's `legion start` on the held socket, with that side's wrapper and
 // profile, as r.old or r.fixed, and waits for its /healthz. Its JSON log goes to <side>-daemon.log
 // in the evidence directory, which takeDown closes once the daemon has ended, and, line by line,
-// to the daemon's recordingLog. The daemon is r's from its start, so a boot that fails is still
-// stopped and its log still closed by takeDown.
+// to the daemon's recordingLog. A side on dispatch_token_broker trades its token at the package's
+// scratch broker (withDaemonIdentity). The daemon is r's from its start, so a boot that fails is
+// still stopped and its log still closed by takeDown.
 func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) {
 	t := r.t
 	profile := staleOldProfile
@@ -750,13 +773,16 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 		env = append(env, "LEGION_GH_PATH="+gh)
 	}
 	env = append(append(env, r.proxyEnv...), extra...)
+	if r.broker[side] {
+		env = sharedScratchBroker().withDaemonIdentity(env)
+	}
 	file, err := os.OpenFile(filepath.Join(r.evidence, side+"-daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := &staleDaemon{env: env, exited: make(chan struct{}), log: newRecordingLog(quietLogger()), file: file}
 	tap := &daemonLogTap{r: r, side: side, file: file, kept: d.log}
-	d.cmd = exec.Command(legion, "start", "--config", r.configPath)
+	d.cmd = exec.Command(legion, "start", "--config", r.configs[side])
 	d.cmd.Dir = r.home
 	d.cmd.Env = env
 	d.cmd.ExtraFiles = []*os.File{r.socket}
@@ -780,7 +806,7 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 		}
 		return answersHealthz(r.cfg.DaemonURL)
 	})
-	r.note("the %s daemon (%s, profile %s) serves %s", side, legion, profile, r.cfg.DaemonURL)
+	r.note("the %s daemon (%s, profile %s, dispatch_token_broker %t) serves %s", side, legion, profile, r.broker[side], r.cfg.DaemonURL)
 }
 
 // stopOld stops the old daemon with its own `legion stop`, under the same environment, so the
@@ -788,7 +814,7 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 // supervision.stop).
 func (r *staleBackgroundLive) stopOld() {
 	t := r.t
-	stop := exec.Command(r.oldLegion, "stop", "--config", r.configPath)
+	stop := exec.Command(r.oldLegion, "stop", "--config", r.configs["old"])
 	stop.Dir = r.home
 	stop.Env = r.old.env
 	out, err := stop.CombinedOutput()
@@ -1005,9 +1031,11 @@ func (d *daemonLogTap) decode(line []byte) {
 
 // staleDispatchFront is the Dispatch URL the tmux runtime tells the daemon and every pane: the
 // daemon's own calls (its client names itself `legion-daemon/<release>`) go to the run's board,
-// which answers the calls a workflow daemon makes; a pane's call is answered 404, as Dispatch
-// answers what it does not hold, and logged, since the board fails the test on a call it does not
-// model and the proof reads nothing a pane asks Dispatch.
+// which answers the calls a workflow daemon makes, but for the two calls only a daemon on
+// dispatch_token_broker makes, its whoami and its controller publication, which the package's
+// scratch broker answers for the token it minted (servesBrokerDaemon); a pane's call is answered
+// 404, as Dispatch answers what it does not hold, and logged, since the board fails the test on a
+// call it does not model and the proof reads nothing a pane asks Dispatch.
 type staleDispatchFront struct {
 	board *liveDispatch
 	log   string
@@ -1016,7 +1044,9 @@ type staleDispatchFront struct {
 
 func (f *staleDispatchFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if strings.HasPrefix(req.UserAgent(), "legion-daemon/") {
-		f.board.ServeHTTP(w, req)
+		if !sharedScratchBroker().servesBrokerDaemon(w, req) {
+			f.board.ServeHTTP(w, req)
+		}
 		return
 	}
 	f.mu.Lock()
