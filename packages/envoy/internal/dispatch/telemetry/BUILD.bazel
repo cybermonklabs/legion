@@ -54,6 +54,7 @@ CONTAINERS = [
 go_test(
     name = "telemetry_test",
     srcs = [
+        "dispatch_record_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -67,14 +68,19 @@ go_test(
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
-    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    data = ["REFERENCE.md"],  # keep
+    data = [
+        # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files
+        # leaves out.
+        "REFERENCE.md",  # keep
+        # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+    ],
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",

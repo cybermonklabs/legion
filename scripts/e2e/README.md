@@ -31,6 +31,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
+## [daemon-dispatch-skew.sh](docs/daemon-dispatch-skew.md)
+
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
 
 ## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
@@ -156,6 +158,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [check-states.sh](docs/check-states.md)
 
 ## [results-many-heads.sh](docs/results-many-heads.md)
+
+## [dispatch-record-events/run.sh](docs/dispatch-record-events.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 

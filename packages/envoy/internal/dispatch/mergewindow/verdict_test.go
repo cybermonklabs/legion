@@ -417,7 +417,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		step := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
 				ID: step, Issue: "ACME-1", Project: new("ACME"), Task: new("default"), Place: new(4),
 				Kind: new(workflowstore.StepKindStep), Role: new("acceptance"), Generation: new(int64(1)),
 				Result: new(workflowstore.ResultFailed), EndedAt: new(r.h.Clock.Now()),
@@ -437,7 +437,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		plan := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
+			_, _, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
 				ID: plan, Issue: "ACME-1", Project: new("ACME"), Generation: new(int64(2)), Source: new(workflowstore.PlanSourceDefault),
 				Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}, model.Actor{Kind: "session", ID: "legion-daemon:ACME"}, r.h.Clock.Now())

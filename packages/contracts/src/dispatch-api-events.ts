@@ -69,6 +69,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 
 /**
  * The event log: one entry per committed write, its type naming the payload it carries, and the
@@ -90,17 +91,130 @@ export const HandoffRecordedPayloadSchema = z.strictObject({
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
+/** A run's result as the record carries it: one of `STEP_RESULTS`, and "" while the run runs. */
+const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
+
+/**
+ * `step.recorded`: the Legion daemon, or the issue's assignee for a run of role acceptance, wrote
+ * one run of one step of the issue's workflow, through
+ * `PUT /api/v1|v2/issues/{key}/steps/{id}` or its `rating`, `experiment` or `commit-set` row. The
+ * payload is the record as the steps read answers it (`GET /api/v2/issues/{key}/steps`), `id` its
+ * workflow node's id, with `changed`, the fields of the record that write set, named as the record
+ * names them. A write that sets no field appends no event, so one event is one write that moved the
+ * record, and the two writes of a run - its start and its end - are two events. Appended in the
+ * write's own transaction as a row no issue owns, so it never moves the issue's `last_seq` and no
+ * issue event list holds it, and published on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>`
+ * with `issue_key` and `project` in the event and `seq` 0, by a Dispatch of a build that publishes it
+ * (`server.started`'s `emits`): a process of the release before, while a release rolls or after a
+ * rollback, and a later build without it, such as a revert, write a run with no event. It is quiet:
+ * it wakes nobody, and a session sees it only where it subscribed to the record family.
+ *
+ * Not strict, where `handoff.recorded` is: a step record has gained fields (`profile`,
+ * `fix_check`, `repo` and `pull_request`), so a field a later Dispatch adds is dropped by this
+ * schema rather than refused, and a client deployed before that field still reads the event.
+ *
+ * `attempt` is the run's place among the issue's runs of its task, step and kind as this write
+ * left them, which the read computes and no write stores: a later write of another run of that
+ * step can move it with no event of this run's own. A reader that needs it current orders the
+ * runs itself by `generation`, then `started_at` (a run with none first), then `id`, which every
+ * event carries.
+ */
+export const StepRecordSchema = z.object({
+  id: z.string(),
+  issue: z.string(),
+  task: z.string(),
+  step: z.number().int().nonnegative(),
+  kind: z.enum(STEP_KINDS),
+  role: z.string(),
+  type: z.string(),
+  agent: z.string(),
+  session: z.string(),
+  model: z.string(),
+  set_model: z.string(),
+  answers: z.array(z.object({ model: z.string(), calls: z.number().int().positive() })).nullable(),
+  profile: z.string().nullable(),
+  generation: z.number().int().positive(),
+  attempt: z.number().int().positive(),
+  started_at: z.iso.datetime().nullable(),
+  ended_at: z.iso.datetime().nullable(),
+  result: z.enum(STEP_RECORD_RESULTS),
+  returned_to: z.number().int().nonnegative().nullable(),
+  report: z.string().nullable(),
+  rating: z.number().int().nullable(),
+  rating_reason: z.string().nullable(),
+  experiment: z.string().nullable(),
+  variant: z.string().nullable(),
+  start_commit: z.string().nullable(),
+  end_commit: z.string().nullable(),
+  fix_check: z.string().nullable(),
+  repo: z.string().nullable(),
+  pull_request: z.number().int().positive().nullable(),
+});
+
+export const StepRecordedPayloadSchema = StepRecordSchema.extend({
+  changed: z.array(z.string()).nonempty(),
+});
+
+export type StepRecordedPayload = z.output<typeof StepRecordedPayloadSchema>;
+
+/**
+ * `plan.recorded`: the Legion daemon wrote the plan of one run of the issue, through
+ * `PUT /api/v1|v2/issues/{key}/plans/{id}`. The payload is the plan as that route answers it, with
+ * `changed`, the fields that write set, as `step.recorded` names them. A write that sets no field
+ * appends no event: one sent again, or one of a version at or below the one the plan holds. Quiet,
+ * appended in the write's own transaction as a row no issue owns and published on the record
+ * family, as `step.recorded` is, and not strict, for the same reason.
+ */
+export const PlanRecordSchema = z.object({
+  id: z.string(),
+  issue: z.string(),
+  generation: z.number().int().positive(),
+  source: z.enum(["default", "owner"]),
+  artifact_id: z.string().nullable(),
+  version: z.number().int().positive().nullable(),
+  tasks: z.array(
+    z.object({
+      id: z.string(),
+      steps: z.array(z.string()),
+      needs: z.array(z.string()).nullable(),
+      attesters: z
+        .array(z.object({ task: z.string(), place: z.number().int().positive() }))
+        .nullable(),
+    })
+  ),
+});
+
+export const PlanRecordedPayloadSchema = PlanRecordSchema.extend({
+  changed: z.array(z.string()).nonempty(),
+});
+
+export type PlanRecordedPayload = z.output<typeof PlanRecordedPayloadSchema>;
+
 /**
  * The payload of a `server.started` envelope: the build commit every live Dispatch server process
- * serves (a fleet any of whose processes carries no stamped commit is never announced) and when
- * the fleet was found serving it, by the database's clock, in UTC. The field is named `started_at`
- * because the Go writer carries that name. The Legion daemon reads none of
- * it: nothing a Dispatch build announces wakes a production check. Strict: the Go writer emits
- * exactly these two fields.
+ * serves (a fleet any of whose processes carries no stamped commit is never announced), when
+ * the fleet was found serving it, by the database's clock, in UTC, and what that build says it
+ * emits: `emits`, the event kinds it publishes for the Legion daemon's step and plan writes
+ * (`step.recorded` and `plan.recorded` for a build that publishes them), and `emits_fields`, the
+ * fields it adds to events that existed before it, each `<event type>:<field>`
+ * (`result.recorded:observed`, say). A list left out, null or empty names none; a build that knows
+ * a list writes it even when empty, so an earlier release's announcement is the one without it.
+ * The announcement's row of `server_build_announcements` stores both in its `emits` and
+ * `emits_fields` columns, and a row without them is a build that publishes neither and adds no
+ * field. A payload without them usually is too, but a process of the release before that
+ * publishes a newer build's row after a rollback leaves them out, and a bus message can expire, so
+ * the row is the record a reader holds a build to. The field is named `started_at` because the Go
+ * writer carries that name. The Legion daemon reads none of it: nothing a Dispatch build announces
+ * wakes a production check. Strict: the Go writer emits exactly these fields.
  */
 export const DispatchServerStartedPayloadSchema = z.strictObject({
   commit: z.string().min(1),
   started_at: z.iso.datetime(),
+  emits: z.array(z.string().min(1)).nullable().optional(),
+  emits_fields: z
+    .array(z.string().regex(/^[^:\s]+:[^:\s]+$/))
+    .nullable()
+    .optional(),
 });
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
@@ -244,6 +358,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";
       readonly payload: HandoffRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "step.recorded";
+      readonly payload: StepRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "plan.recorded";
+      readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.created";
@@ -489,8 +611,10 @@ export type EventType = DispatchEvent["type"];
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * a rewrite of an already closed ask's resolution, a version nobody named, or a check state its
- * payload marks `quiet` (`CheckStateChangedEventPayloadSchema`). That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, a version nobody named, a check state its
+ * payload marks `quiet` (`CheckStateChangedEventPayloadSchema`), or the Legion daemon's own
+ * records of its role holders, its plans and its step runs. That is what such a reader skips on,
+ * where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a

@@ -339,7 +339,7 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+# The isolation test for telemetry-rig.sh (a stub bazel; no container and no network).
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",

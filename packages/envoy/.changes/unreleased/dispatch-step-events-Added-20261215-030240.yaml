@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  Dispatch appends one event for each write of a Legion workflow record that sets a field, in the
+  write's own transaction, so a write rolled back appends none: `step.recorded` for a step record
+  (`PUT /api/v1|v2/issues/{key}/steps/{id}` and its `rating`, `experiment` and `commit-set` rows)
+  and `plan.recorded` for a run's plan (`PUT /api/v1|v2/issues/{key}/plans/{id}`). Each payload is
+  the record as its route answers it, a step's attempt included, with `id` the workflow node's id,
+  and `changed`, the fields of the record that write set; a write that sets nothing, one sent again
+  or a plan at or below the version it holds, appends nothing. The event is a row of `events` that
+  no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread
+  mark and no list of the issue's events sees it, and a step or plan write still takes its issue's
+  owner lock shared. The outbox publishes it once on its own subject family,
+  `notifications.dispatch.record.<PROJECT>.<KEY>.<type>`, with `issue_key` and `project` in the
+  event and `seq` 0, quiet, notifying nobody and on no issue subject, so no Legion daemon receives
+  it and a reader of the bus learns each run's plan, start, end, result, attempt and the step a
+  failed or stopped run returned its task to (`returned_to`) without reading Dispatch; the
+  ClickHouse event store keeps each record as one row of `events.dispatch_records`. The listener
+  shows a record only to a session that holds its project. A record can arrive twice or out of
+  order across writes: a reader keeps one copy per event id and takes a run's newest write by event
+  id. A record past the bus's largest message goes out as the outbox's stand-in, and the whole
+  event is read from `GET /api/v1/events/log`. Each envelope's summary names the run. The
+  dashboard's event feed refreshes nothing for a record.
+
+  Each build says whether it publishes them: its `notifications.dispatch.server.started`
+  announcement carries `emits`, `["step.recorded", "plan.recorded"]` for this release, and
+  `emits_fields`, the fields the build adds to events that existed before it, each
+  `<event type>:<field>` (`[]` for this release, which adds none), and its row of
+  `server_build_announcements` stores both lists in new `emits` and `emits_fields` columns
+  (migration 20261221014823), written in the statement that inserts the row. A row without the
+  lists is a build that publishes neither event and adds no field. While a release rolls, and after
+  a rollback, a process of the release before that holds the outbox settles a record row
+  unpublished, so a reader that needs every write reads from that table which announced builds
+  publish the records, and takes the writes around each change of build from the step and plan
+  tables.
+time: 2026-12-15T03:02:40Z
+custom:
+    Issue: dispatch-step-events

@@ -2023,7 +2023,7 @@ GROUPS = [
         "TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee",
         "TestAStepRecordHoldsItsSetModelAndAnswers",
         "TestAStepReturnedToRetroKeepsPlaceZero",
-        "TestAStepWriteAppendsNoEvent",
+        "TestAStepWriteAppendsItsEvent",
         "TestAStepWriteRefusesAnswersOutsideTheirRules",
         "TestAStepWriteRefusesItsBadValues",
         "TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld",
