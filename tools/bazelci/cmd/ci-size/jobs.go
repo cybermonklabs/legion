@@ -179,11 +179,15 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 			continue
 		}
 		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
-		values, n, computed := c.legs(id, job, sc, event, combo)
+		values, fixed := matrixLegs(job, sc, event, combo)
+		n, computed := len(values), false
+		if !fixed {
+			n, computed = c.declaredLegs(id, event)
+		}
 		switch {
 		case called == "":
 			total += n
-		case values == nil:
+		case !fixed:
 			// No file fixes the legs' values, so matrix.<key> stays a reference: a called job whose
 			// condition reads it is unresolved.
 			k, u := c.call(called, job, sc, event, combo, outer)
@@ -252,44 +256,51 @@ func needsOf(job map[string]any) []string {
 	return nil
 }
 
-// legs gives a job's matrix legs on an event: each leg's values where the files fix them, or else
-// no values and the count that CI_LARGEST_LEGS declares; computed says it declares none.
-func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string, combo map[string]any) ([]map[string]any, int, bool) {
+// matrixLegs gives the legs of a job's matrix on an event, each as its values. fixed is false
+// where a position of the matrix is not a literal once its expressions are evaluated, or the
+// matrix is not of the form GitHub expands; the count is then CI_LARGEST_LEGS's.
+func matrixLegs(job map[string]any, sc scope, event string, combo map[string]any) (legs []map[string]any, fixed bool) {
 	m := ciruns.Map(job["strategy"])["matrix"]
 	if m == nil {
-		return []map[string]any{{}}, 1, false
+		return []map[string]any{{}}, true
 	}
-	evalValue := func(v any) (any, bool) {
-		s, isStr := v.(string)
-		if !isStr || !strings.Contains(s, "${{") {
-			return v, true
+	v, ok := literal(m, sc, event, combo)
+	axes, isMap := v.(map[string]any)
+	if !ok || !isMap {
+		return nil, false
+	}
+	entries := func(key string) ([]map[string]any, bool) {
+		v, has := axes[key]
+		if !has {
+			return nil, true
 		}
-		n, _, err := sc.trace(bare(s))
-		if err != nil {
+		list, ok := v.([]any)
+		if !ok {
 			return nil, false
 		}
-		r := eval(n, event, combo)
-		return r.v, r.known
+		out := make([]map[string]any, len(list))
+		for i, e := range list {
+			if out[i], ok = e.(map[string]any); !ok {
+				return nil, false
+			}
+		}
+		return out, true
 	}
-	whole, ok := evalValue(m)
-	if !ok {
-		n, computed := c.declaredLegs(id, event)
-		return nil, n, computed
+	include, okInclude := entries("include")
+	exclude, okExclude := entries("exclude")
+	if !okInclude || !okExclude {
+		return nil, false
 	}
-	axes := ciruns.Map(whole)
 	combos := []map[string]any{{}}
+	axisKeys := 0
 	for _, key := range sortedMap(axes) {
 		if key == "include" || key == "exclude" {
 			continue
 		}
-		v, ok := evalValue(axes[key])
-		if !ok {
-			n, computed := c.declaredLegs(id, event)
-			return nil, n, computed
-		}
-		list, isList := v.([]any)
+		axisKeys++
+		list, isList := axes[key].([]any)
 		if !isList {
-			list = []any{v}
+			list = []any{axes[key]}
 		}
 		var next []map[string]any
 		for _, base := range combos {
@@ -303,6 +314,9 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 		}
 		combos = next
 	}
+	if axisKeys == 0 {
+		combos = nil
+	}
 	matches := func(entry, combo map[string]any) bool {
 		for k, v := range entry {
 			if have, ok := combo[k]; ok && fmt.Sprint(have) != fmt.Sprint(v) {
@@ -314,8 +328,8 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 	var kept []map[string]any
 	for _, combo := range combos {
 		out := false
-		for _, e := range ciruns.List(axes["exclude"]) {
-			if matches(ciruns.Map(e), combo) {
+		for _, e := range exclude {
+			if matches(e, combo) {
 				out = true
 			}
 		}
@@ -323,17 +337,12 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 			kept = append(kept, combo)
 		}
 	}
-	if len(axes) == 0 || len(kept) == 1 && len(kept[0]) == 0 {
-		kept = nil
-	}
 	// An include entry adds its values to each leg whose axis values it leaves as they are, and
 	// is a leg of its own where it adds to none; a later entry matches the axis values alone.
-	legs := make([]map[string]any, len(kept))
-	for i, combo := range kept {
-		legs[i] = maps.Clone(combo)
+	for _, combo := range kept {
+		legs = append(legs, maps.Clone(combo))
 	}
-	for _, e := range ciruns.List(axes["include"]) {
-		entry := ciruns.Map(e)
+	for _, entry := range include {
 		extends := false
 		for i, combo := range kept {
 			if matches(entry, combo) {
@@ -345,10 +354,57 @@ func (c *jobCounter) legs(id string, job map[string]any, sc scope, event string,
 			legs = append(legs, entry)
 		}
 	}
-	if len(legs) == 0 {
-		legs = []map[string]any{{}}
+	return legs, true
+}
+
+// literal is a matrix value with each expression in it evaluated for the event and the dispatch
+// inputs, as a condition is: a whole ${{ }} gives its value, and a string with ${{ }} inside gives
+// the text it makes. ok is false where an expression's value is not known. A value that an
+// expression gives is not read for expressions again, as GitHub does not.
+func literal(v any, sc scope, event string, combo map[string]any) (any, bool) {
+	value := func(src string) (any, bool) {
+		n, _, err := sc.trace(src)
+		if err != nil {
+			return nil, false
+		}
+		r := eval(n, event, combo)
+		return r.v, r.known
 	}
-	return legs, len(legs), false
+	switch x := v.(type) {
+	case string:
+		if !strings.Contains(x, "${{") {
+			return x, true
+		}
+		if m := wholeExpr.FindStringSubmatch(x); m != nil && !strings.Contains(m[1], "}}") {
+			return value(m[1])
+		}
+		ok := true
+		text := someExpr.ReplaceAllStringFunc(x, func(e string) string {
+			v, known := value(someExpr.FindStringSubmatch(e)[1])
+			ok = ok && known
+			return str(v)
+		})
+		return text, ok
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			var ok bool
+			if out[i], ok = literal(e, sc, event, combo); !ok {
+				return nil, false
+			}
+		}
+		return out, true
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			var ok bool
+			if out[k], ok = literal(e, sc, event, combo); !ok {
+				return nil, false
+			}
+		}
+		return out, true
+	}
+	return v, true
 }
 
 // declaredLegs is a computed matrix's declared largest count on an event.

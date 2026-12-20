@@ -27,9 +27,13 @@ go_binary(
 
 go_test(
     name = "ci-size_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "jobs_test.go",
+        "main_test.go",
+    ],
     # The cases run the built ci-size (main_test.go's binary).
     data = glob(["testdata/**"]) + [":ci-size"],  # keep
     embed = [":ci-size_lib"],
     env = {"CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)"},  # keep
+    deps = ["//tools/bazelci/ciruns"],
 )
