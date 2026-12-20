@@ -12,11 +12,15 @@ bazel/test-inventory.sh                                            # check every
 ```
 
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
-The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, or an option line of `.bazelrc`), and every test on a merge group, the merge train, a schedule or a dispatch of `main`, less those tagged `merge-group-excluded` on all but a schedule; Bazel's test cache answers each cacheable test whose inputs did not change.
+The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below), and every test on a merge group, the merge train, a schedule or a dispatch of `main`, less those tagged `merge-group-excluded` on all but a schedule; Bazel's test cache answers each cacheable test whose inputs did not change.
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it, and the tag alone places it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A test finds the host's programs on the caller's `PATH` and runs under a `HOME` of its own, as `.bazelrc` sets both.
+A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from below Bazel's output base, which on Linux is by default inside the caller's real `HOME`, refuses the caller's own mise config as untrusted, and a test on a developer's machine that ran one would fail where CI's passes.
+So `.bazelrc` runs every test under one program, `--run_under=//bazel/sh:test_path` (`bazel/sh/test-path.sh`), which takes each directory of mise shims off that `PATH` before the test starts; `//bazel/sh:run_under_test` fails where `.bazelrc` runs no test under it.
+Each name is then answered by the real program elsewhere on `PATH`, such as an install directory `mise activate` put there; a `PATH` of shims alone leaves a test the host's programs, and a `PATH` with no shims, as on CI, reaches the test as it is.
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
@@ -112,7 +116,7 @@ Its subject is the runner, not the tree, so CI runs it as the step right after t
 `with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes the test `name`: an `sh_test` that runs `bazel/tools/with-tools.sh`, which resolves the named tools' runfiles and then execs `test`, the wrapped test's executable, with the wrapper's `args`.
 The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env` and `env_inherit` the test runs with, and the tools' data and env (`tool_attributes(names)`).
 `exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
-There is no `--run_under` wrapper.
+It is a target of its own, not the `--run_under` program above, which runs around every test, this wrapper included.
 The Go `go_test`, `go_test_part` and `go_tagged_test` macros accept `tools = [...]`, and so do the Bun `bun_test` and `bun_script_test` (`bazel/bun/defs.bzl`), which then run `bazel/bun/runner.sh` under `with-tools.sh` with the target's deadline around both.
 Tools, a deadline, a database-skip check and a build tag compose around one inner Go test.
 With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
@@ -156,6 +160,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
+- `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
+  `bazel/chromium.bzl`'s repository holds them, fetched by `MODULE.bazel` from Playwright's download hosts or Chrome for Testing's and each held to its sha256.
+  The wrapper sets `PLAYWRIGHT_BROWSERS_PATH` to the repository's root, so Playwright launches the declared browser and downloads nothing.
+  The repository resolves the host library closure of Chrome and its headless shell and lists the host's fontconfig configuration and font files, watches each, and declares their byte digests in its `host-runtime.json`, which the test holds.
+  It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
+
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
@@ -169,7 +179,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
-  The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH`; tmux publishes no binary of its own.
+  The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 `with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.

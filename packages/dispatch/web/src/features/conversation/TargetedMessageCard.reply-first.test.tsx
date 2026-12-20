@@ -12,9 +12,7 @@ function card(attempts: readonly TargetedMessageAttempt[]) {
     <ul>
       <TargetedMessageCard
         body={<p>Ship it.</p>}
-        canAside
-        canBtw
-        canSteer
+        capabilities={{ judged: ["aside", "btw", "steer"] }}
         deleted={null}
         deliveries={attempts}
         header={null}

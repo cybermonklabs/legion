@@ -1,5 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
 import {
@@ -125,6 +132,29 @@ export function TabAgents({
 export function useTabAgents(): TabValues["agents"] {
   const store = useContext(TabValuesContext);
   return useSyncExternalStore(store.subscribeAgents, store.agents);
+}
+
+/** The sessions of `sessionIds` the tab's roster does not show gone, as the rows
+ *  `deliveryAttempts` judges each attempt's session against: those the roster holds, or every one
+ *  while the roster is unknown, which shows none gone. A change of the roster draws again only the
+ *  readers whose answer it changes, so a card reads it and its text is not drawn again each time
+ *  the roster goes unknown and comes back. */
+export function useTabLiveSessions(
+  sessionIds: readonly string[]
+): readonly { readonly session_id: string }[] {
+  const store = useContext(TabValuesContext);
+  const live = useSyncExternalStore(store.subscribeAgents, () => {
+    const agents = store.agents();
+    return JSON.stringify(
+      agents === undefined
+        ? sessionIds
+        : sessionIds.filter((id) => agents.some((agent) => agent.session_id === id))
+    );
+  });
+  return useMemo(
+    () => (JSON.parse(live) as string[]).map((session_id) => ({ session_id })),
+    [live]
+  );
 }
 
 /** Whether activity at `at` is unread under the tab's unread boundary (`isUnread`); a change of

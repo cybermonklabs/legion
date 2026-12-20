@@ -198,15 +198,10 @@ process.exit = (code) => {
   const hook = startToolHook(options, options.transcriptPath, preload)
   let pid = 0
   try {
-    await waitFor(
-      async () => {
-        pid = Number(existsSync(held) ? readFileSync(held, "utf8") : "")
-        return pid > 0
-      },
-      `the shipped tool hook to stop where Codex kills it (${point})`,
-      undefined,
-      10_000,
-    )
+    await waitFor(async () => {
+      pid = Number(existsSync(held) ? readFileSync(held, "utf8") : "")
+      return pid > 0
+    }, `the shipped tool hook to stop where Codex kills it (${point})`)
   } catch (error) {
     writeFileSync(release, "")
     await hook.end()

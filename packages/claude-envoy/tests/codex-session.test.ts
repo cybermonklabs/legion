@@ -41,8 +41,8 @@ import {
   resetUserTurnAcceptsForTests,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -752,6 +752,7 @@ describe("the Codex live view", () => {
   // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
   // for an id it moved off, or once it stopped, while that retake waits.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
+    useRowGuard(15_000)
     const nats = new FakeNats()
     const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
     const subject = agentStreamControlSubject("s15")
@@ -3586,7 +3587,6 @@ if (process.argv[2] === "app-server") {
         broker.subscribed.includes(agentStreamControlSubject(sessionId)),
       "the real Codex server's session and transcript follower",
       state,
-      HANG_GUARD_MS,
     )
     broker.deliver(agentStreamControlSubject(sessionId), JSON.stringify({ type: "watch" }))
     broker.deliverRelay(sessionId, {
@@ -3629,7 +3629,6 @@ if (process.argv[2] === "app-server") {
         ),
       "the unresolved accept's real consumer NAK",
       state,
-      HANG_GUARD_MS,
     )
     expect(existsSync(log)).toBe(false)
     expect(
@@ -3646,7 +3645,6 @@ if (process.argv[2] === "app-server") {
       async () => existsSync(log) && queued().length === 1,
       "heartbeat recovery to queue the deferred Send",
       state,
-      HANG_GUARD_MS,
     )
     expect(queued()).toHaveLength(1)
     const prompt = queued()[0]?.slice("--message=".length) ?? ""
@@ -3672,7 +3670,6 @@ if (process.argv[2] === "app-server") {
         broker.published.some((frame) => frame.payload.includes("after-fallback-native-row")),
       "the follower to read the recovered Send's native row",
       state,
-      HANG_GUARD_MS,
     )
     const file = userTurnStateFile(homes.pluginData, sessionId)
     await waitFor(
@@ -3682,7 +3679,6 @@ if (process.argv[2] === "app-server") {
         ) === true,
       "the recovered Send's confirmed native receipt",
       state,
-      HANG_GUARD_MS,
     )
     expect(prompt.startsWith(`[[dispatch-message:${MESSAGE}]]\n`)).toBe(true)
     expect(queued()).toHaveLength(1)

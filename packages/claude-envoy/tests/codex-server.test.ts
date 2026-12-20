@@ -1,10 +1,11 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -16,7 +17,9 @@ import { waitFor } from "./channel-session-harness"
 import { codexHomes, codexHostExecutable, startCodexServer } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
 
+// Each row's waits end by the file's guard (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(HANG_GUARD_MS)
+beforeEach(() => useRowGuard(HANG_GUARD_MS))
 const scratch = temporaryDirectories("codex-server-ingress")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
@@ -128,7 +131,6 @@ if (process.argv[2] === "app-server") {
       async () => broker.subscribed.includes(deliverSubject(SESSION)),
       "the Codex server's consumer subscription",
       server.stderr,
-      HANG_GUARD_MS,
     )
   } catch (error) {
     await stop()
@@ -197,7 +199,6 @@ test("a Codex fallback card is unmarked and never becomes a Send's native receip
         ),
       "the fallback card's consumer ACK",
       rig.server.stderr,
-      HANG_GUARD_MS,
     )
     expect(rig.requests).toEqual([`/api/v1/messages/${MESSAGE}/deliveries/1/accept`])
     expect(rig.queued()).toHaveLength(1)
@@ -241,7 +242,6 @@ test("unreadable Codex transcript readiness defers a frame without accepting or 
         ),
       "the unreadable transcript's consumer NAK",
       rig.server.stderr,
-      10_000,
     )
     expect(rig.requests).toEqual([])
     expect(rig.queued()).toEqual([])
@@ -264,7 +264,6 @@ test("unreadable Codex transcript readiness defers a frame without accepting or 
         rig.broker.published.some((frame) => frame.payload.includes("transcript-now-readable")),
       "the recovered transcript follower",
       rig.server.stderr,
-      HANG_GUARD_MS,
     )
     rig.send("_INBOX.readable")
     await waitFor(
@@ -274,7 +273,6 @@ test("unreadable Codex transcript readiness defers a frame without accepting or 
         ),
       "the redelivered Send's consumer ACK",
       rig.server.stderr,
-      HANG_GUARD_MS,
     )
     expect(rig.requests).toEqual([`/api/v1/messages/${MESSAGE}/deliveries/1/accept`])
     expect(rig.queued()).toEqual([`[[dispatch-message:${MESSAGE}]]\nstored Send`])

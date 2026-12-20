@@ -103,6 +103,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//scripts:package.json",
     ],
     visibility = ["//visibility:public"],
 )
@@ -430,6 +431,14 @@ exports_files(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
     ],
+)
+
+# The Claude Code release CI's Claude Code tests and the tester panes run, which
+# //.github/scripts:check_claude_code_pin holds to the bridge's coverage list.
+# keep
+exports_files(
+    [".claude-code-pin"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
@@ -814,6 +823,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-bot-check:all_files",
@@ -858,6 +868,7 @@ filegroup(
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/internal/alonetest:all_files",
+        "//packages/envoy/internal/bodybudget:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
@@ -902,6 +913,8 @@ filegroup(
         "//packages/envoy/internal/cipher/oauthstore:all_files",
         "//packages/envoy/internal/cipher/oauthwire:all_files",
         "//packages/envoy/internal/cipher/placeholder:all_files",
+        "//packages/envoy/internal/cipher/podperson:all_files",
+        "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
@@ -1090,6 +1103,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
+        "//packages/envoy/internal/dispatch/text/fencecases:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",
         "//packages/envoy/internal/dispatch/text/nuljson:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
@@ -1118,6 +1132,12 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/intake/bodies:all_files",
+        "//packages/envoy/internal/intake/delivery:all_files",
+        "//packages/envoy/internal/intake/importtest:all_files",
+        "//packages/envoy/internal/intake/intaketest:all_files",
+        "//packages/envoy/internal/intake/receiver:all_files",
+        "//packages/envoy/internal/intake/stores:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
@@ -1141,6 +1161,7 @@ filegroup(
         "//packages/envoy/internal/lint/errorbody:all_files",
         "//packages/envoy/internal/lint/evalsimports:all_files",
         "//packages/envoy/internal/lint/eventinsert:all_files",
+        "//packages/envoy/internal/lint/eventtypes:all_files",
         "//packages/envoy/internal/lint/expectsreply:all_files",
         "//packages/envoy/internal/lint/fixtureimports:all_files",
         "//packages/envoy/internal/lint/formgate:all_files",
@@ -1210,6 +1231,7 @@ filegroup(
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
         "//packages/envoy/internal/serverwait:all_files",
+        "//packages/envoy/internal/serviceboot:all_files",
         "//packages/envoy/internal/session:all_files",
         "//packages/envoy/internal/shapetest:all_files",
         "//packages/envoy/internal/shellword:all_files",

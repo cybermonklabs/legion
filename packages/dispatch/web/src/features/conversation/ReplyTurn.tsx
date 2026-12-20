@@ -13,7 +13,12 @@ import { Avatar } from "./Avatar";
 import { acceptedAsUserTurn, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
-import { DeliveryRetry, DeliveryStatus, type TargetedMessageAttempt } from "./TargetedMessageCard";
+import {
+  DeliveryRetry,
+  DeliveryStatus,
+  type RetryCapabilities,
+  type TargetedMessageAttempt,
+} from "./TargetedMessageCard";
 
 /** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
  *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
@@ -44,9 +49,7 @@ export interface ReplyDelivery {
   readonly answeredBy?: Actor;
   readonly attempts: readonly TargetedMessageAttempt[];
   readonly retry?: {
-    readonly canAside: boolean;
-    readonly canBtw: boolean;
-    readonly canSteer: boolean;
+    readonly capabilities: RetryCapabilities;
     readonly onRetry: (delivery: MessageDeliveryMode) => void;
     readonly retrying: boolean;
   };
@@ -158,9 +161,7 @@ export function ReplyTurn({
             />
             {retry === undefined ? null : (
               <DeliveryRetry
-                canAside={retry.canAside}
-                canBtw={retry.canBtw}
-                canSteer={retry.canSteer}
+                capabilities={retry.capabilities}
                 latest={delivery.attempts.at(-1)}
                 onRetry={retry.onRetry}
                 retrying={retry.retrying}

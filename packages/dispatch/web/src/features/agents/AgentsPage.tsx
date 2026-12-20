@@ -212,7 +212,7 @@ function AgentExchangeReply({
                 reply.target,
                 liveAgents
               ),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -288,9 +288,7 @@ function AgentTargetedMessage({
           </QuotableText>
         </>
       }
-      canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
-      canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
-      canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
+      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
       deleted={postDeletion(read.message)}
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],

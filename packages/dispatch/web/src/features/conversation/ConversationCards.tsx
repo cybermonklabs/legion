@@ -86,7 +86,7 @@ import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
-import { useTabAgents, useUnread } from "./tab-values";
+import { useTabAgents, useTabLiveSessions, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
 /** The session a thread's newest attempt reached, or the target it was aimed at: what the card
@@ -196,10 +196,12 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
+  const liveSessions = useTabLiveSessions(
+    (reply.deliveries ?? []).map((attempt) => attempt.session_id)
+  );
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
@@ -207,7 +209,6 @@ function ConversationReply({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -250,9 +251,9 @@ function ConversationReply({
                 reply.deliveries ?? [],
                 targetName,
                 root.root.target,
-                agents
+                liveSessions
               ),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
       }
@@ -932,12 +933,12 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the read of the delivery targets' rows settles (`useTabAgents`).
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
+  const liveSessions = useTabLiveSessions(
+    (item.root.deliveries ?? []).map((attempt) => attempt.session_id)
+  );
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
@@ -945,7 +946,6 @@ export function TargetedMessageTurn({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
   return (
@@ -961,16 +961,14 @@ export function TargetedMessageTurn({
           <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
+      capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(
         item.root.deliveries ?? [],
         targetName,
         item.root.target,
-        agents
+        liveSessions
       )}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
