@@ -559,13 +559,19 @@ func unavailableConn(t testing.TB) *natsgo.Conn {
 	return conn
 }
 
-// newRegistryListener is the /v1 mux over registry alone, with no NATS connection and no store
-// behind it, for a registry a test runs in a bubble.
-func newRegistryListener(registry *legionAgentRegistry) *legionListener {
-	deps := &listenerDeps{legionAgents: registry}
-	mux := http.NewServeMux()
-	registerV1Routes(mux, deps, "test-machine", logging.New("test"))
-	return &legionListener{deps: deps, mux: mux}
+// wantAgentsUnavailable asserts that the /v1/legion/agents route answers a GET of an issue's
+// agents 503 over registry, and returns the answer's body. It calls that route's own handler, not
+// the /v1 mux: roles-v-architecture reads a request served through an http.Handler as reaching
+// every route behind it, and a test in a bubble runs this one.
+func wantAgentsUnavailable(t testing.TB, registry *legionAgentRegistry) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	serve := legionAgentsHandler(&listenerDeps{legionAgents: registry}, logging.New("test"))
+	serve(recorder, httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/v1/legion/agents?issue=INFRA-448", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /v1/legion/agents?issue=INFRA-448 = %d %s, want 503", recorder.Code, recorder.Body.String())
+	}
+	return recorder.Body.String()
 }
 
 // wantServing asserts that registry serves want, the store its last successful open returned,
@@ -610,10 +616,9 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 			return opened, nil
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
 
 		testwait.Receive(t, "the registry to reach its fourth open without a reconnect", fourthOpen)
-		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		body := wantAgentsUnavailable(t, registry)
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: timeout") {
 			t.Fatalf("the 503 = %s, want it to name the failed open", body)
 		}
@@ -686,7 +691,6 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
 
 		testwait.Until(t, "the registry to report the failed move", func() (string, bool) {
 			output := logs.String()
@@ -694,7 +698,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		})
 		// Not the store on the replaced connection: opens on the closed connection fail,
 		// so the routes answer 503 until a healthy connection comes.
-		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		body := wantAgentsUnavailable(t, registry)
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: ") {
 			t.Fatalf("the 503 = %s, want it to say the registry is unavailable", body)
 		}
