@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 // definitionsDir is where the agent definitions a test reads as fixtures are:
@@ -231,6 +233,16 @@ func TestParseFrontMatter(t *testing.T) {
 	if all.Tools != nil {
 		t.Errorf("a definition with no tools key has tools %q; want nil, every tool", all.Tools)
 	}
+	if !slices.Equal(all.Compaction, DefaultCompaction) {
+		t.Errorf("a definition with no compaction key has order %q; want %q", all.Compaction, DefaultCompaction)
+	}
+	ordered, err := Parse([]byte("---\nname: ordered\ncompaction: [soft, shake]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []event.Method{event.MethodSoft, event.MethodShake}; !slices.Equal(ordered.Compaction, want) {
+		t.Errorf("compaction order %q; want %q", ordered.Compaction, want)
+	}
 	none, err := Parse([]byte("---\nname: none\ntools: []\n---\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -244,6 +256,7 @@ func TestParseFrontMatter(t *testing.T) {
 		"---\nname: x\n",
 		"---\nname: [x\n---\n",
 		"---\nname: x\nmodel: {a: b}\n---\n",
+		"---\nname: x\ncompaction: [shake, open]\n---\n",
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("Parse(%q) accepted it", bad)
@@ -260,7 +273,7 @@ func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
 	}
 	deploy := Deployment{Providers: map[string]Provider{
 		"gw": {API: agentloop.AnthropicMessages, BaseURL: "http://127.0.0.1:1", TokenFile: token,
-			Account: "team-a", Prices: map[string]agentloop.Price{"m": {Input: 1}}},
+			Account: "team-a", Models: map[string]ModelEntry{"m": {Price: agentloop.Price{Input: 1}, Vision: true, ImageLimit: 20, RemoteCompaction: true}}},
 	}}
 	model, err := deploy.Model(Route{Provider: "gw", Model: "m", Effort: "high"})
 	if err != nil {
@@ -268,6 +281,9 @@ func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
 	}
 	if model.ID != "m" || model.Effort != "high" || model.Endpoint.Kind != agentloop.AnthropicMessages || model.Price.Input != 1 {
 		t.Errorf("model %+v", model)
+	}
+	if e := deploy.Entry(Route{Provider: "gw", Model: "m"}); !e.Vision || e.ImageLimit != 20 || !e.RemoteCompaction {
+		t.Errorf("the model's entry %+v", e)
 	}
 	read := func() string {
 		got, err := model.Endpoint.Token(context.Background())

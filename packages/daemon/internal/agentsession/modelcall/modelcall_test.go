@@ -79,8 +79,8 @@ func TestACutStreamFallsBackToTheNextModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply.Fault != nil || reply.Model != "m2" || reply.API != string(agentloop.AnthropicMessages) || reply.APIVersion != "2023-06-01" ||
-		out.Answer.ServedModel() != "m2-served" {
+	if reply.Fault != nil || reply.Model != "m2" || reply.ServedModel != "m2-served" || reply.API != string(agentloop.AnthropicMessages) ||
+		reply.APIVersion != "2023-06-01" || out.Answer.ServedModel() != "m2-served" {
 		t.Errorf("the reply's record %+v, served by %q; want p2's model m2 and API, served by m2-served", reply, out.Answer.ServedModel())
 	}
 	var call *event.Item

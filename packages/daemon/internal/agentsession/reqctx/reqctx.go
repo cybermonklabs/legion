@@ -1,14 +1,18 @@
 // Package reqctx builds each model request of a session from its log, and the window items the
 // compaction methods soft and shake open the next context window with.
 //
-// A request is the head, fixed for the window (the role prompt, the rules and the skills index),
-// then the newest checkpoint's window items, then the events after the seq it covers. Within a
-// window a request only grows at its end, so a provider's prompt cache holds until the next
-// compaction: nothing earlier is rewritten, a document change is a tool call at the end, and the
-// head changes only at a window boundary.
+// A request is the window's head (the role prompt, the rules and the skills index as one system
+// prompt, and the tools), recorded in the checkpoint that opened the window, then that
+// checkpoint's window items, then the events after the seq it covers. Within a window a request
+// only grows at its end, so a provider's prompt cache holds until the next compaction: nothing
+// earlier is rewritten, a document change is a tool call at the end, and the head is built again
+// only when a new checkpoint opens a window.
 package reqctx
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -87,9 +91,33 @@ type Target struct {
 	Model string
 }
 
-// Build is the request a model call of the window sends to target, offering tools. Its history is
-// the previous request's messages, up to the newest reply, and its input what was added since.
-func Build(h Head, w Window, target Target, tools []agentloop.ToolSpec) (modelcall.Request, error) {
+// WindowHead is the head a window opens with: h as one system prompt, and the tools, with a digest
+// of both. The driver records it in the checkpoint that opens the window (the session's open
+// checkpoint, or a compaction's), so it is built again only at a window boundary: a definition or
+// skill file that changes within a window changes no request of it.
+func WindowHead(h Head, tools []agentloop.ToolSpec) event.WindowHead {
+	head := event.WindowHead{SystemPrompt: h.System(), Tools: make([]event.ToolSpec, len(tools))}
+	for i, t := range tools {
+		head.Tools[i] = event.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
+	}
+	data, _ := json.Marshal(struct {
+		SystemPrompt string           `json:"system_prompt"`
+		Tools        []event.ToolSpec `json:"tools"`
+	}{head.SystemPrompt, head.Tools})
+	sum := sha256.Sum256(data)
+	head.Digest = hex.EncodeToString(sum[:])
+	return head
+}
+
+// Build is the request a model call of the window sends to target. Its system prompt and tools are
+// the window's head, from the checkpoint that opened the window; current, the head a window would
+// open with now, serves only a window whose checkpoint records none. Its history is the previous
+// request's messages, up to the newest reply, and its input what was added since.
+func Build(current event.WindowHead, w Window, target Target) (modelcall.Request, error) {
+	head := current
+	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
+		head = *w.Checkpoint.WindowHead
+	}
 	items, err := Items(w, target)
 	if err != nil {
 		return modelcall.Request{}, err
@@ -105,7 +133,11 @@ func Build(h Head, w Window, target Target, tools []agentloop.ToolSpec) (modelca
 			break
 		}
 	}
-	return modelcall.Request{System: h.System(), History: msgs[:split], Input: msgs[split:], Tools: tools}, nil
+	tools := make([]agentloop.ToolSpec, len(head.Tools))
+	for i, t := range head.Tools {
+		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
+	}
+	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split], Input: msgs[split:], Tools: tools}, nil
 }
 
 // noResult answers a call the log holds no result for once its reply is over, as one its turn's
