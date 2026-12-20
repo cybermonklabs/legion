@@ -4319,7 +4319,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
-			writeJSON(w, refusal.status, refusal)
+			writeJSON(w, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason})
 			return
 		}
 		// The registration writes the session's entry under the lock it holds, and a write the
