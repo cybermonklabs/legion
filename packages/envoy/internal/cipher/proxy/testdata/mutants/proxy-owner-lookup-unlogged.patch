@@ -4,16 +4,16 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_owner.go b/packages/envoy/internal/cipher/proxy/github_owner.go
-index f00cdc5e6d3..75baa171fc0 100644
+index 4aca12273c5..92f9c6490f8 100644
 --- a/packages/envoy/internal/cipher/proxy/github_owner.go
 +++ b/packages/envoy/internal/cipher/proxy/github_owner.go
-@@ -235,7 +235,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
+@@ -239,7 +239,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
  		for _, value := range secret.Values {
  			token := value.token
- 			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
+ 			status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
 -			if l.line != nil {
 +			// MUTANT: an owner lookup writes no line.
 +			if false && l.line != nil {
- 				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
+ 				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
  				if err != nil {
  					asked.reason = err.Error()
