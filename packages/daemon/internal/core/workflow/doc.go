@@ -658,10 +658,13 @@
 // as a pass would (To move on), its run ending failed, returning nowhere, and the agent of T's step
 // is told once that its fail stands and the work is on main, by role_message to r's claim where the
 // issue's key is an issue key, under the told mark "attestation-failure-on-main" keyed as a
-// rejection's tell below on T's own pull request at r.Commit. Otherwise the failure returns the rest
-// (To return), at reviewing where T's work is on main as at a test, since no round sends back work
-// on main. Every taken report clears the mark of the row it writes; a current report that is not
-// late also clears it on T's rows at earlier places, whose reports stay.
+// rejection's tell below on T's own pull request at r.Commit, with the entry of r's run, and with
+// r.Role before that entry where r.Role is not the reviewer, since each role numbers its entries
+// apart: so a tester's tell never stands for the reviewer's at the same head, while the reviewer's
+// fail and a request for changes at that head tell it once between them. Otherwise the failure
+// returns the rest (To return), at reviewing where T's work is on main as at a test, since no round
+// sends back work on main. Every taken report clears the mark of the row it writes; a current
+// report that is not late also clears it on T's rows at earlier places, whose reports stay.
 // The loader sets the mark only from the stored defect the record_defect carrier linked to that
 // row's report.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to

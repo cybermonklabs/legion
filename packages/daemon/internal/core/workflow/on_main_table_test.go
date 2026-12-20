@@ -59,7 +59,7 @@ func TestOnMainTable(t *testing.T) {
 		{name: "an_own_testers_failure_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "evidence m<-m fail", msToldM,
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "evidence m<-m fail", msToldMTester,
 				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",

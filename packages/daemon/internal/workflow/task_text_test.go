@@ -506,6 +506,27 @@ func TestAStartNamesAReviewersVerdictAsTheReviewers(t *testing.T) {
 	}
 }
 
+// A start after a join renders a reviewer's two facts on two lines with two labels: its own verdict
+// (reviewerVerdictLabel) and the review decision GitHub holds (githubDecisionLabel). The row carries
+// both since the reviewer-verdict contract entry, and before the distinct label the decision line
+// read "Reviewer's verdict" too, so a joined start showed the same label twice.
+func TestAJoinedStartNamesTheVerdictAndTheGitHubDecisionApart(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
+	row := record.PhaseRow{Role: claim.RoleReviewer, Verdict: "fail",
+		Decision: &record.ReviewDecision{State: "changes_requested", Head: "head-one"}}
+	report := joinedStartReport(issue, []record.PhaseRow{row}, priorReports{})
+	if want := " " + reviewerVerdictLabel + ": fail."; !strings.Contains(report, want) {
+		t.Errorf("the joined start's report %q does not hold the reviewer's verdict %q", report, want)
+	}
+	if want := " " + githubDecisionLabel + ": changes_requested at head head-one."; !strings.Contains(report, want) {
+		t.Errorf("the joined start's report %q does not hold the GitHub decision %q", report, want)
+	}
+	if n := strings.Count(report, reviewerVerdictLabel+":"); n != 1 {
+		t.Errorf("the joined start's report names %q %d times, want once: the decision line carries its own label", reviewerVerdictLabel, n)
+	}
+}
+
 // wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
 // `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
 // (planSteps on record.BuiltinDeployment.Roles).

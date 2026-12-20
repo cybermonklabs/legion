@@ -306,12 +306,14 @@ const (
 	msOwnRequestM1    = "role_message to=v body=A review of task m's pull request at head m1 requested changes in task m's step. Task m's own work is already on main, and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back."
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
 	// msStandsM and msStandsT are what the agent of the failed step is told once its fail stands
-	// (tellFailStands): m's tester of m's own work, t's tester of a and c; msToldM and msToldT are
-	// their told marks.
-	msStandsM = "role_message to=t body=The fail of task m's step at head m1 stands, and task m's own work is already on main, so no return can take that work back. Legion recorded a defect of the issue for it, which the issue's next change carries."
-	msStandsT = "role_message to=t body=The fail of task t's step at head t1 stands, and the work of the tasks it fails, [a c], is already on main, so no return can take that work back. Legion recorded a defect of the issue for each, which the issue's next change carries."
-	msToldM   = "told attestation-failure-on-main L-7:3:m:1:0:task m's pull request:m1"
-	msToldT   = "told attestation-failure-on-main L-7:3:t:1:1:task t's pull request:t1"
+	// (tellFailStands): m's tester of m's own work, t's tester of a and c; msToldMTester and msToldT
+	// are their told marks, which name the tester (tellOnce), and msToldM is the told mark of m's
+	// reviewer at m1, which names no role.
+	msStandsM     = "role_message to=t body=The fail of task m's step at head m1 stands, and task m's own work is already on main, so no return can take that work back. Legion recorded a defect of the issue for it, which the issue's next change carries."
+	msStandsT     = "role_message to=t body=The fail of task t's step at head t1 stands, and the work of the tasks it fails, [a c], is already on main, so no return can take that work back. Legion recorded a defect of the issue for each, which the issue's next change carries."
+	msToldM       = "told attestation-failure-on-main L-7:3:m:1:0:task m's pull request:m1"
+	msToldMTester = "told attestation-failure-on-main L-7:3:m:tester:1:0:task m's pull request:m1"
+	msToldT       = "told attestation-failure-on-main L-7:3:t:tester:1:1:task t's pull request:t1"
 )
 
 func TestMergedStandsTable(t *testing.T) {
@@ -340,7 +342,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "row7_c1_own_tester_merged",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, true),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m fail", msToldM,
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m fail", msToldMTester,
 				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
@@ -515,7 +517,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site3_attests_false_merged",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=done wait= pass=0 pull=merged joinAttempt=0", msToldM,
+			want: []string{"task m: at=2 state=done wait= pass=0 pull=merged joinAttempt=0", msToldMTester,
 				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
