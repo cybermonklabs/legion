@@ -68,7 +68,7 @@ func rewritingFixtures() bool {
 //	  }],
 //	  "answerRows": [{                       the rows it adds to answers.json, with no since
 //	    "id": "<AnswerID>", "routes": ["METHOD /path"], "noBody": false,
-//	    "typedSettings": [{"key": "<settings key>"}]
+//	    "typedSettings": [{"key": "<settings key>"}, {"key": "<settings key>", "until": true}]
 //	  }],
 //	  "enumeratedRows": [{                   the rows it adds to enumerated-fields.json, with no since
 //	    "answer": "<AnswerID>", "keyPath": "<key path>", "values": ["<value>"],
@@ -80,7 +80,10 @@ func rewritingFixtures() bool {
 // holds nothing but its change. A row of answerRows of an answer no row before it names is the
 // whole row, and arrives at the entry's number; one of an answer a row before it names holds only
 // the routes and the typed settings the entry adds to that row, and that row's own noBody. A typed
-// setting is its key alone: it is typed from the entry on. A row of enumeratedRows names a field
+// setting is its key alone: it is typed from the entry on. `"until": true` beside the key says the
+// entry takes the key off the settings instead: the row's typing of it with no end, which the row
+// before it holds, ends at the contract below the entry's number (contractEntry.endedSettings),
+// and stays where it stands in the row. A row of enumeratedRows names a field
 // and the values the entry adds to it, each arriving at the entry's number; a field no row before
 // it declares is a new row. `"open": true` says the entry ends the field's enumeration at its own
 // number, the row's openFrom (EnumeratedField.OpenFrom): such a row is one a row before it
@@ -121,9 +124,11 @@ type entryAnswerRow struct {
 	TypedSettings []entryTypedSetting `json:"typedSettings,omitempty"`
 }
 
-// entryTypedSetting is one settings key an entry's row of answers.json types from the entry on.
+// entryTypedSetting is one settings key an entry's row of answers.json types from the entry on, or,
+// with Until, stops typing below the entry.
 type entryTypedSetting struct {
-	Key string `json:"key"`
+	Key   string `json:"key"`
+	Until bool   `json:"until,omitempty"`
 }
 
 // entryEnumeratedRow is one row an entry adds to enumerated-fields.json (entryFixture), and Open
@@ -433,12 +438,20 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 		return nil, refused("adds two rows of the %s answer to answers.json", id)
 	}
 	for _, added := range entry.fixture.AnswerRows {
-		typed := make([]TypedSetting, len(added.TypedSettings))
-		for i, setting := range added.TypedSettings {
-			typed[i] = TypedSetting{Key: setting.Key, Since: entry.number}
+		var typed []TypedSetting
+		var ended []string
+		for _, setting := range added.TypedSettings {
+			if setting.Until {
+				ended = append(ended, setting.Key)
+				continue
+			}
+			typed = append(typed, TypedSetting{Key: setting.Key, Since: entry.number})
 		}
 		at := slices.IndexFunc(after, func(row Answer) bool { return row.ID == added.ID })
 		if at < 0 {
+			if len(ended) > 0 {
+				return nil, refused("ends `settings.%s` on the %s row of answers.json, and no row before it names that answer", ended[0], added.ID)
+			}
 			row := Answer{ID: added.ID, Routes: slices.Clone(added.Routes), Since: entry.number, NoBody: added.NoBody}
 			if len(typed) > 0 {
 				row.TypedSettings = typed
@@ -460,8 +473,16 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 				return nil, refused("types `settings.%s` on the %s row of answers.json, and that row types it already", setting.Key, added.ID)
 			}
 		}
+		settings := before.TypedSettings
+		for _, key := range ended {
+			held := slices.IndexFunc(settings, func(setting TypedSetting) bool { return setting.Key == key && setting.Until == 0 })
+			if held < 0 {
+				return nil, refused("ends `settings.%s` on the %s row of answers.json, and that row holds no typing of it with no end", key, added.ID)
+			}
+			settings[held].Until = entry.number - 1
+		}
 		after[at].Routes = append(before.Routes, added.Routes...)
-		after[at].TypedSettings = append(before.TypedSettings, typed...)
+		after[at].TypedSettings = append(settings, typed...)
 	}
 	return after, nil
 }
@@ -678,8 +699,20 @@ func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 			return nil, fmt.Errorf("the entry at %d edits the %s row of answers.json, which an entry fixture cannot write: an entry adds routes and typed settings to a row and edits none it holds", number, is.ID)
 		}
 		row := entryAnswerRow{ID: is.ID, Routes: slices.Clone(is.Routes[len(was.Routes):]), NoBody: is.NoBody}
-		if !slices.Equal(was.TypedSettings, is.TypedSettings[:min(len(was.TypedSettings), len(is.TypedSettings))]) {
-			return nil, fmt.Errorf("the entry at %d edits a typed setting of the %s row of answers.json, which an entry fixture cannot write: an entry adds a typed setting and edits none", number, is.ID)
+		if len(is.TypedSettings) < len(was.TypedSettings) {
+			return nil, fmt.Errorf("the entry at %d removes a typed setting of the %s row of answers.json, which an entry fixture cannot write: an entry adds or ends a typed setting and removes none", number, is.ID)
+		}
+		for place, held := range was.TypedSettings {
+			now := is.TypedSettings[place]
+			if now == held {
+				continue
+			}
+			ended := held
+			ended.Until = number - 1
+			if held.Until != 0 || now != ended {
+				return nil, fmt.Errorf("the entry at %d edits the typing of `settings.%s` on the %s row of answers.json, which an entry fixture cannot write: an entry ends a typed setting with no end below its own number and edits none otherwise", number, held.Key, is.ID)
+			}
+			row.TypedSettings = append(row.TypedSettings, entryTypedSetting{Key: held.Key, Until: true})
 		}
 		for _, setting := range is.TypedSettings[len(was.TypedSettings):] {
 			if setting.Since != number || setting.Until != 0 {
@@ -1245,6 +1278,37 @@ func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
 		t.Errorf("the examples in the reverse order composed with %v, want the refusal %q", err, want)
 	}
 	t.Logf("the reverse order is refused: %v", err)
+}
+
+// An entry's row of answers.json ends a typed setting with `{"key": .., "until": true}`: the row
+// before it types that key with no end, and the composition ends it at the contract below the
+// entry's number, which is what answers.json says of a key no reader from the entry on types
+// (contractEntry.endedSettings). The control is the same row naming a key the row before it does
+// not type with no end: the composition refuses it, naming the key and the answer, so a fixture
+// that ends a key twice, or one no row types, is red rather than quietly composed.
+func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
+	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
+		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
+	ending := func(key string) []numberedFixture {
+		return []numberedFixture{{name: "20990707070707_end-setting", number: 101, fixture: entryFixture{
+			AnswerRows: []entryAnswerRow{{ID: AnswerState, Routes: []string{},
+				TypedSettings: []entryTypedSetting{{Key: key, Until: true}}}},
+		}}}
+	}
+	composed, err := composeEntries(base, ending("review_round_cap"))
+	if err != nil {
+		t.Fatalf("the entry that ends `settings.review_round_cap`: %v", err)
+	}
+	want := []TypedSetting{{Key: "review_round_cap", Since: 86, Until: 100}}
+	if got := composed[len(composed)-1].Answers[0].TypedSettings; !reflect.DeepEqual(got, want) {
+		t.Errorf("the state's row types %+v after the entry, want %+v: the key is typed below the entry and no higher", got, want)
+	}
+	_, err = composeEntries(base, ending("worker_boot_timeout_seconds"))
+	const refusal = "ends `settings.worker_boot_timeout_seconds` on the state row of answers.json, and that row holds no typing of it with no end"
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
+	}
+	t.Logf("the control is refused: %v", err)
 }
 
 // pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check

@@ -240,8 +240,7 @@ const MEMORY_SAMPLE_MS = 5_000;
  *    and the bound is 20 s. They ran no preparation before the lane's `bun test`, since the
  *    lanes' scripts then had none, and a names run still runs none (`testCommandOf`).
  *  Together they keep the report inside the 60 s that the step's `timeout --kill-after` gives the
- *  tool after the stop. .github/ci-notes/dispatch-unit-repeat.md ("The two bounds of a stop")
- *  gives every reading. A caller sets either bound with its variable, a whole number of
+ *  tool after the stop. A caller sets either bound with its variable, a whole number of
  *  milliseconds. */
 const stopBounds = {
   grace: { variable: "DISPATCH_UNIT_REPEAT_STOP_GRACE_MS", defaultMs: 10_000 },

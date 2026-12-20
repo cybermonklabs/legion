@@ -5,7 +5,6 @@
 # released contract's number plus the stamp's entry count, `order stamped`, and each entry's slug
 # with the number the stamp gives it. An archive built without the stamp reports `order id`, and
 # fails.
-# why: .github/ci-notes/release.md#contract-order
 #
 # Who runs it, and what it takes:
 #

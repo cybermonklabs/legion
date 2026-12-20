@@ -157,7 +157,7 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},
 		{"missing OpenAPI document", func(t *testing.T, b *Browser) {
 			removeFixture(t, b.Root+"/packages/contracts/generated/dispatch-api-v1/openapi.json")
-		}, "dispatch-openapi.json"},
+		}, "packages/contracts/generated/dispatch-api-v1/openapi.json"},
 		{"missing tool", func(t *testing.T, b *Browser) { removeFixture(t, b.Root+"/tools/weed") }, "browser runtime tool is missing: weed"},
 		{"missing PostgreSQL server", func(t *testing.T, b *Browser) {
 			b.PostgreSQLBin = b.Root + "/pg/missing"

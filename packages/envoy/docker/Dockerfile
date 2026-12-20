@@ -73,16 +73,18 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract generation before it read no
 # more: packages/dispatch, packages/contracts (its devDependencies hold the pinned generators),
-# packages/proof-editor, and the root workspace, which supplies what scripts/third-party-notices.ts
-# imports (that script is imported by packages/dispatch/web/vite.config.ts). Every manifest is
-# still copied above: the lockfile resolves against all of them. packages/design, a workspace
-# dependency of packages/dispatch, is linked with no filter of its own: the SPA reads only its
-# theme stylesheet, which imports nothing. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @legion/dispatch-web,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below
-# fails with `Cannot find package 'spdx-expression-parse'`.
+# packages/proof-editor, the root workspace and the scripts workspace, which together supply what
+# scripts/third-party-notices.ts imports (that script is imported by
+# packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx packages from the
+# root's. Every manifest is still copied above: the lockfile resolves against all of them.
+# packages/design, a workspace dependency of packages/dispatch, is linked with no filter of its
+# own: the SPA reads only its theme stylesheet, which imports nothing. Each pattern begins with ./
+# because Bun reads a pattern without one as a package name, and the three packages are named
+# @legion/dispatch-web, @legion/contracts and @legion/proof-editor. Remove `--filter './'` and
+# `bun run build:web` below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -95,7 +97,8 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
-    --filter './packages/proof-editor'
+    --filter './packages/proof-editor' \
+    --filter './scripts'
 
 # `bun run contracts` runs go and gofmt: the toolchain stage's Go, which runs on this Debian base
 # as built. GOTOOLCHAIN=local keeps a go.mod or go.work bump from downloading another Go here, and
@@ -264,6 +267,9 @@ COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispat
 # crypto/x509 reads the system roots from (/etc/ssl/certs among them), so no binary here trusts an
 # RDS CA for any other connection; the smoke test (internal/smoke/rdsbundle_test.go) checks both.
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
+# The event store reader's configuration (internal/dispatch/telemetry/REFERENCE.md), which the
+# deployment's Redpanda Connect runs, so the reader and the schema ship from one commit.
+COPY packages/envoy/internal/dispatch/telemetry/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
 
 # The same commit envoy-dispatch reports on /healthz, as the image's own label. Its presence is how
 # a deploy check knows the pinned image serves /healthz's commit and schema_version (the
