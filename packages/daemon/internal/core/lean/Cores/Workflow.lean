@@ -2,6 +2,7 @@ import Cores.Workflow.Types
 import Cores.Workflow.Codec
 import Cores.Workflow.Words
 import Cores.Workflow.Step
+import Cores.Workflow.StepVerifying
 import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs

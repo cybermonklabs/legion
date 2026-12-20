@@ -635,6 +635,7 @@ MODULES = {
         "Cores.Workflow.StartRunFrame",
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
+        "Cores.Workflow.StepVerifying",
         "Cores.Workflow.SupersedingRules",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
@@ -1455,6 +1456,7 @@ MODULES = {
     "Cores.Workflow.ProofsBase": [
         "Cores.Workflow.AttestRules",
         "Cores.Workflow.Step",
+        "Cores.Workflow.StepVerifying",
     ],
     "Cores.Workflow.ProofsReturn": [
         "Cores.Workflow.ProofsAttest",
@@ -1633,6 +1635,9 @@ MODULES = {
         "Cores.Workflow.Merger",
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
+    ],
+    "Cores.Workflow.StepVerifying": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Stepping": [
         "Cores.Workflow.Words",

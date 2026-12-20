@@ -294,15 +294,15 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
       rw [he] at hl ⊢
       exact ⟨u0, hu0, rfl, rfl, rfl, rfl, hl⟩
     · have he : releasedTask u0 =
-          { u0 with wait := if (u0.state == TaskRunning) = true then WaitAttestation else "" } := by
+          { u0 with wait := if (u0.state == TaskPassed) = true then "" else WaitAttestation } := by
         unfold releasedTask
         rw [if_neg hv]
       rw [he] at hl ⊢
-      have hwa : (if (u0.state == TaskRunning) = true then WaitAttestation else "") = WaitAttestation := by
-        rw [if_pos (by rw [(hl.1 : u0.state = TaskRunning)]; rfl)]
+      have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+        rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
       refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
       rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
-      · have hw' : (if (u0.state == TaskRunning) = true then WaitAttestation else "") = "" := hw
+      · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
         rw [hwa] at hw'
         exact absurd hw' (by show WaitAttestation ≠ ""; decide)
       · exact Or.inr ⟨o, ho, h4, h5, h6⟩

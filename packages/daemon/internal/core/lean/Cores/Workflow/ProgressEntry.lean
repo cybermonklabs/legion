@@ -1457,7 +1457,7 @@ theorem releaseVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h :
       · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at hV
         exact absurd hV (by decide)
     have hr : releasedTask (b.s.tasks.getD ti default) = { b.s.tasks.getD ti default with
-        wait := if ((b.s.tasks.getD ti default).state == TaskRunning) = true then WaitAttestation else "" } := by
+        wait := if ((b.s.tasks.getD ti default).state == TaskPassed) = true then "" else WaitAttestation } := by
       simp only [releasedTask, hw, Bool.false_eq_true, ↓reduceIte]
     refine waitWrite_keeps hb hti _ (fun _ => ?_) (by split <;> decide) (fun _ hc => ?_)
     · rintro (⟨-, hw'⟩ | ⟨-, hw'⟩) <;> rw [hV] at hw' <;> exact absurd hw' (by decide)
