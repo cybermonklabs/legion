@@ -259,6 +259,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
+## [pod-airlock.sh](docs/pod-airlock.md)
+
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
