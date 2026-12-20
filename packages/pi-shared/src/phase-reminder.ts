@@ -729,11 +729,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // claim at once, and the next reminder is dropped. Any other refusal fails nothing, so the
       // reminders keep this pace for as long as the provider refuses. Among those is a report
       // that carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy
-      // refusal), whatever its status: that refusal ends only the turn that got it
-      // (`classifyProviderError` in the daemon's `internal/supervise/providererror.go`). So is a
-      // report that carries no status and no code. The daemon sends the `provider-errors` notice
-      // once when the worker's turns that ended in a provider error, reminders' and prompts'
-      // alike, reach six in a row (`providerErrorRunReached` in the daemon says to whom).
+      // refusal), whatever its status (`classifyProviderError` in the daemon's
+      // `internal/supervise/providererror.go`): Oh My Pi keeps nothing of that refusal past the
+      // request it answers (`RefusalWalk`, `packages/ai/src/refusal-walk.ts` at the pinned tag).
+      // So is a report that carries no status and no code. The daemon sends the `provider-errors`
+      // notice once when the worker's turns that ended in a provider error, reminders' and
+      // prompts' alike, reach six in a row (`providerErrorRunReached` in the daemon says to whom).
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {

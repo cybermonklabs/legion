@@ -257,7 +257,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			const lingering, child = "LEGION-103", "LEGION-104"
-			until, parent := fixedNow.Add(time.Hour), lingering
+			// The hand-over row stands only once the root's linger has ended: the linger's expiry
+			// writes it (workflow's lingerExpired).
+			until, parent := fixedNow.Add(-time.Minute), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -1159,6 +1161,13 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 		{name: "a stale hand-over's todo",
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
+				// The fence names a tree whose root, LEGION-CLOSED, closed at generation 1 and whose
+				// linger has ended, as the linger's expiry writes a fence (workflow's lingerExpired);
+				// root stands in a tree of its own, not that one, so the fence is stale.
+				ended := fixedNow.Add(-time.Minute)
+				putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: "LEGION-CLOSED", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 1, Status: "done",
+					DispatchStatus: "done", LingerUntil: &ended})
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
 						t.Fatalf("seed the hand-over's fence: %v", err)

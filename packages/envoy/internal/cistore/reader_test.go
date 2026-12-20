@@ -149,7 +149,7 @@ func (r *readerRig) settle(h readerHead) {
 	if err != nil || !ok {
 		r.t.Fatalf("claim the settlement of %s: claimed %t (%v)", h.key(), ok, err)
 	}
-	if marked, err := r.store.MarkSettled(h.key(), claimed); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(h.key(), claimed, "", true); err != nil || !marked {
 		r.t.Fatalf("mark %s settled: marked %t (%v)", h.key(), marked, err)
 	}
 }
