@@ -22,36 +22,67 @@ test("diagnose preference swap scroll", async ({ browser }) => {
     await page.keyboard.press("Shift+M");
     await expect(detailsClose(page)).toBeFocused();
     await page.evaluate(() => {
-      const report: string[] = [];
+      const report: Array<{ ms: number; state: string }> = [];
       const anchor = document.elementFromPoint(195, 200);
       const box = (selector: string) => {
         const element = document.querySelector(selector);
-        if (!element) return null;
+        if (element === null) return null;
         const rect = element.getBoundingClientRect();
-        return { tag: element.tagName, y: rect.y, height: rect.height, text: (element.textContent ?? "").slice(0, 60) };
+        const style = getComputedStyle(element);
+        return {
+          tag: element.tagName,
+          y: rect.y,
+          height: rect.height,
+          bottom: rect.bottom,
+          text: (element.textContent ?? "").slice(0, 100),
+          children: Array.from(element.children).map((child) => ({
+            tag: child.tagName,
+            text: (child.textContent ?? "").slice(0, 100),
+          })),
+          display: style.display,
+          overflowAnchor: style.overflowAnchor,
+        };
       };
       let previous = "";
-      let remaining = 240;
+      let remaining = 180;
       const sample = () => {
         const current = JSON.stringify({
           scroll: window.scrollY,
           active: document.activeElement?.tagName,
-          anchor: anchor?.isConnected,
+          anchorConnected: anchor?.isConnected,
           main: box("main"),
           old: box("[data-issue-page]"),
           header: box("[data-testid=issue-header]"),
           aside: box("[data-issue-sidebar-slot]"),
           panel: box("#issue-spec-panel"),
+          foot: box("[data-issue-references]"),
           bottom: document.documentElement.scrollHeight,
         });
-        if (current !== previous) { report.push(current); document.documentElement.dataset.scrollProbe = JSON.stringify(report); previous = current; }
+        if (current !== previous) {
+          report.push({ ms: performance.now(), state: current });
+          document.documentElement.dataset.scrollProbe = JSON.stringify(report);
+          previous = current;
+        }
         if (--remaining > 0) requestAnimationFrame(sample);
       };
-      requestAnimationFrame(sample);
+      sample();
     });
     await choice.uncheck();
     await expect(issuePage(page)).toHaveCount(0);
-    await nextFrames(page);
+    await page.evaluate(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      let remaining = 120;
+      const frame = () => { if (--remaining === 0) resolve(); else requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+      return promise;
+    });
     console.log("SCROLL_PROBE", await page.evaluate(() => document.documentElement.dataset.scrollProbe));
+    console.log("SCROLL_RESOURCES", await page.evaluate(() =>
+      performance.getEntriesByType("resource").filter((entry) => entry instanceof PerformanceResourceTiming).map((entry) => ({
+        end: entry.responseEnd,
+        name: entry.name,
+        start: entry.startTime,
+      })).filter((entry) => entry.name.includes("/api/v1/artifacts/") || entry.name.includes("/api/v1/issues/"))
+    ));
   });
 });
