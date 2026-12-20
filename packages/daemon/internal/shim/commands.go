@@ -188,8 +188,9 @@ func adoptionArgs(jj, dir string) []string {
 }
 
 // describedArgs prints the working copy's commit id when it is described, and nothing otherwise.
+// It takes no snapshot of the working copy: a snapshot changes no description.
 func describedArgs(jj, dir string) []string {
-	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
+	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", dir}
 }
 
 // runAdoption runs the adoption under the requested identity and budget, with PATH's jj
@@ -199,8 +200,12 @@ func describedArgs(jj, dir string) []string {
 // is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
 // its work would land in the previous role's commit, authored by the previous role's App. One read
 // decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
-// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read,
-// like any jj command run without --ignore-working-copy, first snapshots the working copy. Both
+// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. The read
+// takes no snapshot (describedArgs), and the change, like any jj command run without
+// --ignore-working-copy, first snapshots the working copy: a snapshot reads every file of it,
+// which on the checkout of a large repository under a slow filesystem takes about a minute. A
+// task's own working copy that is already there takes one more, in the `jj workspace update-stale`
+// that brings it up to date (adoptionDir). Both
 // commands run in the working copy itself, never in the shim's own directory: jj reads the
 // repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
 // configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
