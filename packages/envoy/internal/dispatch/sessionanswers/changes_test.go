@@ -509,20 +509,34 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
-// An after read walks at most maxAfterEvents event ids past its cursor: with the horizon that far
-// past the cursor it reads, and one id further it refuses the cursor as stale, so the caller reads
-// the whole list rather than the log since the cursor.
+// An after read walks at most maxAfterEvents events past its cursor, however many ids they span:
+// with that many events after the cursor, a hundred ids apart as production's are, it reads, and
+// with one more it refuses the cursor as stale, so the caller reads the whole list rather than the
+// log since the cursor.
 func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	cursor := f.position(t)
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	if _, err := Changes(ctx, f.database.Pool, answersReader, cursor, cursor.ID+maxAfterEvents, since, false); err != nil {
-		t.Fatalf("an after read %d events behind the horizon: %v, want it read", maxAfterEvents, err)
+	// The events after the cursor, each a hundred ids past the one before, of a type no arm of
+	// touchedQuery reads, owned by nothing.
+	sparse := func(first, count int64) {
+		f.exec(`
+			insert into events (id, seq, type, actor, payload, notify, published_at)
+			select $1::bigint + i * 100, 0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now()
+			from generate_series(0, $2::bigint - 1) i
+		`, first, count)
+		f.exec(`select setval('events_id_seq', $1::bigint)`, first+(count-1)*100)
+		f.send()
 	}
-	_, err := Changes(ctx, f.database.Pool, answersReader, cursor, cursor.ID+maxAfterEvents+1, since, false)
+	sparse(cursor.ID+100, maxAfterEvents)
+	if _, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false); err != nil {
+		t.Fatalf("an after read with %d events after its cursor: %v, want it read", maxAfterEvents, err)
+	}
+	sparse(f.newest(t)+100, 1)
+	_, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false)
 	if !errors.Is(err, ErrCursorStale) {
-		t.Fatalf("an after read %d events behind the horizon answers %v, want ErrCursorStale", maxAfterEvents+1, err)
+		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}
 }

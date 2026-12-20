@@ -146,10 +146,12 @@ type queryRower interface {
 }
 
 // cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
-// created_at, and the created_at of the first event after it.
+// created_at, the created_at of the first event after it, and how many events follow it up to the
+// horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
 const cursorCheckQuery = `
 	select (select e.created_at from events e where e.id = $1),
-	       (select e.created_at from events e where e.id > $1 order by e.id limit 1)`
+	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
+	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
 // and decline, 'comment' and 'message'. It reads two sources.
@@ -364,21 +366,24 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 	return change, nil
 }
 
-// maxAfterEvents is the most event ids an after read walks past its cursor: touchedQuery reads
-// every event in that range, of any type, along the primary key. A cursor further behind the
-// horizon is refused as stale, and the caller reads the whole list, which reads the session's
-// window through its index instead.
-const maxAfterEvents = 30_000
+// maxAfterEvents is the most events an after read walks past its cursor; a cursor further behind
+// the horizon is refused as stale, and the caller reads the whole list. The read's cost follows
+// the events it walks (touchedQuery reads each, of any type) and the items they name (the render
+// reads each), not the ids they span: production's event ids are sparse, about a hundred to an
+// event, but come in dense bursts. Replayed in the answers e2e from production's event log, an
+// after read walking 250 events cost at most 2 ms of database time (the least of three reads),
+// 500 events 4 ms and 1,000 events 6 ms, beside a full read of 401 items that cost 4 to 12 ms,
+// and the 30,000 ids of a burst (23,574 events) cost 141 to 143 ms. 250 is the most it measured
+// clearly under a full read, half of its cheapest, whether one event in three named an item, as
+// in a burst of comments, or almost none.
+const maxAfterEvents = 250
 
-// checkCursor refuses after where the log no longer holds it, or where it is more than
-// maxAfterEvents ids behind upTo (ErrCursorStale).
+// checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
+// events follow it up to upTo (ErrCursorStale).
 func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
-	if upTo-after.ID > maxAfterEvents {
-		return fmt.Errorf("%w: the horizon %d is %d event ids past event %d, more than an after read walks (%d)",
-			ErrCursorStale, upTo, upTo-after.ID, after.ID, maxAfterEvents)
-	}
 	var createdAt, next *time.Time
-	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID).Scan(&createdAt, &next); err != nil {
+	var following int64
+	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
 	switch {
@@ -388,6 +393,9 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 		return fmt.Errorf("%w: event %d was created at %s, not %s", ErrCursorStale, after.ID, createdAt.UTC(), after.CreatedAt)
 	case next != nil && next.Before(since):
 		return fmt.Errorf("%w: the event after %d was created at %s, before %s", ErrCursorStale, after.ID, next.UTC(), since)
+	case following > maxAfterEvents:
+		return fmt.Errorf("%w: more than %d events follow event %d up to the horizon %d, more than an after read walks",
+			ErrCursorStale, maxAfterEvents, after.ID, upTo)
 	}
 	return nil
 }
