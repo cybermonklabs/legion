@@ -45,7 +45,7 @@ func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 		if b == nil || b.removed || !b.reading.readsBack {
 			continue
 		}
-		r, _, err := s.write(false)
+		r, _, err := s.write()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 				n.at = at
 				b.build()
 				if !b.removed {
-					r, _, err := s.write(false)
+					r, _, err := s.write()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -104,7 +104,7 @@ func requireTheBoundNeededItsEarliestNode(t testing.TB, s, unbound *documentSpel
 			final := n.at
 			n.at = unbound.blocks[index].nodes[at].at
 			b.build()
-			r, _, err := s.write(false)
+			r, _, err := s.write()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,50 +236,69 @@ func TestARoomEditInABlockHoldingACandidateSplices(t *testing.T) {
 // hard break opens has such a line written four columns in (writeInlineHTML), so it is untried
 // only for spaces and tabs alone or a typed block's opening. A line four columns in, a table's
 // delimiter row of another count of cells than the line before, and `2. x` outside a container
-// open nothing, so a code span holding one is tried and stored as written. In each row no lossy
-// node has a listed spelling that reads back.
+// open nothing, so a code span holding one is tried and stored as written. In a list or a quote a
+// later line is lazy, where `--` is no setext underline. An HTML value after a code span holding a
+// line feed stands on the line a hard break opens once that code span is lossy, so it is tried. An
+// HTML value that is not exactly one HTML node of its value read after a text (oneHTMLConstruct)
+// is untried wherever it stands, and a tag, a comment or a title over two lines, one node, is
+// tried. In each row no lossy node has a listed spelling that reads back.
 func TestOnlyALineNoParagraphKeepsLeavesANodeUntried(t *testing.T) {
 	t.Parallel()
-	onBreak := func(node *Node) *Node {
-		return roundTripParagraph(roundTripText("see"), seededHardBreak(), node, roundTripText(" after"))
+	onBreak := func(nodes ...*Node) *Node {
+		return roundTripParagraph(append(append([]*Node{roundTripText("see"), seededHardBreak()}, nodes...), roundTripText(" after"))...)
 	}
 	inText := func(node *Node) *Node {
 		return roundTripParagraph(roundTripText("a | b "), node, roundTripText(" after"))
 	}
+	inList := func(paragraph *Node) *Node { return seededBulletList(seededItem(paragraph)) }
 	for _, row := range []struct {
 		name           string
-		paragraph      *Node
+		block          *Node
+		node           int
 		untried, lossy bool
 	}{
-		{"html on a break line/# x", onBreak(roundTripHTML("<span title=\"a\n# x\n\">")), false, false},
-		{"html on a break line/- x", onBreak(roundTripHTML("<span title=\"a\n- x\n\">")), false, false},
-		{"html on a break line/```", onBreak(roundTripHTML("<span title=\"a\n```\n\">")), false, false},
-		{"html on a break line/<div>", onBreak(roundTripHTML("<span title=\"a\n<div>\n\">")), false, false},
-		{"html on a break line/:::x{#a}", onBreak(roundTripHTML("<span title=\"a\n:::x{#a}\n\">")), true, true},
-		{"html on a break line/spaces", onBreak(roundTripHTML("<span title=\"a\n \t\n\">")), true, true},
-		{"html in text/# x", inText(roundTripHTML("<span title=\"a\n# x\n\">")), true, true},
-		{"code/# x", inText(roundTripCode("a\n# x\nb")), true, true},
-		{"code/- x", inText(roundTripCode("a\n- x\nb")), true, true},
-		{"code/```", inText(roundTripCode("a\n```\nb")), true, true},
-		{"code/<div>", inText(roundTripCode("a\n<div>\nb")), true, true},
-		{"code/:::x{#a}", inText(roundTripCode("a\n:::x{#a}\nb")), true, true},
-		{"code/spaces", inText(roundTripCode("a\n \t\nb")), true, true},
-		{"code/its last line a fence", inText(roundTripCode("a\n~~~")), true, true},
-		{"code/four columns in", inText(roundTripCode("a\n    ~~~\nb")), false, false},
-		{"code/a delimiter row of one cell", inText(roundTripCode("x\n|-|\ny")), false, false},
-		{"code/2. x", inText(roundTripCode("a\n2. x\nb")), false, false},
-		{"code/2. x on a break line", onBreak(roundTripCode("a\n2. x\nb")), false, false},
+		{"html on a break line/# x", onBreak(roundTripHTML("<span title=\"a\n# x\n\">")), 0, false, false},
+		{"html on a break line/- x", onBreak(roundTripHTML("<span title=\"a\n- x\n\">")), 0, false, false},
+		{"html on a break line/```", onBreak(roundTripHTML("<span title=\"a\n```\n\">")), 0, false, false},
+		{"html on a break line/<div>", onBreak(roundTripHTML("<span title=\"a\n<div>\n\">")), 0, false, false},
+		{"html on a break line/:::x{#a}", onBreak(roundTripHTML("<span title=\"a\n:::x{#a}\n\">")), 0, true, true},
+		{"html on a break line/spaces", onBreak(roundTripHTML("<span title=\"a\n \t\n\">")), 0, true, true},
+		{"html after a lossy code span on a break line/# x", onBreak(roundTripCode("a\n~~~"), roundTripText(" "), roundTripHTML("<span title=\"a\n# x\n\">")), 1, false, true},
+		{"html in text/# x", inText(roundTripHTML("<span title=\"a\n# x\n\">")), 0, true, true},
+		{"html in a list item/--", inList(inText(roundTripHTML("<span title=\"a\n--\n\">"))), 0, false, false},
+		{"html in a quote/--", seededQuote(inText(roundTripHTML("<span title=\"a\n--\n\">"))), 0, false, false},
+		{"code in a quote/--", seededQuote(inText(roundTripCode("a\n--\nb"))), 0, false, false},
+		{"html one construct in text/a tag over two lines", inText(roundTripHTML("<a\nhref=\"x\">")), 0, false, false},
+		{"html one construct in text/a comment over two lines", inText(roundTripHTML("<!-- a\nb -->")), 0, false, false},
+		{"html one construct in text/a title over two lines", inText(roundTripHTML("<span title=\"a\nb\">")), 0, false, false},
+		{"html one construct on a break line/a tag over two lines", onBreak(roundTripHTML("<a\nhref=\"x\">")), 0, false, false},
+		{"html one construct on a break line/a comment over two lines", onBreak(roundTripHTML("<!-- a\nb -->")), 0, false, false},
+		{"html one construct on a break line/a title over two lines", onBreak(roundTripHTML("<span title=\"a\nb\">")), 0, false, false},
+		{"html not one construct/two tags over two lines", inText(roundTripHTML("<b>\n</b>")), 0, true, true},
+		{"html not one construct/two tags and a text", inText(roundTripHTML("<b>x</b>")), 0, true, true},
+		{"html not one construct/an unclosed comment", inText(roundTripHTML("<!-- a")), 0, true, true},
+		{"code/# x", inText(roundTripCode("a\n# x\nb")), 0, true, true},
+		{"code/- x", inText(roundTripCode("a\n- x\nb")), 0, true, true},
+		{"code/```", inText(roundTripCode("a\n```\nb")), 0, true, true},
+		{"code/<div>", inText(roundTripCode("a\n<div>\nb")), 0, true, true},
+		{"code/:::x{#a}", inText(roundTripCode("a\n:::x{#a}\nb")), 0, true, true},
+		{"code/spaces", inText(roundTripCode("a\n \t\nb")), 0, true, true},
+		{"code/its last line a fence", inText(roundTripCode("a\n~~~")), 0, true, true},
+		{"code/four columns in", inText(roundTripCode("a\n    ~~~\nb")), 0, false, false},
+		{"code/a delimiter row of one cell", inText(roundTripCode("x\n|-|\ny")), 0, false, false},
+		{"code/2. x", inText(roundTripCode("a\n2. x\nb")), 0, false, false},
+		{"code/2. x on a break line", onBreak(roundTripCode("a\n2. x\nb")), 0, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			spelling, s, missed := spelledWith(t, roundTripDoc(row.paragraph), 0)
+			spelling, s, missed := spelledWith(t, roundTripDoc(row.block), 0)
 			requireReadsBack(t, spelling.Markdown, spelling.Tree)
 			if len(missed) != 0 {
 				t.Fatalf("Spell() read the blocks %v back on their own but otherwise in %q", missed, spelling.Markdown)
 			}
 			requireNoListedSpellingReadsBack(t, s)
-			if n := s.blocks[0].nodes[0]; n.untried != row.untried {
-				t.Fatalf("the node is untried %v, want %v", n.untried, row.untried)
+			if n := s.blocks[0].nodes[row.node]; n.untried != row.untried || n.faithful() == row.untried {
+				t.Fatalf("the node is untried %v and faithful %v, want untried %v", n.untried, n.faithful(), row.untried)
 			}
 			if lossy := len(spelling.Losses) != 0; lossy != row.lossy {
 				t.Fatalf("Spell() lost %v writing %q, want a loss %v", spelling.Losses, spelling.Markdown, row.lossy)

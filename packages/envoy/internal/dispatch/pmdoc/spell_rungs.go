@@ -34,9 +34,7 @@ func (s *spellRungs) codeFence(block int, value string) string {
 		}
 	}
 	fence := strings.Repeat("`", longestRun(value, '`')+1)
-	if len(fence) > 1 {
-		spellCopyWork.Add(uint64(len(fence)))
-	}
+	spellCopyWork.Add(uint64(len(fence)))
 	return fence
 }
 

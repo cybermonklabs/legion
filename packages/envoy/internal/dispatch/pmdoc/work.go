@@ -68,8 +68,3 @@ func spellContains(value, part string) bool {
 	spellScanWork.Add(indexWork(len(value), found, len(part)))
 	return found >= 0
 }
-
-func spellContainsAny(value, chars string) bool {
-	spellScanWork.Add(uint64(len(value)))
-	return strings.ContainsAny(value, chars)
-}

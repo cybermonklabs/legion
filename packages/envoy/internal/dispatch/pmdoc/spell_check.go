@@ -123,11 +123,7 @@ func (b *blockSpeller) build() {
 func pathKey(path []int) string {
 	var key strings.Builder
 	for _, index := range path {
-		part := strconv.Itoa(index)
-		key.WriteString(part)
-		if index < 0 || index >= 100 {
-			spellCopyWork.Add(uint64(len(part)))
-		}
+		key.WriteString(strconv.Itoa(index))
 		key.WriteByte('/')
 	}
 	spellCopyWork.Add(uint64(key.Len()))
@@ -181,10 +177,12 @@ type spellEntry struct {
 }
 
 // inline is children, a run of a textblock's children from lo on, with each ladder node of indexes
-// at its rung, and where each stands in the flattened text they write. A title changes no node's
-// count, so titles are written first, over the part of their run that children holds; then each
-// code span and HTML value, which children holds whole, from the end, so each index before it
-// still names its node.
+// at its rung, and where each stands in the flattened text they write, by the node's place in
+// indexes, which are a run of the block's nodes in order. A title changes no node's count, so
+// titles are written first, over the part of their run that children holds; then each code span
+// and HTML value, which children holds whole, from the end. A node writes no more entries than it
+// replaces, so each is written in place, the entries it leaves over emptied, and every index still
+// names its node.
 func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node, []nodeSpan) {
 	entries := make([]spellEntry, len(children))
 	for at, child := range children {
@@ -204,6 +202,7 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 			entries[at].node = n.titleAtRung(entries[at].node)
 		}
 	}
+	var live liveEntries
 	for at := len(indexes) - 1; at >= 0; at-- {
 		n := b.nodes[indexes[at]]
 		if n.kind == ladderLinkTitle || n.kind == ladderImageTitle {
@@ -249,24 +248,27 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 				written[offset].node = &copied
 			}
 		}
-		// Most nodes write as many entries as they replace (an HTML value or a one-text code span
-		// always does), and copying those in place keeps a block of many nodes linear in them.
-		if len(written) == n.to-n.from {
-			copy(entries[n.from-lo:n.to-lo], written)
-		} else {
-			entries = slices.Concat(entries[:n.from-lo], written, entries[n.to-lo:])
+		start, end := n.from-lo, n.to-lo
+		copy(entries[start:end], written)
+		clear(entries[start+len(written) : end])
+		switch {
+		case removes && live == nil:
+			live = newLiveEntries(entries)
+		case live != nil:
+			live.emptied(entries, start, end)
 		}
-		n.trimmed = removes && removeEntry(entries, n.from-lo)
+		n.trimmed = removes && removeEntry(entries, start, live)
 	}
 	written := make([]*Node, 0, len(entries))
-	spans := make([]nodeSpan, 0, len(indexes))
-	starts := make(map[int]int, len(indexes))
+	spans := make([]nodeSpan, len(indexes))
+	for at, index := range indexes {
+		spans[at] = nodeSpan{node: index, start: -1}
+	}
 	offset := 0
 	for _, entry := range entries {
 		for _, index := range entry.nodes {
-			if _, held := starts[index]; !held {
-				starts[index] = len(spans)
-				spans = append(spans, nodeSpan{node: index, start: offset, end: offset})
+			if span := &spans[index-indexes[0]]; span.start < 0 {
+				span.start, span.end = offset, offset
 			}
 		}
 		if entry.node == nil {
@@ -274,11 +276,45 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 		}
 		offset += len(misreadText([]*Node{entry.node}))
 		for _, index := range entry.nodes {
-			spans[starts[index]].end = offset
+			spans[index-indexes[0]].end = offset
 		}
 		written = append(written, entry.node)
 	}
 	return written, spans
+}
+
+// liveEntries finds the next of a textblock's entries that writes a node, past each a removal or
+// a trim emptied: an emptied entry points on toward the next, and each find halves the chain it
+// walks, so a run of removals costs about as many steps as the entries it passes.
+type liveEntries []int
+
+func newLiveEntries(entries []spellEntry) liveEntries {
+	next := make(liveEntries, len(entries)+1)
+	for at := range next {
+		next[at] = at
+		if at < len(entries) && entries[at].node == nil {
+			next[at] = at + 1
+		}
+	}
+	return next
+}
+
+// emptied records each entry from start to end that writes no node.
+func (l liveEntries) emptied(entries []spellEntry, start, end int) {
+	for at := start; at < end; at++ {
+		if entries[at].node == nil {
+			l[at] = at + 1
+		}
+	}
+}
+
+// from is the first entry at or after at that writes a node, the number of entries for none.
+func (l liveEntries) from(at int) int {
+	for l[at] != at {
+		l[at] = l[l[at]]
+		at = l[at]
+	}
+	return at
 }
 
 // removeEntry takes out the whitespace a node's removal at index of entries exposes: at its
@@ -287,19 +323,16 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 // textblock's end or start that whitespace includes line feeds, which a text writes as hard breaks
 // that no reader keeps there. Only a text no ladder node writes is changed. It reports whether it
 // took any out.
-func removeEntry(entries []spellEntry, index int) bool {
-	before, after := -1, -1
+func removeEntry(entries []spellEntry, index int, live liveEntries) bool {
+	before, after := -1, live.from(index+1)
 	for at := index - 1; at >= 0; at-- {
 		if entries[at].node != nil {
 			before = at
 			break
 		}
 	}
-	for at := index + 1; at < len(entries); at++ {
-		if entries[at].node != nil {
-			after = at
-			break
-		}
+	if after == len(entries) {
+		after = -1
 	}
 	lineEnd := func(at int) bool { return at < 0 || entries[at].node.Type == "hardbreak" }
 	trimmable := func(at int) bool {
@@ -314,6 +347,7 @@ func removeEntry(entries []spellEntry, index int) bool {
 			return false
 		case kept == "":
 			entries[at].node = nil
+			live[at] = at + 1
 		default:
 			copied := *entries[at].node
 			copied.Text = kept
@@ -562,6 +596,8 @@ func (b *blockSpeller) check(markdown string, first, last bool, notes footnoteCo
 			if spellIndexByte(markdown, '\r') >= 0 {
 				read = LineFeeds(source)
 				readTo = from + len(LineFeeds(markdown))
+				spellScanWork.Add(uint64(len(source) + len(markdown)))
+				spellCopyWork.Add(uint64(len(read) + readTo - from))
 				if sentinel >= 0 {
 					readSentinel = readTo + len("\n\n")
 				}
@@ -750,13 +786,8 @@ func (b *blockSpeller) innocent(verdict blockVerdict) bool {
 	}
 	want := b.want
 	for _, misread := range verdict.misread {
-		var under []int
-		for index, n := range b.nodes {
-			if len(n.path) >= len(misread.path) && slices.Equal(n.path[:len(misread.path)], misread.path) {
-				under = append(under, index)
-			}
-		}
-		if len(under) == 0 {
+		lo, hi := b.under(misread.path)
+		if lo == hi {
 			continue
 		}
 		written := nodeAtPath(want, misread.path)
@@ -773,7 +804,7 @@ func (b *blockSpeller) innocent(verdict blockVerdict) bool {
 		}
 		// A code block whose nodes are its language alone reads back for them where its language
 		// does.
-		if written.Type == "code_block" && !slices.ContainsFunc(under, func(index int) bool { return b.nodes[index].kind != ladderLanguage }) {
+		if written.Type == "code_block" && !slices.ContainsFunc(b.nodes[lo:hi], func(n *ladderNode) bool { return n.kind != ladderLanguage }) {
 			if attrsOf[CodeBlockAttrs](written.Attrs.Core).Language.Value() != attrsOf[CodeBlockAttrs](misread.got.Attrs.Core).Language.Value() {
 				return false
 			}
@@ -800,18 +831,30 @@ func (b *blockSpeller) innocent(verdict blockVerdict) bool {
 		spellScanWork.Add(2 * uint64(min(suffix+1, len(text)-prefix, len(read)-prefix)))
 		from, to := prefix, len(text)-suffix
 		spans := b.spans[pathKey(misread.path)]
-		for _, index := range under {
-			at := slices.IndexFunc(spans, func(span nodeSpan) bool { return span.node == index })
-			if at < 0 {
-				return false
-			}
-			span := spans[at]
+		if len(spans) != hi-lo {
+			return false
+		}
+		for _, span := range spans {
 			if span.start < span.end && (span.start < to && from < span.end || from == to && span.start < from && from < span.end) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// under is the run of the block's nodes, lo to hi, whose paths start with path: the nodes stand in
+// document order, so their paths ascend, and those under one path stand together.
+func (b *blockSpeller) under(path []int) (lo, hi int) {
+	compare := func(n *ladderNode, path []int) int { return slices.Compare(n.path[:min(len(n.path), len(path))], path) }
+	lo, _ = slices.BinarySearchFunc(b.nodes, path, compare)
+	past, _ := slices.BinarySearchFunc(b.nodes[lo:], path, func(n *ladderNode, path []int) int {
+		if compare(n, path) <= 0 {
+			return -1
+		}
+		return 1
+	})
+	return lo, lo + past
 }
 
 // stepNodes steps each node of indexes one rung, and where none of them has a rung left, every
@@ -861,19 +904,17 @@ func (b *blockSpeller) culprits(verdict blockVerdict) []int {
 	want := b.want
 	named := map[int]bool{}
 	for _, misread := range verdict.misread {
-		var under []int
-		for index, n := range b.nodes {
-			if len(n.path) >= len(misread.path) && slices.Equal(n.path[:len(misread.path)], misread.path) {
-				under = append(under, index)
-			}
-		}
+		lo, hi := b.under(misread.path)
 		written := nodeAtPath(want, misread.path)
 		if misread.got != nil && isTextblock(written.Type) && misread.got.Type == written.Type {
 			if narrowed := b.after(misread.path, misreadText(written.Children), misreadText(misread.got.Children)); len(narrowed) > 0 {
-				under = narrowed
+				for _, index := range narrowed {
+					named[index] = true
+				}
+				continue
 			}
 		}
-		for _, index := range under {
+		for index := lo; index < hi; index++ {
 			named[index] = true
 		}
 	}

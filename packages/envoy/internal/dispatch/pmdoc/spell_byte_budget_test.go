@@ -208,27 +208,48 @@ func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 	requireWorkGrowsLinearly(t, "batched restore", perByte[0], perByte[1])
 }
 
-// A list whose items each hold a candidate is one top-level block of as many textblocks, which a
-// build writes again whole on every reading, so its work grows with the list, not with its square:
-// code spans that read back as written, and code spans that misread at their first choice and
-// step, every item together.
+// A list whose items each hold a candidate, and a typed block of paragraphs that each hold one, are
+// each one top-level block of as many textblocks, which a build writes again whole on every reading,
+// so their work grows with the block, not with its square: code spans that read back as written,
+// HTML values that read back as two HTML nodes and take their lossy rung untried (oneHTMLConstruct),
+// and code spans that misread at their first choice, where the delimiter row after a paragraph's
+// line of one cell makes a table, and step, every paragraph together.
 func TestAListOfCandidatesKeepsItsByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_LIST_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
-		alonetest.Run(t, child, 4)
+		alonetest.Run(t, child, 6)
 		return
 	}
-	for name, node := range map[string]func() *Node{
-		"reading back": func() *Node { return roundTripCode("&\n``") },
-		"misreading":   func() *Node { return roundTripCode("a\n~~~") },
+	repeated := func(count int, block func() *Node) []*Node {
+		blocks := make([]*Node, count)
+		for index := range blocks {
+			blocks[index] = block()
+		}
+		return blocks
+	}
+	item := func(node func() *Node) func() *Node {
+		return func() *Node { return seededItem(roundTripParagraph(roundTripText("x "), node(), roundTripText(" y"))) }
+	}
+	for _, row := range []struct {
+		name     string
+		block    func(count int) *Node
+		readings int
+	}{
+		{"a list of code spans reading back", func(count int) *Node {
+			return seededBulletList(repeated(count, item(func() *Node { return roundTripCode("&\n``") }))...)
+		}, 1},
+		{"a list of HTML values read back as two", func(count int) *Node {
+			return seededBulletList(repeated(count, item(func() *Node { return roundTripHTML("<b>\n</b>") }))...)
+		}, 1},
+		{"a typed block of code spans misreading", func(count int) *Node {
+			return seededCallout(repeated(count, func() *Node {
+				return roundTripParagraph(roundTripText("x "), roundTripCode("b\n|-|\nc"), roundTripText(" y"))
+			})...)
+		}, 2},
 	} {
 		var perByte []float64
 		for _, count := range []int{250, 1_000} {
-			items := make([]*Node, count)
-			for index := range items {
-				items[index] = seededItem(roundTripParagraph(roundTripText("x "), node(), roundTripText(" y")))
-			}
-			blocks := []*Node{seededBulletList(items...)}
+			blocks := []*Node{row.block(count)}
 			filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
 			for range (MaxDocumentBytes - 128*1024) / (len(filler) + 2) * count / 1_000 {
 				blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
@@ -237,19 +258,22 @@ func TestAListOfCandidatesKeepsItsByteWorkBudget(t *testing.T) {
 			EnsureBlockIDs(tree)
 			first := firstChoiceSize(t, tree)
 			before, started := spellWorkSnapshot(), time.Now()
-			spelling, _, missed := spelledWith(t, tree, 0)
+			spelling, s, missed := spelledWith(t, tree, 0)
 			work, took := spellWorkSnapshot().minus(before), time.Since(started)
 			requireReadsBack(t, spelling.Markdown, spelling.Tree)
 			if len(missed) != 0 {
-				t.Fatalf("%s: whole reading misread blocks %v", name, missed)
+				t.Fatalf("%s: whole reading misread blocks %v", row.name, missed)
 			}
-			row := fmt.Sprintf("a list of code spans %s, %d items", name, count)
-			requireSpellByteBudget(t, row, first, len(spelling.Markdown), work)
+			if rounds := s.blocks[0].reading.rounds; rounds < row.readings {
+				t.Fatalf("%s: the block was read %d times, want at least %d", row.name, rounds, row.readings)
+			}
+			name := fmt.Sprintf("%s, %d items", row.name, count)
+			requireSpellByteBudget(t, name, first, len(spelling.Markdown), work)
 			perByte = append(perByte, workPerByte(first, len(spelling.Markdown), work))
 			alonetest.Measured(t, "%s: first=%d final=%d losses=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
-				row, first, len(spelling.Markdown), len(spelling.Losses), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+				name, first, len(spelling.Markdown), len(spelling.Losses), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
 		}
-		requireWorkGrowsLinearly(t, "a list of code spans "+name, perByte[0], perByte[1])
+		requireWorkGrowsLinearly(t, row.name, perByte[0], perByte[1])
 	}
 }
 

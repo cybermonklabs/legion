@@ -17,7 +17,8 @@ import (
 //     spaces and each character that could need an escape dropped (plainText).
 
 // replacements is the nodes a build replaces in a block, by their paths: apply copies each
-// container on the way to one of them once, however many of them it holds.
+// container on the way to one of them once, however many of them it holds. No replaced node holds
+// another: a build replaces textblocks, code blocks and front matter, which hold no block.
 type replacements struct {
 	replace func(*Node) *Node
 	under   map[int]*replacements
@@ -25,6 +26,9 @@ type replacements struct {
 
 func (t *replacements) add(path []int, replace func(*Node) *Node) {
 	for _, index := range path {
+		if t.replace != nil {
+			panic("pmdoc: a build replaces a node inside a node it replaces")
+		}
 		if t.under == nil {
 			t.under = make(map[int]*replacements)
 		}
@@ -34,6 +38,9 @@ func (t *replacements) add(path []int, replace func(*Node) *Node) {
 			t.under[index] = next
 		}
 		t = next
+	}
+	if t.replace != nil || t.under != nil {
+		panic("pmdoc: a build replaces a node twice, or one holding a node it replaces")
 	}
 	t.replace = replace
 }

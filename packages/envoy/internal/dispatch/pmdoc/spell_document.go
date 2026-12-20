@@ -57,7 +57,7 @@ func spellDocument(doc *Node, spanCells int, recordLayout bool) (s *documentSpel
 
 // Empty-code spacing depends on a document-wide parser decision, not just its block.
 func (s *documentSpeller) settle() error {
-	r, written, err := s.write(false)
+	r, written, err := s.write()
 	if err != nil {
 		return err
 	}
@@ -96,8 +96,8 @@ func (s *documentSpeller) writeBare() error {
 	return nil
 }
 
-func (s *documentSpeller) write(bare bool) (*renderer, *Node, error) {
-	r := &renderer{footnoteLabels: s.labels, bareEmptyCode: bare, spanBudget: s.spanCells, mode: renderSpelled, memo: s.memo}
+func (s *documentSpeller) write() (*renderer, *Node, error) {
+	r := &renderer{footnoteLabels: s.labels, spanBudget: s.spanCells, mode: renderSpelled, memo: s.memo}
 	if s.recordLayout {
 		r.layout = newLayout(len(s.doc.Children))
 	}
@@ -227,13 +227,11 @@ func (s *documentSpeller) losses() []Loss {
 // spellerState is where the speller stands, which restore puts back: each block's reading and
 // rungs, by its index, and the rendering they wrote.
 type spellerState struct {
-	blocks       []blockState
-	r            *renderer
-	rendered     []int
-	parts        []boundBlock
-	blank        bool
-	contextParts []boundBlock
-	browserOnly  bool
+	blocks   []blockState
+	r        *renderer
+	rendered []int
+	parts    []boundBlock
+	blank    bool
 }
 
 type blockState struct {
@@ -247,8 +245,7 @@ type nodeRung struct {
 }
 
 func (s *documentSpeller) save() spellerState {
-	state := spellerState{blocks: make([]blockState, len(s.blocks)), r: s.r, rendered: slices.Clone(s.rendered), parts: slices.Clone(s.parts),
-		blank: s.blankCode, contextParts: s.contextParts, browserOnly: s.browserOnly}
+	state := spellerState{blocks: make([]blockState, len(s.blocks)), r: s.r, rendered: slices.Clone(s.rendered), parts: slices.Clone(s.parts), blank: s.blankCode}
 	for index, b := range s.blocks {
 		if b != nil {
 			state.blocks[index] = blockState{reading: b.reading, rungs: b.rungs()}
@@ -259,7 +256,6 @@ func (s *documentSpeller) save() spellerState {
 
 func (s *documentSpeller) restore(state spellerState) {
 	s.r, s.rendered, s.parts, s.blankCode = state.r, state.rendered, state.parts, state.blank
-	s.contextParts, s.browserOnly = state.contextParts, state.browserOnly
 	for index, b := range s.blocks {
 		if b != nil {
 			b.reading = state.blocks[index].reading

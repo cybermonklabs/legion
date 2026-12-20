@@ -331,14 +331,14 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r := renderBlocksWith(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs)
+	r := renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, except in a document holding a shape this parser reads only as the browser editor
 	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
 	// with the fences alone.
 	if decide && r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocksWith(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -349,11 +349,7 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode) *renderer {
-	return renderBlocksWith(doc, labels, breakLineHTML, bareEmptyCode, spanCells, recordLayout, mode, nil)
-}
-
-func renderBlocksWith(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) *renderer {
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, mode: mode, rungs: rungs}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))

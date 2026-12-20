@@ -147,28 +147,22 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 			if node.Type == "heading" && HeadingLevel(node) > 2 {
 				return
 			}
-			open, next := false, 0
-			for _, child := range node.Children {
-				switch child.Type {
-				case "hardbreak":
-					open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
-				case "text":
-					open = open && !strings.Contains(child.Text, "\n")
-				case "html":
-					for written.Children[next].Type != "html" {
-						next++
-					}
-					if open {
-						if found == nil {
-							found = map[*Node]bool{}
-						}
-						found[written.Children[next]] = true
-					}
-					next++
-					value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
-					open = open && !strings.Contains(value, "\n")
+			next := 0
+			walkBreakLines(node.Children, writtenLineEnd, func(index int, open bool) {
+				if node.Children[index].Type != "html" {
+					return
 				}
-			}
+				for written.Children[next].Type != "html" {
+					next++
+				}
+				if open {
+					if found == nil {
+						found = map[*Node]bool{}
+					}
+					found[written.Children[next]] = true
+				}
+				next++
+			})
 		default:
 			for index, child := range node.Children {
 				if !isInlineNodeType(child.Type) {
@@ -179,6 +173,33 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	}
 	walk(doc, written)
 	return found
+}
+
+// walkBreakLines calls on with each of a textblock's inline nodes and whether it stands on the line
+// a hard break opens: after a hard break that is no soft break, with no line ending between the
+// two, where ends reports whether a node other than a hard break ends that line.
+func walkBreakLines(children []*Node, ends func(*Node) bool, on func(index int, open bool)) {
+	open := false
+	for index, child := range children {
+		on(index, open)
+		if child.Type == "hardbreak" {
+			open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+		} else if open {
+			open = !ends(child)
+		}
+	}
+}
+
+// writtenLineEnd reports whether node, as a render writes it, ends the line it stands on: a text,
+// code included, or an HTML value holding a line feed.
+func writtenLineEnd(node *Node) bool {
+	switch node.Type {
+	case "text":
+		return strings.Contains(node.Text, "\n")
+	case "html":
+		return strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	}
+	return false
 }
 
 // pastAnyBlock is four columns of indentation: CommonMark opens no block on a line indented so far

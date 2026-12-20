@@ -5,6 +5,30 @@ import (
 	"strconv"
 )
 
+// restoreRawTitles has each block, from the document's end until the rendering fits room, try its
+// titles that a reading stepped to their references raw again where that reads back
+// (blockSpeller.restoreRawTitles), since a title written raw is no longer than its references.
+func (t *boundRendering) restoreRawTitles(room int) error {
+	for index := len(t.s.blocks) - 1; index >= 0; index-- {
+		if excess, err := t.excess(room, nil); err != nil || excess <= 0 {
+			return err
+		}
+		b := t.s.blocks[index]
+		if b == nil || b.removed {
+			continue
+		}
+		for _, n := range b.nodes {
+			if (n.kind == ladderLinkTitle || n.kind == ladderImageTitle) && !n.bound && n.rung() == rungReferences {
+				if err := t.refreshWith(index, true); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // fitCandidate is a node fit may take to its fallback, and the index of the block holding it.
 type fitCandidate struct {
 	block int
@@ -170,23 +194,13 @@ func (s *documentSpeller) pastFallbacks(trial *boundRendering, later *[]fitCandi
 	if err != nil {
 		return false, err
 	}
-	if over <= 0 && len(steps) > 1 {
-		fewer, enough, last := 0, len(steps), len(steps)
-		for enough-fewer > 1 {
-			last = (fewer + enough) / 2
-			if over, err = apply(last); err != nil {
-				return false, err
-			}
-			if over <= 0 {
-				enough = last
-			} else {
-				fewer = last
-			}
-		}
-		if last != enough {
-			if _, err := apply(enough); err != nil {
-				return false, err
-			}
+	if over <= 0 {
+		err = fewestThatFit(len(steps), func(count int) (bool, error) {
+			over, err := apply(count)
+			return over <= 0, err
+		})
+		if err != nil {
+			return false, err
 		}
 	}
 	kept := (*later)[:0]
@@ -242,29 +256,16 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 				}
 				continue
 			}
-			replay := func(count int) error {
+			err := fewestThatFit(len(steps), func(count int) (bool, error) {
 				b.setRungs(start)
 				for _, at := range steps[:count] {
 					b.nodes[at].at++
 				}
-				return read()
-			}
-			fewer, enough, last := 0, len(steps), len(steps)
-			for enough-fewer > 1 {
-				last = (fewer + enough) / 2
-				if err := replay(last); err != nil {
-					return err
-				}
-				if len(s.parts[index].bytes) <= span {
-					enough = last
-				} else {
-					fewer = last
-				}
-			}
-			if last != enough {
-				if err := replay(enough); err != nil {
-					return err
-				}
+				err := read()
+				return len(s.parts[index].bytes) <= span, err
+			})
+			if err != nil {
+				return err
 			}
 			break
 		}
@@ -274,6 +275,29 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// fewestThatFit leaves applied the fewest of all steps, in their order, that fit, found by halves,
+// where all of them, applied, fit: apply applies the first count and reports whether they fit.
+func fewestThatFit(all int, apply func(count int) (bool, error)) error {
+	fewer, enough, last := 0, all, all
+	for enough-fewer > 1 {
+		last = (fewer + enough) / 2
+		fits, err := apply(last)
+		if err != nil {
+			return err
+		}
+		if fits {
+			enough = last
+		} else {
+			fewer = last
+		}
+	}
+	if last != enough {
+		_, err := apply(enough)
+		return err
 	}
 	return nil
 }

@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"slices"
 	"strings"
+
+	"github.com/yuin/goldmark/parser"
 )
 
 // rung is a spelling of a node of the five writers, in the order a ladder tries them. The rungs
@@ -127,25 +129,10 @@ func (n *ladderNode) startAt(r rung) {
 // or code span's text another node of its block starts at another rung: a render reads one rung for
 // each such text of a block (spellRungs), so neither keeps the spelling its markdown wrote.
 func startShared(nodes []*ladderNode) {
-	keys := func(n *ladderNode) []string {
-		var keys []string
-		switch {
-		case n.untried:
-		case n.kind == ladderLinkTitle || n.kind == ladderImageTitle:
-			for _, title := range n.titles() {
-				if title != "" {
-					keys = append(keys, `"`+title)
-				}
-			}
-		case n.kind == ladderCode:
-			keys = append(keys, "`"+n.codeKey(false))
-		}
-		return keys
-	}
 	starts := map[string]rung{}
 	shared := map[string]bool{}
 	for _, n := range nodes {
-		for _, key := range keys(n) {
+		for _, key := range n.rungKeys() {
 			if at, seen := starts[key]; seen && at != n.rung() {
 				shared[key] = true
 			}
@@ -156,34 +143,78 @@ func startShared(nodes []*ladderNode) {
 		return
 	}
 	for _, n := range nodes {
-		if n.first > 0 && slices.ContainsFunc(keys(n), func(key string) bool { return shared[key] }) {
+		if n.first > 0 && slices.ContainsFunc(n.rungKeys(), func(key string) bool { return shared[key] }) {
 			n.at, n.first = 0, 0
 		}
 	}
 }
 
+// rungKeys is each text a render keys the node's rung by in its block (addRung): a title node's
+// titles and a code span's text, apart by kind, and none for a node untried, which no render reads
+// at a faithful rung.
+func (n *ladderNode) rungKeys() []string {
+	var keys []string
+	switch {
+	case n.untried:
+	case n.kind == ladderLinkTitle || n.kind == ladderImageTitle:
+		for _, title := range n.titles() {
+			if title != "" {
+				keys = append(keys, `"`+title)
+			}
+		}
+	case n.kind == ladderCode:
+		keys = append(keys, "`"+n.codeKey(false))
+	}
+	return keys
+}
+
 // startUntried sets the node at its first lossy rung where no faithful rung of its reads back in
-// any place (untried): where its text holds a later line that no faithful rung keeps in its
-// paragraph (holdsUnkeptLine).
-func (n *ladderNode) startUntried(text string, onBreakLine bool, context blockContext) {
-	if n.untried = holdsUnkeptLine(text, n.kind == ladderCode, onBreakLine, context); n.untried {
+// any place (untried).
+func (n *ladderNode) startUntried(untried bool) {
+	if n.untried = untried; untried {
 		n.at = slices.IndexFunc(n.ladder, func(r rung) bool { return r >= rungNearest })
 	}
 }
 
-// holdsUnkeptLine reports whether text, a code span's (code) or an HTML value's, holds a later line
-// that no faithful rung of its writer keeps in its paragraph, whatever that paragraph holds. A code
-// span's rungs, and an HTML value's off the line a hard break opens, write each later line as it
-// stands behind its containers' prefix, so such a line is one codeLineReadsOn refuses in the node's
-// containers (context) both after a line of one table cell and after a line of two, since only a
-// table's delimiter row reads otherwise for another line before it: each line between two line
-// feeds, and a code span's last line too, before the backtick every rung closes it with. An HTML
-// value on the line a hard break opens (onBreakLine) has each later line written four columns in
-// where that keeps it (writeInlineHTML), so there a line is unkept only where no indentation keeps
-// it: spaces and tabs alone, which end the paragraph, a typed block's opening, and, where no quote's
-// marker opens the line, any line the browser editor's parser refuses as a directive
-// (paragraphDirectiveReason).
-func holdsUnkeptLine(text string, code, onBreakLine bool, context blockContext) bool {
+// oneHTMLConstruct reports whether value, read as inline content after a text, is exactly one
+// HTML node of that value. No faithful rung of an HTML value changes its bytes, and text written
+// after it cannot make it one node of the same value, so a value that is not reads back as other
+// nodes wherever it stands. A value holding a carriage return or a U+0000, which a read changes,
+// is not judged here.
+func oneHTMLConstruct(value string) bool {
+	if strings.ContainsAny(value, "\r\x00") {
+		return true
+	}
+	nodes, err := readInline("x "+value, inlineMarkdown.run, parser.NewContext(), nil)
+	return err == nil && len(nodes) == 2 && nodes[1].Type == "html" && attrsOf[HTMLAttrs](nodes[1].Attrs.Core).Value.Value() == value
+}
+
+// breakLinePlace is where an HTML value stands as to the line a hard break opens: off it, on it, or
+// either, where only a code span's or an HTML value's line feed stands between the two, which ends
+// that line at that node's faithful rungs alone, so the other nodes' rungs decide.
+type breakLinePlace int
+
+const (
+	offBreakLine breakLinePlace = iota
+	onBreakLine
+	eitherBreakLine
+)
+
+// holdsUnkeptLine reports whether text, a code span's (code) or an HTML value's at place, holds a
+// later line that no faithful rung of its writer keeps in its paragraph, whatever that paragraph
+// holds: each line between two line feeds, and a code span's last line too, before the backtick
+// every rung closes it with. A code span's rungs, and an HTML value's off the line a hard break
+// opens, write each later line raw, so such a line is unkept where codeLineReadsOn refuses it in the
+// node's containers (context) both after a line of one table cell and after a line of two, since
+// only a table's delimiter row reads otherwise for another line before it. In a list, a quote or a
+// footnote that line is lazy, which reads no setext underline, so there it is unkept only where it
+// is refused after such a line inside a quote as well. An HTML value on the line a hard break opens
+// has each later line written four columns in where that keeps it (writeInlineHTML), so there a
+// line is unkept only where no indentation keeps it: spaces and tabs alone, which end the paragraph,
+// a typed block's opening, and, where no quote's marker opens the line, any line the browser
+// editor's parser refuses as a directive (paragraphDirectiveReason). An HTML value either place may
+// hold is untried only where each holds an unkept line.
+func holdsUnkeptLine(text string, code bool, place breakLinePlace, context blockContext) bool {
 	lines := strings.Split(LineFeeds(text), "\n")
 	spellScanWork.Add(uint64(2 * len(text)))
 	if len(lines) < 2 {
@@ -197,19 +228,28 @@ func holdsUnkeptLine(text string, code, onBreakLine bool, context blockContext) 
 		}
 		later = append(later, lines[len(lines)-1]+closer)
 	}
-	for _, line := range later {
-		if code || !onBreakLine {
-			if !codeLineReadsOn(func() string { return "x" }, line, context) && !codeLineReadsOn(func() string { return "x|x" }, line, context) {
-				return true
+	lazy := context.inList || context.inQuote || context.inFootnote
+	unkeptOff := func(line string) bool {
+		for _, before := range []string{"x", "x|x"} {
+			if codeLineReadsOn(func() string { return before }, line, context) ||
+				lazy && codeLineReadsOn(func() string { return "> " + before }, line, context) {
+				return false
 			}
-			continue
 		}
-		trimmed := strings.Trim(line, " \t")
-		if _, refused := browserLineReason(trimmed); trimmed == "" || paragraphTypedOpening.MatchString(trimmed) || refused && !context.inQuote {
-			return true
-		}
+		return true
 	}
-	return false
+	unkeptOn := func(line string) bool {
+		trimmed := strings.Trim(line, " \t")
+		_, refused := browserLineReason(trimmed)
+		return trimmed == "" || paragraphTypedOpening.MatchString(trimmed) || refused && !context.inQuote
+	}
+	switch {
+	case code || place == offBreakLine:
+		return slices.ContainsFunc(later, unkeptOff)
+	case place == onBreakLine:
+		return slices.ContainsFunc(later, unkeptOn)
+	}
+	return slices.ContainsFunc(later, unkeptOn) && slices.ContainsFunc(later, unkeptOff)
 }
 
 func (n *ladderNode) rung() rung { return n.ladder[n.at] }
@@ -321,15 +361,11 @@ func (n *ladderNode) bytesAt(at int) string {
 				text.WriteString(n.texts[offset])
 			}
 		}
-		spellCopyWork.Add(uint64(text.Len()))
 		delimiter := strings.Repeat("`", longestRun(text.String(), '`')+1)
-		if len(delimiter) > 1 {
-			spellCopyWork.Add(uint64(len(delimiter)))
-		}
 		if r == rungDelimiter {
 			delimiter = n.delimiter
 		}
-		spellCopyWork.Add(uint64(2*len(delimiter) + text.Len()))
+		spellCopyWork.Add(uint64(2*len(delimiter) + 2*text.Len()))
 		return delimiter + text.String() + delimiter
 	case n.kind == ladderLinkTitle:
 		link, _ := titledLinkBreak(n.written[0])
@@ -392,9 +428,7 @@ func (n *ladderNode) titles() []string {
 func (n *ladderNode) codeKey(asGiven bool) string {
 	if !asGiven {
 		text := strings.Join(n.texts, "")
-		if len(n.texts) > 1 {
-			spellCopyWork.Add(uint64(len(text)))
-		}
+		spellCopyWork.Add(uint64(len(text)))
 		return text
 	}
 	var text strings.Builder
@@ -437,18 +471,12 @@ func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 			return
 		case "blockquote":
 			prefix += len("> ")
-			context.inQuote = true
 		case "list_item":
 			prefix += len("999999999. ")
-			context.inList = true
 		case "footnote_definition":
 			prefix += len(definitionIndent)
-			context.inFootnote = true
-		case "table_cell", "table_header":
-			context.inTable = true
-		default:
-			context.inTyped = context.inTyped || IsTypedBlock(node.Type)
 		}
+		context = context.within(node)
 		for index, child := range node.Children {
 			visit(child, append(at, index), blockID, prefix, context)
 		}
@@ -487,9 +515,10 @@ func languageLadder(block *Node, path []int, blockID string) *ladderNode {
 // inlineLadders is the ladder nodes among textblock's inline nodes, by where each starts. prefix
 // is the most bytes its containers write ahead of a line, which a code span's or an HTML value's
 // later line written behind it adds, and context names those containers. An HTML value stands on
-// the line a hard break opens where htmlOnBreakLines finds it so: after a hard break that is no
-// soft break, with no line ending between the two, in a paragraph outside a table cell or in a
-// heading of level one or two.
+// the line a hard break opens as htmlOnBreakLines finds it (walkBreakLines), in a paragraph outside
+// a table cell or in a heading of level one or two: on it where no line ending stands between the
+// two at the faithful rungs of the nodes between, and on either where only a code span's or an HTML
+// value's line feed does (breakLinePlace).
 func inlineLadders(textblock *Node, path []int, blockID string, prefix int, context blockContext, writtenOf func(*Node) *Node, w *spellWalk) []*ladderNode {
 	children := textblock.Children
 	var nodes []*ladderNode
@@ -504,19 +533,24 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, cont
 		}
 		nodes = append(nodes, n)
 	}
-	breakLines := !context.inTable && (textblock.Type == "paragraph" || HeadingLevel(textblock) <= 2)
-	open := false
-	for index, node := range children {
-		onBreakLine := breakLines && open
-		written := writtenOf(node)
-		switch {
-		case node.Type == "hardbreak":
-			open = !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value()
-		case written.Type == "html":
-			open = open && !strings.Contains(attrsOf[HTMLAttrs](written.Attrs.Core).Value.Value(), "\n")
-		case node.Type == "text":
-			open = open && !strings.Contains(node.Text, "\n")
+	places := make([]breakLinePlace, len(children))
+	if !context.inTable && (textblock.Type == "paragraph" || HeadingLevel(textblock) <= 2) {
+		plainLineEnd := func(node *Node) bool {
+			return node.Type == "text" && !isCodeText(node) && writtenOf(node).Type == "text" && writtenLineEnd(node)
 		}
+		walkBreakLines(children, plainLineEnd, func(index int, open bool) {
+			if open {
+				places[index] = eitherBreakLine
+			}
+		})
+		walkBreakLines(children, func(node *Node) bool { return writtenLineEnd(writtenOf(node)) }, func(index int, open bool) {
+			if open {
+				places[index] = onBreakLine
+			}
+		})
+	}
+	for index, node := range children {
+		written := writtenOf(node)
 		switch node.Type {
 		case "image":
 			image := attrsOf[ImageAttrs](node.Attrs.Core)
@@ -532,10 +566,10 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, cont
 					ladder: []rung{rungAsWritten}, upper: len(linkTitle) + len(` ""`)}, false)
 			}
 		case "html":
-			add(htmlLadder(written, node, index, prefix, onBreakLine, context, w), true)
+			add(htmlLadder(written, node, index, prefix, places[index], context, w), true)
 		case "text":
 			if written != node && written.Type == "html" {
-				add(htmlLadder(written, node, index, prefix, onBreakLine, context, w), true)
+				add(htmlLadder(written, node, index, prefix, places[index], context, w), true)
 			}
 		}
 		if node.Type != "text" {
@@ -562,7 +596,7 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, cont
 	return nodes
 }
 
-func htmlLadder(written, spelled *Node, index, prefix int, onBreakLine bool, context blockContext, w *spellWalk) *ladderNode {
+func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace, context blockContext, w *spellWalk) *ladderNode {
 	value := attrsOf[HTMLAttrs](written.Attrs.Core).Value.Value()
 	spellScanWork.Add(uint64(len(value)))
 	n := &ladderNode{kind: ladderHTML, from: index, to: index + 1, written: []*Node{written}, spelled: []*Node{spelled},
@@ -572,7 +606,7 @@ func htmlLadder(written, spelled *Node, index, prefix int, onBreakLine bool, con
 		n.ladder = append(n.ladder, rungNearest)
 	}
 	n.ladder = append(n.ladder, rungFallback)
-	n.startUntried(value, onBreakLine, context)
+	n.startUntried(holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value))
 	return n
 }
 
@@ -595,9 +629,7 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 	}
 	span := codeSpans(written)[0]
 	text := strings.Join(span.texts, "")
-	if len(span.texts) > 1 {
-		spellCopyWork.Add(uint64(len(text)))
-	}
+	spellCopyWork.Add(uint64(len(text)))
 	if breaks == 0 && longestRun(text, '`') < 2 {
 		return nil
 	}
@@ -629,7 +661,7 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 	if len(written) == 1 {
 		n.startAt(written[0].source.code)
 	}
-	n.startUntried(text, false, context)
+	n.startUntried(holdsUnkeptLine(text, true, offBreakLine, context))
 	return n
 }
 
@@ -676,9 +708,7 @@ func shortDelimiter(text string) string {
 	spellScanWork.Add(uint64(scanned))
 	for _, size := range []int{1, 2} {
 		if !runs[size] {
-			if size > 1 {
-				spellCopyWork.Add(uint64(size))
-			}
+			spellCopyWork.Add(uint64(size))
 			return strings.Repeat("`", size)
 		}
 	}
@@ -688,12 +718,23 @@ func shortDelimiter(text string) string {
 // titledLinkBreak is the link mark of text node whose title holds a line break, and whether it has
 // one.
 func titledLinkBreak(node *Node) (Mark, bool) {
+	mark, _, titled := linkTitled(node, holdsLineBreak)
+	return mark, titled
+}
+
+// linkTitled is the first link mark of text node for whose title holds reports true, the bytes of
+// the titles it read, and whether it has one.
+func linkTitled(node *Node, holds func(title string) bool) (Mark, int, bool) {
+	read := 0
 	for _, mark := range node.Marks {
-		if mark.Type == "link" && holdsLineBreak(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()) {
-			return mark, true
+		if mark.Type == "link" {
+			title := attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()
+			if read += len(title); holds(title) {
+				return mark, read, true
+			}
 		}
 	}
-	return Mark{}, false
+	return Mark{}, read, false
 }
 
 // literalText is the text of a block holding text nodes alone: front matter, a code block.

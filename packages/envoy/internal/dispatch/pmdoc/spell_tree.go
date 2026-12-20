@@ -119,20 +119,10 @@ func (w *spellWalk) block(node *Node, context blockContext) *Node {
 	case "code_block", "hr":
 		return node
 	}
-	inner := context
+	inner := context.within(node)
 	inner.topLevel = false
-	switch {
-	case node.Type == "list_item":
-		inner.inList = true
+	if node.Type == "list_item" {
 		_, inner.checkbox = attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
-	case node.Type == "blockquote":
-		inner.inQuote = true
-	case node.Type == "table_header" || node.Type == "table_cell":
-		inner.inTable = true
-	case node.Type == "footnote_definition":
-		inner.inFootnote = true
-	case IsTypedBlock(node.Type):
-		inner.inTyped = true
 	}
 	w.containers, w.indexes = append(w.containers, node), append(w.indexes, 0)
 	children := w.blocks(node.Children, inner)
@@ -141,6 +131,24 @@ func (w *spellWalk) block(node *Node, context blockContext) *Node {
 		return node
 	}
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+}
+
+// within is context inside container node: a list item, a quote, a table cell, a footnote
+// definition or a typed block.
+func (context blockContext) within(node *Node) blockContext {
+	switch {
+	case node.Type == "list_item":
+		context.inList = true
+	case node.Type == "blockquote":
+		context.inQuote = true
+	case node.Type == "table_header" || node.Type == "table_cell":
+		context.inTable = true
+	case node.Type == "footnote_definition":
+		context.inFootnote = true
+	case IsTypedBlock(node.Type):
+		context.inTyped = true
+	}
+	return context
 }
 
 func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
@@ -453,17 +461,12 @@ func writtenCodeSpans(children []*Node, spans []codeSpan, flat bool, context blo
 // the last kept one opened with the line it joins to that one (`**` and `*` make a rule).
 func codeFeedsKept(children []*Node, span codeSpan, context blockContext) []bool {
 	text := strings.Join(span.texts, "")
-	if len(span.texts) > 1 {
-		spellCopyWork.Add(uint64(len(text)))
-	}
 	lines := strings.Split(text, "\n")
 	spellScanWork.Add(2 * uint64(len(text)))
 	last := len(lines) - 1
 	fence, padded := inlineCodeFence(children, span.from)
 	closer := fence + followingText(children, span.to)
-	if len(closer) > len(fence) {
-		spellCopyWork.Add(uint64(len(closer)))
-	}
+	spellCopyWork.Add(uint64(len(text) + len(closer)))
 	if padded {
 		fence, closer = fence+" ", " "+closer
 		spellCopyWork.Add(uint64(len(fence) + len(closer)))
@@ -900,13 +903,10 @@ func paragraphLinesAsRead(text string) string {
 	lines := strings.Split(text, "\n")
 	spellScanWork.Add(2 * uint64(len(text)))
 	for index := 1; index < len(lines); index++ {
-		spellScanWork.Add(uint64(len(lines[index])))
 		lines[index] = strings.TrimLeft(lines[index], " \t")
 	}
 	written := strings.Join(lines, "\n")
-	if len(lines) > 1 {
-		spellCopyWork.Add(uint64(len(written)))
-	}
+	spellCopyWork.Add(uint64(len(written)))
 	return written
 }
 

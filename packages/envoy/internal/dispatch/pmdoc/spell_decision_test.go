@@ -51,6 +51,37 @@ func TestRestoringCodeSplitsTheHeadersOfLaterCode(t *testing.T) {
 	}
 }
 
+// A restore that reads the moves of several textblocks together takes back each move that reads
+// back. Back at its first choice, the first code span opens a fence over the paragraphs after it,
+// which misreads them too, so that reading is not local and the batch is halved; the third
+// misreads inside its own paragraph and goes back alone; the second and the fourth read back.
+func TestARestoreTakesBackEachTextblockThatReadsBack(t *testing.T) {
+	t.Parallel()
+	paragraph := func(code string) *Node {
+		return seededParagraph(seededText("x "), seededCodeSpan(code), seededText(" y"))
+	}
+	typed := seededCallout(paragraph("a\n```\nb"), paragraph("&\n``"), paragraph("b\n|-|\nc"), paragraph("&\n``"))
+	typed.Attrs.BlockID = Some("typed")
+	b := newBlockSpeller(typed, true)
+	for _, n := range b.nodes {
+		n.untried = false
+		if n.at = slices.Index(n.ladder, rungRemoval); n.at < 0 {
+			t.Fatal("the code has no removal spelling")
+		}
+	}
+	r, at := renderedRestoreBlock(t, b)
+	if err := b.restore(r, at); err != nil {
+		t.Fatal(err)
+	}
+	requireReadsBack(t, r.b.String(), &Node{Type: "doc", Children: []*Node{b.tree}})
+	for index, n := range b.nodes {
+		if back := n.codeKey(false) == "&\n``"; back != (n.at == 0) {
+			t.Fatalf("code span %d stands at rung %d of %v", index, n.at, n.ladder)
+		}
+	}
+	requireRestoreFixedPoint(t, b)
+}
+
 func TestSteppedTitlesKeepReferencesWithoutChangingTheirContent(t *testing.T) {
 	t.Parallel()
 	const count = 96

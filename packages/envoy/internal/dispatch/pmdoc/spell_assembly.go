@@ -69,14 +69,19 @@ type boundRendering struct {
 	blankCandidates int
 	// gen counts each part's replacements, and other is each blank part's length written the
 	// other way than bare, as of a generation (otherLength); both are kept only where the
-	// document holds a blank block.
-	gen   []int
-	other []otherLength
+	// document holds a blank block. otherSum is how much longer the counted blank parts are
+	// written so, as of sumBare; stale is each blank part replaced since (otherTotal).
+	gen      []int
+	other    []otherLength
+	otherSum int
+	sumBare  bool
+	stale    []int
 }
 
 type otherLength struct {
-	gen, length int
-	bare, held  bool
+	gen, length, delta int
+	bare, held         bool
+	counted, queued    bool
 }
 
 func newBoundRendering(s *documentSpeller) *boundRendering {
@@ -85,17 +90,12 @@ func newBoundRendering(s *documentSpeller) *boundRendering {
 		bytes: make([]int, size), spans: make([]int, size), blocks: make([]int, size),
 	}}
 	t.context = slices.Clone(s.contextParts)
-	if len(t.context) != len(s.parts) {
-		t.context = make([]boundBlock, len(s.parts))
-		for index := range t.context {
-			t.context[index].removed = true
-		}
-	}
 	t.different = make([]bool, len(s.parts))
 	t.recorded = make([]bool, len(s.parts))
 	if s.blankCode {
 		t.gen = make([]int, len(s.parts))
 		t.other = make([]otherLength, len(s.parts))
+		t.sumBare = t.bare
 	}
 	t.browserOnly = s.browserOnly
 	t.contextKey = boundContextKey(t.context)
@@ -105,6 +105,9 @@ func newBoundRendering(s *documentSpeller) *boundRendering {
 		}
 		if part.blank && s.blocks[index] != nil {
 			t.blankCandidates++
+		}
+		if t.gen != nil && part.blank && !part.removed {
+			t.queue(index)
 		}
 		if s.blankCode && !sameBoundBytes(part, t.context[index]) {
 			t.different[index] = true
@@ -177,8 +180,22 @@ func (t *boundRendering) replace(index int, next boundBlock) {
 	t.s.parts[index] = next
 	if t.gen != nil {
 		t.gen[index]++
+		if other := &t.other[index]; other.counted {
+			t.otherSum -= other.delta
+			other.counted = false
+		}
+		if next.blank && !next.removed {
+			t.queue(index)
+		}
 	}
 	t.dirty = t.dirty || !sameBoundBytes(old, next) || old.first != next.first || old.marker != next.marker || old.spans != next.spans || old.tree.Type != next.tree.Type
+}
+
+func (t *boundRendering) queue(index int) {
+	if !t.other[index].queued {
+		t.other[index].queued = true
+		t.stale = append(t.stale, index)
+	}
 }
 
 // otherLength is the length of the blank part at index written the other way than bare. Only a
@@ -193,8 +210,39 @@ func (t *boundRendering) otherLength(index int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	t.other[index] = otherLength{gen: t.gen[index], length: len(part.bytes), bare: !t.bare, held: true}
+	other := &t.other[index]
+	other.gen, other.length, other.bare, other.held = t.gen[index], len(part.bytes), !t.bare, true
 	return len(part.bytes), nil
+}
+
+// otherTotal is how many bytes longer the rendering is with each blank part written the other way
+// than bare. It counts again only the parts replaced since its last call (stale), and every blank
+// part where bare changed since, so a length check reads each part once for each change of it.
+func (t *boundRendering) otherTotal() (int, error) {
+	if t.sumBare != t.bare {
+		for index, part := range t.s.parts {
+			t.other[index].counted = false
+			if part.blank && !part.removed {
+				t.queue(index)
+			}
+		}
+		t.otherSum, t.sumBare = 0, t.bare
+	}
+	for len(t.stale) > 0 {
+		index := t.stale[len(t.stale)-1]
+		t.stale = t.stale[:len(t.stale)-1]
+		t.other[index].queued = false
+		if part := t.s.parts[index]; part.blank && !part.removed && !t.other[index].counted {
+			length, err := t.otherLength(index)
+			if err != nil {
+				return 0, err
+			}
+			other := &t.other[index]
+			other.delta, other.counted = length-len(part.bytes), true
+			t.otherSum += other.delta
+		}
+	}
+	return t.otherSum, nil
 }
 
 // excess is how many bytes the rendering passes room by, its blank blocks written as the
@@ -204,17 +252,12 @@ func (t *boundRendering) otherLength(index int) (int, error) {
 // or same reports that the two excesses take otherwise (a nil same, that they never do).
 func (t *boundRendering) excess(room int, same func(low, high int) bool) (int, error) {
 	if t.blankCandidates == 0 && t.dirty && t.s.blankCode && t.gen != nil {
-		here := t.length()
-		there := here
-		for index, part := range t.s.parts {
-			if part.blank && !part.removed {
-				length, err := t.otherLength(index)
-				if err != nil {
-					return 0, err
-				}
-				there += length - len(part.bytes)
-			}
+		other, err := t.otherTotal()
+		if err != nil {
+			return 0, err
 		}
+		here := t.length()
+		there := here + other
 		low, high := min(here, there)-room, max(here, there)-room
 		if high <= 0 {
 			return high, nil
@@ -412,25 +455,4 @@ func (t *boundRendering) rendering(final bool) (*renderer, []int) {
 
 func (t *boundRendering) assemble() {
 	t.s.r, t.s.rendered = t.rendering(true)
-}
-
-func (t *boundRendering) restoreRawTitles(room int) error {
-	for index := len(t.s.blocks) - 1; index >= 0; index-- {
-		if excess, err := t.excess(room, nil); err != nil || excess <= 0 {
-			return err
-		}
-		b := t.s.blocks[index]
-		if b == nil || b.removed {
-			continue
-		}
-		for _, n := range b.nodes {
-			if (n.kind == ladderLinkTitle || n.kind == ladderImageTitle) && !n.bound && n.rung() == rungReferences {
-				if err := t.refreshWith(index, true); err != nil {
-					return err
-				}
-				break
-			}
-		}
-	}
-	return nil
 }

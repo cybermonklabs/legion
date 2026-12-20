@@ -251,15 +251,8 @@ func nodeIsCandidate(node *Node) (bool, int) {
 				return true, read
 			}
 		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				title := attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()
-				if read += len(title); holdsLineBreak(title) {
-					return true, read
-				}
-			}
-		}
-		return false, read
+		_, titles, titled := linkTitled(node, holdsLineBreak)
+		return titled, read + titles
 	}
 	return false, 0
 }
@@ -293,10 +286,6 @@ func unlinkedTitle(image ImageAttrs) bool {
 
 // titledLink is the link mark of text node whose title holds a line feed, and whether it has one.
 func titledLink(node *Node) (Mark, bool) {
-	for _, mark := range node.Marks {
-		if mark.Type == "link" && holdsLineFeed(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()) {
-			return mark, true
-		}
-	}
-	return Mark{}, false
+	mark, _, titled := linkTitled(node, holdsLineFeed)
+	return mark, titled
 }

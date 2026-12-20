@@ -1934,7 +1934,6 @@ func titleSourceRung(source []byte, link ast.Node, title string) rung {
 		end--
 	}
 	spelled := oneLineTitle(title, inTableCell(link))[1:]
-	spellScanWork.Add(uint64(len(spelled)))
 	if end >= len(spelled) && string(source[end-len(spelled):end]) == spelled {
 		return rungReferences
 	}
@@ -1991,7 +1990,6 @@ func codeSpanFence(span *ast.CodeSpan, source []byte) int {
 	}
 	if at > last.Segment.Start && source[at-1] == '\n' {
 		next := bytes.IndexByte(source[at:], '`')
-		spellScanWork.Add(indexByteWork(len(source)-at, next))
 		if next < 0 {
 			return 0
 		}
@@ -2001,7 +1999,6 @@ func codeSpanFence(span *ast.CodeSpan, source []byte) int {
 	for end < len(source) && source[end] == '`' {
 		end++
 	}
-	spellScanWork.Add(uint64(min(end+1, len(source)) - at))
 	return end - at
 }
 
@@ -2021,21 +2018,18 @@ func inSetextHeading(node ast.Node, source []byte) bool {
 	if start < 0 {
 		return false
 	}
-	spellScanWork.Add(uint64(min(len(source)-start, len("###### "))))
 	if opensATXHeading(source[start:]) {
 		return false
 	}
 	at := heading.Lines().At(heading.Lines().Len() - 1).Stop
 	if at > 0 && source[at-1] != '\n' {
 		next := bytes.IndexByte(source[at:], '\n')
-		spellScanWork.Add(indexByteWork(len(source)-at, next))
 		if next < 0 {
 			return false
 		}
 		at += next + 1
 	}
 	end := bytes.IndexByte(source[at:], '\n')
-	spellScanWork.Add(indexByteWork(len(source)-at, end))
 	if end < 0 {
 		end = len(source) - at
 	}
