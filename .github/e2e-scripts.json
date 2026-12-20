@@ -1028,7 +1028,11 @@
     },
     {
       "script": "dispatch-historical-search-two-builds.sh",
-      "needs": "a clean committed head and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route; keep embeddings_cosine intact."
+      "needs": "a clean committed head from before the retirement of embeddings_cosine (the script refuses a head whose store/retired_indexes.go lists it; the reader release's merge 91611d77 is one) and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route."
+    },
+    {
+      "script": "dispatch-cosine-retirement-two-releases.sh",
+      "needs": "a clean committed head that retires embeddings_cosine, the reader release before it (RETIREMENT_TWO_RELEASES_READER_COMMIT) and an earlier historical-reader --base-commit, all three in the checkout, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector that the login owns: the proof resets its schema, runs three builds against it, holds a maintenance lock for over five minutes and sets two planner settings on it. Run through the external builds route."
     },
     {
       "script": "dispatch-doc-links.sh",
