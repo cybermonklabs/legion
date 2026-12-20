@@ -27,6 +27,13 @@ var newMemoryGuard = memoryguard.New
 // directory and clock.
 var newGuest = memoryguard.NewGuest
 
+// newCensus builds an issue pod's process census from the classifier and the log the launcher
+// gives the pod's guard (serveMemoryGuard). It is memoryguard.NewCensus, held in a package variable
+// as newMemoryGuard is, so that a test can point the census the launcher built at a fake /proc and
+// clock, which memoryguard.CensusConfig takes, and keep the classifier and the log the launcher
+// gave it.
+var newCensus = memoryguard.NewCensus
+
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
 // leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
 // runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
@@ -120,6 +127,24 @@ const maxWaitingMemoryKills = 32
 // roles-dir form a kill of a process in no role has the watch's own line and nothing else. In the
 // single-role form every process is the controller's, whose classifier marks no warm-up set, so
 // every kill is reported to its one manager.
+//
+// Beside an issue pod's guard, under gVisor alone, it runs the process census
+// (memoryguard.Census, dispatch://INFRA-9324) on a goroutine of its own, with the guard's
+// classifier and lines: 2 seconds after each census ends the census lists the pod's processes
+// again with stat-level reads, and logs each role's new hourly highs of its process count and of
+// its largest command tree. It ends nothing, and it changes none of the guard's decisions. It
+// shares two things with the guard: the log writer, roleLog.linef, which holds its lock while it
+// writes, so a census line being written can make a guard line wait for that one write, as a
+// role's output already can; and the classifier, which copies each role's running generation
+// and the launcher's held processes under their locks at each census as at each of the guard's
+// scans. The census queues its lines for a writer of its own: its per-role rows never wait for
+// room in the queue, after a panic it waits up to a second to queue its off line, and at ctx's end
+// it waits up to a second more for its writer, leaving a writer still held in a write to end with
+// the process. That bounds the census's own join of its writer and nothing else: the channel this
+// answers closes only once every goroutine it started has returned, the guard's and each role's
+// sender of kill reports among them, and the guard and the launcher's other goroutines can still
+// wait on the shared log writer's lock. The controller's pod and a microVM pod run none: the
+// ceilings its lines are to size are an issue pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""
@@ -160,7 +185,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			}
 		}
 	}
-	var watch func(context.Context)
+	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
@@ -170,6 +195,9 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
+		if !controllerPod {
+			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+		}
 	}
 	var running sync.WaitGroup
 	for _, m := range managers {
@@ -185,6 +213,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		defer running.Done()
 		watch(ctx)
 	}()
+	if census != nil {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			census(ctx)
+		}()
+	}
 	go func() {
 		running.Wait()
 		close(done)

@@ -92,6 +92,57 @@ stopped on exit with the listener and the two fake clients. CI runs
 with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
 Bazel reuses its result until a file it declares changes.
 
+## e2e-merge-state.sh
+
+Proves on the real listener and the real `envoy-dispatch` that a session subscribed to a pull
+request's topics gets one conflict event when a push makes the pull request's head conflict with
+its base, none while GitHub reads it mergeable, and none twice for one head
+(`internal/mergestate`). It starts the stack `e2e-local.sh` starts (natsd of this checkout's
+build, fixturebuckets and the listener with the GitHub webhook route), Dispatch with its
+merge-state reader on a database of the run's own, a GitHub stand-in (`e2e-merge-state.ts
+github`) and a session that takes its messages from its own durable consumer
+(`e2e-merge-state.ts session`).
+
+```bash
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
+```
+
+`packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
+`LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
+its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
+generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
+The stand-in verifies each App JWT against the key's public half and each installation token
+against the tokens it minted, serves the installation catalog the reader resolves a subscribed
+topic through, and answers the GraphQL merge-state query with the head, base and `mergeable` the
+run sets.
+The webhooks are signed with the run's secret.
+
+Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends the run:
+
+- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` and the
+  listener's scan owes the pull request its first read.
+- `mergeable-true`: a push to the base answered `MERGEABLE` is read, and no conflict event reaches
+  the session in a whole confirmation window.
+- `base-conflict`: a push to the base answered `CONFLICTING` gives exactly one conflict event of the
+  head, after two `CONFLICTING` reads at least `mergestate.ConfirmWait` (a minute) apart.
+- `same-head`: a second push to the base with the same head is read, and no second event comes in a
+  whole confirmation window.
+- `new-head`: a `pull_request` synchronize to a new head that still conflicts gives exactly one
+  more event, of the new head.
+- `durable-consumer`: the session's consumer is the durable `s-<session id>`, it acked both events,
+  and the stream stores each on the session's own subject.
+- `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
+
+No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
+alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
+`--listener-bin` and `--dispatch-bin` run other builds, for a control against another commit.
+The evidence stays in `--out` (default a new directory under `$TMPDIR`): each process's log, the
+stand-in's requests, the session's frames and offers, each webhook's body and answer,
+`stream.json` and `phases.jsonl`, the seconds and times each step read.
+The binaries, the App key and the NATS store go in a work directory removed at the end.
+
 ## scrub-github-fixture
 
 Scrubs one recorded GitHub webhook body (JSON) for the load corpus
@@ -509,10 +560,11 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   the call succeeds; with the `ca` stand failing from day 4, the leaf at 6 days and 12 hours
   ends no later than the old intermediate; when the stand answers again the broker logs a
   new intermediate; a second process is not ready while the stand fails; a broker rolled onto
-  a profiles file with a new host before the stand's policy names it is not ready, and after
-  the policy is applied the call to the new host succeeds. Its negative control is a broker
-  with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`, which at 5 days and 1 minute still signs with its
-  first intermediate and logs no renewal.
+  a profiles file with a new host, at the generation after the stack's, before the stand's policy
+  names it is not ready, and after the policy is applied the call to the new host succeeds. From
+  that roll on, the stack's own broker, at the stack's generation, answers `503 POLICY_STALE`, and
+  no step calls it. Its negative control is a broker with `BROKER_PROXY_TEST_RENEWAL_MARGIN=0s`,
+  which at 5 days and 1 minute still signs with its first intermediate and logs no renewal.
 - `k21`: a broker whose mounted `BROKER_AIRLOCK_CA_CERT_FILE` and `BROKER_AIRLOCK_CA_KEY_FILE`
   are an intermediate and its chain to its root starts, ready, and signs a leaf a client
   verifies against the root alone; its control, the same intermediate with no chain, is
@@ -534,7 +586,8 @@ and the run's work directory up.
 errors, `call`'s reading of a transcript shaped like `openssl s_client -showcerts` output, holding
 a chain made there (the client's exit, the HTTP status, the certificates presented, the leaf's
 start and end and the signer's serial), the reading of a broker's `proxy intermediate` lines, the
-clock file, and a report
+clock file, the profiles file step 6 rolls onto (the stack's with the new host, at the generation
+after the stack's), and a report
 that evaluated nothing saying UNKNOWN. CI runs it as `proxy_chain_check_test` in the `test-x86_64` legs.
 
 ## airlock-check.sh
@@ -562,9 +615,14 @@ minutes of connections and two stacks, about twenty-five minutes in all; `k47` b
 two control brokers and takes about ten; every other check takes a few minutes.
 
 `k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
-store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
-its kind from its source's tag and the check answers 3 without them: a kind with no host,
+<store list> --config <descriptor> --against-config <descriptor>` on ten copies of the stack's
+profiles file, each but the one that is no JSON at the head's generation plus one, as a changed
+file must be. The store list is the fake store's tags in `gcloud secrets list`'s form, since a
+profile with no `proxy` string takes its kind from its source's tag and the check answers 3
+without them, and the descriptor, on both sides, is the one `envoy-broker policy-config
+descriptor` makes of the stack broker's own settings, since the copies change the profiles file
+alone and the check answers 3 at an equal generation without it; a descriptor the broker cannot
+make, or one with no digest, fails the check there. The copies are a kind with no host,
 a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
 named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
 `allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
@@ -634,12 +692,14 @@ broker reads its input's name by (lower-cased, each underscore a hyphen). These 
 identify the consumer's existing broker names and account; they do not rename the
 operator's logins. `bash packages/envoy/scripts/airlock-check.test.sh` calls the k7
 fixture, GitHub admin and Google consumer boundary directly under fakes. It checks
-required inputs, fake broker rules, store names, the name and reason each nested
+required inputs, fake broker rules, the k7 broker's profiles file at the generation after
+the stack's and the policy of its hosts posted to the `ca` stand, store names, the name and
+reason each nested
 `agent-secrets` call asks with, and consumer results without starting a stack, k8's
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every signed `scope_digest` field of a page that prints two records, and the same helper without either is refused `403 PAGE_TOKEN_INVALID`; the page's `503 POLICY_STALE` answer, which `approve_record` answers 1 after one post and the run's `policy_stale_approvals` fails naming the record, and the same helper without that reading, which fails nothing; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies, each at the head's generation plus one, its store list without a kind's proxy tags (`k8_untagged`) and its settings file (`k8_settings_json`) on fixtures, each with a control the reader must catch, and `k8`'s descriptor step (`k8_descriptor`) on a stand-in broker whose descriptor command answers, fails, or writes no digest, the last two of which fail the check; and it holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
@@ -668,14 +728,22 @@ none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` go
 furthest with that device: its names are the consumers' own and its hosts are the real
 services, so its broker has the stack's whole environment with its profiles file, its two
 ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. `k5`'s control is a second stack under `--keep-values`, `k6`'s a second
-stack under `--no-kind`, and `k9`'s a second stack under `--idle-seconds 60`.
+point at it. Its profiles file is the stack's with the consumers' kinds added, at the
+generation after the stack's: its first load commits that generation as the policy head,
+and from then on the stack's own brokers answer `503 POLICY_STALE` to every request,
+decision and release, so every step after it goes through this broker. Before it starts,
+the `ca` stand is given that file's hosts as its policy, as a deploy applies the pool's
+issuance policy before a roll, and the broker is ready once it logs its intermediate: a
+broker takes only an intermediate that permits exactly its own bound hosts, and one with
+none completes no TLS handshake on its proxy port. `k5`'s control is a second stack under
+`--keep-values`, `k6`'s a second stack under `--no-kind`, and `k9`'s a second stack under
+`--idle-seconds 60`.
 
 `k6` approves its own human-tier grant the way a person does: a pod session has no
 operator, so the run signs in at the stack's issuer, which signs the approver in with
 no page to fill, reads the request's page and posts the decision back with an `Origin`
-header and each profile fingerprint the page printed, without which the broker refuses
-the approval as one whose profile changed. `k9` runs each broker with `GOMAXPROCS=1`
+header and each `printed` record and signed `scope_digest` the page printed, without which the
+broker refuses the form `403 PAGE_TOKEN_INVALID`. `k9` runs each broker with `GOMAXPROCS=1`
 by exporting it into the environment it starts the stack with, since `dev-airlock.sh`
 has no option for it, and reads each
 broker's CPU time from `utime` and `stime` in `/proc/<pid>/stat` and its peak memory
@@ -1070,8 +1138,9 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 

@@ -6,6 +6,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
@@ -38,7 +39,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
     id: "00000000-0000-4000-8000-0000000000a1",
   };
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
