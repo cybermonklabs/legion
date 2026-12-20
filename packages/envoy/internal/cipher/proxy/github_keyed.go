@@ -184,10 +184,13 @@ func (t *githubKeyedTransport) times(now time.Time) store.GitHubWriteTimes {
 
 // RoundTrip carries out, a request to GitHub's API that is no GET or HEAD (serveBound): a read
 // (a GraphQL query, a Markdown render) as it is; a write by its key. A GraphQL request's body is
-// the one serveBound read (t.graphql); any other body is read whole here, up to keyedBodyBound,
-// and a larger one is carried as it is, unkeyed (too-large-unkeyed).
+// the one serveBound read for the chooser (t.graphql); any other body is read whole here, up to
+// keyedBodyBound, and a larger one is carried as it is, unkeyed (too-large-unkeyed). A GraphQL
+// body the chooser did not read - a call through a token of no serves - is parsed here, so its
+// query is a read and its mutation is classed whichever secret serves it.
 func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, error) {
-	body := t.graphql.body
+	graphql := t.graphql
+	body := graphql.body
 	if body == nil {
 		var rest io.Reader
 		var err error
@@ -198,8 +201,11 @@ func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, err
 			t.result.writeClass, t.result.writeOutcome = writeClassUnmarked, writeOutcomeTooLarge
 			return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
 		}
+		if out.Method == http.MethodPost && out.URL.Path == githubGraphQLPath {
+			graphql = parseGitHubGraphQL(body)
+		}
 	}
-	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, t.graphql, t.call.app)
+	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, graphql, t.call.app)
 	if t.write == nil {
 		return t.base.RoundTrip(withBody(out, bytes.NewReader(body), int64(len(body))))
 	}
