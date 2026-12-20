@@ -262,7 +262,9 @@ func (p *deliveryRankProof) readersChain() {
 // which they became ready, by numeric level, by creation time or by own place gives, either way
 // round: E's own place is the lowest, and it inherits T's, the highest. Each numeric-level edit
 // then leaves the bot's order Dispatch's: the step waits until the bot has judged a window pass
-// that began after the edit, since an unchanged group writes no row.
+// that began after the edit, since an unchanged group writes no row. The edits are of G1 and G2,
+// the middle of the order, so a rule that moves an edited pull request first or last, for a level
+// that went up or down, changes the order, and no level sort gives it after either edit.
 func (p *deliveryRankProof) readersBot() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -286,21 +288,22 @@ func (p *deliveryRankProof) readersBot() {
 		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
 		pulls = append(pulls, win.open(number, issue, head, "main", nil))
 	}
+	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
 	win.verdicts("all four free, as none conflicts with another", func(v map[int]rankVerdict) bool {
 		return v[1].free() && v[2].free() && v[3].free() && v[4].free()
 	}, pulls...)
-	board.botFollows(readAcross(), win.botOrder(2, issues), issues)
+	board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
 
 	for _, edit := range []struct {
 		r     *rankProject
 		issue scratchIssue
 		level int
-	}{{a, g3, 1}, {b, e, 3}} {
+	}{{a, g1, 1}, {b, g2, 3}} {
 		written := edit.r.setLevel(edit.issue, edit.level)
 		win.botJudgesAgain()
 		p.note("after %s=P%d:", written.Key, edit.level)
-		board.botFollows(readAcross(), win.botOrder(2, issues), issues)
+		board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
 	}
 }
 
@@ -328,19 +331,20 @@ type rankBotGroup struct {
 // issue, and leaves each other one out beyond the group's size. It answers the bot's order over
 // the window's admission list as pull request numbers: the group's members, then the pull
 // requests it left out, in the order the group records them.
-// The read takes the UTC day of ten minutes ago too, so a pass just before midnight is not missed.
-func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue) []int {
+// The read takes every UTC day from since's to now's, so a run across midnight still reads the
+// first group, which a re-check reads again when the group did not change.
+func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue, since time.Time) []int {
 	w.t.Helper()
 	var groups []rankBotGroup
 	var order []int
 	judged := func() bool {
 		groups = nil
 		now := time.Now().UTC()
-		for _, day := range slices.Compact([]string{now.Add(-10 * time.Minute).Format(time.DateOnly), now.Format(time.DateOnly)}) {
+		for day := since.UTC().Truncate(24 * time.Hour); !day.After(now); day = day.AddDate(0, 0, 1) {
 			var read struct {
 				Groups []rankBotGroup `json:"groups"`
 			}
-			dispatchCall(w.t, w.board.server.base, http.MethodGet, "/api/v2/merge-bot/groups?repo="+w.repo+"&day="+day, nil, &read)
+			dispatchCall(w.t, w.board.server.base, http.MethodGet, "/api/v2/merge-bot/groups?repo="+w.repo+"&day="+day.Format(time.DateOnly), nil, &read)
 			groups = append(groups, read.Groups...)
 		}
 		if len(groups) == 0 {
