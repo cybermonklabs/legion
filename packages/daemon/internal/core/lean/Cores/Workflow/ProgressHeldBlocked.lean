@@ -331,7 +331,9 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
       fun a ha he => hocc' a ha _ (by rw [hlenZ]; exact hjvlt) (by rw [htv]; exact he.symm) (by rw [htv]; exact hvw')
     have hid : heldIdentity (releaseFree b.1 b.2).s m = heldIdentity b.1.s m := heldIdentity_eq hwm hids' htv hn hn'
     rcases hBl with ⟨a, ha, hne, hcha, hma⟩ | ⟨j, hjm, hgj, hchj, hvj, hfj, hrj, huj, hmj⟩
-    · exact Or.inl ⟨a, hRA0 a ha, by rw [hwm]; exact hne, hcha, by rw [hid]; exact hma⟩
+    · refine Or.inl ⟨a, hRA0 a ha, by rw [hwm]; exact hne, hcha, ?_⟩
+      rw [hid, occupantStranded_set hZt hZid.symm (fun e => hnoT a ha (e.trans hZid))]
+      exact hma
     · have hjl : j < b.1.s.agentWaiters.length := by omega
       by_cases hju : (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD j default).task).1 = heldIdx b.1 b.2
       · have := not_ready_of_twin (by omega) hjl hv hvj (h.free _ (getD_mem hjl)).2 hju hnoT hgj hchj hrj huj hmj
