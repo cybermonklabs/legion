@@ -11,8 +11,12 @@ import { asUser } from "./users";
  * roving are in `keyboard.stub.e2e.ts`.
  */
 
-// @pr: Create through answer to close: the create itself - c opens the dialog, and the issue the API returns is the one the SPA opens.
-test("c opens the create dialog; project and title create an issue the API returns and the SPA opens @pr", async ({
+// Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there the
+// stubbed `nav.stub.e2e.ts` row "the rail's New issue button opens the create dialog, preselecting
+// the page's project" opens the dialog, and `approval.e2e.ts`, `board.e2e.ts` and
+// `create-issue-related.e2e.ts` keep "Create through answer to close" on the real stack. This row
+// runs on the full lane, at the merge queue and nightly.
+test("c opens the create dialog; project and title create an issue the API returns and the SPA opens", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

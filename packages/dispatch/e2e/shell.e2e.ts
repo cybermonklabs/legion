@@ -33,8 +33,11 @@ interface NavigationEventTrace {
 
 // It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
 // a replay is given the first of them for every ask, so the page never opens.
-// @pr: Sign-in and tokens: a whoami that fails must leave the person in the app behind a Retry, never on the sign-in page.
-test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page @pr", async ({
+// Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there the
+// stubbed `shell.stub.e2e.ts` row "a page stops on Couldn't reach Dispatch. while whoami answers
+// EVENT_HEAD_READ_FAILED" reads a whoami that fails, and `broker-approval.e2e.ts` keeps "Sign-in
+// and tokens" on the real stack. This row runs on the full lane, at the merge queue and nightly.
+test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -148,8 +151,12 @@ test("signing out revokes the session on the server and returns to the sign-in p
 //
 // It is no stubbed row: the `firefox-download-navigation` project selects it by this file's name
 // (e2e/playwright.config.ts), and the engine it covers is the point of the row.
-// @pr: Upload and download, and the nearest the lane has to the rolling-release walk: a chunk that fails after a Download link was followed reloads the page.
-test("a chunk that fails after a Download link was followed reloads the page @pr", async ({
+// Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there the
+// stubbed `shell.stub.e2e.ts` chunk rows ("a page chunk that fails on every load reloads three
+// times and then shows the failed download", and the entry-chunk rows) read a chunk that fails,
+// and `artifacts.e2e.ts` keeps "Upload and download" on the real stack. This row runs on the full
+// lane, at the merge queue and nightly, and in Firefox by its title (e2e/playwright.config.ts).
+test("a chunk that fails after a Download link was followed reloads the page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

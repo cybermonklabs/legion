@@ -278,7 +278,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
   const rows = table.getByRole("row").filter({ hasText: /Target [a-z_]+/u });
   await expect(rows.first()).toBeVisible();
   const read: string[] = [];
+  // The stubbed table draws every recorded row in the render that drew the first, which the line
+  // above waited for, so one read lists them all.
   for (const row of await rows.all()) {
+    // A row's words are drawn with the row itself, so one read of them names its status.
     const status = /Target ([a-z_]+)/u.exec(await row.innerText())?.[1] as Shown | undefined;
     if (status === undefined || !(status in ICONS)) continue;
     const mark = row.locator('[data-list-part="status"] svg[data-status-glyph]');
@@ -302,24 +305,18 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
   ).toBeGreaterThanOrEqual(8);
 }
 
-for (const [where, width] of DESKTOP) {
-  test(`a reference in a comment and the Issues list draw each status's own rings icon, 16 px square, named and with no word, at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
+async function ringsWithMouse(page: Page, scene: Scene): Promise<void> {
+  for (const [where, width] of DESKTOP) {
     await page.setViewportSize({ height: 900, width });
     await expectReferenceIcons(page, scene, where);
     await expectListIcons(page, where);
-  });
+  }
 }
 
-test("a reference in a comment and the Issues list draw each status's own rings icon, 16 px square, named and with no word, with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
+async function ringsWithFinger(page: Page, scene: Scene): Promise<void> {
   await expectReferenceIcons(page, scene, "390 px");
   await expectListIcons(page, "390 px");
-});
+}
 
 // The plan's t-foundation outcome: an issue in progress is yellow, and so is one under test, in
 // review or in its retro; before the work starts the mark is grey, and once done green.
@@ -338,23 +335,6 @@ async function expectYellowWork(
       .toBe(TONES[status]);
   }
 }
-
-for (const [where, width] of DESKTOP) {
-  test(`an issue in progress, under test, in review or in its retro draws its mark in yellow at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
-    await page.setViewportSize({ height: 900, width });
-    await expectYellowWork(page, scene, where);
-  });
-}
-
-test("an issue in progress, under test, in review or in its retro draws its mark in yellow with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await expectYellowWork(page, scene, "390 px");
-});
 
 // c-fixes row 7: in the Inbox every priority is grey, text and ground, and urgency is grey but
 // for Blocking's red.
@@ -390,23 +370,6 @@ async function expectInboxGrey(
   }
 }
 
-for (const [where, width] of DESKTOP) {
-  test(`the Inbox draws every priority grey, and urgency grey but for Blocking's red, at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
-    await page.setViewportSize({ height: 900, width });
-    await expectInboxGrey(page, scene.asks, where);
-  });
-}
-
-test("the Inbox draws every priority grey, and urgency grey but for Blocking's red, with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await expectInboxGrey(page, scene.asks, "390 px");
-});
-
 // Triage fix 32, colour outside its one job, on the surface this part owns: the Issues list's
 // status bar draws each segment in its status's tone, never in blue, which is for links, focus,
 // the selected item and the unread dot alone (the design's Part 5, rule 7). The list opens on
@@ -420,7 +383,10 @@ async function expectBarTones(page: Page, project: string, where: string): Promi
   await expect(bar.locator(`button[title^="${NAMES.done}:"]`)).toBeVisible();
   const statusOf = new Map(SHOWN.map((status) => [NAMES[status], status]));
   const read: string[] = [];
+  // The bar draws all of its segments in one render, and the line above waited for its last one,
+  // Done, so one read lists every segment.
   for (const segment of await bar.getByRole("button").all()) {
+    // A segment's title is written in the render that draws it, so one read of it names its status.
     const name = (await segment.getAttribute("title"))?.split(":")[0] ?? "";
     const status = statusOf.get(name);
     expect(status, `${where}: the bar's segment "${name}" names a status`).toBeDefined();
@@ -435,23 +401,6 @@ async function expectBarTones(page: Page, project: string, where: string): Promi
     [...SHOWN].sort()
   );
 }
-
-for (const [where, width] of DESKTOP) {
-  test(`the Issues list's status bar draws no blue: grey before the work, yellow while it moves, green once done, at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
-    await page.setViewportSize({ height: 900, width });
-    await expectBarTones(page, scene.project, where);
-  });
-}
-
-test("the Issues list's status bar draws no blue: grey before the work, yellow while it moves, green once done, with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await expectBarTones(page, scene.project, "390 px");
-});
 
 // Triage fix 17 on the part this pull request owns: the issue page's priority "+" in Details
 // (`features/priorities/IssuePriorityLine.tsx`) is a ghost control at the design language's one
@@ -470,6 +419,8 @@ async function expectGhostPlus(
   // only where it is closed, once the header draws it.
   const opener = page.getByRole("button", { exact: true, name: "Details" });
   await expect(opener).toBeVisible();
+  // The control is drawn, and it writes `aria-expanded` from the choice the browser kept in the
+  // same render, so one read tells whether Details is open.
   if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
   await expect(opener).toHaveAttribute("aria-expanded", "true");
   const plus = page.getByTestId("issue-details").getByRole("button", { name: "Edit priorities" });
@@ -505,24 +456,18 @@ async function expectGhostPlus(
   }
 }
 
-test(`the issue page's priority "+" is a ghost control of the one control height with a mouse at 1440 and 390 px @pr`, async ({
-  page,
-  scene,
-}) => {
+async function ghostWithMouse(page: Page, scene: Scene): Promise<void> {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 900, width });
     await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.fine, `${width} px with a mouse`);
   }
-});
+}
 
-test(`the issue page's priority "+" is a ghost control of the one control height with a finger at 390 and 1024 px @phone @phone-only @pr`, async ({
-  page,
-  scene,
-}) => {
+async function ghostWithFinger(page: Page, scene: Scene): Promise<void> {
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "390 px with a finger");
   await page.setViewportSize({ height: 768, width: 1024 });
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
-});
+}
 
 // c-fixes row 7 on an ask's own card and record, as the grey ruling puts it: the left edge of an
 // open ask's card (`AskCard`) and the notch a High or a Blocking record hangs over its frame
@@ -561,22 +506,27 @@ async function expectAskUrgencyGrey(
   }
 }
 
-for (const [where, width] of DESKTOP) {
-  test(`an ask card's edge and a record's urgency notch are grey but for Blocking's red at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
+// The colours of the plan's t-foundation outcome, in one row for each pointer: an issue in
+// progress, under test, in review or in its retro draws its mark in yellow; the Inbox draws every
+// priority grey, and urgency grey but for Blocking's red; the Issues list's status bar draws no
+// blue (grey before the work, yellow while it moves, green once done); and an ask card's edge and
+// a record's urgency notch are grey but for Blocking's red.
+async function coloursWithMouse(page: Page, scene: Scene): Promise<void> {
+  for (const [where, width] of DESKTOP) {
     await page.setViewportSize({ height: 900, width });
+    await expectYellowWork(page, scene, where);
+    await expectInboxGrey(page, scene.asks, where);
+    await expectBarTones(page, scene.project, where);
     await expectAskUrgencyGrey(page, scene, where);
-  });
+  }
 }
 
-test("an ask card's edge and a record's urgency notch are grey but for Blocking's red with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
+async function coloursWithFinger(page: Page, scene: Scene): Promise<void> {
+  await expectYellowWork(page, scene, "390 px");
+  await expectInboxGrey(page, scene.asks, "390 px");
+  await expectBarTones(page, scene.project, "390 px");
   await expectAskUrgencyGrey(page, scene, "390 px");
-});
+}
 
 // Triage fix 18 on the part this pull request draws: on the new issue page, an issue that
 // advances no priority draws "Add a priority" in Details' add row (`IssuePriorityLine.tsx`), a
@@ -628,22 +578,16 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
     .toBeLessThanOrEqual(0.5);
 }
 
-for (const [where, width] of DESKTOP) {
-  test(`on the new issue page "Add a priority" hangs its padding outside its place in Details' add row at ${where} @pr`, async ({
-    page,
-    scene,
-  }) => {
+async function addPriorityWithMouse(page: Page, scene: Scene): Promise<void> {
+  for (const [where, width] of DESKTOP) {
     await page.setViewportSize({ height: 900, width });
     await expectAddPriority(page, scene.source, where);
-  });
+  }
 }
 
-test(`on the new issue page "Add a priority" hangs its padding outside its place in Details' add row with a finger at 390 px @phone @phone-only @pr`, async ({
-  page,
-  scene,
-}) => {
+async function addPriorityWithFinger(page: Page, scene: Scene): Promise<void> {
   await expectAddPriority(page, scene.source, "390 px");
-});
+}
 
 // Verification c-quality on each surface this pull request draws on: the parts it draws pass
 // the design audits (`e2e/design-audits.ts`) at 1440 and 1024 px with a mouse and at 390 px with
@@ -743,20 +687,41 @@ const AUDITED: readonly AuditedSurface[] = [
   },
 ];
 
-for (const surface of AUDITED) {
-  for (const [where, width] of DESKTOP) {
-    test(`${surface.name} pass the design audits at ${where} @pr`, async ({ page, scene }) => {
+// One row for each pointer reads every mark this pull request draws, so the pull-request lane pays
+// one row for each (its budget, `e2e/__tests__/pull-request-lane.test.ts`): the rings icons, the
+// colours, the priority "+", each surface's design audits, surface by surface and each at its
+// widths, and, last, "Add a priority", since the new issue page's add row and it switch the
+// context to the new issue page. Each audit is a soft assertion that names its surface and width.
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse @pr', async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(240_000);
+  await ringsWithMouse(page, scene);
+  await coloursWithMouse(page, scene);
+  await ghostWithMouse(page, scene);
+  for (const surface of AUDITED) {
+    for (const [, width] of DESKTOP) {
       await page.setViewportSize({ height: 900, width });
       const roots = await surface.open(page, scene);
       await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
-    });
+    }
   }
+  await addPriorityWithMouse(page, scene);
+});
 
-  test(`${surface.name} pass the design audits with a finger at 390 px @phone @phone-only @pr`, async ({
-    page,
-    scene,
-  }) => {
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px @phone @phone-only @pr', async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(240_000);
+  await ringsWithFinger(page, scene);
+  await coloursWithFinger(page, scene);
+  await ghostWithFinger(page, scene);
+  await page.setViewportSize({ height: 664, width: 390 });
+  for (const surface of AUDITED) {
     const roots = await surface.open(page, scene);
     await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
-  });
-}
+  }
+  await addPriorityWithFinger(page, scene);
+});

@@ -63,34 +63,21 @@ async function openLabelPicker(page: Page, issue: string): Promise<string> {
   return panelOf(trigger);
 }
 
-for (const width of [1440, 1024] as const) {
-  test(`the Issues list's Status filter opens the compact popover, which passes the design audits at ${width} px @pr`, async ({
-    page,
-    scene,
-  }) => {
-    await page.setViewportSize({ height: 900, width });
-    const panel = await openStatusFilter(page, scene.project);
-    await expectDesignAudits(page, panel, "the Issues list's Status filter");
-  });
+/** The scene's project, its labelled issue and its issue with the long label. */
+type Scene = { readonly issue: string; readonly long: string; readonly project: string };
 
-  test(`the issue page's label picker opens the compact popover, which passes the design audits at ${width} px @pr`, async ({
-    page,
-    scene,
-  }) => {
+// The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
+// the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
+// between a glyph and its words, 4 px inside a count or a key's hint, 14 px type. With a mouse
+// the bar draws no icon, so the icons audit has nothing to read there. Each audit is a soft
+// assertion that names its surface and width, so a failure at one goes on to the rest.
+async function auditsWithMouse(page: Page, scene: Scene): Promise<void> {
+  for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
-    const panel = await openLabelPicker(page, scene.issue);
-    await expectDesignAudits(page, panel, "the issue page's label picker");
-  });
-
-  // The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
-  // the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
-  // between a glyph and its words, 4 px inside a count or a key's hint, 14 px type. The bar draws
-  // no icon, so the icons audit has nothing to read there.
-  test(`the Issues list's control bar passes the design audits at ${width} px @pr`, async ({
-    page,
-    scene,
-  }) => {
-    await page.setViewportSize({ height: 900, width });
+    const status = await openStatusFilter(page, scene.project);
+    await expectDesignAudits(page, status, "the Issues list's Status filter");
+    const labels = await openLabelPicker(page, scene.issue);
+    await expectDesignAudits(page, labels, "the issue page's label picker");
     await page.goto(`/projects/${scene.project}/issues`);
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
     await expectDesignAudits(
@@ -99,38 +86,22 @@ for (const width of [1440, 1024] as const) {
       "the Issues list's control bar",
       { nothingToRead: ["icons"] }
     );
-  });
+  }
 }
 
 // With a finger every row of the popover is a control with its 44 px press square
 // (`field-control`, `styles.css`): its choices, its search box through the line that labels it,
-// and Clear.
-test("the Issues list's Status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  const panel = await openStatusFilter(page, scene.project);
-  await expectDesignAudits(page, panel, "the Issues list's Status filter");
-});
-
-test("the issue page's label picker opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  const panel = await openLabelPicker(page, scene.issue);
-  await expectDesignAudits(page, panel, "the issue page's label picker");
-});
-
-// With a finger the bar's controls are the one control height for a finger, each taking its
-// 44 px press square (`bar-control`, `styles.css`); on a phone the bar draws its icons too.
-test("the Issues list's control bar passes the design audits with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
+// and Clear. The bar's controls are the one control height for a finger, each taking its 44 px
+// press square (`bar-control`, `styles.css`); on a phone the bar draws its icons too.
+async function auditsWithFinger(page: Page, scene: Scene): Promise<void> {
+  const status = await openStatusFilter(page, scene.project);
+  await expectDesignAudits(page, status, "the Issues list's Status filter");
+  const labels = await openLabelPicker(page, scene.issue);
+  await expectDesignAudits(page, labels, "the issue page's label picker");
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
   await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
-});
+}
 
 /** What the open popover `panel` draws at its foot: whether its Clear row is drawn, whether its
  *  choices scroll, the choices whose boxes cross the band between the Clear row and the panel's
@@ -170,6 +141,8 @@ async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promi
   await trigger.click();
   const panel = await panelOf(trigger);
   const clear = page.locator(panel).getByRole("button", { name: /^Clear/ });
+  // The panel above is drawn, and the shared list draws its Clear row in the same render as its
+  // choices, so one read answers whether the filter holds a choice yet.
   if (!(await clear.isVisible())) await page.locator(panel).getByRole("option").first().click();
   await expect(clear).toBeVisible();
   return panel;
@@ -203,22 +176,12 @@ async function expectFootClean(page: Page, project: string, where: string): Prom
   });
 }
 
-for (const width of [1440, 1024] as const) {
-  test(`a compact popover whose choices scroll draws no choice under its Clear row at ${width} px @pr`, async ({
-    page,
-    scene,
-  }) => {
+async function footsWithMouse(page: Page, scene: Scene): Promise<void> {
+  for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
     await expectFootClean(page, scene.project, `${width} px`);
-  });
+  }
 }
-
-test("a compact popover whose choices scroll draws no choice under its Clear row with a finger at 390 px @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await expectFootClean(page, scene.project, "390 px");
-});
 
 /** Where one press lands, `up` px above the bottom edge of the last choice above Clear. */
 interface PressAboveClear {
@@ -261,11 +224,11 @@ async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveC
 // its own, so Clear's 44 px press square with a finger is drawn over whatever the foot does not
 // hold in its own padding: the foot takes 4 px above its button, and a press on the last 4 px of
 // the choice above it is that choice's, never Clear's, which would empty the whole selection. Read
-// in the Labels filter, the Status filter scrolled to its end, and the issue page's label picker.
-test("with a finger at 390 px, a press on the foot of the choice above Clear lands on that choice @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
+// in the Labels filter, the Status filter scrolled to its end, and the issue page's label picker,
+// after the same filters' foot is read clean as at 1440 and 1024 px.
+async function footsWithFinger(page: Page, scene: Scene): Promise<void> {
+  await expectFootClean(page, scene.project, "390 px");
+  await page.keyboard.press("Escape");
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
   const labels = await openFilterWithClear(page, "Labels");
@@ -294,7 +257,7 @@ test("with a finger at 390 px, a press on the foot of the choice above Clear lan
         .toBe(up === 0.5 && lands === "the foot" ? "the foot" : "the choice");
     }
   }
-});
+}
 
 /** Opens the label picker in Details on the new issue page, inside `NoTooltips`, where a choice's
  *  words wrap rather than end in an ellipsis (`FieldChoice`). */
@@ -344,6 +307,8 @@ async function choicesOf(page: Page, panel: string) {
 // row's scroll height, which a finger's press square (the row's `::after`, 4 px past a 36 px row)
 // adds to.
 async function expectLongChoiceWraps(page: Page, issue: string, line: number): Promise<void> {
+  // The picker lists the scene's recorded labels, which its panel draws whole in the render that
+  // opens it, so one read of the opened panel holds every choice.
   const choices = await choicesOf(page, await openPageLabelPicker(page, issue));
   const long = choices.find(({ words }) => words === LONG_LABEL);
   expect(long, "the picker draws the long label").toBeDefined();
@@ -371,17 +336,27 @@ async function expectLongChoiceWraps(page: Page, issue: string, line: number): P
   }
 }
 
-test("on the new issue page a choice whose words wrap grows to hold them at 1440 px @pr", async ({
+// One row for each pointer reads the whole popover, so the pull-request lane pays one row for each
+// (its budget, `e2e/__tests__/pull-request-lane.test.ts`): the design audits of the Status filter,
+// the label picker and the control bar; the foot under Clear; and, last, since it switches the
+// context to the new issue page, a choice whose words wrap.
+test("the compact popover passes the design audits and draws no choice under its Clear row at 1440 and 1024 px, and grows a choice whose words wrap at 1440 px @pr", async ({
   page,
   scene,
 }) => {
+  test.setTimeout(120_000);
+  await auditsWithMouse(page, scene);
+  await footsWithMouse(page, scene);
   await page.setViewportSize({ height: 900, width: 1440 });
   await expectLongChoiceWraps(page, scene.long, 28);
 });
 
-test("on the new issue page a choice whose words wrap grows to hold them with a finger at 390 px @phone @phone-only @pr", async ({
+test("with a finger at 390 px, the compact popover passes the design audits, draws no choice under its Clear row, a press on the foot of the choice above Clear is that choice's, and a choice whose words wrap grows @phone @phone-only @pr", async ({
   page,
   scene,
 }) => {
+  test.setTimeout(120_000);
+  await auditsWithFinger(page, scene);
+  await footsWithFinger(page, scene);
   await expectLongChoiceWraps(page, scene.long, 36);
 });

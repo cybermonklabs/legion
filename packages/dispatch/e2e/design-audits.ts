@@ -516,6 +516,8 @@ export async function expectDesignAudits(
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   for (const audit of DESIGN_AUDITS) {
     if (audit === "presses" && !coarse) continue;
+    // Each row calls this once its surface has drawn and its own waits have passed, and an audit
+    // is a reading of that one drawing, so one read is the answer.
     const found = await designFindings(page, roots, audit);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {
