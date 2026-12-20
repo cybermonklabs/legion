@@ -111,7 +111,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if row.narrowed {
 					conn := testnats.Connect(t, url)
 					t.Cleanup(conn.Close)
-					js, err := conn.JetStream()
+					js, err := conn.JetStream(testnats.MaxWait(t))
 					if err != nil {
 						t.Fatalf("open JetStream: %v", err)
 					}
@@ -276,7 +276,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	waitForRegistry(t, rig.harness.registry)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -359,7 +359,7 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string) {
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
