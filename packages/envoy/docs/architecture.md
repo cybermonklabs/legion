@@ -266,8 +266,8 @@ That read waits for nats.go's connection lock until the route's deadline, or unt
 A cached limit refuses nothing by itself; a cache left too low by a reconnect or an INFO update, a read that does not answer because a reconnect or a write holds the lock, and a client with no connected connection give no `413` there, and the route goes on to its usual answers.
 The check sends nothing, and an envelope it refuses is refused before the sender limit or any bus request.
 On the publish route, it follows arming the bus-work budget, whose deadline bounds its read, and precedes reading the deployed stream's subjects.
-It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check that the stored-envelope publish, the core publish, the stored forward, a publish window's send and the raw stored write each make before they send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.
-The relay frame and a publish window's request are refused by nats.go's own check at their send.
+It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check that the stored-envelope publish, the core publish, the stored forward, a publish window's send and request, and the raw stored write each make before they send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.
+The window's request is checked before its reply inbox is subscribed; the relay frame is refused by nats.go's own check at its send.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is

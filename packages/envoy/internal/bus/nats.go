@@ -54,6 +54,7 @@ type connectOpts struct {
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
+	sizeCheckClock              AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
@@ -146,7 +147,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 
 // parseConnectOptions applies options over the defaults every connect starts from.
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, sizeCheckClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -210,6 +211,15 @@ func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
 }
 
+// WithSizeCheckClock overrides the clock that bounds a publish window's read of its connection's
+// max payload (window.checkPayload), before a publish is handed to nats.go or a request subscribes
+// its reply inbox. The bound is publishAcknowledgementTimeout, also bounded by the window's
+// deadline on WithWindowClock. The default, and a nil clock, is the wall clock, apart from the
+// acknowledgement and window clocks, so holding either does not hold this read.
+func WithSizeCheckClock(clock AcknowledgementClock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sizeCheckClock = clock })
+}
+
 // WithReconnectErrClock overrides the clock the bus reads for the time-based parts of its
 // reconnect reporting: the throttle of the warning a failed reconnect attempt logs
 // (reconnectErrThrottle) and the stall HookStall reports; and for the shared backoff on a
@@ -222,10 +232,10 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 // (expired, pinToSend), times its first send's wait for a connection on, and runs its probe's flush
 // timeout on (WindowUntil, window.Probe), so a test whose window deadline is a hold's on a
 // clocktest.Fake can move the window without moving its acknowledgement waits. A send's read of
-// the max payload (window.checkPayload) and a Request's pre-send read each stop at either the
-// window's deadline on this clock or their own bound on the real clock. Confirmed core publishes
-// also run their flush on this clock, within their caller's context. Nil, the default, is the real
-// clock.
+// the max payload (window.checkPayload) also stops at the window's deadline, with its own bound on
+// WithSizeCheckClock; a Request's pre-send state read stops at either the window's deadline on this
+// clock or its own bound on the real clock. Confirmed core publishes also run their flush on this
+// clock, within their caller's context. Nil, the default, is the real clock.
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }
@@ -697,6 +707,7 @@ type Client struct {
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
+	sizeCheckClock              AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	// windowClock governs publish-window deadlines, the first connection wait,
 	// a request's pre-send state read, and probe and confirmed-publish flushes
@@ -951,9 +962,9 @@ type Client struct {
 	// an INFO update, so it refuses nothing itself: a message past it is refused only on an
 	// answered read of the connection's advertised limit (advertisedMaxPayload), as the size check
 	// that the stored-envelope publish, the core publish, the stored forward, a publish window's
-	// send and the raw stored write each make before they send refuses only on its own
-	// (checkEnvelopePayload); nats.go's own check refuses the relay frame and a window's request at
-	// their send. Reading the cached limit must not wait for a write.
+	// send and request, and the raw stored write each make before they send refuses only on its
+	// own (checkEnvelopePayload); nats.go's own check refuses the relay frame at its send.
+	// Reading the cached limit must not wait for a write.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -1302,6 +1313,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		connectionSettings:          settings,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
+		sizeCheckClock:              opts.sizeCheckClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
@@ -3789,9 +3801,8 @@ func envelopeSize(msg *nats.Msg) int {
 // reconnect or a write that holds the lock past that leaves the read unanswered. A stale cache, an
 // unanswered read or a client with no connected connection refuses nothing; the size check that
 // the stored-envelope publish, the core publish, the stored forward, a publish window's send and
-// the raw stored write each make before they send (checkEnvelopePayload) still refuses whatever
-// this lets through, and nats.go's own check at their send refuses the relay frame and a window's
-// request.
+// request, and the raw stored write each make before they send (checkEnvelopePayload) still refuses
+// whatever this lets through, and nats.go's own check at its send refuses the relay frame.
 //
 // The envelope is counted rather than kept. A caller may add fields before it publishes (the
 // listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the

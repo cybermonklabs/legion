@@ -143,14 +143,16 @@ type RequestOptions struct {
 // any of these answers ErrWindowDeadline, in the channel when the send returns, and sends nothing.
 // A nil deadline is none. A Probe sends no envelope and does not check it.
 //
-// Once pinned, a send of PublishAsync or PublishStoredAsync weighs its message, the envelope with
+// Once pinned, PublishAsync, PublishStoredAsync and Request weigh their message, the envelope with
 // the Nats-Msg-Id and Nats-Expected-Stream headers it carries, against the max payload of the
-// window's connection, and one past that limit is refused ErrTooLarge, in the channel when the send
-// returns, before nats.go is handed it, where the read of that limit answers
-// (checkEnvelopePayload): nats.go waits for room among the publishes it holds for their
-// acknowledgement before it weighs a message itself, so a message it could never send would wait
-// there first. That read waits for nats.go's connection lock, within publishAcknowledgementTimeout
-// and no later than the deadline. A Request is weighed by nats.go's own check at its send.
+// window's connection. One past that limit is refused ErrTooLarge, in the channel when the send
+// returns, where the read of that limit answers (checkEnvelopePayload). A publish is checked before
+// nats.go is handed it: nats.go waits for room among its pending publishes before weighing a message
+// itself, so a message it could never send would wait there first. A request is checked before its
+// reply inbox is subscribed, since a reconnect's handshake after that subscribe can hold its
+// pre-send state read until the request's deadline. The limit read waits for nats.go's connection
+// lock, within publishAcknowledgementTimeout on WithSizeCheckClock and no later than the window's
+// deadline on WithWindowClock.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return &window{client: c, deadline: deadline}
 }
@@ -254,10 +256,11 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 
 // checkPayload weighs msg against the max payload of the window's connection
 // (checkEnvelopePayload), the one the window's JetStream context writes on. Its read of that limit
-// waits for nats.go's connection lock within publishAcknowledgementTimeout and, under a deadline,
-// no later than the deadline on the window's clock, as observeToSend bounds a request's read.
+// waits for nats.go's connection lock within publishAcknowledgementTimeout on WithSizeCheckClock
+// and, under a deadline, no later than the deadline on the window's clock, as observeToSend bounds
+// a request's read.
 func (w *window) checkPayload(msg *nats.Msg) error {
-	ctx, cancel := context.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+	ctx, cancel := cmp.Or(w.client.sizeCheckClock, AcknowledgementClock(wallClock{})).WithTimeout(context.Background(), publishAcknowledgementTimeout)
 	defer cancel()
 	if w.deadline != nil {
 		windowTime := w.client.windowTime()
@@ -453,14 +456,17 @@ func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 // channel full.
 const requestReplies = 4
 
-// Request publishes item's encoding to subject over core NATS on the window's connection. It
-// subscribes a reply inbox first, then sends with Nats-Expected-Stream set to Stream and Nats-Msg-Id
-// set to opts.MsgID. An empty msg ID is refused as ErrNoForwardMsgID before anything is sent. The
-// request is pinned and refused as a send of the window is: a subject NATS would not accept answers
-// ErrRefused, and a window whose connection was lost or reconnected answers ErrUnavailable, both in
-// the channel when Request returns, before anything is sent. So does a read of the connection's
-// state before the send that has not answered by the request's deadline, or by the window's
-// (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or ErrWindowDeadline.
+// Request publishes item's encoding to subject over core NATS on the window's connection, with
+// Nats-Expected-Stream set to Stream and Nats-Msg-Id set to opts.MsgID. An empty msg ID is refused
+// as ErrNoForwardMsgID before anything is sent. The request is pinned and refused as a send of the
+// window is: a subject NATS would not accept answers ErrRefused, and a window whose connection was
+// lost or reconnected answers ErrUnavailable, both in the channel when Request returns, before
+// anything is sent. Once pinned, its message is checked for size before its reply inbox is
+// subscribed (checkPayload), so a request past the max payload answers ErrTooLarge before a
+// handshake after the subscribe can hold its pre-send state read. A read of the connection's state
+// before the send that has not answered by the request's deadline, or by the window's
+// (observeToSend), answers ErrUnavailable named the ErrReconnecting it is taken for, or
+// ErrWindowDeadline.
 // Otherwise the channel receives:
 //
 //   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,
@@ -520,6 +526,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			nats.MsgIdHdr:          {opts.MsgID},
 			nats.ExpectedStreamHdr: {Stream},
 		},
+	}
+	if err := w.checkPayload(msg); err != nil {
+		return nil, err
 	}
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
