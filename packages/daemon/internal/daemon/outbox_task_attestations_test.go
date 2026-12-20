@@ -401,8 +401,10 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// B keeps the issue in the workflow while A waits for its ancestry read.
-			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			// B keeps the issue in the workflow while A waits for its ancestry read. B needs A, so A
+			// merges nothing by itself and may stand passed: a task that merges by itself is never
+			// passed (the loader's contract on the tasks that merge).
+			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}})
 			r.run(t, "a")
 			head := r.github.Head(t, r.branch(t, "a"))
 			ctx := t.Context()
