@@ -12,8 +12,8 @@ CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
 `//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
 four build arguments and no push, tagged `x86_64` and `merge-group-placement`.
 It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
-A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request.
-This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
+A `test-x86_64` leg builds it on every run of the [`group` route](ci-job-targets.md#routes-and-events) (the merge bot's staging push, an authorized train, and a merge group only after a rollback to GitHub's merge queue) and every daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request.
+This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their group-route and daily placement.
 The [selection rules](ci-job-targets.md#slow-tests-and-placements) tell placements from slow tests.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
 ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
