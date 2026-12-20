@@ -1,6 +1,8 @@
 package roles
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,86 +11,108 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A read of Buckets whose request the drop of its connection cut off in flight is read again on
-// the connection that comes back, inside the read's own bound (within, bus.Reconnected), and
-// answers the claim the bucket holds: the loss says nothing of the claim, so answering it would
-// leave Dispatch's outbox holding the event unresolved until its next batch (roles.ResolveHolder).
+// A read of Buckets whose request reached the server, and whose answer the drop of its
+// connection then cut off, is read again on the connection that comes back, inside the read's own
+// bound (within, bus.Reconnected), and answers the record the bucket holds: the loss says nothing
+// of the record, so answering it would leave Dispatch's outbox holding the event unresolved until
+// its next batch (roles.ResolveHolder). The row RoleClaim reads a role's claim from the role
+// bucket, and the row Holder a holder's record from the session bucket.
 //
-// The client reaches the hub through a relay that drops the first direct get of the role's claim
-// after it is armed, so that read is in flight with no answer coming; the row reads the relay's
-// count of that send, then cuts every link the relay holds. The client redials at once
-// (WithPromptReconnect), the relay passes the second get, and the read answers the claim. The
-// read's bound is production's readTimeout on the Buckets' fake clock, which the row never moves,
-// so no bound of the read's own ends it before the reconnect on a loaded machine: every wait is
-// the test's own deadline (testwait).
+// The client reaches the hub through a hold (testnats.ReplyHold) that withholds the answer to the
+// row's direct get once it is armed, so that read is in flight with no answer coming once the hold
+// reports the answer withheld; the hold then drops every link it relays and holds nothing more.
+// The client redials at once (WithPromptReconnect) and the read answers the record, which only a
+// get made again on the new connection can bring. The read's bound is production's readTimeout on
+// the Buckets' fake clock, which the row never moves, so no bound of the read's own ends it before
+// the reconnect on a loaded machine: every wait is the test's own deadline (testwait).
 //
-// The control is a read before the relay is armed, which answers the claim. The negative control
-// is within as it was, which answered the loss: the row fails at its check of the read's answer.
+// The control of each row is a read before the hold is armed, which answers the record. The
+// negative control is within with no read made again after the loss (bus.Reconnected), which
+// answers the loss: each row fails at its check of the read's answer.
 func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(t *testing.T) {
 	const (
 		role   = "reviewer"
 		holder = "ses_buckets_read_lost"
+		title  = "the holder whose read was lost"
 	)
-	_, url := testnats.Start(t)
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.DIRECT.GET.KV_"+bus.RoleClaimBucket+".$KV."+bus.RoleClaimBucket+"."+role)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithPromptReconnect())
+	record, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, Title: title})
 	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
+		t.Fatalf("encode the holder's record: %v", err)
 	}
-	t.Cleanup(client.Close)
-	bustest.Fixture(client.Connection())
-	js := client.JS()
-	if _, err := bus.EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
-	kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), js, bus.RoleClaimBucket)
-	if err != nil {
-		t.Fatalf("open the role bucket: %v", err)
-	}
-	if _, err := kv.Put(role, []byte(`{"holder_session_id":"`+holder+`"}`)); err != nil {
-		t.Fatalf("write the claim the row reads: %v", err)
-	}
-	buckets := NewBuckets(client, Windows{})
-	buckets.clock = clocktest.New(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
-	ctx := testwait.Context(t)
-	// The control, which also opens the role bucket's handle, so the read below sends its get alone.
-	if claim, err := buckets.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != holder {
-		t.Fatalf("control: before the relay was armed the claim read %+v, %v; want %s's", claim, err, holder)
-	}
+	for _, row := range []struct {
+		name, bucket, key string
+		value             []byte
+		// read is the row's read of Buckets, answering the field the row compares with want.
+		read func(context.Context, *Buckets) (string, error)
+		want string
+	}{
+		{"RoleClaim", bus.RoleClaimBucket, role, []byte(`{"holder_session_id":"` + holder + `"}`), func(ctx context.Context, b *Buckets) (string, error) {
+			claim, err := b.RoleClaim(ctx, role)
+			return claim.HolderSessionID, err
+		}, holder},
+		{"Holder", bus.SessionBucket, holder, record, func(ctx context.Context, b *Buckets) (string, error) {
+			entry, err := b.Holder(ctx, holder)
+			return entry.Title, err
+		}, title},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, url := testnats.Start(t)
+			hold := testnats.StartReplyHold(t, url)
+			client, err := bus.Connect([]string{hold.URL()}, bus.WithPromptReconnect())
+			if err != nil {
+				t.Fatalf("connect through the hold: %v", err)
+			}
+			t.Cleanup(client.Close)
+			bustest.Fixture(client.Connection())
+			js := client.JS()
+			if _, err := bus.EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage}); err != nil {
+				t.Fatalf("create the bucket %s: %v", row.bucket, err)
+			}
+			kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), js, row.bucket)
+			if err != nil {
+				t.Fatalf("open the bucket %s: %v", row.bucket, err)
+			}
+			if _, err := kv.Put(row.key, row.value); err != nil {
+				t.Fatalf("write the record the row reads: %v", err)
+			}
+			buckets := NewBuckets(client, Windows{})
+			buckets.clock = clocktest.New(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
+			ctx := testwait.Context(t)
+			// The control, which also opens the bucket's handle, so the read below sends its get alone.
+			if got, err := row.read(ctx, buckets); err != nil || got != row.want {
+				t.Fatalf("control: before the hold was armed the read answered %q, %v; want %q", got, err, row.want)
+			}
 
-	relay.Arm(1)
-	type answer struct {
-		holder string
-		err    error
-	}
-	answers := make(chan answer, 1)
-	go func() {
-		claim, err := buckets.RoleClaim(ctx, role)
-		answers <- answer{holder: claim.HolderSessionID, err: err}
-	}()
-	testwait.Until(t, "the relay to drop the read's get of the role's claim (the last read is its count of gets)", func() (int, bool) {
-		sent := relay.Sent()
-		return sent, sent >= 1
-	})
-	conn := client.Connection()
-	relay.Drop()
-	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, after
-	// nats.go's report of the drop, so it can still read the connection up from before it.
-	testwait.Until(t, "the client to reconnect once the relay cut its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
-		now := client.Connection()
-		again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()
-		return again, again
-	})
+			held := hold.Hold("$JS.API.DIRECT.GET.KV_" + row.bucket + ".$KV." + row.bucket + "." + row.key)
+			type answer struct {
+				got string
+				err error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				got, err := row.read(ctx, buckets)
+				answers <- answer{got: got, err: err}
+			}()
+			testwait.Receive(t, "the hold to withhold the answer to the read's get", held.Withheld())
+			conn := client.Connection()
+			hold.Drop()
+			// nats.go's own status: client.Connected's flag moves only on the connection's callbacks,
+			// after nats.go's report of the drop, so it can still read the connection up from before it.
+			testwait.Until(t, "the client to reconnect once the hold dropped its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
+				now := client.Connection()
+				again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()
+				return again, again
+			})
 
-	got := testwait.Receive(t, "the answer of the read whose get the drop cut off", answers)
-	if got.err != nil || got.holder != holder {
-		t.Fatalf("the read whose get the drop cut off answered holder %q, %v; want %s's claim, read again on the connection that came back", got.holder, got.err, holder)
-	}
-	if sent := relay.Sent(); sent != 2 {
-		t.Fatalf("the relay counted %d gets of the role's claim since it was armed, want 2: the one the drop cut off and the one made again on the connection that came back", sent)
+			got := testwait.Receive(t, "the answer of the read whose get the drop cut off", answers)
+			if got.err != nil || got.got != row.want {
+				t.Fatalf("the read whose get the drop cut off answered %q, %v; want %q, read again on the connection that came back", got.got, got.err, row.want)
+			}
+		})
 	}
 }

@@ -61,6 +61,18 @@ const (
 // store's handle is on the connection that came back; a handle on a connection the client
 // replaced is waited for until the listener's reconnect hook, whose Rewatch moves it, has run.
 //
+// A write waits for its connection, or backs off from a call refused while nats.go reconnects it
+// (bus.ErrReconnecting), with the role of writing the record let go (writerRole), so a caller of
+// the same record is not held by that wait: it writes a batch of its own meanwhile. The write
+// takes the role back, within ctx, before its next attempt, which reads the record afresh.
+//
+// A write made under a context its caller marks as made under a lock of its own (bus.WithLockHeld),
+// Dispatch's under the lock of a pull request's head, answers such a loss, and a call refused while
+// nats.go reconnects, at once: it neither waits for the connection nor backs off into the outage,
+// either of which would hold that lock for as long as the outage lasts. Its caller lets the lock
+// go, waits for the connection itself (Writer.Reconnected) and writes again. A lost
+// compare-and-swap is still tried again, since it waits for no connection.
+//
 // The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
 // past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
 // and commit statuses give way before a check run or check suite does, so a status never costs a
@@ -88,13 +100,23 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
+			down := errors.Is(retryErr, bus.ErrRequestLostWithConnection) || errors.Is(retryErr, bus.ErrReconnecting)
+			if down && bus.LockHeld(ctx) {
+				return retryErr
+			}
 			if s.clock.Now().After(deadline) {
 				return spent(attempt, retryErr)
+			}
+			if down {
+				b.role.letGo()
 			}
 			// The backoff ignores ctx; the next kvCall gives up at once on a ctx that ended during
 			// it, which write fails on (errKVUnanswered).
 			if !s.reconnected(ctx, deadline, retryErr) {
 				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			}
+			if down && !b.role.retake(ctx, b) {
+				return spent(attempt, retryErr)
 			}
 		}
 		kv := s.kv()
@@ -177,16 +199,40 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 
 // reconnected waits for the connection a write's KV call lost (bus.ErrRequestLostWithConnection)
 // to be back (bus.Reconnected), within ctx and deadline, the write's budget, on the store's clock,
-// holding nothing: the write holds no lock of the store's across its attempts. A call on a handle
-// of a connection the client has replaced waits for a run of the client's reconnect hooks to end.
-// The listener's Rewatch moves the handle in that run; if an earlier hook fails, the next attempt
-// can meet the loss again. It reports true then, so the write's next attempt goes at once. It
-// reports false at once for any other error, so the write backs off as before, and false when the
-// wait ended first.
+// holding nothing: the write holds no lock of the store's across its attempts, and lets the role
+// of writing the record go (writerRole). A call on a handle of a connection the client has replaced
+// waits for a run of the client's reconnect hooks to end. The listener's Rewatch moves the handle
+// in that run; if an earlier hook fails, the next attempt can meet the loss again. It reports true
+// then, so the write's next attempt goes at once. It reports false at once for any other error, so
+// the write backs off as before, and false when the wait ended first.
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	return bus.Reconnected(waitCtx, lost)
+}
+
+// Reconnected reports whether err, the answer of a write of w's made under a lock's mark
+// (bus.WithLockHeld), is a call its connection's loss cut off (bus.ErrRequestLostWithConnection) or
+// one nats.go refused while it reconnected that connection (bus.ErrReconnecting), and that
+// connection is back within ctx, so the caller, which holds nothing across this wait, writes again.
+// A loss is waited for as bus.Reconnected waits for it. A refusal sent nothing, so a write made
+// again means what it meant; it is waited for on the connection of the store's bucket handle
+// (bus.Bounded's wait), which only the client that owns it can replace, so a connection nats.go
+// closed reports false. Any other err, and a ctx that has ended, report false at once.
+func (w *Writer) Reconnected(ctx context.Context, err error) bool {
+	switch {
+	case ctx.Err() != nil:
+		return false
+	case errors.Is(err, bus.ErrRequestLostWithConnection):
+		return bus.Reconnected(ctx, err)
+	case !errors.Is(err, bus.ErrReconnecting):
+		return false
+	}
+	conn := w.store.kv().Conn()
+	if _, _, waitErr := bus.Bounded(ctx, conn, func() (struct{}, error) { return struct{}{}, nil }); waitErr != nil {
+		return false
+	}
+	return conn.IsConnected()
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing
@@ -468,10 +514,11 @@ func (s *Store) nextRewatch() <-chan struct{} {
 // (bus.KeyValue): the close of a running client's connection under a call is that loss,
 // bus.ErrRequestLostWithConnection, and so is a call on a handle of a connection the running
 // client has replaced, which sends nothing (bus.RequestUnsent). The loss matches nothing here, so
-// the write waits, within its budget, until the connection is back and, for a handle of a
-// connection the client replaced, the listener's Rewatch has run (reconnected), then tries again:
-// each attempt takes the store's handle afresh (Store.kv), the one the listener's Rewatch installed
-// last. A stopped client's close (Close, Drain) still answers nats.ErrConnectionClosed, which no
+// a write under no lock's mark waits, within its budget, until the connection is back and, for a
+// handle of a connection the client replaced, the listener's Rewatch has run (reconnected), then
+// tries again: each attempt takes the store's handle afresh (Store.kv), the one the listener's
+// Rewatch installed last. A write under the mark answers the loss at once instead (write). A
+// stopped client's close (Close, Drain) still answers nats.ErrConnectionClosed, which no
 // retry within the budget changes, and the write fails at once.
 //
 // No responders is transient because it cannot be told apart from a restart: a restarting server

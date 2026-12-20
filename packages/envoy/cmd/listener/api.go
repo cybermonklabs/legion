@@ -3826,9 +3826,10 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // session's lock while the connection was down and so did not send (registerPass) - is no answer:
 // the registration waits for the connection inside ctx's budget, holding nothing, since the pass
 // that sent it released the session's lock, and plans again from the row the bucket holds
-// (PlanInterestAfterConflict), which is the row such a write may have stored (registersAgain).
-// Those passes are not counted against registrationPlanAttempts, which bounds the passes another
-// writer's row outran.
+// (PlanInterestAfterConflict), which is the row such a write may have stored (registersAgain). So
+// does a store request nats.go refused while it reconnected the connection (bus.ErrReconnecting),
+// which sent nothing. Those passes are not counted against registrationPlanAttempts, which bounds
+// the passes another writer's row outran.
 func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
@@ -3974,18 +3975,27 @@ func (d *listenerDeps) registerSession(
 		body.SessionID, store.ErrInterestPlanConflict, registrationPlanAttempts)
 }
 
-// registersAgain reports whether err, a registration pass's, is a store request whose connection
-// was lost and that connection is back within ctx (bus.Reconnected), so the registration makes the
-// pass again; it logs the pass it makes again. A store call on a replaced connection waits until a
-// reconnect-hook run ends (bus.Reconnected). If a hook fails before moving a handle, the next pass
-// can meet the loss again. Nothing is held while it waits: the pass that answered err has released
-// the session's lock (registerPass).
+// registersAgain reports whether err, a registration pass's, is a store request its connection
+// kept from an answer, so the registration makes the pass again, and logs the pass it makes again:
+// a request whose connection was lost, once that connection is back within ctx (bus.Reconnected),
+// and a request nats.go refused while it reconnected the connection (refusedWhileReconnecting), at
+// once. A store call on a replaced connection waits until a reconnect-hook run ends
+// (bus.Reconnected). If a hook fails before moving a handle, the next pass can meet the loss again.
+// A refused request sent nothing, and the plan made again reads the bucket's row under no lock
+// (PlanInterestAfterConflict), a read that waits for the connection within ctx (bus.BoundedOn).
+// Nothing is held while it waits: the pass that answered err has released the session's lock
+// (registerPass).
 func registersAgain(ctx context.Context, sessionID string, err error, logger *logging.Logger) bool {
-	if !bus.Reconnected(ctx, err) {
+	switch {
+	case bus.Reconnected(ctx, err):
+		logger.Warn("listener registers the session again: a store request lost its NATS connection, which is back",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	case refusedWhileReconnecting(ctx, err):
+		logger.Warn("listener registers the session again: NATS refused a store request while it reconnected",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	default:
 		return false
 	}
-	logger.Warn("listener registers the session again: a store request lost its NATS connection, which is back",
-		slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	return true
 }
 
@@ -4136,12 +4146,12 @@ func (d *listenerDeps) registerPass(
 // sendRequestBudget of the request's own context, so a bus that does not answer is the
 // bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError); a
 // refused key is still its 413 or 400. Its consumer calls run on the same context, within the
-// same budget, and one that brought no answer because NATS is reconnecting or its request was
-// lost with the connection is answered that same 503, naming the reconnect or the loss. The
-// budget has two gaps: each read of the connection's state made once it has ended can add up to
-// 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake begun just after its
-// read waits for that attempt. The session's known-session record is written after all of that,
-// on a bound of its own, and the registration is answered 200 only once it has landed
+// same budget, and one that brought no answer within it because NATS was reconnecting or its
+// request was lost with the connection is answered that same 503, naming the reconnect or the
+// loss. The budget has two gaps: each read of the connection's state made once it has ended can
+// add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake begun just
+// after its read waits for that attempt. The session's known-session record is written after all
+// of that, on a bound of its own, and the registration is answered 200 only once it has landed
 // (answerRegistration).
 //
 // The renewal is the one thing here that cannot fail the registration. It runs once the interest
@@ -4336,9 +4346,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// words and not the interest row's: the row is stored, and nothing tells another reader
 		// the session is here (sessionEntryWriteError). It is answered before the ordinary store
 		// error below, and nothing past here reads a registration whose entry was never written.
-		// A consumer call that brought no answer because NATS is reconnecting or its request was
-		// lost with the connection is answered as that ordinary store error, since the bus did not
-		// answer it either (registerSession).
+		// A consumer call that brought no answer within the budget because NATS was reconnecting
+		// or its request was lost with the connection is answered as that ordinary store error,
+		// since the bus did not answer it either (registerSession).
 		//
 		// Each of those failures ends the registration before its renewal, so no claim the
 		// session holds is renewed by this heartbeat. Each is recorded as a failed renewal of

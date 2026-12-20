@@ -71,6 +71,7 @@ type connectOpts struct {
 	afterCoreSendFlush          func()
 	signalledRecordRead         func(found error)
 	afterPublishTransport       func(topic string, jetStream bool)
+	beforeSubscriptionEnd       func()
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -258,6 +259,15 @@ func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 // caller outside a test may.
 func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
+}
+
+// WithBeforeSubscriptionEnd runs before on the caller's goroutine each time DrainSubscription has
+// found the handle it ends valid and read the client's connection, right before it unsubscribes or
+// drains that handle, so a test can close the connection in that moment, which nothing else lets it
+// time. It is exported for the tests of the programs that connect through this package, as
+// WithAfterPublishTransport is: no deployment sets it, and no caller outside a test may.
+func WithBeforeSubscriptionEnd(before func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeSubscriptionEnd = before })
 }
 
 // WithStreamMaxBytes sets the deployment's byte limit, StreamMaxBytesEnvVar, for the stream
@@ -813,6 +823,11 @@ type Client struct {
 	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
+	// beforeSubscriptionEnd, when not nil, runs in DrainSubscription right before it unsubscribes
+	// or drains the handle it ends, on the caller's goroutine. It is nil outside tests: a test sets
+	// it (WithBeforeSubscriptionEnd) to close the connection between DrainSubscription's reads and
+	// the call nats.go then refuses for that close.
+	beforeSubscriptionEnd func()
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -919,11 +934,14 @@ type Client struct {
 	// whose connection the client replaced waits on it for the hook that moves the handle
 	// (Reconnected, awaitHandleMoved).
 	hookRunEnded chan struct{}
-	// drainedReconnects is how many times c.Conn had reconnected in place when Drain stopped the
-	// client, set under mu in the step that stops it, so a reconnect callback can tell a reconnect
-	// before the drain from one during it (closeStopped). Once the client is stopped c.Conn never
-	// changes (ensureConnWithContext), so the count needs no connection beside it.
+	// drainedReconnects is how many times c.Conn had reconnected in place when Drain read it, just
+	// after it stopped the client, so a reconnect callback can tell a reconnect the drain drains from
+	// one after it (closeStopped). drainCounted is made in the step that stops the client for a drain
+	// and closed once drainedReconnects is set, both under mu; nil for a client no Drain stopped.
+	// Once the client is stopped c.Conn never changes (ensureConnWithContext), so the count needs no
+	// connection beside it.
 	drainedReconnects uint64
+	drainCounted      chan struct{}
 	// awaitingConnection is true, under mu, from the constructor of a client that connects in the
 	// background (WithConnectInBackground) until nats.go has connected its connection for the
 	// first time (onConnect), and false for every other client.
@@ -1330,6 +1348,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
 		signalledRecordRead:         opts.signalledRecordRead,
 		afterPublishTransport:       opts.afterPublishTransport,
+		beforeSubscriptionEnd:       opts.beforeSubscriptionEnd,
 		streamMessageReads:          opts.streamMessageReads,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
@@ -2182,6 +2201,11 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 // Close has stopped the client it registers nothing, as a restore binds nothing: replacing the
 // transport's subscription would unsubscribe one the drain is letting finish. A registration on
 // another subject or queue group than the transport's subscription is refused (ErrSubscriptionHeld).
+// conn is the client's connection when the call began. A bind that nats.go answered with that
+// connection's close, on a client still running, is the loss of that connection (lostIfClosed),
+// whose retry waits for the connection that replaces it (Reconnected); the registration stays all
+// the same, so the recovery binds it there. A core subscribe nats.go refused for the close sent
+// nothing (Conn.subscribeLocked); a JetStream one may have sent its consumer lookup or create first.
 func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[next.transport]
@@ -2217,7 +2241,7 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	}
 	sub, err := bind(next, conn, js)
 	if err := c.endBind(subscription, sub, err, true); err != nil {
-		return nil, err
+		return nil, c.lostIfClosed(err, conn, next.transport == coreSubscription)
 	}
 	return sub, nil
 }
@@ -2234,7 +2258,10 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 // bound again yet) it returns nil, having given the registration up all the same. A sub the client
 // no longer holds -- one a later Subscribe replaced -- gives up and ends nothing, and returns nil.
 // A bind of the registration in flight, a restore's, is waited for first, as registerSubscription
-// does, so what it bound is the handle ended.
+// does, so what it bound is the handle ended. An unsubscribe or a drain of that handle that nats.go
+// refuses for the close of the client's connection, which it does before it writes anything
+// (Subscription.Unsubscribe, Conn.unsubscribe), answers that connection's loss on a client still
+// running (lostIfClosed): the close came after the handle read valid.
 //
 // While the client has no live connection it unsubscribes the handle instead, and so returns nil:
 // an unsubscribe leaves the handle invalid at once, and there is nothing left to wait on. The test
@@ -2291,17 +2318,27 @@ func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, 
 	changed := c.ConnectionChanged()
 	conn := c.Connection()
 	if conn == nil || conn.Status() != nats.CONNECTED {
+		c.subscriptionEnding()
 		if err := active.Unsubscribe(); err != nil {
-			return nil, err
+			return nil, c.lostIfClosed(err, conn, true)
 		}
 		return nil, nil
 	}
 	reconnects := reconnectsOf(conn)
+	c.subscriptionEnding()
 	if err := active.Drain(); err != nil {
-		return nil, err
+		return nil, c.lostIfClosed(err, conn, true)
 	}
 	go c.watchDrain(active, conn, reconnects, changed)
 	return active, nil
+}
+
+// subscriptionEnding runs the client's beforeSubscriptionEnd hook, which only a test sets
+// (WithBeforeSubscriptionEnd).
+func (c *Client) subscriptionEnding() {
+	if c.beforeSubscriptionEnd != nil {
+		c.beforeSubscriptionEnd()
+	}
 }
 
 // drainWatchStep is how long watchDrain goes without reading the drained handle again. nats.go
@@ -2882,7 +2919,10 @@ func (c *Client) stopped() bool {
 
 // Close stops any recovery goroutine and the keeper, and closes the underlying NATS connection,
 // and takes the client out of the registry of live clients (forgetClient), since its connection
-// is going. It returns once the keeper has ended (awaitKeeper).
+// is going. It returns once the keeper has ended (awaitKeeper). nats.go's Close waits for its
+// connection lock, which a reconnect's handshake holds, so it is called with c.mu let go: every
+// caller of the client's lock is answered meanwhile. Once the client is stopped c.Conn never
+// changes (ensureConnWithContext), so the connection read under c.mu is the one to close.
 func (c *Client) Close() {
 	forgetClient(c)
 	c.subscriptionsMu.Lock()
@@ -2892,14 +2932,17 @@ func (c *Client) Close() {
 	c.subscriptionsMu.Unlock()
 	c.stop()
 	c.mu.Lock()
-	if c.Conn != nil {
+	conn := c.Conn
+	if conn != nil {
 		// The close reports itself (noteConnection), but only once nats.go has run its callback:
 		// a read right after this call answers that the client has no connection either way.
-		c.noteConnection(c.Conn, false)
-		markClosing(c.Conn)
-		c.Conn.Close()
+		c.noteConnection(conn, false)
+		markClosing(conn)
 	}
 	c.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
 	c.awaitKeeper()
 }
 
@@ -2922,7 +2965,8 @@ func (c *Client) Close() {
 // subscriptions drain installs its own, which the next pass drains, and one that ends after the
 // last pass drains its own, which the connection's drain takes (endBind). The close ends one
 // still in flight. A reconnect nats.go reports once the client has stopped closes the connection
-// only when it came after the stop (closeStopped). The stop ends the keeper too, which Drain
+// only when the drain did not count it, as it reads the count just after the stop (closeStopped).
+// The stop ends the keeper too, which Drain
 // waits for once the connection is closed (awaitKeeper). The stop also takes the client out of
 // the registry of live clients (forgetClient), as Close does, since the connection it owns is
 // going.
@@ -2936,16 +2980,25 @@ func (c *Client) Drain(timeout time.Duration) error {
 	}
 	c.subscriptionsMu.Unlock()
 	forgetClient(c)
-	// The stop and the reconnect count are one step under mu, so a reconnect callback that finds
-	// the client stopped also finds the count (closeStopped).
+	// The stop and the drain's mark are one step under mu, and the reconnect count is read after
+	// it with mu let go, since nats.go's Stats waits for its connection lock, which a reconnect's
+	// handshake holds. A reconnect callback that finds the client stopped waits for the count
+	// (closeStopped). A reconnect counted here came before the connection's drain below, which
+	// drains what it re-sent.
+	counted := make(chan struct{})
 	c.mu.Lock()
+	c.drainCounted = counted
 	c.stop()
 	conn := c.Conn
 	// A draining connection is no connection to serve with
 	// (nats.Conn.Status reads DRAINING_SUBS, never CONNECTED).
 	c.noteConnection(conn, false)
 	markClosing(conn)
-	c.drainedReconnects = conn.Stats().Reconnects
+	c.mu.Unlock()
+	reconnects := conn.Stats().Reconnects
+	c.mu.Lock()
+	c.drainedReconnects = reconnects
+	close(counted)
 	c.mu.Unlock()
 	defer c.awaitKeeper()
 	defer conn.Close()
