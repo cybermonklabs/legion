@@ -193,6 +193,66 @@ describe("transcriptReader", () => {
     ])
   })
 
+  // Codex keeps a failed turn's error only in the record of the turn's end (core/src/tasks/
+  // mod.rs:1047-1080 at rust-v0.171.0); the `error` event it sends live never enters the rollout
+  // (rollout/src/policy.rs:161-162). The words are those of Codex's own test of a turn that failed
+  // on a model at capacity (app-server-protocol/src/protocol/thread_history.rs:5461-5463).
+  const MODEL_ERROR = "Selected model is at capacity. Please try a different model."
+  const turnEnd = (payload: object): string =>
+    JSON.stringify({
+      ordinal: 7,
+      payload: { turn_id: "t1", ...payload },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+  const endedAt = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("a turn that completed with an error shows Codex's event with the error's words, then ends the turn", () => {
+    const line = turnEnd({
+      error: { codex_error_info: "server_overloaded", message: MODEL_ERROR },
+      last_agent_message: null,
+      type: "task_complete",
+    })
+    expect(transcriptEvents(line)).toEqual([
+      { at: endedAt, content: MODEL_ERROR, id: "codex-line-7", kind: "event", origin: "Codex" },
+      { at: endedAt, failure: MODEL_ERROR, kind: "turn-ended", turnId: "t1" },
+    ])
+  })
+
+  // A stop for any reason but a person's interrupt shows Codex's event, with the error a stop may
+  // carry (protocol/src/protocol.rs:4695-4698 at rust-v0.171.0), else its reason; a budget stop
+  // with none shows the words Codex's terminal draws for it as an error line
+  // (tui/src/chatwidget/input_restore.rs:469-472). Only a stop Codex reads as its agent erring
+  // fails the turn (core/src/agent/status.rs:13-19): a budget stop does not.
+  const stops = [
+    ["replaced", undefined, "replaced", "replaced"],
+    ["review_ended", { message: MODEL_ERROR }, MODEL_ERROR, MODEL_ERROR],
+    ["budget_limited", undefined, "Goal budget reached - the turn was stopped.", undefined],
+    ["budget_limited", { message: MODEL_ERROR }, MODEL_ERROR, undefined],
+    ["interrupted", { message: MODEL_ERROR }, undefined, undefined],
+  ] as const
+  test.each(stops)(
+    "a turn Codex stopped as %s with error %p shows Codex's event with %p before its end, which reads as failed with %p",
+    (reason, error, words, failure) => {
+      const line = turnEnd({ reason, type: "turn_aborted", ...(error && { error }) })
+      const end: Extract<CodexTranscriptEvent, { kind: "turn-ended" }> = {
+        aborted: true,
+        at: endedAt,
+        kind: "turn-ended",
+        turnId: "t1",
+        ...(failure !== undefined && { failure }),
+      }
+      expect(transcriptEvents(line)).toEqual(
+        words === undefined
+          ? [end]
+          : [
+              { at: endedAt, content: words, id: "codex-line-7", kind: "event", origin: "Codex" },
+              end,
+            ],
+      )
+    },
+  )
+
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
     expect(transcriptEvents("{not json")).toEqual([])
     expect(transcriptEvents(JSON.stringify({ payload: {}, type: "world_state" }))).toEqual([])

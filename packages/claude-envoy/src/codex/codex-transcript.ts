@@ -49,8 +49,9 @@ import { type CodexToolItem, subagentActivity, toolItem } from "./codex-tool-ite
  * picture's generation, a sleep, a multi-agent V2 tool's subagent activity; `./codex-tool-items`)
  * and its output; a code-mode script's nested calls have only that record, and a hosted call's
  * record comes before the call. An output Codex writes with no call, such as the thread goal's
- * objective, shows as Codex's own. Turn boundaries and settings update session state; bookkeeping
- * and the system prompt never become rows.
+ * objective, shows as Codex's own. Turn boundaries and settings update session state; a turn that
+ * failed, or that Codex stopped for any reason but a person's interrupt, also shows why, as Codex's
+ * own row just before its end (`turnError`). Bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0 and 0.171.0.
  */
 export type CodexTranscriptEvent =
@@ -393,6 +394,11 @@ const DEVELOPER_SENDERS_NOT_RECORDED =
 
 /** The source heading of a context of this plugin's own SessionStart hooks. */
 const PLUGIN_HOOK = "Codex hook"
+
+/** The source heading of the error a turn's end shows (`turnError`): Codex's own, whose terminal
+ *  draws a failed turn's error in the turn's place, live and in a resumed session
+ *  (tui/src/chatwidget/protocol.rs:529-562, turn_runtime.rs:413-416 at rust-v0.171.0). */
+const TURN_ERROR = "Codex"
 
 /** The source heading of Codex's record of a goal change from its user-facing goal API
  *  (`thread/goal/set` with origin User, as Codex's `/goal` sends it), which Codex records under
@@ -989,6 +995,28 @@ function turnFailure(kind: "task_complete" | "turn_aborted", payload: Json): str
     : (error ?? reason)
 }
 
+/** The words Codex's terminal shows for a turn stopped at its budget
+ *  (tui/src/chatwidget/input_restore.rs:469-472 at rust-v0.171.0), which it draws as a red line
+ *  after `■ ` and nothing else (tui/src/history_cell/notices.rs:363-368). */
+const BUDGET_STOP = "Goal budget reached - the turn was stopped."
+
+/** The words of Codex's own row that a `task_complete` or `turn_aborted` event draws before the
+ *  turn's end, where Codex's terminal draws an error line for that end: the error a turn
+ *  completed with (tui/src/chatwidget/protocol.rs:529-562 at rust-v0.171.0), and for a turn
+ *  stopped for any reason but a person's interrupt its error's words where it holds one, else for
+ *  a budget stop the words the terminal shows for it (`BUDGET_STOP`) and for another stop its
+ *  reason. Codex's terminal shows `replaced` and `review_ended` as an interrupt only because its
+ *  app server reads every stop as one (app-server-protocol/src/protocol/
+ *  thread_history_projection.rs:51-67), while the record names the reason and Codex's agent
+ *  status reads it as an error (core/src/agent/status.rs:13-19). */
+function turnError(kind: "task_complete" | "turn_aborted", payload: Json): string | undefined {
+  const error = text(record(payload["error"])?.["message"])
+  if (kind === "task_complete") return error
+  const reason = text(payload["reason"])
+  if (reason === undefined || reason === "interrupted") return undefined
+  return error ?? (reason === "budget_limited" ? BUDGET_STOP : reason)
+}
+
 function lineEvents(
   raw: string,
   line: Json,
@@ -1049,15 +1077,18 @@ function lineEvents(
       if (kind === "task_complete" || kind === "turn_aborted") {
         const turnId = text(payload["turn_id"])
         const failure = turnFailure(kind, payload)
-        return [
-          {
-            at,
-            kind: "turn-ended",
-            turnId,
-            ...(kind === "turn_aborted" && { aborted: true }),
-            ...(failure !== undefined && { failure }),
-          },
-        ]
+        const words = turnError(kind, payload)
+        const end: CodexTranscriptEvent = {
+          at,
+          kind: "turn-ended",
+          turnId,
+          ...(kind === "turn_aborted" && { aborted: true }),
+          ...(failure !== undefined && { failure }),
+        }
+        // The rollout keeps a turn's error only here: Codex's live `error` event never enters it
+        // (rollout/src/policy.rs:161-162 at rust-v0.171.0). Drawn before the end, the row stands
+        // inside the turn that end closes.
+        return words === undefined ? [end] : [...event(TURN_ERROR, words), end]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
@@ -1488,6 +1519,39 @@ function letGo(held: HeldFile | undefined): void {
   if (held === undefined) return
   held.holds -= 1
   if (held.holds === 0) void held.handle.close().catch(() => undefined)
+}
+
+/** Runs `use` with the file at `path`, opened for it alone, and answers what `use` answers, or
+ *  undefined where the file cannot be opened. */
+export async function withOpenedFile<T>(
+  path: string,
+  use: (file: FileHandle) => Promise<T>,
+): Promise<T | undefined> {
+  let file: FileHandle
+  try {
+    file = await open(path, "r")
+  } catch {
+    return undefined
+  }
+  try {
+    return await use(file)
+  } finally {
+    await file.close().catch(() => undefined)
+  }
+}
+
+/** All of `file` as it is now, read by position, so a follower that reads the same handle
+ *  (`TranscriptFollower.withFile`) reads on from where it was. */
+export async function fileBody(file: FileHandle): Promise<Uint8Array> {
+  const { size } = await file.stat()
+  const body = Buffer.allocUnsafe(size)
+  let used = 0
+  while (used < size) {
+    const { bytesRead } = await file.read(body, used, size - used, used)
+    if (bytesRead === 0) break
+    used += bytesRead
+  }
+  return body.subarray(0, used)
 }
 
 /** The byte after the newline of the first line in the first `size` bytes of `handle` that holds

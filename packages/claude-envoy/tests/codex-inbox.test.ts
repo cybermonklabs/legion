@@ -290,6 +290,19 @@ describe("a SessionStart context", () => {
     expect(waitingLines(directory)).toBe(0)
   })
 
+  // The plugin follows only a rollout it found, so a record of following says the rollout was
+  // there: missing from its path now, it has moved away, and where it ends is unknown. Bound to
+  // byte 0, the record would name an earlier context of the same words that another writer put
+  // in, and leave the plugin's own context with none.
+  test("one written while the followed rollout is away from its path keeps no record, so no earlier context of its words takes the plugin's sender", async () => {
+    const state = pluginState()
+    const directory = inbox(state)
+    recordFollowing(directory, "started-1", 1_000)
+    const text = "Dispatch notes for this session."
+    expect(await startContext(directory, text, rolloutOf(directory))).toBe(text)
+    expect(inboxDeliveries(state, SESSION).context(text, 0)).toBeUndefined()
+  })
+
   // Past the cap Codex would hand the model a preview and a file path in place of the text, so the
   // hook hands it the start that fits and the rest reaches the session as a later line.
   test("one past Codex's cap hands the start that fits, and the rest reaches the session as a later line, whole", async () => {

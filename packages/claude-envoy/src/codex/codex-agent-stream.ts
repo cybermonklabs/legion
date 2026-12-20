@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import type { FileHandle } from "node:fs/promises"
 import {
   type AgentStreamControlMessage,
   type AgentStreamHistoryPage,
@@ -7,7 +7,7 @@ import {
 import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
-import { readFileLine } from "../file-lines"
+import { lineBytes } from "../file-lines"
 import { dated } from "../record-times"
 import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex-history"
 import { lineImage } from "./codex-pictures"
@@ -38,20 +38,26 @@ import {
   readCodexCursor,
   readCodexImageLocator,
 } from "./codex-tool-kinds"
-import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
+import {
+  attachmentNote,
+  type CodexTranscriptEvent,
+  fileBody,
+  withOpenedFile,
+} from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
  *
  * Every conversation row comes from the session's rollout (`./codex-transcript`), including
- * runtime context, hook deliveries, Envoy cards, other agents' words and Codex's own notes for a
- * local picture or sound it could not attach, each named as the rollout reader named it from the
- * session's inbox. Both a live read and a restart use the rollout's identities and order. The
- * shared publisher turns these rows into the version-1 frames the page already draws, only while
- * a viewer watches. The viewer's control subject is answered as the Claude Code and Oh My Pi
- * sessions answer it, "Load earlier turns" included: the shared publisher builds each page from
- * the rollout this stream draws (`attachRollout`, `./codex-history`), and each row of a page is
- * drawn again by the one projection the live view draws it with (`codexRow`, `./codex-rows`).
+ * runtime context, hook deliveries, Envoy cards, other agents' words, Codex's own notes for a
+ * local picture or sound it could not attach and why a turn failed, each named as the rollout
+ * reader named it, a delivered row from the session's inbox. Both a live read and a restart use
+ * the rollout's identities and order. The shared publisher turns these rows into the version-1
+ * frames the page already draws, only while a viewer watches. The viewer's control subject is
+ * answered as the Claude Code and Oh My Pi sessions answer it, "Load earlier turns" included: the
+ * shared publisher builds each page from the rollout this stream draws (`attachRollout`,
+ * `./codex-history`), and each row of a page is drawn again by the one projection the live view
+ * draws it with (`codexRow`, `./codex-rows`).
  *
  * Each call carries its kind, title, status, times and view from the table of kinds
  * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
@@ -79,6 +85,8 @@ export interface CodexAgentStream {
   /** Takes the next event of the rollout at `path` of the subagent `thread` that the session's
    *  work holds, read from its first line on (`followRollout`, `./codex-history`). */
   childEvent(thread: string, path: string, event: CodexTranscriptEvent): void
+  /** Whether the session's work holds the subagent `thread` as ended (`CodexSubagents.ended`). */
+  childEnded(thread: string): boolean
   /** Draws the conversation of `rollout`, which its follower hands this stream from its first
    *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
    *  it. What was drawn before goes. */
@@ -298,17 +306,29 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
-  /** The rows of the rollout of the subagent `thread` the session holds, as it is now. */
-  const childRows = async (thread: string): Promise<CodexChildRow[] | undefined> => {
+  /** Runs `use` with the rollout of the subagent `thread` the session holds: the file the attached
+   *  rollout's follower holds for it (`CodexRollout.withChildFile`), which it reads on where it left
+   *  its path, as the session's own rollout is read; a stream handed events with no rollout reads
+   *  the file at the path its events named. */
+  const withChildFile = async <T>(
+    thread: string,
+    use: (file: FileHandle) => Promise<T>,
+  ): Promise<T | undefined> => {
     const path = subagents.path(thread)
     if (path === undefined) return undefined
-    let body: Uint8Array
     try {
-      body = await readFile(path)
+      return await (rollout === undefined
+        ? withOpenedFile(path, use)
+        : rollout.withChildFile(thread, use))
     } catch {
       return undefined
     }
-    return codexChildRows(body, thread)
+  }
+
+  /** The rows of the rollout of the subagent `thread` the session holds, as it is now. */
+  const childRows = async (thread: string): Promise<CodexChildRow[] | undefined> => {
+    const body = await withChildFile(thread, fileBody)
+    return body === undefined ? undefined : codexChildRows(body, thread)
   }
 
   /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
@@ -323,15 +343,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       line = read === undefined ? undefined : await rollout?.lineText(read)
     } else {
       const { key, thread } = named
-      let found = subagents.pictureRow(thread, key)
-      if (found === undefined) {
-        const path = subagents.path(thread)
-        const body = path === undefined ? undefined : await readFile(path).catch(() => undefined)
+      if (subagents.pictureRow(thread, key) === undefined) {
+        const body = await withChildFile(thread, fileBody)
         const picture = body === undefined ? undefined : codexChildPicture(body, key)
         if (picture !== undefined) subagents.keepPictureRow(thread, key, picture)
-        found = subagents.pictureRow(thread, key)
       }
-      const bytes = found === undefined ? undefined : await readFileLine(found.path, found.line)
+      const found = subagents.pictureRow(thread, key)
+      const bytes =
+        found === undefined
+          ? undefined
+          : await withChildFile(thread, (file) => lineBytes(file, found))
       line = bytes === undefined ? undefined : new TextDecoder().decode(bytes)
     }
     return line === undefined ? undefined : lineImage(line, named.part)?.data
@@ -631,6 +652,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     caughtUp() {
       if (control.stopped || earlier === undefined) return
       publisher.turnEnded(framesSubject(), earlier)
+    },
+    childEnded(thread) {
+      return subagents.ended(thread)
     },
     childEvent(thread, path, event) {
       if (control.stopped) return

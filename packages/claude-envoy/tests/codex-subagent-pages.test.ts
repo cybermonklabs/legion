@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
-import { appendFile, writeFile } from "node:fs/promises"
+import { appendFile, type FileHandle, mkdir, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -13,6 +13,7 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import * as codexRows from "../src/codex/codex-rows"
 import { CodexSubagents } from "../src/codex/codex-subagents"
 import * as fileLines from "../src/file-lines"
 import { historyRequest, replayRequest } from "./agent-stream-harness"
@@ -788,6 +789,95 @@ test("answers nothing for a picture whose locator names a thread the session doe
   }
 })
 
+/** The newest entry for the task `TASK_THREAD` that the `subagents` frames among `frames` list. */
+function taskEntry(frames: readonly AgentStreamFrame[]) {
+  const listed = frames.findLast((frame) => frame.kind === "subagents")
+  return listed?.kind === "subagents"
+    ? listed.subagents.find((entry) => entry.id === TASK_THREAD)
+    : undefined
+}
+
+/** The start of a later turn of the task's own, after its recorded turn ended. */
+const LATER_TURN = JSON.stringify({
+  timestamp: "2026-12-18T18:58:00.000Z",
+  type: "event_msg",
+  payload: { turn_id: "turn-later", type: "task_started" },
+})
+
+// A rollout's follower holds the file it reads until it stops (`followTranscript`), so the
+// follower of a task's rollout lets it go once the session's work has ended the task and its
+// lines are read through, as a Claude Code subagent's does. A later record that names the task,
+// here the session's `wait_threads`, follows it again from the line after the last it read, so a
+// later turn runs the task again and no call of it is counted twice.
+test("lets an ended task's rollout go once it is read through, and follows it again from where it stopped when a record names the task", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const childPath = join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`)
+  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
+  await writeFile(childPath, rollout(TASK_ROLLOUT))
+  /** The handles this process opened on the task's rollout and has not closed. */
+  const held = new Set<FileHandle>()
+  let opened = 0
+  const realOpen = fsPromises.open
+  const opens = spyOn(fsPromises, "open").mockImplementation((async (
+    ...args: Parameters<typeof fsPromises.open>
+  ) => {
+    const handle = await realOpen(...args)
+    if (String(args[0]) === childPath) {
+      opened += 1
+      held.add(handle)
+      const close = handle.close.bind(handle)
+      handle.close = () => {
+        held.delete(handle)
+        return close()
+      }
+    }
+    return handle
+  }) as typeof fsPromises.open)
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    await until("the task's end on its card", () =>
+      taskEntry(host.frames())?.state === "completed" ? true : undefined,
+    )
+    expect(opened).toBeGreaterThan(0)
+    await until("the task's rollout let go", () => (held.size === 0 ? true : undefined))
+    await appendFile(childPath, rollout([LATER_TURN]))
+    await appendFile(path, rollout(TASK_SESSION.slice(5, 7)))
+    const later = await until("the task's later turn on its card", () => {
+      const entry = taskEntry(host.frames())
+      return entry?.state === "running" ? entry : undefined
+    })
+    expect(later.toolCount).toBe(1)
+  } finally {
+    opens.mockRestore()
+    await host.stop()
+  }
+})
+
+// A task's page and its pictures are read through the file its rollout's follower holds, as the
+// session's own are, so a rollout that left its path while the task runs still answers them.
+test("answers a running task's page and a picture's bytes after its rollout left its path", async () => {
+  const directory = directories()
+  const { cursor, host, image, page } = await taskPicture(directory)
+  try {
+    expect(taskEntry(host.frames())?.state).toBe("running")
+    await mkdir(join(directory, "elsewhere"))
+    await rename(
+      join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
+      join(directory, "elsewhere", "moved.jsonl"),
+    )
+    const again = await host.ask<AgentStreamHistoryPage>(historyRequest(cursor ?? ""))
+    expect(rows(again.frames).map(keyOf)).toContain("t:call_pinned_view")
+    expect(rows(again.frames).map(keyOf)).toEqual(rows(page.frames).map(keyOf))
+    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
+    expect(piece.image.data).toBe(PICTURE)
+  } finally {
+    await host.stop()
+  }
+})
+
 /** A picture's base64 bytes longer than one piece of a history answer, which a page's byte
  *  budget bounds, so it is answered in two pieces. */
 const LARGE_PICTURE = "A".repeat(AGENT_STREAM_LIMITS.historyBytes + 4)
@@ -813,7 +903,7 @@ test("answers a later piece of a task's picture from its row's line, reading the
   try {
     const first = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
     expect(first.image.next).toBeString()
-    const reads = spyOn(fsPromises, "readFile")
+    const reads = spyOn(codexRows, "codexChildPicture")
     try {
       const second = await host.ask<AgentStreamImagePiece>(historyRequest(first.image.next ?? ""))
       expect(reads).not.toHaveBeenCalled()
@@ -868,7 +958,7 @@ test("answers the oldest picture of a task with more pictures than the session k
   const { host, pictures } = await pagedPictures(directories())
   try {
     expect(pictures.flat()).toHaveLength(MANY)
-    const reads = spyOn(fsPromises, "readFile")
+    const reads = spyOn(codexRows, "codexChildPicture")
     try {
       // The oldest page can hold only the task's opening rows, which list no picture.
       const oldest = pictures.findLast((listed) => listed.length > 0)?.[0]

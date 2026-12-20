@@ -189,15 +189,10 @@ export class CodexSubagents implements CodexCallWork {
     this.#work.facts(thread)?.pictureRows.keep(key, line)
   }
 
-  /** The rollout of the child `thread` and where in it the row `key` that holds a picture is, as
-   *  its page read it; undefined for a row no page of a child the session holds read. */
-  pictureRow(
-    thread: string,
-    key: string,
-  ): { readonly path: string; readonly line: FileLine } | undefined {
-    const child = this.#work.facts(thread)
-    const line = child?.pictureRows.line(key)
-    return child?.path === undefined || line === undefined ? undefined : { line, path: child.path }
+  /** Where in the rollout of the child `thread` the row `key` that holds a picture is, as its page
+   *  read it; undefined for a row no page of a child the session holds read. */
+  pictureRow(thread: string, key: string): FileLine | undefined {
+    return this.#work.facts(thread)?.pictureRows.line(key)
   }
 
   /** The threads whose rollouts the session's event, or a followed child's, names, which are

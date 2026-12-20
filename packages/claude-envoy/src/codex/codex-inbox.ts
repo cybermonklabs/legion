@@ -408,7 +408,9 @@ function writeRecord(file: string, value: unknown): void {
  * Keeps `value`, what the hook context `text` carries, in the inbox `directory`, bound to that
  * context: under the digest of `text` and the byte the session's rollout `rollout` ends at before
  * the hook prints the context, so Codex writes the context at or after that byte. A hook handed no
- * rollout keeps nothing, since a record bound to no byte would name every context of its words.
+ * rollout keeps nothing, since a record bound to no byte would name every context of its words,
+ * and nor does one whose rollout this plugin followed and is missing from its path now: it has
+ * moved away, and where it ends is unknown.
  */
 async function recordContext(
   directory: string,
@@ -421,13 +423,26 @@ async function recordContext(
   try {
     end = (await stat(rollout)).size
   } catch (error) {
-    // A rollout Codex has not written yet holds no byte before the context.
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    // A rollout Codex has not written yet holds no byte before the context; the plugin follows
+    // only a rollout it found (`recordFollowing`).
+    if (await followedBefore(directory)) return
   }
   await writeAtomicStateFile(
     join(directory, "contexts", digestOf(text), `${end}-${randomBytes(4).toString("hex")}.json`),
     JSON.stringify(value),
   )
+}
+
+/** Whether the inbox `directory` keeps a record that this plugin followed its session
+ *  (`recordFollowing`). */
+async function followedBefore(directory: string): Promise<boolean> {
+  try {
+    return (await readdir(join(directory, "following"))).some((name) => name.endsWith(".json"))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  }
 }
 
 /**

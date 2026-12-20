@@ -325,6 +325,14 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The Codex failed-turn frames web/src/features/agent-view/AgentThread.boundary.test.tsx draws, as
+# tests/codex-history.test.ts holds the publisher to them, for //packages/dispatch:bun_test.
+filegroup(
+    name = "reads_dispatch_web",
+    srcs = ["tests/fixtures/codex/failed-turn.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
 # but its tests and build outputs, and the workspace packages they import.

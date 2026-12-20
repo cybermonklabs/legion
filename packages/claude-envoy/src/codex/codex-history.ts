@@ -21,7 +21,7 @@ import {
 } from "./codex-rows"
 import { CodexSubagents } from "./codex-subagents"
 import { threadIdShape } from "./codex-thread-id"
-import { isCodexCallItem } from "./codex-tool-kinds"
+import { codexLinkedTasks, isCodexCallItem } from "./codex-tool-kinds"
 import {
   attachmentNote,
   type CodexNoteCandidate,
@@ -30,6 +30,7 @@ import {
   type TranscriptFollower,
   type TranscriptLineAt,
   transcriptReader,
+  withOpenedFile,
 } from "./codex-transcript"
 
 /**
@@ -175,6 +176,14 @@ function picked(
   return undefined
 }
 
+/** Runs `use` with the rollout of the session's subagent `thread` and answers what `use` answers:
+ *  the file its follower reads while one follows it, the one at its path or the one that left it,
+ *  else the file found at its place now (`childRollout`); undefined where none can be read. */
+export type ChildFiles = <T>(
+  thread: string,
+  use: (file: FileHandle) => Promise<T>,
+) => Promise<T | undefined>
+
 /**
  * The index of one session's rollout, which the live view keeps as it draws the rollout's rows
  * (`drawn`), and the history source the shared publisher builds the session's pages from
@@ -188,6 +197,8 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   readonly #warn: (text: string) => void
   /** Runs a read on the file the follower reads (`TranscriptFollower.withFile`). */
   readonly #followed: TranscriptFollower["withFile"]
+  /** Runs a read on a subagent's rollout as the follower holds it. */
+  readonly #childFiles: ChildFiles
   /** The file the lines were read from. */
   #file: { readonly dev: number; readonly ino: number } | undefined
   /** The byte after the newline of the last line read: every line the index names is before it. */
@@ -203,11 +214,18 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     deliveries: CodexDeliveries,
     warn: (text: string) => void,
     followed: TranscriptFollower["withFile"],
+    childFiles: ChildFiles,
   ) {
     this.#path = path
     this.#deliveries = deliveries
     this.#warn = warn
     this.#followed = followed
+    this.#childFiles = childFiles
+  }
+
+  /** Runs `use` with the rollout of the session's subagent `thread` (`ChildFiles`). */
+  withChildFile<T>(thread: string, use: (file: FileHandle) => Promise<T>): Promise<T | undefined> {
+    return this.#childFiles(thread, use)
   }
 
   /**
@@ -447,61 +465,132 @@ function childRollout(path: string, thread: string): string | undefined {
   return undefined
 }
 
+/** A subagent's rollout that the session's follower follows (`followRollout`). */
+interface FollowedChild {
+  /** Where the rollout was found when it was last followed. */
+  path: string
+  /** A reader of its own: it reads the child's history from where the child's own starts. */
+  readonly read: (raw: string) => CodexTranscriptEvent[]
+  /** The follower, while one follows the rollout. */
+  follower: TranscriptFollower | undefined
+  /** The byte after the last line handed on, from which a follower started again reads on. */
+  next: number
+  /** The follower is to be let go once it has read the rollout through (`letGoEnded`). */
+  closing: boolean
+}
+
 /**
  * Reads the session's rollout at `path` from its first line, then each line Codex appends, with a
  * reader that names each row this plugin delivered from the session's own inbox. Each event of a
- * line goes to `onEvent` and to the live view with where it was read.
+ * line goes to `onEvent` and to the live view with where it was read. A file the follower reads
+ * again from its first line, one that took the path's place or one cut short
+ * (`followTranscript`), is read by a new reader of new deliveries, so its rows are named as a
+ * process started on it names them, never by an answer given for a byte of the file before.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
  * (`CodexRollout`), read through the file this follower reads; once every line the rollout held
  * when this began is read, the live view is told so (`CodexAgentStream.caughtUp`). Each subagent
  * the session's records, or a followed subagent's own, name is followed the same way in its own
  * rollout, from its first line, into the live view alone (`CodexAgentStream.childEvent`); one
- * whose rollout is not there yet is looked for again at the next record that names it.
+ * whose rollout is not there yet is looked for again at the next record that names it. A
+ * subagent's page and pictures are read through the file its follower holds (`ChildFiles`). A
+ * follower holds its file until it stops, so a subagent's is let go once the session's work has
+ * ended the subagent and its rollout is read through, and a later record that names the subagent,
+ * or acts on its task, follows it again from the line after the last one read.
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const deliveries = inboxDeliveries(
-    options.stateDirectory,
-    options.sessionId,
-    (pid, started) => processStarted(pid) === started,
-  )
-  const read = transcriptReader(deliveries)
+  const sessionDeliveries = (): CodexDeliveries =>
+    inboxDeliveries(
+      options.stateDirectory,
+      options.sessionId,
+      (pid, started) => processStarted(pid) === started,
+    )
+  let deliveries = sessionDeliveries()
+  let read = transcriptReader(deliveries)
+  /** The byte after the last line read: a line that starts before it starts the file again. */
+  let end = 0
   const timing = options.pollMs === undefined ? {} : { pollMs: options.pollMs }
+  const children = new Map<string, FollowedChild>()
+  const childFiles: ChildFiles = (thread, use) => {
+    const child = children.get(thread)
+    if (child === undefined) return Promise.resolve(undefined)
+    if (child.follower !== undefined) return child.follower.withFile(use)
+    return withOpenedFile(childRollout(path, thread) ?? child.path, use)
+  }
   let rollout: CodexRollout | undefined
   if (stream !== undefined) {
-    rollout = new CodexRollout(path, deliveries, warn, (use) => parent.withFile(use))
+    rollout = new CodexRollout(path, deliveries, warn, (use) => parent.withFile(use), childFiles)
     stream.attachRollout(rollout)
   }
-  const children = new Map<string, TranscriptFollower>()
+  const letGoEnded = (live: CodexAgentStream): void => {
+    for (const [thread, child] of children) {
+      const { follower } = child
+      if (follower === undefined || child.closing || !live.childEnded(thread)) continue
+      child.closing = true
+      void follower.read().then(() => {
+        child.closing = false
+        if (child.follower !== follower || !live.childEnded(thread)) return
+        follower.stop()
+        child.follower = undefined
+      })
+    }
+  }
   const follow = (live: CodexAgentStream, thread: string): void => {
-    if (children.has(thread)) return
-    const childPath = childRollout(path, thread)
+    const known = children.get(thread)
+    if (known?.follower !== undefined) return
+    const childPath = childRollout(path, thread) ?? known?.path
     if (childPath === undefined) return
-    // A reader of its own: it reads the child's history from where the child's own starts.
-    const childRead = transcriptReader()
-    const child = followTranscript(
+    const child: FollowedChild = known ?? {
+      closing: false,
+      follower: undefined,
+      next: 0,
+      path: childPath,
+      read: transcriptReader(),
+    }
+    child.path = childPath
+    children.set(thread, child)
+    /** The byte a follower started again reads on from: the lines before it were handed on. */
+    let from = child.next
+    child.follower = followTranscript(
       childPath,
-      (line) => {
-        for (const event of childRead(line)) {
+      (line, at) => {
+        if (at.start < from) return
+        from = 0
+        child.next = at.start + at.body.length + 1
+        for (const event of child.read(line)) {
           live.childEvent(thread, childPath, event)
-          for (const named of CodexSubagents.threads(event)) follow(live, named)
+          followNamed(live, event)
         }
+        letGoEnded(live)
       },
       { warn, ...timing },
     )
-    children.set(thread, child)
+  }
+  /** Follows each subagent `event` names, and again each followed one whose task it acts on. */
+  const followNamed = (live: CodexAgentStream, event: CodexTranscriptEvent): void => {
+    for (const thread of CodexSubagents.threads(event)) follow(live, thread)
+    if (event.kind !== "tool-item") return
+    for (const thread of codexLinkedTasks(event.item)) {
+      if (children.has(thread)) follow(live, thread)
+    }
   }
   const parent = followTranscript(
     path,
     (line, at) => {
+      if (at.start < end) {
+        deliveries = sessionDeliveries()
+        read = transcriptReader(deliveries)
+      }
+      end = at.start + at.body.length + 1
       const events = read(line, at.start)
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)
         if (stream === undefined) continue
         stream.event(event, where)
-        for (const thread of CodexSubagents.threads(event)) follow(stream, thread)
+        followNamed(stream, event)
       }
+      if (stream !== undefined) letGoEnded(stream)
     },
     { warn, ...timing },
   )
@@ -517,7 +606,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     stop: () => {
       stopped = true
       parent.stop()
-      for (const child of children.values()) child.stop()
+      for (const child of children.values()) child.follower?.stop()
     },
   }
 }

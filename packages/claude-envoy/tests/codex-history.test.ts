@@ -1,5 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { appendFile, open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -14,7 +23,10 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { codexInboxDirectory, recordQueued } from "../src/codex/codex-inbox"
+import { followRollout } from "../src/codex/codex-history"
+import { codexInboxDirectory, inboxDeliveries, recordQueued } from "../src/codex/codex-inbox"
+import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
+import { queuedTakesDirectory } from "../src/taken-messages"
 import { historyRequest, replayRequest, settle } from "./agent-stream-harness"
 import {
   AFTER_KINDS,
@@ -22,6 +34,7 @@ import {
   CUT_POLL,
   callStatusIn,
   ENDED_POLL,
+  FIXTURES,
   INTERRUPT,
   interruptWith,
   keepDeliveries,
@@ -765,3 +778,223 @@ test.each(OTHER_STOPPED_OUTPUTS)(
     }
   },
 )
+
+/** The words of a turn's error, as Codex's own test of a turn that failed on a model at capacity
+ *  writes them (app-server-protocol/src/protocol/thread_history.rs:5461-5463 at rust-v0.171.0). */
+const MODEL_ERROR = "Selected model is at capacity. Please try a different model."
+
+/** `INTERRUPT`'s line at `index`, from 0, with the fields of `payload` over its own. */
+function interruptLine(index: number, payload: object): string {
+  const line = JSON.parse(INTERRUPT[index] ?? "{}")
+  return JSON.stringify({ ...line, payload: { ...line.payload, ...payload } })
+}
+
+/** The first turn's end (line 21) as Codex writes it for a turn that failed on a model error: the
+ *  error in the record of its end and no last message (protocol/src/protocol.rs:2474-2501,
+ *  core/src/tasks/mod.rs:1062-1080 at rust-v0.171.0). */
+const FAILED_END = interruptLine(20, {
+  error: { codex_error_info: "server_overloaded", message: MODEL_ERROR },
+  last_agent_message: null,
+})
+
+/** `INTERRUPT` with its second turn stopped for `reason`: Codex writes the marker of an
+ *  interrupted turn (line 37) only for a person's interrupt (core/src/tasks/mod.rs:1265-1272 at
+ *  rust-v0.171.0). */
+function stoppedAs(reason: string): string[] {
+  return [...INTERRUPT.slice(0, 36), interruptLine(37, { reason }), ...INTERRUPT.slice(38)]
+}
+
+/** The rows of `INTERRUPT`'s first turn up to its final answer: the person's message, the
+ *  `exec_command` call and its result, Codex's words, the `write_stdin` call and its result. */
+const FIRST_TURN = [
+  "01a2907b-8977-7473-ac58-6a65af383934",
+  "fc_07c8bc1dd84b9607016b27091a940487d19e77facdd345dc05",
+  "t:call_vCGvArBTRMe34oRM15TC0Anu",
+  "msg_07c8bc1dd84b9607016b27093b059887d1ab29ad5e5e59fac7",
+  "fc_07c8bc1dd84b9607016b27093b404c87d1a9f0b3d9d8738f10",
+  "t:call_75cCV4VK0CstipqJkZHBPZI8",
+]
+const FIRST_ANSWER = "msg_07c8bc1dd84b9607016b270a48cd4087d195a746ab95c9c007"
+/** The rows of `INTERRUPT`'s second turn up to its end, of the same kinds. */
+const SECOND_TURN = [
+  "01a29082-d12b-7e40-b243-31e2541afb85",
+  "fc_07c8bc1dd84b9607016b270af7ce3c87d1ac8fa51c6bb5d3e9",
+  "t:call_OXGynW24ASmD6xNOVaR70dCj",
+  "msg_07c8bc1dd84b9607016b270b1827f887d1a27b8e8dddff714d",
+  "fc_07c8bc1dd84b9607016b270b185d8087d1b34d245831720af5",
+  "t:call_VSy2cRmVByMg2wHf7fk1GtQo",
+]
+const INTERRUPTED_MARKER = "e:msg_01a29084-0896-77c3-9379-21cc8e990a78"
+const SUBAGENT_NOTICE = "e:msg_01a29085-c8d1-7840-9e12-b09eda012d3a"
+
+/** The rows of `frames` that are not padding, each as its last frame shows it. */
+function turnRows(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
+  return shownByKey(rows(frames).filter((frame) => !keyOf(frame).startsWith("padding-")))
+}
+
+// A turn that failed or that Codex stopped shows Codex's error in the place of the turn's end,
+// after the words and calls it wrote, under Codex; a person's interrupt is no error.
+const turnEnds: readonly (readonly [
+  string,
+  readonly string[],
+  readonly string[],
+  readonly [string, string] | undefined,
+])[] = [
+  [
+    "ended on a model error after its words and calls",
+    [...INTERRUPT.slice(0, 16), FAILED_END],
+    [...FIRST_TURN, "e:codex-line-573"],
+    ["e:codex-line-573", MODEL_ERROR],
+  ],
+  [
+    "ended on a model error before it wrote anything",
+    [...INTERRUPT.slice(0, 5), FAILED_END],
+    ["01a2907b-8977-7473-ac58-6a65af383934", "e:codex-line-573"],
+    ["e:codex-line-573", MODEL_ERROR],
+  ],
+  [
+    "Codex stopped as replaced",
+    stoppedAs("replaced"),
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, "e:codex-line-590", SUBAGENT_NOTICE],
+    ["e:codex-line-590", "replaced"],
+  ],
+  [
+    "a person interrupted",
+    INTERRUPT,
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, INTERRUPTED_MARKER, SUBAGENT_NOTICE],
+    undefined,
+  ],
+  [
+    "Codex stopped at its budget",
+    stoppedAs("budget_limited"),
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, "e:codex-line-590", SUBAGENT_NOTICE],
+    ["e:codex-line-590", "Goal budget reached - the turn was stopped."],
+  ],
+]
+test.each(turnEnds)(
+  "draws a turn that %s, live, on a page and after a restart, in one place",
+  async (_label, turn, keys, error) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout([...turn, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]))
+    /** What a host draws: live, where a viewer watches from the rollout's start, and on the pages
+     *  before its replay. */
+    const drawn = async (watchFirst: boolean) => {
+      const host = viewer()
+      try {
+        if (watchFirst) await host.watch()
+        await host.follow(path, directory)
+        if (!watchFirst) await host.watch()
+        const replay = await host.ask<AgentStreamReplay>(replayRequest)
+        return {
+          live: turnRows(host.frames()),
+          paged: turnRows(older(await host.pages(replay.earlier))),
+          warnings: [...host.warnings],
+        }
+      } finally {
+        await host.stop()
+      }
+    }
+    const first = await drawn(true)
+    // A host started again reads the same rollout, and a viewer opens after it has.
+    const restarted = await drawn(false)
+    expect([...first.live.keys()]).toEqual([...keys])
+    if (error !== undefined) {
+      expect(first.live.get(error[0])).toMatchObject({
+        id: error[0],
+        parts: [
+          { text: `Codex${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+          { text: error[1], type: "text" },
+        ],
+      })
+    }
+    for (const paged of [first.paged, restarted.paged]) {
+      expect([...paged.keys()]).toEqual([...keys])
+      expect([...paged.values()]).toEqual([...first.live.values()])
+    }
+    expect([...first.warnings, ...restarted.warnings]).toEqual([])
+  },
+)
+
+/** The frames a watched host publishes for `INTERRUPT` with its first turn ended on a model error
+ *  after its words and calls, and its second turn interrupted by a person: the agent view's render
+ *  test draws them. */
+const FAILED_TURN_FRAMES = join(FIXTURES, "failed-turn.frames.json")
+
+test("publishes the committed frames of a turn that failed after its words and calls, then of a turn a person interrupted", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout([...INTERRUPT.slice(0, 16), FAILED_END, ...INTERRUPT.slice(21)]))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(minted(host.frames())).toEqual(JSON.parse(await readFile(FAILED_TURN_FRAMES, "utf8")))
+  } finally {
+    await host.stop()
+  }
+})
+
+/** A person's message of `words` whose item is `id`, under the client id `clientId`, `seconds`
+ *  into the rows before those after the committed rollout (`turnLine`). */
+function userLine(seconds: number, id: string, words: string, clientId: string): string {
+  return turnLine(seconds, "event_msg", {
+    type: "item_completed",
+    item: {
+      client_id: clientId,
+      content: [{ text: words, text_elements: [], type: "text" }],
+      id,
+      type: "UserMessage",
+    },
+  })
+}
+
+// Codex 0.172.0's recorder can reopen the rollout's path after a write fails, which makes a file of
+// new lines alone there, and the follower reads it from its first line (`followTranscript`). A
+// row of that file is named as a process started on it would name it, and never by an answer
+// given for the same byte of the file read before.
+test("names a row of a new file that took the rollout's path as a restart names it, not by the answer given at its byte before", async () => {
+  const state = directories()
+  const path = join(state, "rollout.jsonl")
+  // The record main's plugin kept of a line it queued with a take (`readQueuedTakes`).
+  const queued = queuedTakesDirectory(state, SESSION)
+  await mkdir(queued, { recursive: true })
+  await writeFile(
+    join(queued, "record.json"),
+    JSON.stringify({
+      afterByte: 0,
+      argument: "Words W",
+      order: 0,
+      take: { messageId: "send-w", sessionId: SESSION },
+    }),
+  )
+  const typed = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+  await writeFile(
+    path,
+    rollout([1, 2, 3].map((index) => userLine(index, `typed-${index}`, `Typed ${index}`, typed))),
+  )
+  const fresh = [userLine(4, "queued", "Words W", "01a1d759-f248-7b21-8c3d-4e5f60718293")]
+  const events: CodexTranscriptEvent[] = []
+  const follower = followRollout({
+    onEvent: (event) => events.push(event),
+    path,
+    pollMs: 20,
+    sessionId: SESSION,
+    stateDirectory: state,
+    stream: undefined,
+    warn: () => undefined,
+  })
+  try {
+    await follower.read()
+    await writeFile(`${path}.next`, rollout(fresh))
+    await rename(`${path}.next`, path)
+    await follower.read()
+    const restart = transcriptReader(inboxDeliveries(state, SESSION))(fresh[0] ?? "", 0)
+    expect(restart).toEqual([
+      expect.objectContaining({ dispatchMessageId: "send-w", kind: "user" }),
+    ])
+    expect(events.slice(3)).toEqual(restart)
+  } finally {
+    follower.stop()
+  }
+})
