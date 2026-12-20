@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
@@ -54,7 +55,7 @@ func TestAFormerNameCopyInTheRelayBandIsRefusedAndItsOriginalStoredOnce(t *testi
 	if err != nil {
 		t.Fatalf("parse the rename: %v", err)
 	}
-	handler := webhook.GitHubHandler(bandSecret, "@legion", "", ghrename.Publishing(client, renames, logging.New("ghrename-band")), nil, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(bandSecret, "@legion", "", ghrename.Publishing(client, renames, logging.New("ghrename-band")), nil, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	deliver := func(key, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		mac := hmac.New(sha256.New, []byte(bandSecret))
