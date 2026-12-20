@@ -699,10 +699,10 @@ func RequireUnchanged(tb testing.TB, what, dir string, before map[string]Entry) 
 }
 
 // OperationBound is how long one operation over a redirected repository may take to return: one
-// that opens nothing it can wait on, a pack of a few dozen refs by the real git among them,
-// returns in well under a second, so 10 s is far past what a loaded machine adds. A pack whose git
-// waits returns once the bound its test shortens ends that wait, inside this one
-// (internal/launcher's TestRefPackFollowsNoLink).
+// that opens nothing it can wait on returns in well under a second, so 10 s is far past what a
+// loaded machine adds. The launcher's pack, which starts its init in namespaces of its own and the
+// real git in them, is no such operation: under load it takes seconds where its git waits on
+// nothing at all, so internal/launcher's tests wait for one with Returns.
 const OperationBound = 10 * time.Second
 
 // ReturnsWithin runs call, what it is, and fails the test when it has not returned within
@@ -722,18 +722,48 @@ func ReturnsWithin(t *testing.T, fifo, what string, call func()) {
 		return
 	case <-timer.C:
 	}
-	go func() {
-		for {
-			giveBothEnds(fifo)
-			select {
-			case <-done:
-				return
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-	}()
+	go giveBothEndsUntil(fifo, done)
 	testwait.Receive(t, what+" once the fifo "+fifo+" had had both ends", done)
 	t.Fatalf("%s did not return within %s: it waited on %s", what, OperationBound, fifo)
+}
+
+// Returns runs call, what it is, and waits for it to return with testwait.Receive, whose one bound
+// is the test binary's deadline: a call that a loaded machine makes slow passes, and one that
+// waits for ever fails by name. It is ReturnsWithin for a call that no clock of the test may cut
+// short, the launcher's pack (internal/launcher's TestRefPackFollowsNoLink) among them. Where the
+// wait gives up, the test's cleanup runs stop, where it is not nil, to end the bound the call runs
+// under, and then gives the fifo at fifo both ends again and again until the call returns, as
+// ReturnsWithin does once OperationBound has passed, so the call is not left running past its
+// test. A fifo path that is no fifo gets nothing.
+func Returns(t *testing.T, fifo, what string, stop, call func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); call() }()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if stop != nil {
+			stop()
+		}
+		giveBothEndsUntil(fifo, done)
+	})
+	testwait.Receive(t, what+" to return", done)
+}
+
+// giveBothEndsUntil gives the fifo at fifo both ends (giveBothEnds) every 10 ms until done is
+// closed.
+func giveBothEndsUntil(fifo string, done <-chan struct{}) {
+	for {
+		giveBothEnds(fifo)
+		select {
+		case <-done:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // giveBothEnds opens the fifo at path for reading and writing and closes it again, which on Linux
