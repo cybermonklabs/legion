@@ -18,7 +18,10 @@ import (
 // pull request row of the project, beside the repositories its records and links name: a boot after
 // the move, when no record names the repository the issue left, still hears it while such a pull
 // request stays open. A row that ended adds nothing, nor does an open row of another project's
-// issue, and a repository a record names keeps the record's spelling.
+// issue, and a repository a record names keeps the record's spelling. An open row's spelling,
+// GitHub's, wins over a link's, which keeps Dispatch's lowercase: Envoy publishes under GitHub's
+// spelling and NATS matches subjects case-sensitively, so a boot that heard acme/gizmos for a link
+// with no row would miss every event of Acme/Gizmos#90.
 func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -42,6 +45,9 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 			{Issue: "LEGION-1", Repo: "acme/finished", Number: 87, State: record.PullRequestClosed},
 			// LEGION-2's own pull request, on the repository its record names in GitHub's spelling.
 			{Issue: "LEGION-2", Repo: "acme/tools", Number: 88, State: record.PullRequestOpen},
+			// The pull request LEGION-1 left open on Acme/Gizmos, in GitHub's spelling, which no
+			// record names and a link of another of its pull requests there names in lowercase.
+			{Issue: "LEGION-1", Repo: "Acme/Gizmos", Number: 90, State: record.PullRequestOpen},
 			// Another project's open pull request, which that project's daemon hears.
 			{Issue: "OTHER-1", Repo: "acme/other", Number: 89, State: record.PullRequestOpen},
 		} {
@@ -50,7 +56,8 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number) values ('LEGION-1', 'acme/gizmos', 91)`)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +67,7 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 	if err != nil {
 		t.Fatalf("heardAtBoot: %v", err)
 	}
-	if got, want := repositoryNames(heard), []string{"acme/gadgets", "Acme/Tools", "acme/widgets"}; !slices.Equal(got, want) {
+	if got, want := repositoryNames(heard), []string{"acme/gadgets", "Acme/Gizmos", "Acme/Tools", "acme/widgets"}; !slices.Equal(got, want) {
 		t.Fatalf("the boot hears %v, want %v: the repository of LEGION-1's open pull request #86 heard beside those the records name", got, want)
 	}
 }
