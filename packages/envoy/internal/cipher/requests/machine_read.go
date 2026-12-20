@@ -1844,6 +1844,51 @@ func liveGrantsLookup(more string) string {
 	order by g.created_at desc`
 }
 
+// inReuseWindow is the rule of how long a live grant may be handed back to an ordinary ask for the
+// same names (SQL over the grants row g and the requests row r it rests on). A grant a person or
+// the model judge decided (r.decided_by set) is handed back for as long as it lives, since a new
+// ask would ask them again, and so is a grant with no expiry, which lasts until its session ends.
+// An automatic grant, which nobody decided (r.decided_by null), is handed back only while at least
+// half of its own life (expires_at - created_at) is left. In its second half the ask gets a new
+// automatic grant, which costs nobody anything, and the old grant stays live until its own expiry,
+// so a client that renews ahead of an expiry (a Legion role's forwarder asks again with ten
+// minutes of an hour left) moves to the new grant while calls it made under the old one still
+// finish. The new grant is in its own first half, so every later ask is handed that one.
+func inReuseWindow(g, r string) string {
+	return "(" + r + ".decided_by is not null or " + g + ".expires_at is null or " +
+		g + ".expires_at - now() >= (" + g + ".expires_at - " + g + ".created_at) / 2)"
+}
+
+// reuseWindowQuery answers which of the grants $1 names are inside their reuse window
+// (inReuseWindow), each grant and its request read by primary key. It is a read of its own, after
+// reuseLookupQuery, so that statement reads every live candidate as its index serves it.
+var reuseWindowQuery = `select g.id::text from grants g join requests r on r.id=g.request_id
+	where g.id = any($1::text[]::uuid[]) and ` + inReuseWindow("g", "r")
+
+// reuseCandidates is every live grant of enrollmentID for exactly sorted at lifetime that an
+// ordinary ask may be handed back (reuseLookupQuery), kept only where it is inside its reuse window
+// (reuseWindowQuery), newest grant first: the candidates reuseLiveGrant checks, read on q, the pool
+// or a transaction. With no match it reads nothing more.
+func reuseCandidates(ctx context.Context, q querier, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
+	matches, err := matchingRequests(ctx, q, reuseLookupQuery, sorted, enrollmentID, lifetime)
+	if err != nil || len(matches) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(matches))
+	for i, match := range matches {
+		ids[i] = match.grantID
+	}
+	rows, err := q.Query(ctx, reuseWindowQuery, ids)
+	if err != nil {
+		return nil, err
+	}
+	inside, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(matches, func(match liveMatch) bool { return !slices.Contains(inside, match.grantID) }), nil
+}
+
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
 // requests) of the same target (the zero record.Target for none: a grant
@@ -1863,10 +1908,13 @@ func liveGrantsLookup(more string) string {
 // to the judge its name's tags still give it, over the lifetime this reuse matched it on, the
 // grant's own, and refuses one whose secret the policy now tags as an administrator's), and its
 // whole approval chain still verifies (verifyChainForRelease, the same check Values makes, read
-// first). A caller that already holds a live grant for these exact names never re-asks a human who
-// already approved it, a policy tightened since then is never bypassed by reuse, and neither is a
-// chain that no longer verifies.
-// Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
+// first). For an ordinary ask a grant is a candidate only inside its reuse window (reuseCandidates,
+// inReuseWindow): an automatic grant only while at least half of its life is left, and a grant a
+// person or the judge decided, or one with no expiry, for as long as it lives. A caller that
+// already holds a live grant for these exact names never re-asks a human who already approved it,
+// a policy tightened since then is never bypassed by reuse, and neither is a chain that no longer
+// verifies.
+// Every candidate is checked in turn, newest grant first, and each gets those checks. A
 // candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
 // and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
 // requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread)
@@ -1917,16 +1965,18 @@ func liveGrantsLookup(more string) string {
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
 // For a successor request (CreateReplacing, replaces not "") the candidates are the live grants
-// that end later than replaces alone (successorLookupQuery). It answers every candidate its lookup
-// read, which lockForInsert does not read as new for a successor: the ones it handed over, passed
-// over or ended, and the ones it never reached because a candidate before them ended the reuse, so
-// that the request is decided afresh over them as an ordinary one is.
+// that end later than replaces alone (successorLookupQuery), whatever their reuse window. It
+// answers every candidate its lookup read, which lockForInsert does not read as new: the ones it
+// handed over, passed over or ended, and the ones it never reached because a candidate before them
+// ended the reuse, so that the request is decided afresh over them as an ordinary one is.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, repositories *projectRepositories, narrowing *GitHubAppNarrowing, replaces string) (Request, bool, []liveMatch, error) {
-	query, args := reuseLookupQuery, []any{enr.ID, lifetime}
-	if replaces != "" {
-		query, args = successorLookupQuery, append(args, replaces)
+	var matches []liveMatch
+	var err error
+	if replaces == "" {
+		matches, err = reuseCandidates(ctx, m.Store.Pool, enr.ID, lifetime, sorted)
+	} else {
+		matches, err = matchingRequests(ctx, m.Store.Pool, successorLookupQuery, sorted, enr.ID, lifetime, replaces)
 	}
-	matches, err := matchingRequests(ctx, m.Store.Pool, query, sorted, args...)
 	if err != nil {
 		return Request{}, false, nil, err
 	}
@@ -2035,7 +2085,7 @@ candidates:
 // read after the first follows a grant that appeared under its locks which its reuse could take,
 // one of its names, lifetime, target and github_app field that ends later than replaces (another
 // successor request of the same grant writes one), and the next read hands that grant back unless
-// a check refuses it.
+// a check refuses it. An ordinary request reads at most twice (lockedForInsert).
 const maxReplaceReads = 3
 
 // rowQuerier is a querier that also reads one row, as the pool and a transaction both do.
@@ -2105,16 +2155,17 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
 // own (ErrReplacedGrantUnknown where it is not), and looks for a grant the request could reuse
 // that its reuse did not read (read): one of its target and github_app field that a request wrote
-// since. On finding one it rolls the transaction back and answers no transaction and no error, so
+// since. An ordinary request looks for such a grant on its first attempt alone (lockedForInsert).
+// On finding one it rolls the transaction back and answers no transaction and no error, so
 // Create runs the reuse's checks on that grant outside the locks. Only those reads run under the
 // locks, so a request holds one connection while it holds them, and waits on no lock of its own:
 // the reuse's checks and the ends they write each open a transaction of their own.
-func (m *Machine) lockForInsert(ctx context.Context, enrollmentID string, sorted []string, lifetime *int, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (pgx.Tx, error) {
+func (m *Machine) lockForInsert(ctx context.Context, enrollmentID string, sorted []string, lifetime *int, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch, attempt int) (pgx.Tx, error) {
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if fresh, err := lockedForInsert(ctx, tx, enrollmentID, sorted, lifetime, target, narrowing, replaces, read); err != nil || !fresh {
+	if fresh, err := lockedForInsert(ctx, tx, enrollmentID, sorted, lifetime, target, narrowing, replaces, read, attempt); err != nil || !fresh {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -2125,20 +2176,35 @@ func (m *Machine) lockForInsert(ctx context.Context, enrollmentID string, sorted
 // under its locks. The names lock is the enrollment's and name's alone, so successors of grants for
 // other targets queue on it and write grants of those targets, which the reuse never takes
 // (reuseMatch): it reads again only for a grant of its own target and github_app field.
-func lockedForInsert(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string, lifetime *int, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (bool, error) {
+//
+// An ordinary request reads again too, on its first attempt alone. Its reuse read runs on the
+// pool with no lock, so concurrent asks for the same names from one session could each find
+// nothing to reuse and each write a grant: every first ask, and every ask in an automatic grant's
+// second half (inReuseWindow). Reading the reuse candidates again under the locks (reuseCandidates)
+// finds the grant another ask wrote while this one waited on them, which the second attempt's
+// reuse read hands over after every check a reuse makes, so such asks get one grant between them.
+// The second attempt does not read again: it writes the request whatever was written meanwhile,
+// so an ordinary request makes at most two attempts.
+func lockedForInsert(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string, lifetime *int, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch, attempt int) (bool, error) {
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return false, err
 	}
 	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return false, err
 	}
-	if replaces == "" {
+	var matches []liveMatch
+	var err error
+	switch {
+	case replaces != "":
+		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
+			return false, err
+		}
+		matches, err = matchingRequests(ctx, tx, successorLookupQuery, sorted, enrollmentID, lifetime, replaces)
+	case attempt == 1:
+		matches, err = reuseCandidates(ctx, tx, enrollmentID, lifetime, sorted)
+	default:
 		return true, nil
 	}
-	if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
-		return false, err
-	}
-	matches, err := matchingRequests(ctx, tx, successorLookupQuery, sorted, enrollmentID, lifetime, replaces)
 	if err != nil {
 		return false, err
 	}
