@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -119,10 +120,11 @@ func standWaiting(ctx context.Context, tx pgx.Tx, task string, place record.Task
 //     step 1; each kept running, held for each reason, and released;
 //   - a wait at m's merge, running and held, which the loader refuses (mergeContract);
 //   - controls, rows no writer writes: a wait at m's retro (no place of a line with the retro
-//     beside the merge; place 3 on the line of the release before), at m's no act, and at v's merge
-//     and retro, which v's line holds neither of. Each must be refused, or load with the wait where
-//     waitsOffStep names it: a check that names none of them is blind to a wait off a step. Each
-//     logs which of the two the loader did.
+//     beside the merge; place 3 on the line of the release before), at m's no act, at v's merge
+//     and retro, which v's line holds neither of, and at m's step 2 once a later plan version gives
+//     m one step (record.Store.PutPlan keeps a task's place and wait). Each must be refused, or
+//     load with the wait where waitsOffStep names it: a check that names none of them is blind to
+//     a wait off a step. Each logs which of the two the loader did.
 func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 	t.Parallel()
 	const (
@@ -135,6 +137,9 @@ func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 		place record.TaskPlace
 		keep  string
 		kind  string
+		// then is written after the wait, and note names it.
+		then func(ctx context.Context, tx pgx.Tx) error
+		note string
 	}
 	var attesting []stage
 	for _, at := range []struct {
@@ -151,7 +156,14 @@ func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 		stage{task: "m", place: contractRetro, keep: "running", kind: offSteps},
 		stage{task: "m", place: record.TaskPlace{}, keep: "running", kind: offSteps},
 		stage{task: "v", place: contractMerge, keep: "running", kind: offSteps},
-		stage{task: "v", place: contractRetro, keep: "running", kind: offSteps})
+		stage{task: "v", place: contractRetro, keep: "running", kind: offSteps},
+		stage{task: "m", place: contractStep(2), keep: "running", kind: offSteps, note: ", then a plan version giving m one step",
+			then: func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 2, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Minute)}
+				m := record.PlanTask{Issue: issueKey, Generation: 7, Task: "m", PlanVersion: 2, BlockText: "Do m.", Needs: []string{"v"}, State: record.TaskWaiting}
+				steps := []record.PlanStep{{Issue: issueKey, Generation: 7, Task: "m", Position: 1, Role: "tester", Type: plan.TypeTesting}}
+				return record.NewStore().PutPlan(ctx, tx, version, []record.PlanTask{m}, record.NameAgents(nil, nil, nil, steps))
+			}})
 	loadedState := map[string]workflow.TaskState{"running": workflow.TaskRunning, "held": workflow.TaskHeld,
 		"escalated": workflow.TaskHeld, "children": workflow.TaskHeldForChildren, "released": workflow.TaskRunning}
 	storedState := map[string]string{"running": "running", "held": "held", "escalated": "held", "children": "held", "released": "running"}
@@ -176,14 +188,17 @@ func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 					contractTask{id: "m", needs: []string{"v"}, roles: []string{"tester", "reviewer"}})
 			})
 			for _, st := range tc.stages {
-				name := fmt.Sprintf("%s at %s, %s", st.task, placeName(st.place), st.keep)
+				name := fmt.Sprintf("%s at %s, %s%s", st.task, placeName(st.place), st.keep, st.note)
 				r.write(func(ctx context.Context, tx pgx.Tx) error {
 					for _, task := range []string{"a", "v", "m"} {
 						if err := standTask(ctx, tx, task, record.TaskPlace{}, record.TaskWaiting); err != nil {
 							return err
 						}
 					}
-					return standWaiting(ctx, tx, st.task, st.place, st.keep)
+					if err := standWaiting(ctx, tx, st.task, st.place, st.keep); err != nil || st.then == nil {
+						return err
+					}
+					return st.then(ctx, tx)
 				})
 				if n := r.count(`select count(*) from plan_tasks where issue = $1 and generation = 7 and step_wait = 'attestation'
 					and task = $2 and running_kind = $3 and position = $4 and state = $5`,
@@ -254,7 +269,7 @@ func lineShapeBroken(s workflow.State) []string {
 				broken = append(broken, fmt.Sprintf("retro: task %s's line %v holds a retro at place %d", t.ID, linePhases(t), i+1))
 			case workflow.Merging:
 				if i+1 != len(t.Line) {
-					broken = append(broken, fmt.Sprintf("last: task %s's line %v holds a merge at place %d", t.ID, linePhases(t), i+1))
+					broken = append(broken, fmt.Sprintf("last: task %s's merge at place %d is not the last place of its line %v", t.ID, i+1, linePhases(t)))
 				}
 				if i > 0 && !isStepPlace(t, int64(i)) {
 					broken = append(broken, fmt.Sprintf("after a step: task %s's line %v holds a merge at place %d after a place that is no step place",
