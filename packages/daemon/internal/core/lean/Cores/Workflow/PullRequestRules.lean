@@ -192,18 +192,28 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
         else (recorded s p, [])
       else (recorded s p, [])
 
+/-- The task `p` names stands in no group (`grouped`), where `p` names one: the tasks the rule below states. A task
+that stands at a group takes its reviewers' rounds and settles its group instead (R25, `groupEvent`). -/
+def NamesNoGroup (s : State) (p : PullRequestEvent) : Prop :=
+  ∀ ti, namedTask s p = some ti → grouped (s.tasks.getD ti default) = false
+
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
-the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
+/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e` whose task stands
+in no group, the output is the whole output the rule gives `e`'s pull request event at `e`'s time
+(`PullRequestRules.outcome`). -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → NamesNoGroup s e.pullRequest →
+    stepFn s e = outcome s e.«at» e.pullRequest
 
-/-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
+open PullRequestRules in
+/-- The rule states the whole output: two step functions that meet it agree at every pull request event whose task
+stands in no group. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
-    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest) : f s e = g s e :=
-  (hf s e hk).trans (hg s e hk).symm
+    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hG : NamesNoGroup s e.pullRequest) : f s e = g s e :=
+  (hf s e hk hG).trans (hg s e hk hG).symm
 
 /-! ## The copy meets the rule -/
 
@@ -238,6 +248,28 @@ theorem taskIndex_eq (tasks : List Task) (id : String) :
   simp only [Id.run_bind] at h ⊢
   rw [h]
   cases tasks.findIdx? (fun t => t.id == id) <;> simp
+
+/-- An event whose task stands in no group is no group's event. -/
+theorem groupEvent_false {s : State} {p : PullRequestEvent} (h : NamesNoGroup s p) : groupEvent s p = false := by
+  unfold groupEvent
+  rw [taskIndex_eq]
+  unfold NamesNoGroup namedTask at h
+  cases hn : s.tasks.findIdx? (·.id == p.task) with
+  | none => simp
+  | some j =>
+    have hj := h j hn
+    rw [List.getD_eq_getElem?_getD] at hj
+    simp [hj]
+
+/-- A state whose lines join no step names no group in any event. -/
+theorem namesNoGroup_of_no_joins {s : State} {p : PullRequestEvent}
+    (h : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.together = false) : NamesNoGroup s p := by
+  intro ti _
+  apply grouped_no_joins
+  rw [List.getD_eq_getElem?_getD]
+  cases hx : s.tasks[ti]? with
+  | none => simp
+  | some u => exact h u (List.mem_of_getElem? hx)
 
 theorem rowOf_loop (c : Row → Bool) : ∀ l : List Row,
     (forIn (m := Id) l ((none : Option (Row × Bool)), ()) fun w _ =>
@@ -316,10 +348,11 @@ theorem settled_iff (pr : PullRequest) (commit : String) :
 theorem default_commit : (default : Row).commit = "" := rfl
 theorem default_record : (default : Row).record = "" := rfl
 
-/-- The copy's `pullRequestEvent` gives the rule's whole output. -/
-theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
+/-- The copy's `pullRequestEvent` gives the rule's whole output, for an event whose task stands in no group. -/
+theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (hG : NamesNoGroup s p) :
     pullRequestEvent s t p = outcome s t p := by
   unfold pullRequestEvent outcome
+  simp only [groupEvent_false hG, Bool.false_eq_true, ↓reduceIte]
   cases hown : p.own
   · rfl
   · simp only [Id.run, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -464,13 +497,13 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
 
 end PullRequestRules
 
-/-- The copy's `step` meets doc.go:667-674. -/
+/-- The copy's `step` meets doc.go:667-674, at every event whose task stands in no group. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
-  intro s e hk
+  intro s e hk hG
   have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
     unfold step
     simp [hk, EventPullRequest, EventReport, EventDelivered]
-  rw [h, PullRequestRules.pullRequestEvent_eq]
+  rw [h, PullRequestRules.pullRequestEvent_eq _ _ _ hG]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 

@@ -364,6 +364,52 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
+/-- `enterReady` at a step that is no merge writes no task. -/
+theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
+    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks, owe_tasks,
+    rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks]
+
+/-! ## A group's entry -/
+
+/-- A member's entry at a step place writes no task. -/
+theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (hp : isStepPlace t p = true) :
+    (enterMember st t p mb c reason told).s.tasks = st.s.tasks := by
+  have hm := (isStepPlace_eq_true hp).2.2
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  split
+  · simp only [tellEnded_tasks]
+  · split
+    · tasks_kept
+    · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
+
+/-- The members' entries, each at a step place, write no task. -/
+theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), (∀ p ∈ ps, isStepPlace t p = true) →
+      (enterMembers st t mb c reason ps told).s.tasks = st.s.tasks
+  | [], _, _, _ => rfl
+  | p :: ps, st, told, h => by
+    simp only [enterMembers]
+    rw [enterMembers_tasks t mb c reason ps _ default (fun q hq => h q (List.mem_cons_of_mem _ hq)),
+      enterMember_tasks _ _ _ _ _ _ _ (h p List.mem_cons_self)]
+
+/-- A group's entry writes the task only to clear what its group took. -/
+theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (ht : isStepPlace t t.«at» = true) :
+    (enterGroup st t mb c reason ended).s.tasks =
+      putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } := by
+  unfold enterGroup
+  dsimp only
+  rw [enterMembers_tasks]
+  intro p hp
+  exact mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) ht hp
+
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
@@ -383,6 +429,11 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   split
   · rw [rememberHeldRetroAgent_tasks]; exact h1
   · apply h1.trans
+    split
+    · rename_i hg
+      have hsp := ((Bool.and_eq_true _ _).mp hg).2
+      rw [enterGroup_tasks _ _ _ _ _ _ hsp, hself]
+      exact Frame.put rfl
     split
     · apply Frame.of_eq
       simp only [tellEnded_tasks]

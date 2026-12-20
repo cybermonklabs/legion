@@ -98,8 +98,9 @@ theorem count_ite' {c : Prop} [Decidable c] (p : Effect → Bool) (a b : Steppin
     count p (if c then a else b) = if c then count p a else count p b := by
   split <;> rfl
 
-theorem count_mk (p : Effect → Bool) (s' : State) (st : Stepping) (a : Core.Time) :
-    count p { s := s', effects := st.effects, «at» := a } = count p st := rfl
+theorem count_mk (p : Effect → Bool) (s' : State) (st : Stepping) (a : Core.Time) (g : Option GroupTake)
+    (c : List GroupReport) :
+    count p { s := s', effects := st.effects, «at» := a, group := g, carry := c } = count p st := rfl
 
 theorem moot_not_start (id : String) : ∀ e : Effect, e.kind = EffectMoot → isStart id e = false := by
   intro e h; simp [isStart, h, EffectMoot, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
@@ -174,10 +175,10 @@ theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   · exact Or.inl ⟨rfl, starts_awaitChildren _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
 
-/-- Entering a task at a step place that is neither its acceptance, its retro nor its merge owes or
-holds the task's start. -/
+/-- Entering a task that stands in no group at a step place that is neither its acceptance, its retro nor its merge
+owes or holds the task's start. -/
 theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
+    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
@@ -196,14 +197,16 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
     rw [hi, hf.key_eq, hk]
   have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
+  have hat := congrArg (fun k => k.2.1) hkey
+  have hline := congrArg (fun k => k.2.2.2) hkey
+  simp only [key] at hat hline
   have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
       (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
-    have hat := congrArg (fun k => k.2.1) hkey
-    have hline := congrArg (fun k => k.2.2.2) hkey
-    simp only [key] at hat hline
     unfold stepAt
     rw [hat, hline]
-  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep ⊢
+  have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
+    rw [grouped_congr hline hat]; exact hG
+  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep hgu ⊢
   rcases hs with ⟨hh, hc⟩ | ⟨hh, hc⟩
   · subst hh
     simp only [↓reduceIte, count_rememberHeld]
@@ -211,7 +214,7 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     omega
   · subst hh
     have ha' : ((stepAt u u.«at»).1.phase == Accepting) = false := by rw [hstep]; simpa using ha
-    simp only [Bool.false_eq_true, ↓reduceIte, ha']
+    simp only [Bool.false_eq_true, ↓reduceIte, ha', hgu, Bool.false_and]
     rw [← hid] at hc ⊢
     split
     · have hw := fun x => starts_waitAgent x u (stepAt u u.«at»).1
@@ -297,6 +300,33 @@ theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : Lin
   simp only [starts, count] at this
   simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, this]
 
+/-! ## A group's entry removes no task's start -/
+
+theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) : starts id st ≤ starts id (enterMember st t p mb c reason told) := by
+  have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
+  have hmo := fun x m b => starts_mootOwed id x m b
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  simp only [starts] at hr hmo ⊢
+  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo]
+  repeat' split
+  all_goals first | omega | exact hr _ _ _ _ _ _ _ _ _ _
+
+theorem starts_enterMembers_ge (id : String) (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice),
+      starts id st ≤ starts id (enterMembers st t mb c reason ps told)
+  | [], _, _ => Nat.le_refl _
+  | p :: ps, st, told => by
+    simp only [enterMembers]
+    exact Nat.le_trans (starts_enterMember_ge id st t p mb c reason told)
+      (starts_enterMembers_ge id t mb c reason ps _ _)
+
+theorem starts_enterGroup_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : starts id st ≤ starts id (enterGroup st t mb c reason ended) := by
+  unfold enterGroup
+  exact starts_enterMembers_ge id _ _ _ _ _ _ _
+
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
@@ -309,14 +339,16 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
   dsimp only at h1 ⊢
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d
   have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
+  have hg := fun a b c d e f => starts_enterGroup_ge id a b c d e f
   have hmo := fun x m b => starts_mootOwed id x m b
-  simp only [starts] at h1 hw hr hmo ⊢
+  simp only [starts] at h1 hw hr hg hmo ⊢
   simp only [count_ite, count_ite', count_emit, count_tellEnded, count_rememberHeld, count_mk, hmo, hw]
   repeat' split
   all_goals
     first
       | omega
       | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
+      | exact Nat.le_trans h1 (hg _ _ _ _ _ _)
 
 
 /-! ## An entry opens at most one obligation -/

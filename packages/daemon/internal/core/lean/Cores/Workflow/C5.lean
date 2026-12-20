@@ -639,12 +639,12 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool}
-    {at' : Core.Time}
+    {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, x.effects, at'⟩ :=
+      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, x.effects, at', g, cy⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
@@ -1126,13 +1126,13 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool}
-    {at' : Core.Time}
+    {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
       planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand⟩, x.effects, at'⟩ := by
+      mergeCannotLand⟩, x.effects, at', g, cy⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
     hm.settings⟩
@@ -1321,7 +1321,7 @@ elab "ok_step2" : tactic => withMainContext do
     if mid.isAppOf ``ite then
       evalTactic (← `(tactic| split))
       return
-    if mid.isAppOfArity ``Workflow.Stepping.mk 3 then
+    if mid.isAppOfArity ``Workflow.Stepping.mk 5 then
       -- The effects of `mid`, through the record updates a reviewer's entry stacks on the withdrawal (`runs`, then
       -- `linked`): the projection of `mootOwed`'s stepping, possibly through one or two `Stepping.mk`.
       let effectsOf : Expr → Option Expr := fun e => match e with
@@ -1330,9 +1330,9 @@ elab "ok_step2" : tactic => withMainContext do
         | _ => none
       let effects := mid.getArg! 1
       let pre? := (effectsOf effects).bind fun z =>
-        if z.isAppOfArity ``Workflow.Stepping.mk 3 then
+        if z.isAppOfArity ``Workflow.Stepping.mk 5 then
           (effectsOf (z.getArg! 1)).bind fun z' =>
-            if z'.isAppOfArity ``Workflow.Stepping.mk 3 then effectsOf (z'.getArg! 1) else some z'
+            if z'.isAppOfArity ``Workflow.Stepping.mk 5 then effectsOf (z'.getArg! 1) else some z'
         else some z
       if let some pre := pre? then
         if pre.isAppOfArity ``Workflow.mootOwed 3 then
@@ -1376,7 +1376,7 @@ elab "ok_step2" : tactic => withMainContext do
         simp only [Bool.and_eq_true, beq_iff_eq] at hmo
         exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
     return
-  if x.isAppOfArity ``Workflow.Stepping.mk 3 && (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then
+  if x.isAppOfArity ``Workflow.Stepping.mk 5 && (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then
     evalTactic (← `(tactic| apply ok_oweFailedFrom))
     return
   evalTactic (← `(tactic| ok_step))

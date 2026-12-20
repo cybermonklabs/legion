@@ -351,14 +351,14 @@ changes. -/
 theorem waitAttestation_spec (st : Stepping) (ti : Nat) :
     ∃ ra, waitAttestation st ti =
       if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
-        { s := { st.s with
+        { st with
+          s := { st.s with
             owed := st.s.owed.filter (fun o => !waitMatch (st.s.tasks.getD ti default) o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
             runningAgents := ra,
             tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitAttestation } },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect
-            (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
-          «at» := st.«at» }
+            (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))) }
       else st := by
   have hdef : waitAttestation st ti =
       if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
@@ -394,15 +394,16 @@ theorem rememberHeldRetroAgent_eq (q : Stepping) (task : String) :
 /-- What `mootAgentTask` keeps: everything but the agent waits, the last effect's id and the effects it
 appends. -/
 def AgentMoots (q p : Stepping) : Prop :=
-  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧ p.«at» = q.«at»
+  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧ p.«at» = q.«at» ∧
+    p.group = q.group ∧ p.carry = q.carry
 
 theorem agentMoots_eq_of {q p : Stepping} (h : AgentMoots q p) :
     ∃ ws L m, p = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } := by
-  obtain ⟨ws, L, m, hs, he, ha⟩ := h
+  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := h
   refine ⟨ws, L, m, ?_⟩
-  rcases p with ⟨ps, pe, pa⟩
-  simp only at hs he ha
-  subst hs he ha
+  rcases p with ⟨ps, pe, pa, pg, pc⟩
+  simp only at hs he ha hg hc
+  subst hs he ha hg hc
   rfl
 
 theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
@@ -410,15 +411,15 @@ theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawa
   unfold mootAgentTask
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
-  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl⟩
+  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl, rfl, rfl⟩
   intro _ b hb
-  obtain ⟨ws, L, m, hs, he, ha⟩ := hb
+  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := hb
   split
-  · exact ⟨ws, L, m, hs, he, ha⟩
+  · exact ⟨ws, L, m, hs, he, ha, hg, hc⟩
   · split
-    · refine ⟨?ws, L, m, ?hs, he, ha⟩
+    · refine ⟨?ws, L, m, ?hs, he, ha, hg, hc⟩
       case hs => simp only [ForInStep.run, removeAgentWait, hs]; rfl
-    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha⟩
+    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha, hg, hc⟩
       case hs => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]; rfl
       case he => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]; rfl
 
@@ -460,7 +461,7 @@ theorem mootAgentTask_loop (task : String) (by_ : Core.Withdrawal) :
           effects := q.effects ++ ms }
   | [], xs, pre, q, hl, hq => by
     obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
-    rcases q with ⟨qs, qe, qa⟩
+    rcases q with ⟨qs, qe, qa, qg, qc⟩
     simp only at hq
     simp [startWithdrawals, ← hq]
     rfl
