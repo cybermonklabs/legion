@@ -203,7 +203,10 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
 		root := stepRoot(t, pool, phase.Implementing)
-		seedKeyed(t, pool, root.Key, root.Generation,
+		// The seed writes the plan's rows in the shape the release before wrote them (seedKeyedRows):
+		// this release reads plan_tasks columns that database has not added yet. The root stands in
+		// implementing (stepRoot), where its implementers' rows put it.
+		seedKeyedRows(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
