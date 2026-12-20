@@ -97,16 +97,14 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A settlement's running and queued checks are no failed checks, nor passed ones: they still run,
-// so a pull request that requires one is not ready until it passes.
-func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
+// A record's running and queued checks are no failed checks, nor passed ones: they still run, so
+// a pull request that requires one is not ready until it passes.
+func TestARecordsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
-		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
-		t.Fatal(err)
-	}
+	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1,
+		windowRecordRun{"ci-ok", 1, ""}, windowRecordRun{"lint", 3, "failure"}, windowRecordRun{"pr-title", 2, ""}))
 	p := windowCurrentChecks(t, ctx, pool)
 	if want := "checks=h1 failed=[lint] passed=[] running=[ci-ok pr-title] unread=false"; p != want {
 		t.Fatalf("the current check observation = %s, want %s", p, want)

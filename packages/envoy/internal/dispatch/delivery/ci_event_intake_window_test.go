@@ -149,8 +149,18 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 		status: "completed", conclusion: "failure"}, "delivery-801"))
 	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headC, name: "build", id: 802, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-802"))
-	last := r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headA, name: "build", id: 803, app: 15368,
+	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headA, name: "build", id: 803, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-803"))
+	// The run's suite completed and its workflow run, so the record of #7's head is whole and build
+	// reads failed, not unread.
+	r.publish(ciEnvelope(contracts.GithubCheckSuite, "delivery-suite-100803", fmt.Sprintf(`{"action":"completed","check_suite":{"id":100803,`+
+		`"head_sha":%q,"head_branch":"feature-7","status":"completed","conclusion":"failure","latest_check_runs_count":1,`+
+		`"updated_at":"2026-12-19T05:02:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":7}]},`+
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, headA)))
+	last := r.publish(ciEnvelope(contracts.GithubWorkflowRun, "delivery-run-90803", fmt.Sprintf(`{"action":"completed","workflow_run":{"id":90803,`+
+		`"run_attempt":1,"check_suite_id":100803,"head_sha":%q,"path":".github/workflows/ci.yaml","event":"pull_request",`+
+		`"head_branch":"feature-7","status":"completed","conclusion":"failure","run_started_at":"2026-12-19T05:00:00Z",`+
+		`"updated_at":"2026-12-19T05:02:00Z"},"repository":{"id":1,"full_name":"octo-org/octo-repo","default_branch":"main"}}`, headA)))
 	startWindowIntake(r, CIWindow{Repos: window})
 	view := testwait.Until(t, "the window's view of #7 at its head", func() (cievents.WindowChecks, bool) {
 		return windowViewRow(t, ctx, r.pool, "Octo-Org/Octo-Repo", 7, headA)
