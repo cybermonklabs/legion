@@ -651,6 +651,10 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
       expect((await within(panel).findByRole("alert")).textContent).toBe(
         "These edits could not be applied."
       );
+      // The refusal ends Apply's hold, and Apply takes a press again: the hold's last render
+      // (`useHeldThroughAnswer`) can come a task after the alert's, so the row waits for it
+      // rather than let it land outside `act`.
+      await waitFor(() => expect(apply.getAttribute("aria-disabled")).toBeNull());
     } finally {
       random.mockRestore();
     }
