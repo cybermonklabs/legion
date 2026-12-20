@@ -144,7 +144,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
 	}
 	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 
 	t.Run("GitHub answers blocked once every check run on the head concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
