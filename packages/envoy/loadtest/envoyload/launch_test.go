@@ -16,14 +16,17 @@ import (
 
 // launchTestKubectl stands in for kubectl on the manager and the worker: it creates each Job it is
 // given, with a uid, and answers each Job's Workload and pods with the admission and Ready times
-// admitted and ready hold for its name, read under mu, none where a time is zero.
+// admitted and ready hold for its name, read under mu, none where a time is zero. As the issue
+// pod's kubectl does, it refuses a read of the pods of a Job not yet admitted, so not yet placed,
+// and it fails the first read of each admitted Job's pods, as one before the worker is named.
 type launchTestKubectl struct {
-	t       *testing.T
-	mu      sync.Mutex
-	created []string
-	uids    map[string]string
-	admit   map[string]time.Time
-	ready   map[string]time.Time
+	t        *testing.T
+	mu       sync.Mutex
+	created  []string
+	uids     map[string]string
+	admit    map[string]time.Time
+	ready    map[string]time.Time
+	podReads map[string]int
 }
 
 func (k *launchTestKubectl) run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -63,6 +66,13 @@ func (k *launchTestKubectl) run(_ context.Context, stdin []byte, args ...string)
 		return []byte(`{"items":[]}`), nil
 	case len(args) == 8 && args[3] == "pods":
 		name := strings.TrimPrefix(args[5], "batch.kubernetes.io/job-name=")
+		if k.admit[name].IsZero() {
+			k.t.Errorf("the launcher read the pods of %s, which is not admitted", name)
+			return nil, fmt.Errorf("the manager has not placed job/%s yet", name)
+		}
+		if k.podReads[name]++; k.podReads[name] == 1 {
+			return nil, fmt.Errorf("the manager has not placed job/%s yet", name)
+		}
 		return []byte(condition("Ready", k.ready[name], name+"-pod")), nil
 	}
 	k.t.Errorf("kubectl %v", args)
@@ -83,7 +93,7 @@ func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
 	driver := "envoy-harness-job-test-1-x7k2p"
 	names := []string{driver}
 	for _, server := range jobServers {
-		names = append(names, nativeNATSJobName("job-test-1", server))
+		names = append(names, nativeNATSJobPrefix("job-test-1", server)+"x7k2p")
 	}
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	for _, row := range []struct {
@@ -96,7 +106,7 @@ func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
 		{"nats-2 never admitted", names[:3], false, names[3]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}}
+			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}, podReads: map[string]int{}}
 			go func() {
 				time.Sleep(50 * time.Millisecond)
 				kubectl.mu.Lock()

@@ -506,7 +506,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		data.NATSEphemeral, data.NATSImage, data.NATSVersion = nativeNATSEphemeral, opts.NATSImage, opts.NATSVersion
 		data.ClusterPrefix, data.NATSControlPort = ClusterPrefix(opts.ResultsFolder, opts.RunID), natsControlPort
 		for _, server := range jobServers {
-			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobName(opts.RunID, server), Server: server})
+			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobPrefix(opts.RunID, server), Server: server})
 		}
 	}
 	var out bytes.Buffer

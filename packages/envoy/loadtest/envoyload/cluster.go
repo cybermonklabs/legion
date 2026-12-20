@@ -61,8 +61,11 @@ func ClusterPrefix(folder, run string) string {
 	return RunPrefix(folder, run) + clusterFolder + "/"
 }
 
-// nativeNATSJobName is the name of server's Job in run.
-func nativeNATSJobName(run, server string) string { return "envoy-harness-" + run + "-" + server }
+// nativeNATSJobPrefix is the generateName of server's Job in run: the build farm's build-jobs
+// policy leaves a build Job's name to the API server, which adds a suffix to it.
+func nativeNATSJobPrefix(run, server string) string {
+	return "envoy-harness-" + run + "-" + server + "-"
+}
 
 // natsAddressObject and natsLogObject are where, under the cluster folder, the pod podUID of
 // server writes its address and its server log.
@@ -123,7 +126,7 @@ func awaitNATSPods(ctx context.Context, store ObjectReader, run string, servers 
 		var missing []string
 		for _, server := range servers {
 			if _, ok := newest[server]; !ok {
-				missing = append(missing, fmt.Sprintf("%s (Job %s)", server, nativeNATSJobName(run, server)))
+				missing = append(missing, fmt.Sprintf("%s (Job %s*)", server, nativeNATSJobPrefix(run, server)))
 			}
 		}
 		if len(missing) == 0 {

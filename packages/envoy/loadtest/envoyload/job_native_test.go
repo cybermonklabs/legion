@@ -327,8 +327,11 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "16Gi"}
 			for i, server := range jobServers {
 				nats := jobs[1+i]
-				if got, want := yamlAt(t, nats, "metadata", "name"), "envoy-harness-job-test-1-"+server; got != want {
-					t.Errorf("NATS Job %d is named %v, want %s", i, got, want)
+				if got, want := yamlAt(t, nats, "metadata", "generateName"), "envoy-harness-job-test-1-"+server+"-"; got != want {
+					t.Errorf("NATS Job %d's generateName is %v, want %s: the build farm's policy leaves a build Job's name to the API server", i, got, want)
+				}
+				if _, named := yamlAt(t, nats, "metadata").(map[string]any)["name"]; named {
+					t.Errorf("NATS Job %d sets metadata.name, which the build farm's policy refuses", i)
 				}
 				if size, ok := yamlAt(t, nats, "spec", "template", "metadata", "annotations").(map[string]any)["size.example.com/"+server].(string); !ok || size == "" {
 					t.Errorf("no size annotation for %s", server)

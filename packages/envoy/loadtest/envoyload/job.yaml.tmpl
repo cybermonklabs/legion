@@ -226,7 +226,7 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{.Job}}
+  generateName: {{.Job}}
   namespace: builds
   labels:
     owner: {{q $.Owner}}

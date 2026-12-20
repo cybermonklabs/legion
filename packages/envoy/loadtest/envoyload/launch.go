@@ -33,12 +33,14 @@ type LaunchOptions struct {
 	Poll     time.Duration
 }
 
-// launchJob is one Job of the manifest as the launcher submits and reads it.
+// launchJob is one Job of the manifest as the launcher submits and reads it; podErr is the last
+// failed read of its pods, "" once one reads.
 type launchJob struct {
 	doc       []byte
 	role      string
 	name, uid string
 	admission JobAdmission
+	podErr    string
 }
 
 // LaunchJobs submits every Job of the manifest together, then reads each Job's admission on the
@@ -100,7 +102,7 @@ func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 		a := job.admission
 		if a.AdmittedAt == nil || a.ReadyAt == nil || a.ReadyAt.After(deadline) {
 			record.WithinBound = false
-			late = append(late, fmt.Sprintf("%s (admitted %s, Ready %s)", a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt)))
+			late = append(late, fmt.Sprintf("%s (admitted %s, Ready %s%s)", a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt), job.podErr))
 		}
 	}
 	if _, err := o.Store(bucket, ClusterPrefix(folder, run)).InsertOnce(ctx, admissionObject, "application/json", workloadRaw(record)); err != nil {
@@ -119,8 +121,10 @@ func launchTime(t *time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-// launchRead reads job's Workload's admission and its pods' first Ready time, each once it is
-// set.
+// launchRead reads job's Workload's admission and, once it is admitted, its pods' first Ready time,
+// each once it is set. A Job is on a worker only once admitted, and the issue pod's kubectl reads
+// its pods there; a pod read that fails is tried again at the next poll, and the Job's line names
+// its last error where the bound passes with no Ready pod.
 func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), job *launchJob) error {
 	type condition struct {
 		Type               string    `json:"type"`
@@ -159,15 +163,17 @@ func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...st
 		}
 		_, job.admission.AdmittedAt = first("Admitted")
 	}
-	if job.admission.ReadyAt == nil {
+	if job.admission.AdmittedAt != nil && job.admission.ReadyAt == nil {
 		list.Items = nil
 		out, err := kubectl(ctx, nil, "-n", "builds", "get", "pods", "-l", "batch.kubernetes.io/job-name="+job.name, "-o", "json")
 		if err != nil {
-			return fmt.Errorf("envoy-job launch: read %s's pods: %w", job.name, err)
+			job.podErr = fmt.Sprintf("; its pods: %v", err)
+			return nil
 		}
 		if err := json.Unmarshal(out, &list); err != nil {
 			return fmt.Errorf("envoy-job launch: %s's pods: %w", job.name, err)
 		}
+		job.podErr = ""
 		job.admission.Pod, job.admission.ReadyAt = first("Ready")
 	}
 	return nil
@@ -234,8 +240,9 @@ func launchManifest(manifest []byte) (jobs []*launchJob, bucket, folder, run str
 const launchUsage = `usage: loadgen envoy-job launch -manifest <rendered Jobs> [-bound 30m]`
 
 // runLaunchCommand is `loadgen envoy-job launch`: it submits the rendered Jobs of -manifest through
-// kubectl, which the environment's KUBECONFIG points at the manager, and records each Job's
-// admission and Ready times under the run's cluster folder with the metadata server's credential.
+// the issue pod's plain kubectl, which routes them and their Workloads to the manager and their
+// pods to their worker, and records each Job's admission and Ready times under the run's cluster
+// folder with the metadata server's credential.
 func runLaunchCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-job launch", flag.ContinueOnError)
 	manifest := fs.String("manifest", "", "the rendered Jobs of one run (envoy-job render -out)")

@@ -60,7 +60,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **A native run is four Jobs on one worker.**
   The driver's Job holds `driver` and one container `fanoutproto-<i>` for each replica of the measured `native_inputs.replicas`, which starts `loadgen envoy-replica` once `/work/bin/ready` exists; the supervisor starts the replica's program only on the driver's request.
-  Each NATS server runs in a Job of its own, `envoy-harness-<run id>-nats-<n>`, whose one container builds loadgen from the harness commit as the driver does, fetches the NATS image's `nats-server` and checks its version, and runs `loadgen envoy-node -control-addr :7400`: the supervisor serves its commands over HTTP, and a `files` command writes the config and auth files the driver sends.
+  Each NATS server runs in a Job of its own, `envoy-harness-<run id>-nats-<n>-<suffix>`, whose name the API server makes from that `generateName`, as the build farm's `build-jobs` policy requires of every build Job; its one container builds loadgen from the harness commit as the driver does, fetches the NATS image's `nats-server` and checks its version, and runs `loadgen envoy-node -control-addr :7400`: the supervisor serves its commands over HTTP, and a `files` command writes the config and auth files the driver sends.
   The manager serves `batch/v1` Jobs alone, so Kueue admits each of the four by itself; each pod template pins its Job to the run's worker with the annotation `<label domain>/cluster: <worker>` (`-worker`, never a label), each Job carries Kueue's `kueue.x-k8s.io/wait-for-pods-ready` at 1800 seconds, and none carries a queue label.
   No pod can make a Service, so each NATS pod writes its IP, from the downward API's `status.podIP`, with its control port and its `nats-server`'s SHA-256 and version, to `cluster/<server>/<pod uid>/address.json` under the run's folder in the bucket (`ClusterPrefix`), where `ReadAttemptState` reads no attempt.
   The driver starts no phase until every NATS pod has written its address, waiting `NativeNATSWaitBound`, 30 minutes from its attempt's start; past it the run fails, naming each NATS Job whose pod wrote none, as not admitted or not Ready.
@@ -239,9 +239,10 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    Submit a native run's four Jobs together with the launcher in place of the create, so that the record holds each Job's admission and Ready times:
 
    ```sh
-   KUBECONFIG=<manager kubeconfig> go run ./loadtest envoy-job launch -manifest "$TMPDIR/<run>.yaml"
+   go run ./loadtest envoy-job launch -manifest "$TMPDIR/<run>.yaml"
    ```
 
+   It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which sends each Job's create and its Workload's reads to the manager and the reads of an admitted Job's pods to the worker that runs them.
    It writes `cluster/admission.json` under the run's folder with the identity of the metadata server, prints each Job's times, and fails, naming each Job that was not admitted or not Ready within 30 minutes of the submission.
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.

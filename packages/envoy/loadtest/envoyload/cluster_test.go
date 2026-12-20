@@ -22,7 +22,7 @@ import (
 // writeNATSAddress writes the address of server's pod uid under the cluster folder store.
 func writeNATSAddress(t *testing.T, store memoryStore, server, uid, ip, sha string) {
 	t.Helper()
-	a := NATSPodAddress{Server: server, Job: nativeNATSJobName("run-1", server), PodName: server + "-pod", PodUID: uid, PodIP: ip,
+	a := NATSPodAddress{Server: server, Job: nativeNATSJobPrefix("run-1", server) + "abcde", PodName: server + "-pod", PodUID: uid, PodIP: ip,
 		ControlPort: natsControlPort, NATSServerSHA256: sha, NATSServerVersion: "2.15.4", WrittenAt: time.Now().UTC()}
 	if _, err := store.InsertOnce(context.Background(), natsAddressObject(server, uid), "application/json", workloadRaw(a)); err != nil {
 		t.Fatal(err)
@@ -47,12 +47,12 @@ func TestTheNATSPodGateFailsPastItsBoundNamingEachMissingJob(t *testing.T) {
 	if took := time.Since(started); took < 300*time.Millisecond {
 		t.Errorf("the gate failed after %s, before its bound", took)
 	}
-	for _, want := range []string{"nats-1 (Job envoy-harness-run-1-nats-1)", "300ms", "not admitted"} {
+	for _, want := range []string{"nats-1 (Job envoy-harness-run-1-nats-1-*)", "300ms", "not admitted"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the gate's failure %q names no %q", err, want)
 		}
 	}
-	for _, present := range []string{"envoy-harness-run-1-nats-0", "envoy-harness-run-1-nats-2"} {
+	for _, present := range []string{"envoy-harness-run-1-nats-0-", "envoy-harness-run-1-nats-2-"} {
 		if strings.Contains(err.Error(), present) {
 			t.Errorf("the gate's failure %q names %s, whose pod wrote its address", err, present)
 		}
@@ -154,7 +154,7 @@ func TestTheNativeRecordHoldsTheDelayTheGateBoundAndEachJobsAdmission(t *testing
 	if got.WaitBoundS != 1800 || !got.WaitFrom.Equal(waitFrom) || got.FanoutNATSRoundTripMS != 45 {
 		t.Errorf("the record's native_jobs waited %v s from %s with a %v ms delay, want 1800 s from %s and the deciding run's 45 ms", got.WaitBoundS, got.WaitFrom, got.FanoutNATSRoundTripMS, waitFrom)
 	}
-	if len(got.Pods) != 3 || got.Pods[2].PodIP != "10.0.0.3" || got.Pods[2].Job != "envoy-harness-run-1-nats-2" || got.Pods[0].AddressReadAt.IsZero() {
+	if len(got.Pods) != 3 || got.Pods[2].PodIP != "10.0.0.3" || got.Pods[2].Job != "envoy-harness-run-1-nats-2-abcde" || got.Pods[0].AddressReadAt.IsZero() {
 		t.Fatalf("the record's pods are %+v", got.Pods)
 	}
 	for _, pod := range got.Pods {
