@@ -56,9 +56,12 @@ func sentTheEditedText(t *testing.T, frames func() []listenedFrame) {
 }
 
 // readyRetryOfAnEditedMention is readyMentionRetry with the comment edited while the Retry waits.
+// Its server runs the relay from its start (testServerOptions.relay): the row reads the Retry's
+// frame at the listener, which only the relay sends.
 func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "steer")
+	base.options.relay = true
 	return mentionRetryWrite(t, base, listener.URL, "The mention whose text an edit replaces.",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || decodeBody[commentDeliveryRead](t, answer).Attempt != 2 {
