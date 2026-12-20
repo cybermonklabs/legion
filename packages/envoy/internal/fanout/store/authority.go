@@ -496,14 +496,18 @@ func (o *Owner) controlAttempt(ctx context.Context, fence Fence, subject string,
 // fencedControl makes one attempt at a control record on subject (controlAttempt) under the
 // owner's copy fence as the owner key records it, read and written under the owner's lock, so the
 // owner's own refresh (RefreshFences) never moves the fence in between; it answers the fence the
-// attempt named. A stopped owner writes nothing and answers its stop. A refusal by the fence stops
-// the owner (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no
-// control record and no copy of the owner's may follow.
+// attempt named. A stopped owner writes nothing and answers its stop, and so does one whose
+// replica's clock skew holds its writes (ClockSkew.Held), which answers the hold. A refusal by the
+// fence stops the owner (ErrFenceRefused): a later term's version or a restore replaced the
+// owner's, so no control record and no copy of the owner's may follow.
 func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, *softlimit.Write, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
 		return Fence{}, nil, 0, o.stopped
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return Fence{}, nil, 0, err
 	}
 	fence := copyFenceOf(o.cfg.Partition)
 	fence.Seq = o.record.CopyFenceSeq

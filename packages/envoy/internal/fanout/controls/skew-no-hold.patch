@@ -1,0 +1,15 @@
+Control skew-no-hold of fanout-v-engine: past the skew bound the replica logs its hold, but its
+owners' writes go on, so copies, markers and checkpoints are stored while its clock is out of bound.
+It must fail TestPastTheSkewBoundTheScanReplicaStoresNothingUntilAReadingIsBackWithinIt and TestPastTheSkewBoundTheRouterReplicaStoresNothingUntilAReadingIsBackWithinIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestPastTheSkewBoundTheScanReplicaStoresNothingUntilAReadingIsBackWithinIt|TestPastTheSkewBoundTheRouterReplicaStoresNothingUntilAReadingIsBackWithinIt)$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/skew.go
++++ b/packages/envoy/internal/fanout/store/skew.go
+@@ -111,5 +111,6 @@
+ func (s *ClockSkew) Held() error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	return s.held
++	// Control skew-no-hold: the owners' writes go on past the skew bound.
++	return nil
+ }

@@ -15,6 +15,7 @@ go_library(
         "predecessor.go",
         "readers.go",
         "restore.go",
+        "skew.go",
         "sockettrace.go",
         "takeover.go",
         "writekinds.go",

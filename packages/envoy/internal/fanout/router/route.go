@@ -124,6 +124,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	cfg = cfg.withClockSkew()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("router: open JetStream: %w", err)
@@ -148,7 +149,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		}
 	}()
 	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
-		status, err := r.client.StreamStatus(ctx, bus.Stream, "")
+		status, err := cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
 		return status.Bytes, err
 	})
 	if err != nil {
@@ -169,7 +170,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer,
+		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		return nil, err

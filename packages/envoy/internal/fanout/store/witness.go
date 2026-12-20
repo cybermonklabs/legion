@@ -182,7 +182,7 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 		var readErr, statusErr error
 		var reads sync.WaitGroup
 		reads.Go(func() { read, readErr = readCheckpoint(ctx, h.client, log, partition) })
-		reads.Go(func() { status, statusErr = h.client.StreamStatus(ctx, stateStream, "") })
+		reads.Go(func() { status, statusErr = h.status(ctx, stateStream, "") })
 		reads.Wait()
 		if err := errors.Join(readErr, statusErr); err != nil {
 			return storedCheckpoint{}, 0, err

@@ -334,8 +334,9 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 // (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
 // conditional on the owner key's last sequence being the owner's revision, so the stream commits
 // all of it only while the owner key is the owner's, and none of it otherwise. A batch the stream
-// does not commit stops the owner (ErrStateWriteRefused). Then it purges each nonce key whose
-// source the committed checkpoint has settled (purgeSettledNoncesLocked).
+// does not commit stops the owner (ErrStateWriteRefused); one the replica's clock skew holds
+// (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending. Then it purges each
+// nonce key whose source the committed checkpoint has settled (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -348,6 +349,9 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	if o.pending == nil {
 		return nil
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
 	}
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
@@ -379,12 +383,16 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // after; and records both new sequences in the owner key. The same call repairs a fence whose
 // versions are gone, or whose current version is a former owner's late install. A write it cannot
 // make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
-// owner key that moved, stops it superseded.
+// owner key that moved, stops it superseded. While the replica's clock skew holds its writes
+// (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
 		return o.stopped
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
 	}
 	if err := o.writeRecordLocked(ctx, o.record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
@@ -712,7 +720,9 @@ func subjectMatches(filter, subject string) bool {
 // LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
 // each FenceRefreshEvery. Each next tick is armed once the work of the one before is done
 // (clock.Ticker). A liveness renewal that fails is reported and tried again at the next tick; a
-// state batch or a fence write that fails stops the owner.
+// state batch or a fence write that fails stops the owner. A batch or a refresh the replica's clock
+// skew holds (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick,
+// and the refresh is made at the first checkpoint tick the hold no longer keeps it from.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
@@ -720,6 +730,7 @@ func (o *Owner) Run(ctx context.Context) error {
 	defer liveness.Stop()
 	refreshes := clock.NewTicker(o.clock, cmp.Or(o.cfg.FenceRefreshEvery, FenceRefreshEvery), false)
 	defer refreshes.Stop()
+	refreshOwed := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -728,8 +739,14 @@ func (o *Owner) Run(ctx context.Context) error {
 			return o.Err()
 		case <-checkpoints.C():
 			checkpoints.Took()
-			if err := o.Checkpoint(ctx); err != nil {
+			if err := o.Checkpoint(ctx); err != nil && !errors.Is(err, ErrClockSkewHold) {
 				return err
+			}
+			if refreshOwed {
+				var err error
+				if refreshOwed, err = o.refresh(ctx); err != nil {
+					return err
+				}
 			}
 			checkpoints.Next()
 		case <-liveness.C():
@@ -744,10 +761,21 @@ func (o *Owner) Run(ctx context.Context) error {
 			liveness.Next()
 		case <-refreshes.C():
 			refreshes.Took()
-			if err := o.RefreshFences(ctx); err != nil {
+			var err error
+			if refreshOwed, err = o.refresh(ctx); err != nil {
 				return err
 			}
 			refreshes.Next()
 		}
 	}
+}
+
+// refresh refreshes both fences (RefreshFences), and reports whether the refresh is still owed:
+// the replica's clock skew held it.
+func (o *Owner) refresh(ctx context.Context) (bool, error) {
+	err := o.RefreshFences(ctx)
+	if errors.Is(err, ErrClockSkewHold) {
+		return true, nil
+	}
+	return false, err
 }

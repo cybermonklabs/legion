@@ -395,6 +395,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if err := w.owner.Err(); err != nil {
 		return 0, err
 	}
+	if err := w.owner.cfg.ClockSkew.Held(); err != nil {
+		return 0, err
+	}
 	if seq, ok := w.held[mw.id]; ok {
 		return seq, nil
 	}
@@ -685,7 +688,7 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 			return fmt.Errorf("%w: %s's recovery record %s, of the restore that gave it the identity %s, was read after a writer hold", ErrRecoverInPlace, stream, link.RecoveryID, link.To)
 		}
 	}
-	identity, err := readMailboxIdentity(ctx, w.js)
+	identity, err := readMailboxIdentity(ctx, w.owner.h)
 	if err != nil {
 		return err
 	}
@@ -706,7 +709,7 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
 		return err
 	}
 	w.owner.ObserveNotifications(streams.notifications)
-	identity, err := readMailboxIdentity(ctx, w.js)
+	identity, err := readMailboxIdentity(ctx, w.owner.h)
 	if err != nil {
 		return err
 	}
@@ -752,12 +755,12 @@ func (w *CopyWriter) notificationsIdentity(ctx context.Context) (string, error) 
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata
-// (bus.StreamIDMetadataKey), refusing with ErrNoMailboxIdentity where the stream's information
-// cannot be read or holds no stream identity.
-func readMailboxIdentity(ctx context.Context, js jetstream.JetStream) (string, error) {
-	ctx, cancel := bounded(ctx, js)
+// (bus.StreamIDMetadataKey) through h, a reading of the replica's ClockSkew, refusing with
+// ErrNoMailboxIdentity where the stream's information cannot be read or holds no stream identity.
+func readMailboxIdentity(ctx context.Context, h handles) (string, error) {
+	ctx, cancel := bounded(ctx, h.js)
 	defer cancel()
-	status, err := (&bus.Client{Conn: js.Conn()}).StreamStatus(ctx, native.MailboxStream, "")
+	status, err := h.status(ctx, native.MailboxStream, "")
 	if err != nil {
 		return "", fmt.Errorf("%w: read its information: %w", ErrNoMailboxIdentity, err)
 	}

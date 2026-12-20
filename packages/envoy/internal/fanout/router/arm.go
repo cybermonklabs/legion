@@ -41,13 +41,19 @@ type Arm struct {
 }
 
 // New is the read-once arm of cfg on conn, a connection as fan-out's storage user under
-// InboxPrefix, which the replica's router and every owner it runs share.
+// InboxPrefix, which the replica's router and every owner it runs share, as they share the
+// replica's ClockSkew.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	cfg = cfg.withClockSkew()
 	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}}, nil
 }
+
+// ClockSkew is the replica's reading of its clock against the NATS servers', which its router and
+// every owner it runs share (scan.Config.ClockSkew).
+func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {

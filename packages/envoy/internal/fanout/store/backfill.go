@@ -127,7 +127,7 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 // grant holds no CONSUMER.CREATE for a consumer that could. A "no message" before the registration
 // is no answer, the read's error, and the core takes none of the range until a read reaches it.
 func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
+	status, err := b.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
@@ -159,7 +159,7 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 // stored yet or the answer is stale or a failed load; so is one for the first sequence, which the
 // stream's information says holds a message.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
+	status, err := b.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}

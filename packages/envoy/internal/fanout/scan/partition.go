@@ -247,6 +247,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	if partition >= cfg.Partitions {
 		return nil, fmt.Errorf("scan: partition %d is no partition of %d", partition, cfg.Partitions)
 	}
+	cfg = cfg.withClockSkew()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("scan: open JetStream: %w", err)
@@ -269,7 +270,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		settings softlimit.Settings
 	}{{&p.mailboxes, native.MailboxStream, cfg.Mailboxes}, {&p.notifications, bus.Stream, cfg.Notifications}} {
 		writer, err := softlimit.New(w.stream, w.settings, func(ctx context.Context) (uint64, error) {
-			status, err := p.client.StreamStatus(ctx, w.stream, "")
+			status, err := cfg.ClockSkew.Read(ctx, p.client, w.stream, "")
 			return status.Bytes, err
 		})
 		if err != nil {
@@ -289,7 +290,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Mailboxes: p.mailboxes, Notifications: p.notifications,
+		Clock: cfg.Clock, Logger: cfg.Logger, Mailboxes: p.mailboxes, Notifications: p.notifications, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		p.Close()

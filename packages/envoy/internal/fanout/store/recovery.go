@@ -246,7 +246,7 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 // copies as it does any source.
 func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
 	checkpoint := read.value
-	tail, err := w.client.StreamStatus(ctx, bus.Stream, "")
+	tail, err := w.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return nil, err
 	}

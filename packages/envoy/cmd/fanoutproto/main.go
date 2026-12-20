@@ -4,7 +4,8 @@
 // for partitions, or the read-once router arm (internal/fanout/router), which contends for the
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
-// logs its counts.
+// logs its counts and the gauge of its clock's skew against the servers'
+// (envoy_fanout_clock_skew_seconds).
 package main
 
 import (
@@ -163,7 +164,8 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 	return a, nil
 }
 
-// logCounts logs what a's owners, and a router arm's routers, counted, and what it runs.
+// logCounts logs what a's owners, and a router arm's routers, counted, what it runs, and the
+// replica's newest reading of its clock's skew (clockSkew).
 func logCounts(logger *slog.Logger, a layoutArm) {
 	switch a := a.(type) {
 	case *scan.Arm:
@@ -171,15 +173,25 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
-			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices, clockSkew(a.ClockSkew()))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
 			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
-			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices)
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices, clockSkew(a.ClockSkew()))
 	}
+}
+
+// clockSkew is the gauge envoy_fanout_clock_skew_seconds: skew's newest reading, server minus
+// fan-out, in seconds, and no attribute before its first reading.
+func clockSkew(skew *store.ClockSkew) slog.Attr {
+	reading, ok := skew.Reading()
+	if !ok {
+		return slog.Attr{}
+	}
+	return slog.Float64("envoy_fanout_clock_skew_seconds", reading.Skew.Seconds())
 }
 
 // dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials

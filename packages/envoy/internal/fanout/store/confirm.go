@@ -40,7 +40,8 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // a later write came first; an unanswered write may have landed or not. Either is decided by the
 // head key, read again (settle). A head key still at rec.Revision after an unanswered write is
 // written again, on that revision only; the owner never confirms on a newer revision. A stopped
-// owner writes nothing and answers its stop.
+// owner writes nothing and answers its stop; one whose replica's clock skew holds its writes
+// (ClockSkew.Held) writes nothing and answers the hold, so the source waits to be confirmed again.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
 	if o.cfg.Partition == RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
@@ -81,6 +82,9 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		return nil, nil
 	}
 	for range maxAttempts {
+		if err := o.cfg.ClockSkew.Held(); err != nil {
+			return nil, err
+		}
 		if err := o.Err(); err != nil {
 			return nil, err
 		}
