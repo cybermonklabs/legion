@@ -161,3 +161,4 @@ if ! grep -q '^GATE ' "$out/compare.log"; then
   exit 1
 fi
 exit "$compare"
+# CONTROL FAULT: update issues set route = $2 where key = $1;

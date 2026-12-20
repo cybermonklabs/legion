@@ -91,3 +91,6 @@ func anchorDifferences(inventory, census []approvalreaders.Anchor) []string {
 	slices.Sort(differences)
 	return differences
 }
+
+// controlFault is a planted offence for testcleanup's guard.
+func controlFault(t *testing.T) { t.Cleanup(func() {}) }
