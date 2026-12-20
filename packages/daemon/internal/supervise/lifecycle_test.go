@@ -453,6 +453,11 @@ const reopenedRun, closedRun = 2, 1
 // failed its launch counts against nothing, and the next one does not fail the claim. The
 // admission's write ends the row's message mark, and memory takes the row's.
 //
+// A stale relaunch can also fall due inside the window a refused claim write opened while the
+// launch waited, a moment before the window's end, as a real clock leaves the relaunch the rebuild
+// arms before it opens the window: the admission at the open epoch then waits for the window's end,
+// the claim's session kept, and the claim is launched once after it.
+//
 // A claim holding no task, one of the closed run's work, which the issue's record no longer holds,
 // a retro that has ended, a root architect's task of the run before, or an operator's own task,
 // which no fence of a run judges, has its session ended and is left queued with no launch, no
@@ -470,9 +475,11 @@ const reopenedRun, closedRun = 2, 1
 // task, whose start's judge then refuses it, so the count of admissions tells the two apart; the
 // task's agent dropped from the work of a task of no phase, which resumes the other agent's
 // session; the waiting relaunch the rebuild arms moved inside the window, under which the
-// refused admission of the window row leaves the mark in memory that the row's write ended; and a
+// refused admission of the window row leaves the mark in memory that the row's write ended; a
 // reserved cleanup taken for a wait (admitForOpenRun reading wait.ErrWaiting), under which the
-// reserved row waits launching with its retry armed.
+// reserved row waits launching with its retry armed; and the window's wait taken for a refusal
+// (admitForOpenRun ending the session where the admission waits for the window's end), under
+// which the row whose relaunch falls due inside the window leaves the claim queued.
 func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *testing.T) {
 	t.Parallel()
 	worked := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement before the close", Phase: phase.Implementing, Generation: closedRun}
@@ -513,6 +520,9 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 		// role's holder until the next probe.
 		refusal          error
 		window, roleHeld bool
+		// inside is whether a refused claim write opens the window while the launch waits, the
+		// relaunch the rebuild arms falling due a moment before the window's end.
+		inside bool
 		// kept is whether the ended claim keeps the task of no phase it holds.
 		kept bool
 	}{
@@ -524,6 +534,8 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 		{name: "a retro's wake reached the root's architect", claim: rootClaim, task: &wake, launches: true},
 		{name: "a production check look was left on the claim", task: &look, launches: true},
 		{name: "the root's architect holds its task of the tree's run", claim: rootClaim, task: &rootsTask, launches: true},
+		{name: "a refused write's window opens while the launch waits, and its relaunch falls due a moment before the window's end",
+			task: &reopenedTask, launches: true, inside: true},
 		{name: "the control: the claim holds no task", retired: true},
 		{name: "the control: the claim holds only a task of the closed run's work"},
 		{name: "the control: the claim holds a retro task whose retro has ended", task: &retro, retroEnded: true, kept: true},
@@ -631,6 +643,27 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 					t.Fatalf("the refused retirement left the claim %s holding %+v, want it launching with the task %s", c.State, c.Pending, tc.task.ID)
 				}
 			}
+			if tc.inside {
+				// The store refuses the retirement of the task the launch waits for, on a clock that
+				// moves between the machine's reads, so the relaunch the rebuild arms falls due a
+				// moment before the end of the window the read after it opens.
+				creeping := &creepingClock{fakeClock: h.clock}
+				h.m.deps.Clock = creeping
+				creeping.creep.Store(true)
+				h.store.fail("RetireDelivery", checkRefusal())
+				if _, err := h.m.RetireStoppedTask(h.ctx, tc.task.Phase, tc.task.Generation, 0); err == nil {
+					t.Fatal("the write that opens the window answered nil, want the store's refusal")
+				}
+				creeping.creep.Store(false)
+				h.store.fail("RetireDelivery", nil)
+				h.settle(h.m)
+				h.m.mu.Lock()
+				due, until := h.m.timers[TimerRelaunch].due, h.m.writesWaitUntil
+				h.m.mu.Unlock()
+				if !due.Before(until) {
+					t.Fatalf("control: the relaunch falls due at %s and the window ends at %s, so this row proves nothing of a relaunch inside it", due, until)
+				}
+			}
 			resumed, spawned, admissions := len(h.calls("Resume")), len(h.calls("Spawn")), store.admissions
 			h.advance(testProbe)
 
@@ -645,6 +678,10 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 					t.Fatalf("the waiting claim is marked %s in memory and %s in the store, want the mark kept in both", c.MessageMarkAt, stored.MessageMarkAt)
 				}
 				roleHeld = false
+				h.advance(testProbe)
+			}
+			if tc.inside {
+				// The admission that waited for the window's end is made again past it.
 				h.advance(testProbe)
 			}
 

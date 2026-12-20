@@ -75,6 +75,7 @@ go_test(
         "agent_ack_test.go",
         "answer_test.go",
         "backgroundturn_test.go",
+        "boot_relaunch_owed_test.go",
         "boundwrite_test.go",
         "budgets_test.go",
         "busyturn_test.go",
