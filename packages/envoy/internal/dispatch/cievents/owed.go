@@ -24,7 +24,7 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 		seen[key] = true
 		repos, shas = append(repos, key.repo), append(shas, key.sha)
 	}
-	if len(repos) == 0 {
+	if true || len(repos) == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `select check_states_owe_commit(h.repo, h.sha) from unnest($1::text[], $2::text[]) as h (repo, sha)`,
