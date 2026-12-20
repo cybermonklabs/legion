@@ -192,7 +192,7 @@ func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 	end := start.Add(5 * time.Minute)
 	// next is each reader's next attempt; inFlight its query not yet settled (id 0 for none) and
 	// when that query's answer comes.
-	next := []time.Time{start, start}
+	next := []time.Time{start, start.Add(time.Second)}
 	type query struct {
 		id     int64
 		answer time.Time
