@@ -1295,7 +1295,7 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 		}
 		return r
 	}
-	for _, row := range []struct{ n, bytes int }{{0, 102}, {1, 206}, {2, 311}} {
+	for _, row := range []struct{ n, bytes int }{{0, 102}, {1, 206}, {2, 311}, {listenerwire.CatchupAuthorityProjectsMax, 26981}} {
 		value := pass(row.n)
 		encoded, err := listenerwire.EncodeCatchup(value)
 		if err != nil {
@@ -1308,6 +1308,19 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 			t.Errorf("the pass with %d longest project lines reads back as %+v, %v; want %+v", row.n, decoded, err, value)
 		}
 		t.Logf("pass framing with %d longest project lines: %d bytes", row.n, len(encoded))
+	}
+	if raw, err := listenerwire.EncodeCatchup(pass(listenerwire.CatchupAuthorityProjectsMax + 1)); err == nil {
+		t.Errorf("a pass of %d project lines encodes to %d bytes, want a refusal", listenerwire.CatchupAuthorityProjectsMax+1, len(raw))
+	}
+	over := pass(listenerwire.CatchupAuthorityProjectsMax + 1)
+	body, err := json.Marshal(map[string]any{
+		"protocol": 3, "predecessor_seq": over.PredecessorSeq, "authority_index_seq": over.AuthorityIndexSeq, "projects": over.Projects,
+	})
+	if err != nil {
+		t.Fatalf("encode a pass of %d project lines by hand: %v", listenerwire.CatchupAuthorityProjectsMax+1, err)
+	}
+	if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](body); err == nil {
+		t.Errorf("a pass of %d project lines decodes to %d lines, want a refusal", listenerwire.CatchupAuthorityProjectsMax+1, len(decoded.Projects))
 	}
 	if line := listenerwire.CatchupAuthorityValidationHeader + ": " + native.FormatSequence(math.MaxUint64-1) + "\r\n"; len(line) != 50 {
 		t.Errorf("a validation record's header line %q at the largest sequence it can name is %d bytes, want 50", line, len(line))

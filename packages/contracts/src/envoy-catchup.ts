@@ -179,8 +179,9 @@ export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
  * tests of both codecs assert. A pass's fixed framing, predecessor_seq and authority_index_seq at
  * JSON_SEQUENCE_MAX, is 102 bytes. Its longest project line is 104 bytes: a ten-character key, a
  * failed outcome, last_succeeded_seq at JSON_SEQUENCE_MAX and private visibility. A pass with N
- * lines therefore encodes in at most 102 + 104N + max(N - 1, 0) bytes. Its projects list has no
- * explicit count bound here, so these figures alone do not prove that every pass fits the floor.
+ * lines therefore encodes in at most 102 + 104N + max(N - 1, 0) bytes, and a pass lists at most
+ * CATCHUP_AUTHORITY_PROJECTS_MAX projects, the bound of an authority record's projects, so the
+ * largest legal pass, 256 such lines, encodes in 26,981 bytes, below the same floor.
  */
 export const CATCHUP_AUTHORITY_REPOSITORIES_MAX = 16;
 export const CATCHUP_AUTHORITY_PROJECTS_MAX = 256;

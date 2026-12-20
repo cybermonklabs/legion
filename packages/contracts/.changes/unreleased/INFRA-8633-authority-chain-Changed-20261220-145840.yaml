@@ -11,9 +11,10 @@ body: |-
   reads one message of either subject with its own sequence and its header values, and answers a
   validation record or a record with the sequence it names, refusing any other header form, a
   validation record with a body, and a named sequence not below the message's own. The largest
-  legal authority record now encodes in 6,194 bytes. A pass record with both sequences at their
-  maximum encodes in 102 bytes, plus 104 bytes for each longest project line and a comma between
-  lines; it states no count of projects. `scripts/gen-go.ts` writes the header and the fields into
+  legal authority record now encodes in 6,194 bytes. A pass record lists at most 256 projects, the
+  bound of an authority record's projects, and the decoders refuse a 257th; with both sequences at
+  their maximum and every line at its longest it encodes in at most 26,981 bytes.
+  `scripts/gen-go.ts` writes the header and the fields into
   `packages/envoy/listenerwire/catchup_generated.go`, and both languages run the new vectors
   `testdata/catchup/CatchupAuthorityChain.json`.
 time: 2026-12-20T14:58:40Z

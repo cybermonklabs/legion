@@ -1347,7 +1347,8 @@ type CatchupPassRecord struct {
 	PredecessorSeq uint64 `json:"predecessor_seq"`
 	// The sequence in ENVOY_NOTIFICATIONS of the authority index the pass stored before this record.
 	AuthorityIndexSeq uint64 `json:"authority_index_seq"`
-	// Each project of the pass once, in ascending order of project.
+	// Each project of the pass once, in ascending order of project: at most
+	// CatchupAuthorityProjectsMax, the bound of an authority record's projects.
 	Projects []CatchupPassProject `json:"projects"`
 }
 
@@ -1978,7 +1979,7 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupPassRecord": {kind: catchupRecord, protocol: 3, fields: []catchupField{
 		{json: "predecessor_seq", goName: "PredecessorSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "authority_index_seq", goName: "AuthorityIndexSeq", kind: catchupCount, min: 1, max: 9007199254740991},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, unique: true, sorted: true, by: "project"},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, maxItems: 256, unique: true, sorted: true, by: "project"},
 	}},
 	"CatchupAuthorityIndexKey": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "key", goName: "Key", kind: catchupSubject},

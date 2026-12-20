@@ -1044,9 +1044,10 @@ function sharedKeyNames(n: number): string[] {
 // bytes, below that floor, and the largest legal index, 400 keys of 140 bytes with sequences of 16
 // digits, in 69,623 bytes; one repository, project or key more is refused, and so are repositories
 // of two keys. A pass record with both sequences at JSON_SEQUENCE_MAX encodes in 102 bytes with no
-// project, and each longest project line adds 104 bytes and a comma between lines; the pass states
-// no count of projects, so no largest pass exists to measure. A validation record's header line at
-// the largest sequence it can name, one below the largest sequence, is 50 bytes.
+// project, and each longest project line adds 104 bytes and a comma between lines; a pass lists at
+// most 256 projects, so the largest legal pass encodes in 26,981 bytes and one line more is refused.
+// A validation record's header line at the largest sequence it can name, one below the largest
+// sequence, is 50 bytes.
 test("the largest authority record and authority index encode below ENVOY_NOTIFICATIONS' floor", () => {
   const owner = "o".repeat(39);
   const record = (repositories: number, projects: number): CatchupRepositoryAuthorityRecord => ({
@@ -1133,12 +1134,18 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
     [0, 102],
     [1, 206],
     [2, 311],
+    [CATCHUP_AUTHORITY_PROJECTS_MAX, 26981],
   ] as const) {
     const value = pass(n);
     const encoded = encodeCatchup("CatchupPassRecord", value);
     expect(encoded.length).toBe(size);
     expect(decodeCatchup("CatchupPassRecord", encoded)).toEqual(value);
   }
+  const over = pass(CATCHUP_AUTHORITY_PROJECTS_MAX + 1);
+  expect(() => encodeCatchup("CatchupPassRecord", over)).toThrow();
+  expect(() =>
+    decodeCatchup("CatchupPassRecord", JSON.stringify({ protocol: 3, ...over }))
+  ).toThrow();
 
   const validationLine =
     headerBlockBytes([[CATCHUP_AUTHORITY_VALIDATION_HEADER, formatSequence(SEQUENCE_MAX - 1n)]]) -
