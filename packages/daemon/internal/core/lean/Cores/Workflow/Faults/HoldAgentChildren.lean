@@ -13,12 +13,12 @@ def w0 : Task :=
 def held : AgentWaiter :=
   { generation := 1, task := "w", place := 1, role := Implementer, claim := "LEG-1/implementer", agent := "ann",
     claimAgent := "LEG-1/implementer", since := 10, episode := 5,
-    start := { (default : Owe) with claim := "LEG-1/implementer", role := Implementer, task := "w", place := 1,
-      phase := Implementing } }
+    start := { (default : Owe) with
+      claim := "LEG-1/implementer", role := Implementer, task := "w", place := 1, phase := Implementing } }
 def s0 : State :=
-  { (default : State) with issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect",
-    pullRequest := openPull, tasks := [b0, w0], runs := [implRun "b"], rows := [implRow "b"], lastEffect := 5,
-    agentWaiters := [held] }
+  { (default : State) with
+    issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect", pullRequest := openPull,
+    tasks := [b0, w0], runs := [implRun "b"], rows := [implRow "b"], lastEffect := 5, agentWaiters := [held] }
 
 theorem s0_contract : HoldContract s0 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel

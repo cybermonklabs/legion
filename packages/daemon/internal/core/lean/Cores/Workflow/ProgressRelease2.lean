@@ -154,6 +154,10 @@ theorem ite_yield_moot {β : Type} {c d : Prop} [Decidable c] [Decidable d] (x y
       ForInStep.yield (if c then (if d then x else y) else z) := by
   split <;> (try split) <;> rfl
 
+theorem ite_yield {β : Type} {c : Prop} [Decidable c] (x y : β) :
+    (if c then ForInStep.yield x else ForInStep.yield y : Id (ForInStep β)) = ForInStep.yield (if c then x else y) := by
+  split <;> rfl
+
 /-- `AgentAvailable` at the issue's generation is the first pass's iteration and then the second's over the held
 starts the first kept. -/
 theorem agentAvailable_iter (s : State) (at_ : Core.Time) :
@@ -166,7 +170,7 @@ theorem agentAvailable_iter (s : State) (at_ : Core.Time) :
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.isNone_none]
   rw [forIn_iter s.agentWaiters _ mootStep _ (fun a b => ite_yield_moot _ _ _)]
   exact congrArg (fun p : Stepping × Nat => p.1.s)
-    (forIn_iter _ _ (startStep s.generation) _ (fun a b => by split <;> rfl))
+    (forIn_iter _ _ (startStep s.generation) _ (fun a b => ite_yield _ _))
 
 /-! ## What one release writes -/
 
@@ -946,11 +950,11 @@ def cx : State :=
 def control : State := { cx with runningAgents := [] }
 
 /-- `cx` keeps every part of `Inv` but `Occupants`: the contract, no hold, and every task's history read no occupant. -/
-theorem cx_kept : Contract cx ∧ NoHolds cx ∧ Ledger [] cx := by
+theorem cx_kept : Contract cx ∧ NoOwnerStop cx ∧ Ledger [] cx := by
   refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
     ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
     by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel, by unfold RunsApart; decide +kernel,
-    by decide +kernel⟩, by unfold NoHolds; decide +kernel, ?_⟩
+    by decide +kernel⟩, by unfold NoOwnerStop MovableStop; decide +kernel, ?_⟩
   intro x hx
   have hx' : x = u ∨ x = t := by simpa [cx] using hx
   rcases hx' with rfl | rfl

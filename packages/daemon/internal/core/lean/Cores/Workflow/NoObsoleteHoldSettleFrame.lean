@@ -162,14 +162,16 @@ theorem entry_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
 /-- The return of the task `id` keeps what the pass keeps. -/
 theorem returnMoved_kept (p : Stepping) (id : String) (why : FailedInput) (hid : id ∈ p.s.tasks.map (·.id)) :
     PassKept p.s (returnMoved p id why).s := by
-  let q := leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
-    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+  obtain ⟨hlt, -⟩ := Rows.taskIndex_mem hid
+  unfold returnMoved putTask
+  dsimp only
+  generalize hqd : leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q
   have hq : q.s.attests = p.s.attests ∧ q.s.evidence = p.s.evidence ∧ q.s.runs = p.s.runs ∧
       q.s.tasks = p.s.tasks := by
-    dsimp only [q]
+    rw [← hqd]
     unfold leftFrom
     split <;> simp [mootOwed_eq]
-  obtain ⟨hlt, -⟩ := Rows.taskIndex_mem hid
   have hidB : (q.s.tasks.getD (taskIndex p.s.tasks id).1 default).id = (returnedInput p.s id).id := by
     rw [hq.2.2.2]
     rfl
@@ -179,23 +181,13 @@ theorem returnMoved_kept (p : Stepping) (id : String) (why : FailedInput) (hid :
   have hltq : (taskIndex p.s.tasks id).1 < q.s.tasks.length := by rw [hq.2.2.2]; exact hlt
   obtain ⟨-, -, -, hE⟩ := enters (B := q) hidB hti hltq true default "" default
   obtain ⟨ha, he, hr, X, hX, hXe⟩ := entry_kept hE
-  have hE' : PassKept p.s (enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1
-      (returnedInput p.s id) } (returnedInput p.s id) true default "" default).s := by
+  generalize enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+    (returnedInput p.s id) true default "" default = E at ha he hr hX ⊢
+  have hE' : PassKept p.s E.s := by
     refine ⟨ha.trans hq.1, he.trans hq.2.1, ?_, ?_⟩
     · rw [← hq.2.2.1]; exact hr
     · rw [hX, hq.2.2.2]
       exact map_erase_set (hXe.trans rfl)
-  unfold returnMoved putTask
-  dsimp only
-  change PassKept p.s (markAgentWait
-    { enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-        (returnedInput p.s id) true default "" default with
-      effects := oweFailedFrom
-        (enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-          (returnedInput p.s id) true default "" default).effects q.effects.length id why }
-    q.effects.length id why).s
-  generalize enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-    (returnedInput p.s id) true default "" default = E at hE' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq { E with effects := oweFailedFrom E.effects q.effects.length id why }
     q.effects.length id why
   rw [hws]
@@ -625,7 +617,9 @@ info: 'Workflow.NoObsoleteHold.SettleLeave.putRun_grows' depends on axioms: [pro
 info: 'Workflow.NoObsoleteHold.SettleLeave.returnMoved_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms returnMoved_kept
-/-- info: 'Workflow.NoObsoleteHold.SettleLeave.rejoin_kept' depends on axioms: [propext, Quot.sound] -/
+/--
+info: 'Workflow.NoObsoleteHold.SettleLeave.rejoin_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms rejoin_kept
 /--
 info: 'Workflow.NoObsoleteHold.SettleLeave.lackingStep_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -674,10 +668,12 @@ info: 'Workflow.NoObsoleteHold.SettleLeave.joinedCurrent_of_eq' depends on axiom
 /-- info: 'Workflow.NoObsoleteHold.SettleLeave.cah_erase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cah_erase
 /--
-info: 'Workflow.NoObsoleteHold.SettleLeave.neededHeads_erase' depends on axioms: [propext, Quot.sound]
+info: 'Workflow.NoObsoleteHold.SettleLeave.neededHeads_erase' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms neededHeads_erase
-/-- info: 'Workflow.NoObsoleteHold.SettleLeave.joinReady_of_readInputs' depends on axioms: [propext] -/
+/--
+info: 'Workflow.NoObsoleteHold.SettleLeave.joinReady_of_readInputs' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms joinReady_of_readInputs
 /--
 info: 'Workflow.NoObsoleteHold.SettleLeave.readInputs_moved' depends on axioms: [propext, Classical.choice, Quot.sound]
