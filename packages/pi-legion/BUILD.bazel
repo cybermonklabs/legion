@@ -1,5 +1,5 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
@@ -26,6 +26,12 @@ _PACK_DATA = _PACKAGE + [
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
+
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
 
 # What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
@@ -110,10 +116,11 @@ _PLUGIN_TESTS = glob(
     exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
 )
 
-# What every lane reads beside its test files: the plugin's pack and its sources, the skills'
-# guard, the test helpers of pi-shared, envoy-client and test-fixtures, pi-envoy's extensions
-# (extensions/legion.test.ts imports them), the e2e pack (scripts/prepack.test.ts runs
-# scripts/e2e/lib/pack-plugin.sh), the contracts' fixtures the capability report reads, and the
+# What every lane reads beside its test files: the plugin's pack and its sources, with every
+# workspace manifest the pack resolves (_PACKS), the skills' guard, the test helpers of pi-shared,
+# envoy-client and test-fixtures, pi-envoy's extensions (extensions/legion.test.ts imports them),
+# the e2e pack (scripts/prepack.test.ts, and rig.sh's profile through install-plugin-profile.sh,
+# run scripts/e2e/lib/pack-plugin.sh), the contracts' fixtures the capability report reads, and the
 # Dispatch CLI (bin/dispatch.ts), which the phase-stall rows run and rig.sh's pack of pi-envoy
 # bundles. Each lane but the scorer runs the pinned Oh My Pi (LEGION_TEST_OMP) and jj, each a
 # declared tool.
@@ -121,7 +128,7 @@ _PLUGIN_TESTS = glob(
 # and CI's checkout is a git repository: each copy is one too, whose index holds the declared source
 # files it holds (git_index), committed once before the tests, and whose git ignores what the
 # checkout's does (//:.gitignore).
-_PLUGIN_DATA = _PACK_DATA + _GUARD_DATA + [
+_PLUGIN_DATA = _PACK_DATA + _PACKS + _GUARD_DATA + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
     "//packages/envoy-client:dispatch_cli",
@@ -190,34 +197,53 @@ _RIG_ENV = dict(
 # Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
 # with go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
 # controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
-# scripts/skill-scenarios/rebuild.test.ts's credentials rows, and daemon-pane.go and its test
+# scripts/skill-scenarios/rebuild.test.ts's credentials rows, daemon-pane.go and its test
 # binary in this checkout's daemon module (:daemon_pane_programs, read by
 # scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
-# (rig-test-fixtures.ts PREBUILT_PROGRAMS). Linked at test time, each compiled from the test's own
-# empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the Dispatch server passed the rows'
-# 300 s guard, and the tester pane's daemon-pane.go its 240 s bound on a loaded machine. Each
-# BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree, as _RIG_ENV's do. The
-# rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh runs them only under
-# SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets, so bun_test's rig rows
-# build theirs with go.
+# (rig-test-fixtures.ts PREBUILT_PROGRAMS), the tests' Dispatch parser of this checkout
+# (:repository_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts repositoryParser),
+# which thirteen of bun_test's files open at module load or in a hook, and label-features.go
+# (:label_features, read by scripts/skill-scenarios/label-features.ts labelFeaturesCommand in
+# bun_test's own process; the rig's children, which PREBUILT_PROGRAMS does not give it, keep
+# `go run`), which `go run` loaded and linked again for each read. Linked at test time, each
+# compiled from the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the
+# Dispatch server passed the rows' 300 s guard, the tester pane's daemon-pane.go its 240 s bound on
+# a loaded machine, and the parser's one build held every other worker on its lock for minutes at
+# the run's start. Each BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree,
+# as _RIG_ENV's do. The rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh
+# runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
+# so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
+    "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
+    "SKILL_SCENARIOS_REPOSITORY_PARSERS": ":repository_parsers",
 }
 
 # daemon-pane.go and its test binary, built in this checkout's daemon module as daemon-pane.ts
 # builds them (`go build -overlay`, `go test -c -vet=off -overlay`) by an action Bazel caches, which
-# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network. A
-# call for another checkout's module or another overlay builds its own.
+# reads the daemon module's modules from the declared tree (@go_module_proxy) and no network; and
+# the program again against the daemon less its key plan_guidance (key-table-without.sh, which
+# daemon-pane.ts keyTableWithout makes the same table with). A call for another checkout's module
+# or another overlay builds its own.
 daemon_pane_programs(
     name = "daemon_pane_programs",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/key-table-without.sh",
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",
     ],
+)
+
+# label-features.go, which imports the standard library alone, built once (_ROW_PROGRAMS). Gazelle
+# excludes scripts/skill-scenarios, whose standalone programs belong to no module.
+# keep
+go_binary(
+    name = "label_features",
+    srcs = ["scripts/skill-scenarios/label-features.go"],
 )
 
 # What served-parsers.ts reads to build a parser and an ask oracle: its import closure and the Go
@@ -271,12 +297,13 @@ served_parsers(
     },
 )
 
-# This checkout's builds the replay tests read: the tests' Dispatch parser, the same with the
-# document-text glue's undeclared form (replay-write-contracts.test.ts calls the upload handler
-# through it) and the captured-ask tests' oracle in its nodes form, built once by an action Bazel
-# caches (served-parsers.ts) from the declared Go sources of what they import and //:go_work, with
-# @go_module_proxy's modules, and no network. They name no commit (served-checkout.ts
-# REPOSITORY_BUILD), so their bytes change only with the sources they are built from.
+# This checkout's builds the replay tests read, and whose parser bun_test reads (_ROW_PROGRAMS): the
+# tests' Dispatch parser, the same with the document-text glue's undeclared form
+# (replay-write-contracts.test.ts calls the upload handler through it) and the captured-ask tests'
+# oracle in its nodes form, built once by an action Bazel caches (served-parsers.ts) from the
+# declared Go sources of what they import and //:go_work, with @go_module_proxy's modules, and no
+# network. They name no commit (served-checkout.ts REPOSITORY_BUILD), so their bytes change only
+# with the sources they are built from.
 repository_parsers(
     name = "repository_parsers",
     srcs = _PARSER_SRCS + [
@@ -301,8 +328,10 @@ _ROW_PROGRAMS_ENV = dict(
 # test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
 # an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
 # service, a nats-server with no JetStream as CI's job service was, which the panes' Envoy
-# extension and the relay rows read as LEGION_TEST_NATS_URL. Its inputs leave out the daemon's and
-# Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
+# extension and the relay rows read as LEGION_TEST_NATS_URL, and on a nats_jetstream service, whose
+# server (LEGION_TEST_NATS_URLS) the two stream cases of controller-start-omp.test.ts need and fail
+# under GITHUB_ACTIONS without. Its inputs leave out the daemon's and Envoy's Go and the rig's
+# programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
     timeout = "eternal",
@@ -314,7 +343,10 @@ bun_test(
     git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
-    services = ["nats"],
+    services = [
+        "nats",
+        "nats_jetstream",
+    ],
     tags = [
         "cpu:4",
         "x86_64",
@@ -326,8 +358,8 @@ bun_test(
 # test file. The same run refreshes the copy's timings, which the runner keeps as an undeclared
 # output for updating the committed entries. scripts/skill-scenarios/controller-p0.test.ts reads
 # both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
-# install's postinstall assembles from the committed entries, so the copy assembles them after its
-# commit (GEN_API; git ignores both).
+# install's postinstall assembles from the committed entries, so the copy holds them
+# (API_GENERATED); the commit leaves them out, as git ignores both.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
 # the four rows of extensions/controller-start-omp-records.test.ts and
@@ -341,7 +373,7 @@ bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = _GO_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
@@ -352,6 +384,7 @@ bun_test(
     ),
     git_index = True,
     output_files = ["test-timings.json"],
+    overlay = API_GENERATED,
     script = "test:main",
     services = [
         "nats",
@@ -373,12 +406,13 @@ bun_test(
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     services = [
         "nats_jetstream",
@@ -396,7 +430,7 @@ bun_test(
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
     data = _RIG_DATA + [
         ":repository_parsers",
@@ -411,6 +445,7 @@ bun_test(
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -424,11 +459,12 @@ bun_test(
 bun_test(
     name = "bun_test_external",
     srcs = _EXTERNAL_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "no-sandbox",
@@ -499,7 +535,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -550,10 +586,11 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
@@ -585,19 +622,16 @@ exports_files(
 # Job test-arm64: the gofmt check of the skill-scenario rig's standalone Go files, which belong to
 # no module (daemon-pane.go and its testdata test run through an overlay in packages/daemon,
 # dispatch-blocks*.go through one in packages/envoy, and label-features.go with go run): gofmt -l
-# over the files of data, scripts/skill-scenarios/*.go and testdata/daemon-pane_test.go, failing
-# when it lists one (.github/scripts/gofmt-check.sh). In the sandbox, where the directory holds
-# those files alone, so gofmt's walk of it reads exactly them; //:go_work holds go.work's Go
-# version, which is the gofmt's on PATH.
+# over the files of data, every *.go file under scripts/skill-scenarios, one a change adds in a
+# subdirectory too, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox,
+# where the directory holds those files alone, so gofmt's walk of it reads exactly them; //:go_work
+# holds go.work's Go version, which is the gofmt's on PATH.
 # keep
 harness_test(
     name = "gofmt_skill_scenarios",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
-    data = glob(["scripts/skill-scenarios/*.go"]) + [
-        "scripts/skill-scenarios/testdata/daemon-pane_test.go",
-        "//:go_work",
-    ],
+    data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

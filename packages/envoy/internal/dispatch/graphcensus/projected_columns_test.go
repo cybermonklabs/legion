@@ -38,16 +38,17 @@ var unaliasedTableWords = []string{
 }
 
 // TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds censustest.ProjectedColumns,
-// the list of the columns the store states that api's scan of the projected tables' writers
-// (TestNoProjectionRowIsWrittenWithoutTheStore) holds to the store writer's call path, to the
-// census. A kind's row side is read through its rows, the names it binds (projection.names) and
-// its past-bound count, and those statements are the census's only reads of the tables that
-// project the store, so every column of a projected table one of them reads is a column the
-// census holds against the store, and so one the store states, which the list must name for that
-// table. A column the census compares that the list leaves out fails here, rather than letting an
-// update of it outside the store writer's path pass the scan as one that sets nothing a tuple
-// projects. It fails too on a projected table the census reads no column of, since a reading that
-// finds nothing proves nothing. It reads the census's statements as text, and no database.
+// the list of the columns the store states that the code-rule analyzer projectionwrites
+// (internal/lint/projectionwrites) holds to the store writer's call path in the writers of the
+// projected tables, to the census. A kind's row side is read through its rows, the names it binds
+// (projection.names) and its past-bound count, and those statements are the census's only reads
+// of the tables that project the store, so every column of a projected table one of them reads is
+// a column the census holds against the store, and so one the store states, which the list must
+// name for that table. A column the census compares that the list leaves out fails here, rather
+// than letting an update of it outside the store writer's path pass the analyzer as one that sets
+// nothing a tuple projects. It fails too on a projected table the census reads no column of, since
+// a reading that finds nothing proves nothing. It reads the census's statements as text, and no
+// database.
 func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 	// compared is each column the census reads, by its table, with the kinds whose row sides read it.
 	compared := map[string]map[string][]string{}

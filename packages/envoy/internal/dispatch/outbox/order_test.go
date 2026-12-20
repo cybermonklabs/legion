@@ -659,8 +659,13 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 			written = append(written, write(person, "last, by a person"))
 			publisher := &recordingPublisher{failTopic: topic}
-			outbox := holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher}))
-			outbox.scan(ctx, unfenced{})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			outbox := holding(t, deps)
+			// The first attempt is one batch: a scan's wake from the owner it settles early runs
+			// another batch, whose read a loaded machine delays past the first event's back-off.
+			if _, err := scanBatch(ctx, deps, unfenced{}, outbox.instance); err != nil {
+				t.Fatalf("scan the first attempt's batch: %v", err)
+			}
 
 			if got := topicsOf(publisher.all()); len(got) != 0 {
 				t.Fatalf("the batch sent %v while the first event's topic send failed, want nothing: the last event's copy for the session went before the first event reached the topic family", got)
@@ -811,17 +816,17 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
+	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
 	if got := publisher.sent()[0]; got != topic {
 		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
 	}
 	publisher.accept(0, 1)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
 	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
 		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
 	}
 	publisher.accept(1, 2)
-	waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
+	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
 	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
 		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
 	}
@@ -829,7 +834,7 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
 	}
 	publisher.accept(2, 4)
-	waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
 	if got := publisher.sent()[4]; got != projectTopic {
 		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
 	}
@@ -838,7 +843,10 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
 	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("sent %v, want the five destinations once each", got)
+		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 
@@ -1803,23 +1811,24 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 }
 
 // TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
-// database. Each size it measures opens a database through storetest.Open, which skips that size
-// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. A
-// panic in the row ends the whole test binary, so in a run without a database every other test
-// of the package would lose its result too. CI sets the variable, so no other test runs the row
-// without one.
+// database outside CI. Each size it measures opens a database through storetest.Open, which skips
+// that size when DISPATCH_TEST_DATABASE_URL is unset (and fails it where GITHUB_ACTIONS is "true"),
+// and a skipped subtest does not fail its parent. A panic in the row ends the whole test binary,
+// so in a run without a database every other test of the package would lose its result too. CI
+// sets the variable, so no other test runs the row without one.
 //
 // The row runs again alone, in a run of this test binary of its own with the variable taken out
-// of that run's environment: the variable belongs to the process, and unsetting it here would
-// unset it for every test running beside this one. alonetest.Run starts such a run too, but it
-// adds a variable and wants the run to pass with measurements, where this one takes a variable
-// away and wants a skip.
+// of that run's environment, and GITHUB_ACTIONS with it, so that the run takes the skip a host
+// outside CI takes: the variables belong to the process, and unsetting them here would unset them
+// for every test running beside this one. alonetest.Run starts such a run too, but it adds a
+// variable and wants the run to pass with measurements, where this one takes variables away and
+// wants a skip.
 func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") && !strings.HasPrefix(entry, "GITHUB_ACTIONS=") {
 			child.Env = append(child.Env, entry)
 		}
 	}
