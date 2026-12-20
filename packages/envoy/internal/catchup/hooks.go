@@ -9,9 +9,7 @@ import (
 
 // hooks are the points at which a test of this package watches a replica's work or holds it, so a
 // test makes a reader busy, a read slow or an answer late on purpose rather than by timing luck. The
-// package's own tests set them on a Config (export_test.go); in production every function is nil
-// and retentionTTL, visibilityFreshness and unansweredGrace are zero, and the service runs as if
-// none were there.
+// package's own tests set them on a Config (export_test.go); production leaves them unset.
 // Each function is called on the run's own goroutine, with the run's context, which a stop ends,
 // or with the narrower bound its point runs under; a hook that holds the run returns once that
 // context ends.
@@ -81,6 +79,7 @@ type hooks struct {
 	// unansweredGrace takes the place of unansweredWriteGrace in the resolution of an unanswered
 	// ordinary write, so a test need not wait 30 seconds for a write it held back; zero keeps it.
 	unansweredGrace time.Duration
+	pinnedURLs      []string
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
