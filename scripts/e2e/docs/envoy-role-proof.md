@@ -128,9 +128,10 @@ A bubble the walk cannot see cannot be judged, so three more are findings:
 
 - A call that passes `synctest.Test` or `synctest.Run` itself to code outside the repository: a function or method outside it, a function value made outside it, or one the walk cannot see.
 
-- A call outside a bubble that does not resolve, where a function the test's reach uses as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
+- A call outside a bubble that does not resolve, where a function used as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
+  The functions are those of the reach the finding takes its candidates from (see "Against the base"): the test's own fixpoint for a test-keyed finding, the binary's `TestMain` and initializer reach for a binary-keyed one, which the base counts over.
   A function used as a value is one named and not called, `synctest.Test` and `synctest.Run` included, or a function literal not called where it is written.
-  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls the fixpoint resolved, calls one or names one as a value.
+  It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls that reach's fixpoint resolved, calls one or names one as a value.
   So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:

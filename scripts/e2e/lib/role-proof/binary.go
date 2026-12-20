@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -33,6 +34,13 @@ type binary struct {
 	seedState   *state
 	heldState   *heldTypes
 	statePlaces map[string]bool
+	// hidden guards the seed's hidden-bubble verdicts, which the per-test fixpoints, running at
+	// once, ask for: seedUses and seedStarts are what the seed's reach uses as values, and
+	// seedHidden the verdict of each call asked about.
+	hidden     sync.Mutex
+	seedUses   []*funcNode
+	seedStarts []*types.Func
+	seedHidden map[*callSite]string
 }
 
 // bubbleSig is a signature through which a call that does not resolve may start a bubble the
@@ -186,6 +194,29 @@ func (b *binary) prepareTestFixpoints() {
 	b.p.buildTemplates()
 	b.seed()
 	b.sharedPlaces(nil)
+}
+
+// seedHiddenBubble is the hidden-bubble verdict of a call that does not resolve, with the
+// candidates of the binary's TestMain and initializer reach alone: what a binary-keyed finding
+// takes them from, and what the base pass counts its key over (judgeTests).
+func (b *binary) seedHiddenBubble(site *callSite) string {
+	b.hidden.Lock()
+	defer b.hidden.Unlock()
+	seed := b.seed()
+	if b.seedHidden == nil {
+		b.seedHidden = map[*callSite]string{}
+		for _, fn := range seed.reachable() {
+			t := b.p.template(fn)
+			b.seedUses = append(b.seedUses, t.uses...)
+			b.seedStarts = append(b.seedStarts, t.starts...)
+		}
+	}
+	c, ok := b.seedHidden[site]
+	if !ok {
+		c = seed.hiddenBubble(site, b.seedUses, b.seedStarts)
+		b.seedHidden[site] = c
+	}
+	return c
 }
 
 // sharedRead reads the evidence of the binary's seed, the bodies every test of the binary runs

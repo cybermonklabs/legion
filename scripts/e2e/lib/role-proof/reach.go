@@ -509,21 +509,6 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			}
 		}
 	}
-	for _, u := range unresolved {
-		if inBubble[u.site.holder] != nil {
-			continue
-		}
-		c := ""
-		if r.binary {
-			c = hiddenBySig(r.sigs, u.site)
-		} else {
-			c = s.hiddenBubble(u.site, uses, starts)
-		}
-		if c != "" {
-			reason := fmt.Sprintf("%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see", u.why, c)
-			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: types.ExprString(u.site.call) + ": " + reason, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: types.ExprString(u.site.call.Fun), reason: reason, defect: u.defect, call: u.site}, u.site.holder})
-		}
-	}
 	own := map[*funcNode]bool{}
 	if test != nil {
 		queue := []*funcNode{test}
@@ -545,6 +530,26 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	}
 	keyedByTest := func(holder *funcNode) bool {
 		return own[holder] || (seed != s && !seed.reached(holder))
+	}
+	for _, u := range unresolved {
+		if inBubble[u.site.holder] != nil {
+			continue
+		}
+		c := ""
+		switch {
+		case r.binary:
+			c = hiddenBySig(r.sigs, u.site)
+		case seed == s || keyedByTest(u.site.holder):
+			c = s.hiddenBubble(u.site, uses, starts)
+		default:
+			// A binary-keyed finding takes its candidates from the binary's TestMain and
+			// initializers alone, as the base pass counts it.
+			c = r.bin.seedHiddenBubble(u.site)
+		}
+		if c != "" {
+			reason := fmt.Sprintf("%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see", u.why, c)
+			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: types.ExprString(u.site.call) + ": " + reason, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: types.ExprString(u.site.call.Fun), reason: reason, defect: u.defect, call: u.site}, u.site.holder})
+		}
 	}
 	record := func(list, text string, it item, holder *funcNode, bubbles []bubbleRef) {
 		e := found.ev[list][text]
