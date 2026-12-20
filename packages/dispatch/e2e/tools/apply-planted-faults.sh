@@ -10,6 +10,9 @@
 # holds. The patch is reversed before the next one applies, so the faults are read one at a time,
 # as a run applies them.
 #
+# With the target's shard_count, Bazel runs the script once a shard: fault i of the sorted list is
+# checked on shard i mod TEST_TOTAL_SHARDS, as bazel/sh/harness.sh deals a harness's parts.
+#
 # It names the patch that does not apply, does not compile or does not reverse, and exits 1. A
 # directory that holds no patch exits 2: a check that applied nothing has shown nothing.
 set -euo pipefail
@@ -22,14 +25,24 @@ if [ "${#faults[@]}" -eq 0 ]; then
   exit 2
 fi
 
-# tsc reads the program again for each fault (`-p … --noEmit`, the form
-# //packages/dispatch:typecheck_app runs): a build that wrote its record for the tree before the
-# fault could read the next fault's tree as up to date and check nothing.
+shards=${TEST_TOTAL_SHARDS:-1}
+shard=${TEST_SHARD_INDEX:-0}
+# The file tells Bazel this test reads its shard, so a target with shard_count checks each fault once.
+[ -z "${TEST_SHARD_STATUS_FILE:-}" ] || touch "$TEST_SHARD_STATUS_FILE"
+
+# Each fault's tsc reads the whole program again (`-p … --noEmit`, the form
+# //packages/dispatch:typecheck_app runs). The program is composite, so tsc also reads the record
+# (.tsbuildinfo) that the last tsc wrote, and checks again only the files whose text changed since
+# and the files their change reaches; never `tsc -b`, whose record of the tree before the fault
+# could read the next fault's tree as up to date and check nothing.
 typecheck() {
   (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit)
 }
 
-for patch_file in "${faults[@]}"; do
+checked=0
+for index in "${!faults[@]}"; do
+  ((index % shards == shard)) || continue
+  patch_file=${faults[$index]}
   patch --batch --forward --fuzz=0 -p1 < "$patch_file" ||
     { echo "planted fault $patch_file does not apply to this tree: rewrite the patch against the code it mutates" >&2; exit 1; }
   if ! typecheck; then
@@ -39,6 +52,7 @@ for patch_file in "${faults[@]}"; do
   fi
   patch --batch --reverse --fuzz=0 -p1 < "$patch_file" ||
     { echo "planted fault $patch_file applied and does not reverse, so the faults cannot be read one at a time" >&2; exit 1; }
+  checked=$((checked + 1))
 done
 
-echo "apply-planted-faults.sh: ${#faults[@]} planted fault(s) under $directory apply, type-check and reverse"
+echo "apply-planted-faults.sh: shard $((shard + 1)) of $shards: $checked of the ${#faults[@]} planted fault(s) under $directory apply, type-check and reverse"
