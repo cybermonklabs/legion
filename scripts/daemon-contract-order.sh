@@ -18,18 +18,20 @@
 #      first-parent history adds up to B come first, in the order that history adds them, and
 #      the entries of one commit in id order.
 #   2. Then the entries <rev> holds and B does not. Where <rev>'s first-parent line past B holds
-#      no merge commit, as a merge group's line does, they come in the order that line adds
-#      them: main takes a merge group's squash commits as the group built them. Where a merge of
-#      that line has a parent B does not hold, that parent is a pull request's head the merge
-#      brings in: a merge bot staging merges one pull request a merge, and an integration branch
-#      can merge many in one merge (`jj new main A B C`). The bot lands each pull request on main
-#      as one squash commit, in the order the staging merged them, so the line is then read one
-#      change at a time, in its order: for such a merge, each such parent in the merge's order of
-#      parents, with the entries its head holds that neither the merge's first parent nor another
-#      such parent of the merge that the head holds (a pull request it is stacked on) holds, and
-#      then the entries the merge adds against its first parent; for each other commit of the
-#      line, the entries it adds against its first parent. The entries of one change come in id
-#      order. Otherwise, where each merge of the line merges commits B holds, as on a branch that
+#      no merge commit, as a merge group's line and a merge bot staging's (one squash commit a
+#      pull request) do, they come in the order that line adds them: main takes those squash
+#      commits as the group or the staging built them. Where a merge of that line has a parent B
+#      does not hold, that parent is a pull request's head the merge brings in: the train's group
+#      (a force-march/ branch) merges one pull request a merge, and an integration branch can
+#      merge many in one merge (`jj new main A B C`). The bot lands each pull request on main as
+#      one squash commit, a stack's layers bottom first, so the line is then read one change at a
+#      time, in its order: for such a merge, each such parent, in the merge's order of parents but
+#      after each other such parent that it holds (a layer it is stacked on), with the entries its
+#      head holds that neither the merge's first parent nor such a lower layer holds, and then the
+#      entries the merge adds against its first parent; for each other commit of the line, the
+#      entries it adds against its first parent, so a fix commit above the merge numbers its
+#      entries after the merge's pull requests. The entries of one change come in id order.
+#      Otherwise, where each merge of the line merges commits B holds, as on a branch that
 #      forward-merges main, they come in id order.
 # Production runs builds of main alone, and of two builds of main the older is an ancestor of
 # the newer, so the older build's entries are the first ones of the newer's list and keep their
@@ -167,28 +169,52 @@ ids_of() {
   done | sort -u
 }
 
+# place <pull>: appends the pull to placed after each other pull of the same merge that it holds
+# (stacked), so a stack's layers come bottom first, as the bot lands them; pulls that hold none of
+# each other keep the merge's order of parents. placed_list marks each pull placed. The two strings
+# hold their words between spaces, so a test for one is a test for " <word> ".
+place() {
+  local lower
+  [[ $placed_list != *" $1 "* ]] || return 0
+  placed_list+="$1 "
+  for lower in "${pulls[@]}"; do
+    [[ $stacked != *" $1>$lower "* ]] || place "$lower"
+  done
+  placed+=("$1")
+}
+
 # The line past B, oldest first, read one change at a time into sequence (rule 2 above): each
 # commit against its first parent, a run of them read by one added; and before a merge, each
-# parent of it that B does not hold, a pull request's head, with the entries it holds that neither
-# the merge's first parent nor another such parent the head holds also holds, in id order. merges
-# says the line holds a merge, and brings that a merge of it has such a parent.
+# parent of it that B does not hold, a pull request's head, in the order place gives, with the
+# entries it holds that neither the merge's first parent nor a pull it stacks on holds, in id
+# order. merges says the line holds a merge, and brings that a merge of it has such a parent. An
+# array that can be empty is read as ${a[@]+"${a[@]}"}, which bash before 4.4 needs under set -u.
 git rev-list --first-parent --reverse --parents "$head" "^$base" >"$work/line"
 merges=false brings=false
 : >"$work/pending"
 : >"$work/sequence"
 while read -r -a commit; do
   pulls=()
-  for parent in "${commit[@]:2}"; do
+  for ((i = 2; i < ${#commit[@]}; i++)); do
     merges=true
-    holds "$parent" "$base" || pulls+=("$parent")
+    holds "${commit[i]}" "$base" || pulls+=("${commit[i]}")
   done
-  for pull in "${pulls[@]}"; do
+  stacked=' ' placed_list=' ' placed=()
+  for upper in ${pulls[@]+"${pulls[@]}"}; do
+    for lower in "${pulls[@]}"; do
+      [[ $lower == "$upper" ]] || ! holds "$lower" "$upper" || stacked+="$upper>$lower "
+    done
+  done
+  for pull in ${pulls[@]+"${pulls[@]}"}; do
+    place "$pull"
+  done
+  for pull in ${placed[@]+"${placed[@]}"}; do
     brings=true
     added <"$work/pending" >>"$work/sequence"
     : >"$work/pending"
     before=("${commit[1]}")
-    for other in "${pulls[@]}"; do
-      [[ $other == "$pull" ]] || ! holds "$other" "$pull" || before+=("$other")
+    for lower in "${pulls[@]}"; do
+      [[ $stacked != *" $pull>$lower "* ]] || before+=("$lower")
     done
     ids_of "$pull" >"$work/pull"
     ids_of "${before[@]}" >"$work/before"

@@ -5,18 +5,18 @@
 # then entry A, whose id is earlier; a branch adds C and then forward-merges main; a merge group's
 # line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
 # another line adds two entries in one commit. Two pull requests, pr-x and pr-w, add X and W, whose
-# id is earlier: a merge bot staging merges them one merge each, and an integration branch merges
-# both in one merge, then adds V, the earliest id of the three, in a fix; each prints them in the
-# order the bot lands them, not in id order. An integration branch whose merge brings pr-top, which
-# is stacked on pr-x and adds T, before pr-x prints T, then X: pr-top's change holds T alone. A
-# pull request whose head adds X, then W, prints them in id order from its test merge and from a
-# forward merge of main, and one that adds a second entry of B's id fails alone and inside an
-# integration branch's merge. Every case of the script
-# reads a clone of that repository, as a build does, so main is refs/remotes/origin/main there,
-# the default the script reads. One case runs the script from the clone's packages/daemon and
-# requires the list the root prints. Another reads a clone that holds main's history and only the
-# merge group's newest commit, and requires the script to fail naming the commit before it, which
-# that clone lacks.
+# id is earlier: the train's group (a force-march/ branch) merges them one merge each, and an
+# integration branch merges both in one merge, then adds V, the earliest id of the three, in a
+# fix; each prints them in the order the bot lands them, not in id order. An integration branch
+# whose merge brings pr-top, which is stacked on pr-x and adds T, whose id is earlier than X's,
+# before pr-x prints X, then T: the bot lands a stack bottom first. A pull request whose head adds
+# X, then W, prints them in id order from its test merge and from a forward merge of main, and one
+# that adds a second entry of B's id fails alone and inside an integration branch's merge. Every
+# case of the script reads a clone of that repository, as a build does, so main is
+# refs/remotes/origin/main there, the default the script reads. One case runs the script from the
+# clone's packages/daemon and requires the list the root prints. Another reads a clone that holds
+# main's history and only the merge group's newest commit, and requires the script to fail naming
+# the commit before it, which that clone lacks.
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
@@ -53,8 +53,8 @@ readonly B=20261102000000 A=20261101000000 C=20261103000000 D=20261104000000
 # slug, or by the order the commit wrote them, is not taken for the id order.
 readonly Y=20261105000000 Z=20261106000000
 # The pull requests' entries: W's id is earlier than X's, the fix's V earlier than both, and T,
-# which pr-top adds on pr-x, later than X.
-readonly V=20261107000000 W=20261108000000 X=20261109000000 T=20261110000000
+# which pr-top adds on pr-x, between W and X, so id order puts T before X.
+readonly V=20261107000000 W=20261108000000 T=20261108120000 X=20261109000000
 
 readonly origin="${temporary_dir}/origin"
 git init -q -b main "$origin"
@@ -89,17 +89,17 @@ commit 'entry C, squashed' "contract_${C}_charlie.go"
 git -C "$origin" checkout -q -b two-in-one main
 commit 'entries Y and Z' "contract_${Z}_yankee.go" "contract_${Y}_zulu.go"
 
-# pr-x adds X off main, and pr-w adds W off main's commit before A. The staging merges pr-x, then
-# pr-w, one merge each, as the merge bot stages them; the integration branch merges both in one
+# pr-x adds X off main, and pr-w adds W off main's commit before A. The train merges pr-x, then
+# pr-w, one merge each, as the train's group does; the integration branch merges both in one
 # merge, its parents main, pr-x and pr-w, as `jj new main pr-x pr-w` makes it, and then a fix adds
 # V.
 git -C "$origin" checkout -q -b pr-x main
 commit 'entry X' "contract_${X}_xray.go"
 git -C "$origin" checkout -q -b pr-w main~1
 commit 'entry W' "contract_${W}_whiskey.go"
-git -C "$origin" checkout -q -b staging main
-git -C "$origin" merge -q --no-ff -m 'stage pr-x' pr-x
-git -C "$origin" merge -q --no-ff -m 'stage pr-w' pr-w
+git -C "$origin" checkout -q -b train main
+git -C "$origin" merge -q --no-ff -m 'merge pr-x into the train' pr-x
+git -C "$origin" merge -q --no-ff -m 'merge pr-w into the train' pr-w
 git -C "$origin" checkout -q -b integration main
 # The octopus strategy prints its steps whatever -q says.
 git -C "$origin" merge -q --no-ff -m 'integrate pr-x and pr-w' pr-x pr-w >/dev/null
@@ -214,17 +214,17 @@ case_name='--main names the ref whose first-parent line is read as main'
 run --main refs/remotes/origin/feature origin/feature
 expect "$B" "$C" "$A"
 
-case_name='a merge bot staging that merges pr-x, then pr-w, prints B, A, X, W: the order the bot lands them, not id order'
-run origin/staging
+case_name="the train's group that merges pr-x, then pr-w, prints B, A, X, W: the order the bot lands them, not id order"
+run origin/train
 expect "$B" "$A" "$X" "$W"
 
 case_name="an integration branch whose one merge brings pr-x, then pr-w, and whose fix then adds V prints B, A, X, W, V"
 run origin/integration
 expect "$B" "$A" "$X" "$W" "$V"
 
-case_name="an integration branch whose merge brings pr-top before pr-x, which pr-top is stacked on, prints B, A, T, X: pr-top's change holds T alone"
+case_name="an integration branch whose merge brings pr-top before pr-x, which pr-top is stacked on, prints B, A, X, T: the bot lands a stack bottom first"
 run origin/integration-stack
-expect "$B" "$A" "$T" "$X"
+expect "$B" "$A" "$X" "$T"
 
 case_name="a pull request's test merge whose head adds X, then W, prints B, A, W, X: main takes it as one squash commit"
 run origin/pull-xw
