@@ -93,6 +93,15 @@ def otherTask : State :=
     runs := s.runs.map (fun run => if run.task == "t" then { run with entry := 2 } else run) ++
       [{ (default : Run) with task := "e", place := 1, role := Tester, claim := cTester, entry := 1, given := true }] }
 
+/-- `integrationOverDone TaskDone` with `t`'s tester run of entry 0: the boot's open of the run a restore left uncounted
+(`record.Store.OpenUncountedStep`), while the claim serves entry 1, which a run of an earlier generation raised. -/
+def runZero : State :=
+  let s := integrationOverDone TaskDone
+  { s with runs := s.runs.map fun run => if run.task == "t" && run.role == Tester then { run with entry := 0 } else run }
+
+/-- The same pass, its read of that run's entry 0. -/
+def againstRunZero : Report := { behindPass with read := { behindPass.read with entry := 0 } }
+
 def code (s : State) (r : Report) : String :=
   attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)
 
@@ -108,7 +117,9 @@ theorem controls :
     code behind otherHead = "ATTESTATION_STALE_READ" ∧ planted behind otherHead = "ATTESTATION_STALE_READ" ∧
     (step behind (NewReport 200 otherHead)).2.map (fun f => (f.kind, f.refuse.code)) =
       [(EffectRefuse, "ATTESTATION_STALE_READ")] ∧
-    code otherTask behindPass = "ATTESTATION_STALE_READ" := by
+    code otherTask behindPass = "ATTESTATION_STALE_READ" ∧
+    code runZero againstRunZero = "" ∧
+    (step runZero (NewReport 200 againstRunZero)).2.all (fun f => f.kind != EffectRefuse) = true := by
   decide +kernel
 
 theorem refutes : ¬ ∀ (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool),
