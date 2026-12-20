@@ -215,8 +215,9 @@ func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
 }
 
 // Each gap reason the record gives reads as words of its own in a name's detail, never as the bare
-// reason, and a gap of a status context names the context rather than a check suite. Mutant: a
-// reason with no case (repair_gave_up or status_before_lane_gap read as "a gap of ... (reason)").
+// reason nor as the words of a reason with no case, and a gap of a status context names the context
+// rather than a check suite. Mutant: a reason with no case (repair_gave_up or
+// status_before_lane_gap read as "the record lacks a fact of ...").
 func TestEachGapReasonIsWorded(t *testing.T) {
 	t.Parallel()
 	for _, gap := range []Gap{
@@ -227,8 +228,8 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 		{Name: "ci/lint", Reason: GapStatusBeforeLaneGap}, {Name: "ci/lint", Reason: GapBodyOmitted},
 	} {
 		words := gap.words()
-		if strings.Contains(words, gap.Reason) || strings.Contains(words, "a gap of") {
-			t.Errorf("gap %+v reads %q: want words of its own, not the reason %q", gap, words, gap.Reason)
+		if strings.Contains(words, gap.Reason) || strings.Contains(words, "the record lacks a fact of") {
+			t.Errorf("gap %+v reads %q: want words of its own, not the reason %q nor the words of a reason with no case", gap, words, gap.Reason)
 		}
 		if gap.SuiteID == 0 && (!strings.Contains(words, `"ci/lint"`) || strings.Contains(words, "check suite")) {
 			t.Errorf("the status gap %+v reads %q: want it to name the context \"ci/lint\" and no check suite", gap, words)

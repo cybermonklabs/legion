@@ -14,12 +14,14 @@ import (
 // of plan section 7's TestARunDispatchWritesIsNoCIEvidence (cievents holds the SelectionInput half),
 // on a server and a settler whose Dispatch checks name the verdict App and the approval check: at
 // #7's head Dispatch's record holds, each whole, a passing unit-tests of App 15368, a failing
-// merge-window run of the window's App, a Legion merge order run, a legion-verdict run of the
+// merge-window run of the window's App, a failing Legion merge order run, a legion-verdict run of the
 // verdict App, a Legion verification run of the approval App and one of another App. Both results
-// routes and the settler read unit-tests passing; c2, whose ci_check is merge-window and whose only
-// run at the head is the window's own failing one, reads absent in both routes, its detail ending
-// "a run Dispatch writes proves no check.", never failed. Mutant: the list not applied in
-// SelectionInput (c2 reads the window run's failure; fails).
+// routes and the settler read unit-tests passing; c2, whose ci_check is Legion merge order and whose
+// only run at the head is the window's own failing one, reads absent in both routes and the settler,
+// its detail ending "a run Dispatch writes proves no check.", never failed. The plan names
+// merge-window for c2, but a Verification document cannot name it in ci_check (the document's
+// self-dependent rule refuses merge-bot and merge-window), so c2 names the window's other run.
+// Mutant: the list not applied in SelectionInput (c2 reads the window run's failure; fails).
 func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) {
 	t.Parallel()
 	const verdictApp, windowApp = 5341241, 5341305
@@ -32,7 +34,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 	issue := issueInRepository(t, handler, "RESDW", "acme/widgets", "Dispatch's own runs at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="unit-tests"`)+"\n"+
-			ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="merge-window"`))
+			ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="Legion merge order"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	run := func(id int64, name, conclusion string, app int64, slug string) map[string]any {
 		r := completedRun(id, name, conclusion)
@@ -42,7 +44,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 	deliverCIRuns(t, options.ciRecord, "acme/widgets", headCommit, []map[string]any{
 		completedRun(91, "unit-tests", "success"),
 		run(92, "merge-window", "failure", windowApp, "legion-merge-window"),
-		run(93, "Legion merge order", "success", windowApp, "legion-merge-window"),
+		run(93, "Legion merge order", "failure", windowApp, "legion-merge-window"),
 		run(94, "legion-verdict", "success", verdictApp, "legion-verdict"),
 		run(95, ciApprovalCheck.Name, "success", ciApprovalCheck.AppID, "legion-verification"),
 		run(96, ciApprovalCheck.Name, "success", 57789, "another-app"),
@@ -53,14 +55,14 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 			t.Errorf("%s: c1 (unit-tests) reads ci %+v with results %+v, want the pass of run 91", route.name, c1.CI, c1.Results)
 		}
 		c2 := checks["c2"]
-		assertCI(t, c2, "merge-window", model.CIStateNoResult, ciCaseAbsent, ciUnconcludedLineOf("c2", "merge-window", ciCaseAbsent))
+		assertCI(t, c2, "Legion merge order", model.CIStateNoResult, ciCaseAbsent, ciUnconcludedLineOf("c2", "Legion merge order", ciCaseAbsent))
 		if !strings.HasSuffix(c2.CI.Detail, "a run Dispatch writes proves no check.") {
 			t.Errorf("%s: c2's detail %q does not end saying a run Dispatch writes proves no check", route.name, c2.CI.Detail)
 		}
 	}
 	answers, err := checkStatesCIAt(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
 		checkStateHead{repo: "acme/widgets", sha: headCommit, pullRequests: []checkStatePullRequest{{number: 7}},
-			checks: []displaymodel.CheckBlock{stateCheckBlock("k1", "unit-tests"), stateCheckBlock("k2", "merge-window")}})
+			checks: []displaymodel.CheckBlock{stateCheckBlock("k1", "unit-tests"), stateCheckBlock("k2", "Legion merge order")}})
 	if err != nil {
 		t.Fatalf("the settler's read of #7: %v", err)
 	}
@@ -68,7 +70,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 		t.Errorf("the settler reads unit-tests %+v, want its pass", ci)
 	}
 	if ci := answers["k2"].ci; ci == nil || ci.State != model.CIStateNoResult || ci.Case != ciCaseAbsent {
-		t.Errorf("the settler reads merge-window %+v, want no result, absent", ci)
+		t.Errorf("the settler reads Legion merge order %+v, want no result, absent", ci)
 	}
 	requireNoCIReadOfGitHub(t, github, "the reads of Dispatch's own runs")
 }
