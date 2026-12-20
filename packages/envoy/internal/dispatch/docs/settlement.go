@@ -116,6 +116,7 @@ type settlement struct {
 	// spells each tree once: the read, the read again in the repair's transaction, and the tree
 	// the version is rendered from, where those are one tree (spelling, rendering).
 	spellings pmdoc.Spellings
+	zzHold    map[*pmdoc.Node]pmdoc.DocumentSpelling
 }
 
 // savedNothing reports whether this settlement wrote nothing that a later move of an approval

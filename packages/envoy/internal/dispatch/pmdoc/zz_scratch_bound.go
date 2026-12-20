@@ -258,7 +258,10 @@ func ZZBoundRows(spec string) ([]ZZBoundRow, error) {
 		switch kind {
 		case "near":
 			plain := (MaxDocumentBytes - 6*1024 - k*(len(one)+2)) / (len(ZZPlainParagraph().Children[0].Text) + 2) / k
-			rows = append(rows, ZZBoundRow{Name: fmt.Sprintf("near the byte bound, %d crafted", k), Tree: ZZDocument(k, plain), Crafted: k, Plain: plain * k})
+			tree := ZZDocument(k, plain)
+			tree.Children = append([]*Node{zzBlankEmptyCode()}, tree.Children...)
+			EnsureBlockIDs(tree)
+			rows = append(rows, ZZBoundRow{Name: fmt.Sprintf("near the byte bound, %d crafted", k), Tree: tree, Crafted: k, Plain: plain * k})
 		case "copies":
 			rows = append(rows, ZZBoundRow{Name: fmt.Sprintf("%d copies", k), Tree: ZZDocument(k, 0), Crafted: k})
 		default:
