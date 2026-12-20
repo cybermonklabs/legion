@@ -23,7 +23,7 @@ set_option linter.unusedSimpArgs false
 
 open DoneOnly
 open Progress
-open Progress.JoinedHead (Reads JoinedHeadKept RunJ InputsJ RerunSafe DoneNoRun JGt ReadsCommit)
+open Progress.JoinedHead (Reads JoinedHeadKept InputsJ JGt ReadsCommit)
 
 namespace JHWalk
 
@@ -33,28 +33,15 @@ namespace JHWalk
 theorem taskOut_same {s : State} (hK : JoinedHeadKept s) (i : Nat) : TaskOut s i (s.tasks.getD i default) :=
   (anchor_refl (startsJH_of_kept hK [] 0)).2.2.2 i
 
-/-- The settle's rerun stays safe across a write that keeps the issue's place in or out of the workflow, each task's
-view where the issue stands ended in the workflow (`Heads.EndedState`), and `DoneNoRun`. -/
-theorem rerunSafe_of {s s' : State} (hK : JoinedHeadKept s) (ho : s'.outOfWorkflow = s.outOfWorkflow)
-    (hE : s.outOfWorkflow = false → Heads.EndedState s →
-      s'.tasks.map Heads.endedView = s.tasks.map Heads.endedView)
-    (hD : DoneNoRun s → DoneNoRun s') : RerunSafe s' := by
-  cases hos : s.outOfWorkflow
-  · rcases hK.2.2.2.2.2.2 with h | h | h
-    · exact absurd (hos.symm.trans h) (by decide)
-    · exact Or.inr (Or.inl (Heads.ended_of_viewK h (hE hos h)
-        (Or.inr (h.1.resolve_left (by rw [hos]; decide)))))
-    · exact Or.inr (Or.inr (hD h))
-  · exact Or.inl (ho.trans hos)
-
-/-- A write whose output `JHOut` reads, on the input's plan and its place in or out of the workflow, keeping each task's
-view where the issue stands ended in the workflow, keeps `JoinedHeadKept`. -/
+/-- A write whose output `JHOut` reads, on the input's plan, keeps `JoinedHeadKept`. The place in or out of the
+workflow and each task's ended view, which the dropped `RerunSafe` read, are kept as arguments of the callers below
+and no longer used (ProgressProof 2026-12-20, the C8 drop). -/
 theorem kept_of_out {s s' : State} (hK : JoinedHeadKept s) (ha : s'.attests = s.attests) (hO : JHOut s (s', []))
-    (ho : s'.outOfWorkflow = s.outOfWorkflow)
-    (hE : s.outOfWorkflow = false → Heads.EndedState s →
+    (_ho : s'.outOfWorkflow = s.outOfWorkflow)
+    (_hE : s.outOfWorkflow = false → Heads.EndedState s →
       s'.tasks.map Heads.endedView = s.tasks.map Heads.endedView) :
     JoinedHeadKept s' :=
-  JHOut.kept hO ha hK (rerunSafe_of hK ho hE fun hD => hO.doneNoRun ha hD)
+  JHOut.kept hO ha hK
 
 /-- A write that keeps the tasks, the plan's attests, the runs and the issue's place keeps `JoinedHeadKept`. -/
 theorem kept_same {s s' : State} (hK : JoinedHeadKept s) (ht : s'.tasks = s.tasks) (ha : s'.attests = s.attests)
@@ -140,18 +127,14 @@ theorem unjoined_congr {s : State} {T t : Task} (hsh : shape T = shape t) (hw : 
   rw [hw, hst, hat, firstAttesting_line (shape_eq hsh).2.2,
     attestedInputs_shape (s := s) (s' := s) rfl rfl hsh t.«at»]
 
-/-- A task written with its shape, joined head and inputs, place and state kept, in `Unjoined` where `s`'s task was. -/
+/-- A task written with its shape, joined head and inputs kept, in `Unjoined` where `s`'s task was. -/
 theorem taskOut_keep {s : State} {i : Nat} {T : Task} (hK : JoinedHeadKept s) (hi : i < s.tasks.length)
     (hsh : shape T = shape (taskAt s i)) (hjh : T.joinedHead = (taskAt s i).joinedHead)
-    (hji : T.joinedInputs = (taskAt s i).joinedInputs) (hat : T.«at» = (taskAt s i).«at»)
-    (hst : T.state = (taskAt s i).state) (hU : Unjoined s (taskAt s i) → Unjoined s T) : TaskOut s i T := by
-  refine ⟨hsh, fun hr => ⟨fun hnu => ?_, fun hj => ⟨hjh.symm.trans hj, hji, fun r hr' he hp => ?_, fun hd => ?_⟩⟩⟩
-  · rw [hjh]
-    exact head_of_stood hK (Rows.getD_mem hi) hr fun h => hnu (hU h)
-  · exact hK.2.1 r hr' _ (Rows.getD_mem hi) he.symm (by rw [← hat]; exact hp) hr (hjh.symm.trans hj)
-  · unfold isDone at hd ⊢
-    rw [← hst]
-    exact hd
+    (hji : T.joinedInputs = (taskAt s i).joinedInputs) (_hat : T.«at» = (taskAt s i).«at»)
+    (_hst : T.state = (taskAt s i).state) (hU : Unjoined s (taskAt s i) → Unjoined s T) : TaskOut s i T := by
+  refine ⟨hsh, fun hr => ⟨fun hnu => ?_, fun hj => ⟨hjh.symm.trans hj, hji⟩⟩⟩
+  rw [hjh]
+  exact head_of_stood hK (Rows.getD_mem hi) hr fun h => hnu (hU h)
 
 /-- A task written with its shape, joined head and inputs, wait, state and place kept. -/
 theorem taskOut_congr {s : State} {i : Nat} {T : Task} (hK : JoinedHeadKept s) (hi : i < s.tasks.length)
@@ -189,19 +172,13 @@ theorem verifying_of_ended {s : State} (hos : s.outOfWorkflow = false) (hE : Hea
 
 /-! ## The writes of one task -/
 
-/-- W1: the read's answer is of a task with a run at its place, which has a joined head where the field reads it
-(`RunJ`). -/
-theorem kept_readAnswer {s : State} {i : Nat} {inputs : List Input} (hK : JoinedHeadKept s) (hi : i < s.tasks.length)
-    (hl : (latestRunAt s.runs (taskAt s i).id (taskAt s i).«at»).2 = true) :
+/-- W1: the read's answer is of a task whose joined head is not empty (`PullHeadRules.ReadAnswerOK`). -/
+theorem kept_readAnswer {s : State} {i : Nat} {inputs : List Input} (hK : JoinedHeadKept s)
+    (hOK : PullHeadRules.ReadAnswerOK s i inputs) :
     JoinedHeadKept (withTask s i { taskAt s i with
       joinedInputs := PullHeadRules.answered (taskAt s i) inputs,
-      readCompared := (readInputs s (taskAt s i)).1, readComparedKnown := true }) := by
-  rw [EntryZeroRuns.latestRunAt_ran, List.any_eq_true] at hl
-  obtain ⟨r, hr, hm⟩ := hl
-  simp only [EntryZeroRuns.atPlace, Bool.and_eq_true, beq_iff_eq] at hm
-  exact kept_set hK rfl rfl rfl rfl
-    (taskOut_headed rfl rfl fun hrd =>
-      hK.2.1 r hr _ (Rows.getD_mem hi) hm.1.symm (by rw [hm.2]; exact Int64.le_refl _) hrd)
+      readCompared := (readInputs s (taskAt s i)).1, readComparedKnown := true }) :=
+  kept_set hK rfl rfl rfl rfl (taskOut_headed rfl rfl fun _ => hOK.1)
     fun _ _ => rfl
 
 /-- W2: the join's answer names a head where the plan attests; no task of an ended state waits for its join. -/
