@@ -5,10 +5,10 @@
 # run's broker, its delivery intake, its CI record watch, its check states settler and its CI
 # reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
 # Dispatch's events off the broker over the fake runtime and launches no agent. A case drives
-# GitHub's side alone: each pull_request and check_run delivery is posted to the listener's
-# /webhook/github, signed as GitHub signs one, and what GitHub holds of each head is told to the
-# run's stand-in of GitHub's REST API, which the listener is given no address of, and which Dispatch
-# and the daemon call for every read of GitHub they make. The driver is
+# GitHub's side alone: each pull_request, workflow_run and check_run delivery is posted to the
+# listener's /webhook/github, signed as GitHub signs one, and what GitHub holds of each head is told
+# to the run's stand-in of GitHub's REST API, which the listener is given no address of, and which
+# Dispatch and the daemon call for every read of GitHub they make. The driver is
 # packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
 # files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
 # check_states_live_ci_results_test.go say each row and each assertion.

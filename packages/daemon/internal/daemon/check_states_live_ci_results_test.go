@@ -18,7 +18,11 @@ import (
 // goes to the real listener, and each state is read as Dispatch published it on the broker, as
 // Dispatch's check_states holds it, and as the daemon took it (its store and its engine's line). In
 // every row the stand-in of GitHub's log holds no request attributable to state settlement
-// (settler-requests).
+// (settler-requests). Each run's workflow_run delivery, which gives the facts of its check suite,
+// reaches the listener before the run's first check_run delivery, as GitHub sends them, since
+// Dispatch reads a run of an open pull request's current head only once the record holds its
+// suite's facts; where no webhook of a run comes, the CI reconcile pass lists the head's workflow
+// runs from GitHub for them.
 //
 //   - before-start: #n opens at H; with Dispatch stopped, the terminal success of acme-unit at H
 //     reaches the listener, which records it and is killed before its summary loop settles it, so
@@ -227,6 +231,7 @@ func (r *statesProof) beforeStart() {
 	}()
 	run := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, run)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, run))
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
 	written := time.Now()
 	r.listener.kill()
@@ -273,9 +278,10 @@ func (r *statesProof) recordOnly() {
 	r.note("opened #%d at %.12s: k3 there is %s", pull.number, head, first)
 	run := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, run)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, run))
 	terminal := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
-	r.note("posted acme-unit's terminal success at %.12s (check run %d), its one delivery", head, run.id)
+	r.note("posted acme-unit's workflow run, then its terminal success at %.12s (check run %d), its one check_run delivery", head, run.id)
 	yes := r.awaitState(issue, head, terminal, "the terminal success", "yes", isYes)
 	if yes.ciCase != "success" {
 		r.fail("yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
@@ -300,6 +306,7 @@ func (r *statesProof) lateTerminal() {
 	started := time.Now()
 	running := nextRun("in_progress", "", started)
 	r.github.holds(head, running)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, running))
 	r.listener.post("check_run", checkRunHook("created", pull, head, running))
 	r.note("posted acme-unit's check run %d at %.12s in progress; its terminal event is withheld", running.id, head)
 	progress := r.awaitState(issue, head, started, "the in-progress delivery", "no-yes-before-terminal", func(event statesEvent) bool {
@@ -356,6 +363,7 @@ func (r *statesProof) formerHead() {
 	running := nextRun("in_progress", "", time.Now())
 	r.github.holds(h1, running)
 	atH1 := issue.pullAt(h1, updated)
+	r.listener.post("workflow_run", workflowRunHook("requested", atH1, h1, running))
 	r.listener.post("check_run", checkRunHook("created", atH1, h1, running))
 	pull := r.open(issue, h1, updated)
 	r.note("posted acme-unit's check run %d at H1 %.12s in progress, then opened #%d at H1 (updated_at %s ago); H1's terminal event never comes",
@@ -366,6 +374,7 @@ func (r *statesProof) formerHead() {
 	success := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(h2, success)
 	atH2 := issue.pullAt(h2, updated.Add(time.Second))
+	r.listener.post("workflow_run", workflowRunHook("requested", atH2, h2, success))
 	r.listener.post("check_run", checkRunHook("completed", atH2, h2, success))
 	r.github.pull(atH2)
 	r.listener.post("pull_request", pullRequestHook("synchronize", atH2, h1))
@@ -449,6 +458,7 @@ func (r *statesProof) prepareExpired() statesExpiredPrep {
 	prep.run = nextRun("in_progress", "", time.Now())
 	prep.pull = issue.pullAt(prep.head, updated)
 	r.github.holds(prep.head, prep.run)
+	r.listener.post("workflow_run", workflowRunHook("requested", prep.pull, prep.head, prep.run))
 	r.listener.post("check_run", checkRunHook("created", prep.pull, prep.head, prep.run))
 	prep.written = time.Now()
 	r.open(issue, prep.head, updated)
