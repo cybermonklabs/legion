@@ -109,10 +109,10 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 // no call (workflowstore.StepWrite). repo and pull_request are the pull request the run worked on,
 // stated together (workflowstore.StepPullRequest): a Dispatch of the release before ignores both,
 // as decodeJSON ignores a member a body's route does not declare, and a daemon of the release
-// before sends neither, which states none. end_commit is the commit the run's task's head was at
-// when the run ended, as the commits write sets it: a person's acceptance names the head it accepts
-// in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID) is judged
-// against it there. The result's enum tag is the words of contracts' STEP_RESULTS, which a tag
+// before sends neither, which states none. end_commit is the head a person's acceptance accepts,
+// which it names in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID)
+// is judged against it there; the daemon's write takes none (putIssueStepFrom), since the commits
+// write sets a run's commits. The result's enum tag is the words of contracts' STEP_RESULTS, which a tag
 // cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
@@ -215,13 +215,19 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 // writer held to the issue's daemon's session or, for an acceptance, to its assignee
 // (requireStepWriter), then the write (writeIssueStep), answering the record. unmade and unchanged
 // are writeIssueStep's: /api/v1 passes 400 STEP_INPUT and nil, and /api/v2 404 STEP_NOT_FOUND and
-// its no-op rule (putIssueStepV2).
+// its no-op rule (putIssueStepV2). The body's end_commit is taken from a person's acceptance
+// alone, which names the head it accepts in the write that makes it; the daemon's write leaves it
+// to the commits route, which sets a run's commits, as it leaves start_commit and fix_check.
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepRecordInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	s.writeIssueStep(w, r, input.write(), actor, key, assignee, unmade, unchanged)
+	write := input.write()
+	if !assignee {
+		write.EndCommit = nil
+	}
+	s.writeIssueStep(w, r, write, actor, key, assignee, unmade, unchanged)
 }
 
 // putIssueStepRating writes the rating of a retro's run, with every field of the run the body

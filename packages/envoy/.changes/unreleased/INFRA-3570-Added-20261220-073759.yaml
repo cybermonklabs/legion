@@ -17,8 +17,8 @@ body: |-
     random (version 4) uuid, or its acceptance id: the version 5 uuid in the namespace
     `defc261e-1c99-5eb3-8b55-0df00d117e45` of `<issue>/<repo>/<pull_request>/<end_commit>`, so a
     retried acceptance is one record. Any other id is `400 STEP_INPUT`, so nobody can make a node
-    at a run id the daemon derives. The step write takes `end_commit`, so the write that makes an
-    acceptance names the head it accepts. A person states only an acceptance's fields: its task,
+    at a run id the daemon derives. A person's step write takes `end_commit`, so the write that
+    makes an acceptance names the head it accepts; the daemon's takes none. A person states only an acceptance's fields: its task,
     step, kind, role, generation, `started_at`, `ended_at`, `result`, `repo`, `pull_request`,
     `start_commit` and `end_commit`. Another person, an issue with no assignee, a run another
     writer made, a run of another role and any other field are `403 STEP_WRITER`. The issue's

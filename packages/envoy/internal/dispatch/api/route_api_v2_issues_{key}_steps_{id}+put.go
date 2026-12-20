@@ -16,9 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. " +
 			"repo and pull_request name the pull request the run worked on, its repository as owner/name and its " +
 			"number from 1, stated together or not at all; the Legion daemon names the pull request given to the " +
-			"run, else its task's own pull request when the run started. end_commit is the commit the run's task's " +
-			"head was at when the run ended, as the commits write sets it; an acceptance a person records names the " +
-			"head it accepts here. " +
+			"run, else its task's own pull request when the run started. end_commit is the head an acceptance a " +
+			"person records accepts, which it names here; the daemon's write takes none, and the commits write " +
+			"sets a run's commits. " +
 			"The actor must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of " +
 			"another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). " +
 			"Before the airlock a bearer caller names its own session, so a caller whose credential proves no session " +

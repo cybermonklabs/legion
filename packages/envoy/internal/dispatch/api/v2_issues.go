@@ -1393,6 +1393,8 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // as the record's answers, null where the record holds none, since [] states a run whose agent
 // made no call. A body that states either half of the pull request stands as the record's pair,
 // both null where the record holds none, since the two are one value (stepRecordInput.write).
+// end_commit stands as sent: the rule asks only of the daemon's write, which takes no end_commit
+// (putIssueStepFrom), and a person's write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
@@ -1402,7 +1404,6 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
-	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	if sent.StartedAt != nil {
 		held.StartedAt = stored.StartedAt
 	}
