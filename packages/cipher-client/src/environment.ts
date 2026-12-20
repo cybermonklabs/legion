@@ -22,8 +22,10 @@ import { metadataIdentity } from "./metadata-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
+import { settingsFilePath } from "./settings-file";
 import {
   chooseSignIn,
+  NoSignInClientError,
   PERSON_TRADE_VAR,
   PERSON_VAR,
   personTradeOff,
@@ -306,7 +308,8 @@ export interface ReadTrade {
  *
  * Where a person has signed in on this machine ({@link chooseSignIn}), the client trades that
  * person: their Google identity token, renewed at their issuer through the sign-in client the
- * deployment configures, is the subject (`person-identity.ts`); this machine's identity is the
+ * deployment configures, in the environment or else in the machine's settings file
+ * ({@link signInFlow}), is the subject (`person-identity.ts`); this machine's identity is the
  * actor; and the proof is signed with the sign-in's box key, because the broker binds the sign-in
  * to that key's thumbprint and a trade with any other key would be a new sign-in, which a revoke
  * of this one does not reach. It trades under `own`, else under {@link signInSessionName}, and
@@ -410,11 +413,7 @@ export async function brokerTokenClient(
     return { client, signIn: undefined };
   }
   const flow = await signInFlow(env);
-  if (flow === undefined) {
-    throw new Error(
-      `${record.person} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`
-    );
-  }
+  if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");
   const client = new BrokerTokenClient({
     brokerUrl,
     key: await importDpopKey(record.box_key, `${record.person}'s box key`),

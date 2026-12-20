@@ -186,6 +186,7 @@ filegroup(
         "fixtures/approval-readers/v2-reviews.json",
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",

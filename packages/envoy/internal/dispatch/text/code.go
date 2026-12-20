@@ -182,25 +182,7 @@ const (
 //     or a block of HTML ends carries on for this reader, so a run opened before one can be
 //     closed by a run after it.
 func codeRanges(body string) []CodeRange {
-	return codeRangesReading(body, nil)
-}
-
-// codeRangesReading is codeRanges of body, with the inline links tail reads where tail is set
-// (CodeRangesBesideLinks). tail is asked about offsets into body, the mark's three bytes in them.
-func codeRangesReading(body string, tail LinkTail) []CodeRange {
-	unmarked, mark := WithoutLeadingMark(body)
-	if tail != nil && mark > 0 {
-		inBody := tail
-		tail = func(opener, closer, end int) int { return inBody(opener+mark, closer+mark, end+mark) - mark }
-	}
-	ranges := readCodeRanges(unmarked, tail)
-	if mark > 0 {
-		for index := range ranges {
-			ranges[index].Start += mark
-			ranges[index].End += mark
-		}
-	}
-	return ranges
+	return CodeRangesBesideLinks(body, nil)
 }
 
 // readCodeRanges is codeRanges of text, a whole text that starts with no byte order mark, each
@@ -274,16 +256,29 @@ func CodeRanges(body string) []CodeRange {
 // or closer+1 where no tail follows closer, which closes no link.
 type LinkTail func(opener, closer, end int) int
 
-// CodeRangesBesideLinks is CodeRanges of body read beside the inline links tail reads: the code
-// span reader takes each `[` of a paragraph's text that no backslash, code span, raw HTML or
-// autolink holds as the opening of a link's words, brackets nesting, asks tail at each `]` that
-// closes one, and reads on from where tail answers. So a backtick in a link's address or title,
-// which CommonMark reads at the link's `]`, before any code span after it, opens no span and closes
-// none, while a `[` or a `]` inside a code span that opened before it is the span's text. A reader
-// that reads links itself (going/chips) reads its code with them; CodeRanges, which reads no link,
-// is what a reference reads (InCode) and what the dashboard's reader matches.
+// CodeRangesBesideLinks is CodeRanges of body read beside the inline links tail reads, where tail
+// is set: the code span reader takes each `[` of a paragraph's text that no backslash, code span,
+// raw HTML or autolink holds as the opening of a link's words, brackets nesting, asks tail at each
+// `]` that closes one, and reads on from where tail answers. So a backtick in a link's address or
+// title, which CommonMark reads at the link's `]`, before any code span after it, opens no span
+// and closes none, while a `[` or a `]` inside a code span that opened before it is the span's
+// text. tail is asked about offsets into body, a leading byte order mark's three bytes in them. A
+// reader that reads links itself reads its code with them; CodeRanges, which reads no link, is
+// what a reference reads (InCode) and what the dashboard's reader matches.
 func CodeRangesBesideLinks(body string, tail LinkTail) []CodeRange {
-	return codeRangesReading(body, tail)
+	unmarked, mark := WithoutLeadingMark(body)
+	if tail != nil && mark > 0 {
+		inBody := tail
+		tail = func(opener, closer, end int) int { return inBody(opener+mark, closer+mark, end+mark) - mark }
+	}
+	ranges := readCodeRanges(unmarked, tail)
+	if mark > 0 {
+		for index := range ranges {
+			ranges[index].Start += mark
+			ranges[index].End += mark
+		}
+	}
+	return ranges
 }
 
 // InCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
