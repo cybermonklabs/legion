@@ -2856,6 +2856,64 @@ test("an Inbox open ends at what is shown though another body's box reaches into
   });
 });
 
+// Each visibility read lays the page out, and a long thread holds thousands of tagged blocks,
+// nearly all of them below the fold: a pass reads a body's visibility, and the blocks of a body
+// not shown take no read of their own.
+test("an Inbox open reads no block of a body below the fold, on any pass", async () => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    // Each element's `checkVisibility` and `getBoundingClientRect` calls, together.
+    const reads = new Map<Element, number>();
+    const counted = (element: HTMLElement, box: DOMRect) => {
+      element.checkVisibility = () => {
+        reads.set(element, (reads.get(element) ?? 0) + 1);
+        return true;
+      };
+      element.getBoundingClientRect = () => {
+        reads.set(element, (reads.get(element) ?? 0) + 1);
+        return box;
+      };
+    };
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    counted(reply, new DOMRect(0, 2_000, 200, 4_000));
+    const blocks = Array.from({ length: 100 }, (_, index) => {
+      const block = document.createElement("p");
+      block.textContent = `Block ${index} of a long reply below the fold`;
+      block.setAttribute("elementtiming", tag(`reply-${index}`));
+      counted(block, new DOMRect(0, 2_000 + index * 40, 200, 40));
+      return block;
+    });
+    reply.append(...blocks);
+    result.append(reply);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 140,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 150,
+          render_source: "element",
+        },
+      ],
+    ]);
+    expect(reads.get(reply), "the watch read the reply's body").toBeGreaterThan(0);
+    expect(
+      reads.get(reply),
+      "the reply's body takes a read a pass, not one for each of its blocks"
+    ).toBeLessThan(blocks.length);
+    expect(
+      blocks.reduce((sum, block) => sum + (reads.get(block) ?? 0), 0),
+      "visibility reads of the reply's blocks"
+    ).toBe(0);
+  });
+});
+
 test("an entry of another selection's identifier never ends the open", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     const kept = document.createElement("p");
