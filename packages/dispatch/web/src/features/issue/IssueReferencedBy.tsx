@@ -52,7 +52,7 @@ export function IssueReferencedBy({
   return (
     // A plain box, 24 px under the body: the list the control opens is the region named
     // "Referenced by" (`ReferencedBy`), so nothing above it takes that name twice.
-    <div className="mt-6 min-w-0 space-y-2" data-issue-references="" ref={box}>
+    <div className="mt-6 min-w-0 space-y-2 [overflow-anchor:none]" data-issue-references="" ref={box}>
       {issue.referenced_by_count === 0 ? (
         <span className={`inline-flex h-7 items-center text-sm ${textMutedOnSurface}`}>
           {referencedByControlName(0)}
