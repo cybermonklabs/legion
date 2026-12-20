@@ -176,6 +176,9 @@ async function readBeforeRelease<T>(
   go: string,
   reads: () => Promise<T>
 ): Promise<T> {
+  void step.ran.catch((error: unknown) => {
+    console.error("the gated step's output could not be read:", error);
+  });
   const read = await reads().then(
     (value) => ({ value }),
     (error: unknown) => ({ error })

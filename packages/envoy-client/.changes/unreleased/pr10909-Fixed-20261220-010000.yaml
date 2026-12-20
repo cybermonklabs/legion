@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  CI result tests wait for positive log and exit-marker observations until the row's deadline.
+  A failed read or gate release stops the gated command's process group and preserves the
+  original error; output-read failures are observed without replacing the caller's promise.
+time: 2026-12-20T01:00:00Z
+custom:
+  Issue: pr10909
