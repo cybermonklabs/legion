@@ -726,6 +726,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   naming the phase the issue stays in and the role asked. At the task's implementation step only
   its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
   back in a phase this rule reads it as any other issue.
+  A version of the plan that removes a task closes that task's pull request, so nobody owes its
+  merge forward: a claim whose last run is of that task is asked, held and told nothing at its
+  next launch or failure, and the daemon logs a warning naming the issue, the task and the claim.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
