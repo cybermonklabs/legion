@@ -384,7 +384,9 @@ async function answerMyInbox(
     needs_you: waiting.count + unread.total,
     threads_unread: unread.total,
   };
-  if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: undefined };
+  // The counts alone carry the time the unread page was read at, as the server's answer carries
+  // the time it read at in its `Dispatch-As-Of` header.
+  if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
   const [asks, threads] = list;
   const items: MeInboxEntry[] = [
     ...asks.map(

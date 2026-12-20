@@ -30,6 +30,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -1276,10 +1277,11 @@ function statesOfList(
     });
 }
 
-/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at. */
+/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at, which
+ *  bounds a write over what it listed (Mark all read, a Select-all dismiss). */
 export interface MyInboxRead {
   readonly answer: MeInbox;
-  readonly asOf: string | undefined;
+  readonly asOf: string;
 }
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
@@ -1929,9 +1931,10 @@ export class DispatchApiClient {
    *  default, one person's email or login, or `anyone`) with each ask's thread, every thread and
    *  agent conversation in the caller's Inbox, and the counts the Inbox number adds up
    *  (`counts.needs_you`). `shape: "counts"` answers the counts alone. The time the answer was
-   *  read at comes in the `Dispatch-As-Of` header, so an unchanged re-read keeps its ETag and is
-   *  answered 304. The Inbox page, its drawer and the Inbox number read it, and nothing else
-   *  does. */
+   *  read at comes in the `Dispatch-As-Of` header, which the server sends on every answer, so an
+   *  unchanged re-read keeps its ETag and is answered 304; an answer without it fails the read
+   *  rather than take the browser's clock as that time. The Inbox page, its drawer and the Inbox
+   *  number read it, and nothing else does. */
   getMyInbox(
     query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
   ): Promise<MyInboxRead> {
@@ -1939,10 +1942,15 @@ export class DispatchApiClient {
       routeUrl("/api/v2/me/inbox", {}, query),
       {},
       undefined,
-      async (response) => ({
-        answer: (await response.json()) as MeInbox,
-        asOf: response.headers.get("Dispatch-As-Of") ?? undefined,
-      })
+      async (response) => {
+        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
+        if (asOf === null) {
+          throw new Error(
+            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
+          );
+        }
+        return { answer: (await response.json()) as MeInbox, asOf };
+      }
     );
   }
 

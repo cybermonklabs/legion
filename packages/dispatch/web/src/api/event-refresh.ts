@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { hashKey, partialMatchKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -72,15 +72,6 @@ const pinnedKey = ["issues", "pinned"] as const;
  *  project default moved from or to the viewer, the viewer's snooze, and an issue event of a type
  *  no branch routes. */
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
-
-/** The two count reads the one Inbox read's count (`myInboxKey`) replaced, which the Inbox number
- *  added up: the asks waiting on the reader (`GET /api/v1/me/asks/waiting-count`) and their
- *  unread threads (the one-row page of `GET /api/v1/me/replies`). The count is read again on each
- *  event that read one of them again (`eventRefreshTargets`). */
-const REPLACED_COUNT_KEYS: readonly QueryKey[] = [
-  [...myAsksKey, "waiting-count"],
-  [...myRepliesKey, "count"],
-];
 
 /** The Inbox and the reader's ask counts, pushed together, in this order, for document events
  *  that move Inbox rows, a project-default move that moves the viewer's threads, the viewer's
@@ -2632,17 +2623,16 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
-  // The one read's count (`myInboxKey`) stands for the two count reads it replaced, so it is read
-  // again on each event that read one of them again - a target with no test of rows whose key
-  // reaches that read (`ASK_COUNTS`, every thread read of the reader's under `myRepliesKey`) - and
-  // on no other. A target that tests rows (`inboxRowsOf`, `inboxThreadRowsOf`) tests rows a count
-  // does not hold; the list read it sets off writes the counts it answers (`readMyInbox`).
+  // The Inbox count (`myInboxKey`) moves with the reader's ask counts and thread reads: it is read
+  // again on each event with a target that has no test of rows and refreshes every read under
+  // `myAsksKey` or `myRepliesKey` (`ASK_COUNTS`, every thread read of the reader's), and on no
+  // other. A target that tests rows (`inboxRowsOf`, `inboxThreadRowsOf`) tests rows a count does
+  // not hold; the list read it sets off writes the counts it answers (`readMyInbox`).
   const movesCounts = targets.some(
     ({ exact, queryKey, when }) =>
       when === undefined &&
-      REPLACED_COUNT_KEYS.some((key) =>
-        exact === true ? hashKey(key) === hashKey(queryKey) : partialMatchKey(key, queryKey)
-      )
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
   );
   if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;

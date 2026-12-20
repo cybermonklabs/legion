@@ -9,9 +9,11 @@
  * re-read that names the answer's ETag, with nothing changed, is answered 304.
  */
 
-import { createComment, createIssue, createProject } from "./api";
-import { replyRowId, sidebarInbox } from "./inbox-threads";
+import { setLiveSessions } from "./agents";
+import { createComment, createIssue, createProject, requestApproval, reviewArtifact } from "./api";
+import { asSession, replyRowId, sidebarInbox, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Page, test } from "./test";
+import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 /** The number on the rail's Inbox link: 0 while it draws none. */
@@ -58,6 +60,76 @@ test("another person's comment raises the number in both tabs, and reading it in
     await second.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
     await expect(second.getByText("Green.").first()).toBeVisible();
     await expect.poll(() => railNumber(first)).toBe(before);
+  } finally {
+    await context.close();
+  }
+});
+
+// On the Inbox page the number comes from the list's own reads while they are the reads every
+// event that moves it reads again: the threads and the reader's own asks (or every open ask). In
+// Done and in Blocked on you the page reads no threads, so the number's own count read answers a
+// second person's reply in the reader's thread.
+for (const [view, address] of [
+  ["Done", "/?show=done"],
+  ["Blocked on you", "/?section=needs-you"],
+] as const) {
+  test(`in ${view}, another person's reply in the reader's thread raises the number with no reload`, async ({
+    browser,
+  }) => {
+    test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
+    await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
+    const issue = await createIssue(
+      { project: "CORE", title: "Rollout notes" },
+      { login: "alice" }
+    );
+    const root = await createComment(
+      issue.key,
+      { body: "Is the canary green?" },
+      { login: "alice" }
+    );
+    const context = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const traffic = watchTraffic(page);
+      await page.goto(address);
+      await expect(sidebarInbox(page)).toBeVisible();
+      // The number read once the load has settled is the one every read of the load answered.
+      await expectLoadSettled(traffic);
+      const before = await railNumber(page);
+      await createComment(issue.key, { body: "Green.", reply_to: root.id }, { login: "bob" });
+      await expect.poll(() => railNumber(page)).toBe(before + 1);
+      expect(new URL(page.url()).pathname).toBe("/");
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// A list of one other person's asks holds none of the reader's, so an event that settles one of
+// the reader's asks finds no row of it there: the number's own count read answers it.
+test("with Assignee on another person, another reviewer's approval of a request waiting on the reader lowers the number with no reload", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
+  const runbook = await createIssue(
+    { project: "CORE", spec: "# Runbook\n\nThe draft.\n", title: "Runbook" },
+    { login: "alice" }
+  );
+  await requestApproval(runbook.primary_artifact_id, { summary: "The draft." }, asSession());
+  const context = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const traffic = watchTraffic(page);
+    await page.goto("/?assignee=bob");
+    await expect(sidebarInbox(page)).toBeVisible();
+    await expectLoadSettled(traffic);
+    const before = await railNumber(page);
+    expect(before, "the approval request waiting on the reader is counted").toBeGreaterThan(0);
+    await reviewArtifact(runbook.primary_artifact_id, { state: "approved" }, { login: "carol" });
+    await expect.poll(() => railNumber(page)).toBe(before - 1);
+    expect(page.url()).toContain("assignee=bob");
   } finally {
     await context.close();
   }

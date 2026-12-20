@@ -50,7 +50,7 @@ export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse
     }
   }
   return {
-    as_of: asOf ?? new Date().toISOString(),
+    as_of: asOf,
     limit: rows.length,
     offset: 0,
     rows,

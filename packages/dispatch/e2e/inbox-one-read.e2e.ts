@@ -49,11 +49,13 @@ const REPLACED = [
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
-/** The shell's two polls, which tick on their own 15 s clock whatever a row does: the agent
- *  registry's states of the sessions drawn and the credential requests. They are no read of the
- *  surface a row opens (`ask-body-today.e2e.ts` lists both among the shell's own reads, and
- *  `refetch-budget.e2e.ts` tags their ticks), and a window waited out to the page going quiet is
- *  long enough to hold a tick. */
+/** Two reads of the shell that a row can catch while it waits for the page to go quiet, neither a
+ *  read of the ask or its thread. The credential requests poll ticks every 15 s on its own clock.
+ *  The agent registry's states read (`AgentRegistryPoller`) polls only while a reader of an
+ *  agent's state is mounted, and when it comes back on it reads at once if its last read is 15 s
+ *  old or more (`staleTime: pollMs`): so opening an ask whose card draws the asking session's
+ *  state reads that state again once the page has been open that long. `main` sends the same
+ *  read. */
 const SHELL_POLLS = [/^\/api\/v1\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
 
 interface Seeded {
@@ -292,6 +294,9 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
+    // No read mark is written while the row counts reads, so no event of the reader's own reads
+    // anything meanwhile.
+    await holdReadMarks(page);
     const traffic = watchTraffic(page);
     const sent = traffic.gets;
     await page.goto("/");
@@ -306,7 +311,10 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
     for (const id of [seeded.question, seeded.carols, ...ownThreads]) {
       await expect(rowOf(page, id)).toHaveCount(0);
     }
-    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("shape=counts"))).toEqual([
+    // Every one read the choice sent, counts included, once the page has gone quiet: the list's
+    // read for bob alone, and no count read beside it.
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
       expect.stringContaining("waiting_on=bob"),
     ]);
     expect(await railNumber(page)).toBe(number);
@@ -318,7 +326,8 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
     for (const id of [seeded.question, seeded.decision, seeded.approval, ...ownThreads]) {
       await expect(rowOf(page, id)).toHaveCount(0);
     }
-    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("shape=counts"))).toEqual([
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
       expect.stringContaining("waiting_on=anyone"),
     ]);
     expect(await railNumber(page)).toBe(number);
@@ -378,8 +387,9 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     const card = page.getByTestId(`ask-${seeded.question}`);
     await expect(card.getByText("Which rollout flag?")).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
-    // Opening the ask has settled: every read it set off has gone out, and none did. A tick of
-    // the shell's polls that falls in the window is no read of the ask's (`SHELL_POLLS`).
+    // Opening the ask has settled: every read it set off has gone out, and none read the ask or
+    // its thread; the registry's read of the asking session's state and a credential poll tick
+    // are not the ask's reads (`SHELL_POLLS`).
     await expectLoadSettled(traffic);
     expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
   } finally {
