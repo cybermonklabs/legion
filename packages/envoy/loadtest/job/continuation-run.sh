@@ -204,7 +204,7 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 # (references/sizing.md).
 render_mode() {
   case $1 in
-    cost | negative-control)
+    cost | negative-control | filters)
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
       # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
@@ -279,7 +279,7 @@ render() {
   [[ ${CONTINUATION_COMMIT:-} =~ $hex40 ]] || refused+=("CONTINUATION_COMMIT='${CONTINUATION_COMMIT:-}' is not a 40-hex commit")
   [[ ${CONTINUATION_RUN:-} =~ ^[A-Za-z0-9._-]+$ ]] || refused+=("CONTINUATION_RUN='${CONTINUATION_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
   case $mode in
-    cost | negative-control)
+    cost | negative-control | filters)
       issues=${CONTINUATION_ISSUES:-178440}
       [[ $issues =~ ^[1-9][0-9]*$ ]] || refused+=("CONTINUATION_ISSUES='$issues' is not a positive count of issues")
       sql_before=${CONTINUATION_SQL_BEFORE:-} sql_after=${CONTINUATION_SQL_AFTER:-}
@@ -722,6 +722,41 @@ run_cost() {
   cost_verdict "${why[@]}"
 }
 
+# run_filters: the filtered first pages of dispatch://INFRA-7641/comment/d53140c2-271f-4afe-80a8-89e13c64392d,
+# on the cost run's seed, rank index build and reset: loadgen continuation-filters into
+# $out/filters, then Dispatch's access log and the PostgreSQL log to the bucket.
+run_filters() {
+  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token rc=0
+  setup_stack
+  logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
+  LOADTEST_ISSUE_LIST_ISSUES=$issues logged seed "$lt/stack.sh" seed --corpus issue-list-scale ||
+    fail "stack.sh seed --corpus issue-list-scale failed (seed.log)"
+  grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-list-scale did not say the seed was done (seed.log)"
+  cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
+  upload "$out/seed.log" "$out/issue-list-corpus.json"
+  jq -e --argjson n "$issues" '.profile == "production-at(\($n))" and .issues == $n and .largest_project == "P01"' "$out/issue-list-corpus.json" >/dev/null ||
+    fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
+  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
+  rank_index_build "$pg_port"
+  logged reset "$lt/stack.sh" reset "$out/dispatch.log" || fail "stack.sh reset failed (reset.log)"
+  dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
+  mkdir -p -- "$work/secrets" "$out/filters"
+  printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"
+  jq -er '."person-0"' "$LOADTEST_ROOT/tokens.json" >"$tokenfile" 2>/dev/null || fail "the people's tokens hold none of person-0 ($LOADTEST_ROOT/tokens.json)"
+  sync_outputs "$out/filters" "$bucket/filters" &
+  syncer=$!
+  logged filters "$lt/stack.sh" loadgen continuation-filters -url "http://127.0.0.1:$dispatch_port" -pg-file "$pgfile" \
+    -token-file "$tokenfile" -caller person-0 -corpus "$out/issue-list-corpus.json" -log "$out/dispatch.log" \
+    -out "$out/filters" -node "$node" -project P01 || rc=$?
+  stop_syncer
+  gcloud storage rsync --quiet "$out/filters" "$bucket/filters" >/dev/null || fail "could not copy $out/filters to $bucket/filters"
+  gzip -1 -c "$out/dispatch.log" >"$out/dispatch.log.gz"
+  tar -C "$LOADTEST_ROOT/pg" -czf "$out/pg-log.tar.gz" log
+  upload "$out/filters.log" "$out/dispatch.log.gz" "$out/pg-log.tar.gz"
+  ((rc == 0)) || fail "loadgen continuation-filters exited $rc (filters.log)"
+  finish 0
+}
+
 # run_copy: copy (the header says each step). The copy's database URL and the caller's token stay
 # in files of mode 600 and in the processes that read them; no line prints either.
 run_copy() {
@@ -773,7 +808,7 @@ case $mode in
     render "$@"
     exit
     ;;
-  cost | negative-control | tests | copy) ;;
+  cost | negative-control | filters | tests | copy) ;;
   *)
     printf 'continuation-run: the mode %q is none of cost, negative-control, tests, copy, render and help\n\n' "$mode" >&2
     usage >&2
@@ -813,7 +848,7 @@ bucket=$CONTINUATION_BUCKET/$run
 [[ $node =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
   fail "CONTINUATION_NODE='$node' is not a node's name: the Job gives the container its node through the downward API (spec.nodeName)"
 case $mode in
-  cost | negative-control)
+  cost | negative-control | filters)
     [[ $issues =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_ISSUES='$issues' is not a positive count of issues, which $mode needs"
     [[ -z $sql_before || $sql_before =~ $gs_object ]] || fail "CONTINUATION_SQL_BEFORE='$sql_before' is not the gs://<bucket>/<object> URI of one SQL file"
     [[ -z $sql_after || $sql_after =~ $gs_object ]] || fail "CONTINUATION_SQL_AFTER='$sql_after' is not the gs://<bucket>/<object> URI of one SQL file"
@@ -832,6 +867,7 @@ upload "$out/run.txt"
 
 case $mode in
   cost | negative-control) run_cost ;;
+  filters) run_filters ;;
   tests) run_tests_mode ;;
   copy) run_copy ;;
 esac
