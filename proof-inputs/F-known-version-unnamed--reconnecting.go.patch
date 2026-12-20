@@ -1,0 +1,38 @@
+--- a/internal/bus/reconnecting.go
++++ b/internal/bus/reconnecting.go
+@@ -3,8 +3,11 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
++	"os"
+ 	"slices"
++	"sync"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -326,10 +329,23 @@
+ // (namedRequests), a request this package builds itself (Client.requestConfirmed), a call that
+ // waits for such a request another call made (streamRead.wait), and the create of a bucket's
+ // stream, whose check of the server's version is no request of a context (createBucket).
++var forcingKnownVersionUnnamedOnce sync.Once
++
++func forcingKnownVersionUnnamedSelected() bool {
++	if run := flag.Lookup("test.run"); run == nil || run.Value.String() != "^TestAKnownBucketOpenWhileNATSReconnectsFailsByName$" {
++		return false
++	}
++	return true
++}
++
+ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
+ 	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
+ 		return Reconnecting(err)
+ 	}
++	if conn.Opts.Name == "TestAKnownBucketOpenWhileNATSReconnectsFailsByName" && forcingKnownVersionUnnamedSelected() && err.Error() == "nats: key-value requires at least server version 2.6.2" {
++		forcingKnownVersionUnnamedOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-known-version-unnamed namedOn returns nats.go's server-version words unnamed") })
++		return err
++	}
+ 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
+ 		return Reconnecting(err)
+ 	}

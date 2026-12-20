@@ -1,0 +1,33 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,9 +1,20 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
+ 	"maps"
++	"os"
++	"sync"
+ )
++
++// forcingG3Once prints the G3-put-unfenced forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-put-unfenced") })
++}
+ 
+ // Copy is one cache's in-memory copy of its bucket: its entries, the revision fence that keeps a
+ // delayed result from undoing a newer one, the marks of the read under way and the epoch that read
+@@ -174,7 +185,8 @@
+ 		return Dropped
+ 	}
+ 	if c.fenced(key, revision) {
+-		return Fenced
++		// G3-put-unfenced: a write-through older than the revision the copy holds replaces it.
++		forcingG3Fired()
+ 	}
+ 	c.store(key, value, revision)
+ 	c.stamp(w, key)

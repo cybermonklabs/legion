@@ -1,0 +1,66 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -48,8 +48,10 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -106,7 +108,14 @@
+ }
+ 
+ // Watcher is one cache's KV watcher, from New.
++var forcingR28Select sync.Once
++
+ type Watcher struct {
++	// F-R28 holds this registry's one-shot readiness, not cluster leader movement.
++	forcingR28Started chan struct{}
++	forcingR28Release chan struct{}
++	forcingR28Start   sync.Once
++	forcingR28Fired   sync.Once
+ 	name   string
+ 	bucket string
+ 	cache  Cache
+@@ -322,6 +331,12 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace$" && name == "session registry" && kv.Bucket() == bus.SessionBucket {
++		forcingR28Select.Do(func() {
++			w.forcingR28Started = make(chan struct{})
++			w.forcingR28Release = make(chan struct{})
++		})
++	}
+ 	return w
+ }
+ 
+@@ -493,6 +508,12 @@
+ // WaitReady blocks until the cache is ready or ctx is done. Callers bound ctx: a watch on a
+ // healthy cluster completes in milliseconds, but a bucket can be unreachable.
+ func (w *Watcher) WaitReady(ctx context.Context) error {
++	if w.forcingR28Started != nil {
++		w.forcingR28Start.Do(func() {
++			time.AfterFunc(31*time.Second, func() { close(w.forcingR28Release) })
++			close(w.forcingR28Started)
++		})
++	}
+ 	select {
+ 	case <-w.ready:
+ 		return nil
+@@ -992,5 +1013,11 @@
+ }
+ 
+ func (w *Watcher) signalReady() {
++	// Every caller has released mu; WaitReady starts only after MoveStreamLeader.
++	if w.forcingR28Started != nil {
++		<-w.forcingR28Started
++		w.forcingR28Fired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-R28") })
++		<-w.forcingR28Release
++	}
+ 	w.readyOnce.Do(func() { close(w.ready) })
+ }

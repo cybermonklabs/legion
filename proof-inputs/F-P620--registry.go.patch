@@ -1,0 +1,44 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -31,6 +32,12 @@
+ // (readLatest).
+ const entryWriteLosses = 32
+ 
++// F-P620 counts only ses_clear_perpass's self-subscribing Update callbacks, per registry.
++var (
++	forcingWriteMu      sync.Mutex
++	forcingWriteUpdates = map[*SessionRegistry]int{}
++)
++
+ // ErrWriteConflict is a write of a session's entry whose compare-and-set lost to another writer on
+ // each of its entryWriteLosses attempts: every time it wrote, the stored revision had moved since
+ // it read. Nothing was written; the caller may retry, and the listener answers a registration's as
+@@ -1273,7 +1280,19 @@
+ 	if err != nil {
+ 		return 0, false, err
+ 	}
+-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, sessionID, buf, revision) })
++	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
++		if sessionID == "ses_clear_perpass" && entry.SelfSubscribed {
++			forcingWriteMu.Lock()
++			forcingWriteUpdates[r]++
++			selected := forcingWriteUpdates[r] == 1
++			forcingWriteMu.Unlock()
++			if selected {
++				fmt.Fprintln(os.Stderr, "FORCING FIRED: F-P620")
++				time.Sleep(16 * time.Second)
++			}
++		}
++		return kv.UpdateWithin(ctx, sessionID, buf, revision)
++	})
+ 	if err != nil {
+ 		if bus.IsCASConflict(err) {
+ 			return 0, true, nil

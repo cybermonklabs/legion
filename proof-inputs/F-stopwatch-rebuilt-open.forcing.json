@@ -1,0 +1,4 @@
+{
+  "internal/session/stopwatch_test.go": "F-stopwatch-rebuilt-open--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-stopwatch-rebuilt-open--response-gate-add.patch"
+}

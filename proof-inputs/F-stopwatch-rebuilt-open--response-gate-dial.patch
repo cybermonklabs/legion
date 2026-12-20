@@ -1,0 +1,11 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -131,7 +131,7 @@
+ func TestStopWatchIsFinal(t *testing.T) {
+ 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
+ 	_, uri := testnats.Start(t)
+-	conn := bustest.Connect(t, uri)
++	conn := bustest.Connect(t, testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 7}, 6*time.Second))
+ 	registry := openWatchedRegistry(t, conn)
+ 
+ 	timers := clocktest.New(time.Now())

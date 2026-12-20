@@ -1,0 +1,69 @@
+--- a/internal/testnats/handshake_hold.go
++++ b/internal/testnats/handshake_hold.go
+@@ -873,6 +873,14 @@
+ 	if release != nil {
+ 		h.dials.Add(1)
+ 	}
++	// F-stopwatch-dial: the hold keeps the server's answer to the CONNECT of the second connection
++	// it relays, the test's own dial after testnats.Connect's, for forcingDialHold once that CONNECT
++	// has reached the server, then lets it through unchanged.
++	forced := forcingDialJoins.Add(1) == forcingDialOrdinal
++	if forced && release != nil {
++		panic("F-stopwatch-dial: the selected connection arrived under a Hold")
++	}
++	connectSeen := make(chan struct{})
+ 	server, err := net.Dial("tcp", h.target)
+ 	if err != nil {
+ 		return
+@@ -903,6 +911,27 @@
+ 				return
+ 			}
+ 		}
++		if forced {
++			info, err := answers.ReadBytes('\n')
++			if err != nil {
++				return
++			}
++			if _, err := client.Write(info); err != nil {
++				return
++			}
++			select {
++			case <-connectSeen:
++			case <-gone:
++				return
++			}
++			fmt.Printf("FORCING FIRED: F-stopwatch-dial: the server's answer to connection %d's CONNECT is held %s\n", forcingDialOrdinal, forcingDialHold)
++			select {
++			case <-time.After(forcingDialHold):
++			case <-gone:
++				fmt.Printf("F-stopwatch-dial: the client closed connection %d before the held answer was let through\n", forcingDialOrdinal)
++				return
++			}
++		}
+ 		_, _ = io.Copy(client, answers)
+ 	}()
+ 	var stream protocolStream
+@@ -921,9 +950,23 @@
+ 					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
+ 				}
+ 			}
++			if forced && !stream.connected {
++				stream.wrote(buffer[:read])
++				if stream.connected {
++					close(connectSeen)
++				}
++			}
+ 		}
+ 		if err != nil {
+ 			return
+ 		}
+ 	}
+ }
++
++// forcingDialJoins counts the connections the hold relays, in the order they reach it.
++var forcingDialJoins atomic.Int64
++
++const (
++	forcingDialOrdinal = 2
++	forcingDialHold    = 3 * time.Second
++)
