@@ -718,15 +718,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         [((taskAt s i).id, (taskAt s i).«at»)] []
   /-- G16. The engine's start of a task's step opens its run (`record.StartRun`, `record/step_starts.go:561-630`;
   `OpenUncountedStep` at the boot, `:1094-1141`): in the transaction that applies the core's `owe_task`
-  (`corerun/workflowcore/carry.go`), after a `SettleStart`, at a join's start, at the owner's acceptance (entry 0,
-  `startStandingStep`, `workflow/effects_starts.go:143-147`) and at a retro's (`retro.go:300`). It gives the start of
-  that task and place, where the task stands there running at a step waiting for nothing. Beside the open run: the run
-  among the generation's runs, the role's entry raised to the run's (a worker's start raises it one above every entry
-  the record holds, `enter`, `workflow/effects_handoffs.go:275-280`; the boot keeps the run's own,
-  `step_starts.go:1127-1135`), the owner's sign-off at the place deleted and a worker's first row (`StartRows`). The
-  run is of a task of the plan standing at its place: `insertRun` pairs a store-read task identity
-  (`record/step_starts.go:574-575`), as `CloseAct.startRun` states (ProgressProof 2026-12-19, for `JoinedHeadKept`); and
-  the run is of its step's role (`StartsStep`). -/
+  (`corerun/workflowcore/carry.go`), after a `SettleStart`, at a join's start and at the owner's acceptance (entry 0,
+  `startStandingStep`, `workflow/effects_starts.go:143-147`). It gives the start of that task and place. Beside the
+  open run: the run among the generation's runs, the role's entry raised to the run's (a worker's start raises it one
+  above every entry the record holds, `enter`, `workflow/effects_handoffs.go:275-280`; the boot keeps the run's own,
+  `step_starts.go:1127-1135`), the owner's sign-off at the place deleted and a worker's first row (`StartRows`). Every
+  start this case admits is of the task's own step: its callers take the step from `standingStep`
+  (`workflow/steps.go:112-117`: no plan hold, no wait, the place where the task stands), through `enter`
+  (`effects_handoffs.go:263, 326`) and `startNamedStep` (`steps.go:710`), so the task stands at the run's place running
+  at a step waiting for nothing (the witness; `insertRun` itself checks no place, `step_starts.go:581-630`); and the
+  run is of its step's role (`StartsStep`). The retro's starts, away from the task's step (`retro.go:300`,
+  `steps.go:1062`), are `retroStart` and `retroRestart`. -/
   | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
@@ -737,6 +739,46 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       StartRows s r rows → StartsStep s r →
       (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") →
       EngineWrite s (startWrite s r run rows) [] [(r.task, r.place)]
+  /-- G16a. The engine's start of a merging task's retro (`openRetroOn`, `workflow/retro.go:282-300`, then
+  `startStep`'s `record.StartRun`, `workflow/steps.go:369`, with `RunEntry{}`): (a) beside the merge, at the task's
+  first move into merging (`startMove`, `workflow/engine_phase_start.go:180-184`, `w.RetroBesideMerge && move.into ==
+  phase.Merging` → `giveRetroBesideMerge`, `retro.go:428-452`, the same task, `rs := s`, `:450-451`, of the issue's
+  generation, `retroStood(issue, issue.Generation)`, `:451`), in the workflow, the task at its merge; (b) after the
+  issue's close (`linger.go:169, 202, 401` → `openRetroAfterClose`, `retro.go:248-268`), out of the workflow, the task
+  finished, of the run `retroAtClose` names (`retro.go:186-238`: the newest `run_retros` row, whatever its generation, so
+  at most the issue's). The run is of the role `step_run_role` gives a retro (`implementer`, migration
+  `20261207052831_step_runs.up.sql:508-517`; `PlaceRole`, `record/record_running.go:298-311`), entry 0, at the place
+  the loader reads it (`corerun/workflowcore/line.go:72-95`): 0 on a line with no retro (`retro_beside_merge`,
+  `line.go:39-42`; every run this release starts, `engine_phase_start.go:241`), or the line's retro place; its retro is
+  not yet open (`run_retros.Open()`, `settle_inputs.go:76-86`: opened only after, `retro.go:315`, `retroOpens`). It
+  gives no start (`markRunStartedAtRetro` writes nothing where the run's row stands, `steps.go:382-387`), and writes no
+  row (`startStep` writes no `stepRunRow`; `insertRun` deletes only sign-offs of kind `retro`, of which the copy keeps
+  none). No reader takes it for a task's current run: no step stands at place 0 (`Retro.place_zero_no_step`), and a
+  merging task stands at its merge, not at the run's place (`Retro.retroStart_unread`, `RetroStart.lean`). -/
+  | retroStart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.entry = 0 → r.retroOpen = false →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false ∧ r.generation = s.generation ∧ phaseAt t = Merging ∨
+          s.outOfWorkflow = true ∧ r.generation ≤ s.generation ∧ t.state = TaskDone)) →
+      EngineWrite s (startWrite s r run s.rows) [] []
+  /-- G16c. A relaunch on another role profile restarts an open retro run (`ClaimLaunched`, `workflow/engine.go:476-477`
+  → `splitAtProfile`, `workflow/steps.go:971-1043`: the claim's open runs of the issue's generation, `:980, 993`, a
+  retro after the issue's close among them, `:1027` → `startAgainAt`, `:1047-1062`): the fact's `SettleStart` ends the
+  old run (`Restarts`, `Step.lean:948`), then `startStep`'s `record.StartRun` (`steps.go:369`) opens a run that copies
+  its task, place, claim, entry and generation (`:1061-1062`), in the role `step_run_role` gives a retro
+  (`implementer`). The old run was a retro run open across a close (the core's `runOver` keeps only a retro open,
+  `Step.lean:949`), in one of three forms (RunStartCheck's (c3)): beside the merge, the task at its merge running or
+  verifying (`RetroTaskHolds`, `record/run_retro.go`), at place 0 with entry 0, in the workflow; after the issue's
+  close, at place 0 or the line's retro place; or an old line's retro step run kept across the close
+  (`retroCloseRunning`), its entry one the record holds (`EntriesBelow`). Out of the workflow the last two; in it the
+  first alone. It gives no start and writes no row. -/
+  | retroRestart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.generation = s.generation →
+      r.retroOpen = true →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false → r.place = 0 ∧ r.entry = 0 ∧ phaseAt t = Merging)) →
+      EngineWrite s (startWrite s r run s.rows) [] []
   /-- G17. The end of a run that is over (`RunOver`; `record.EndRun`, `workflow/steps.go:443`, from the core's
   `end_step`, `workflow/run_end.go:580-596`; a stopped task's run end, `run_end.go:636-640`, is of a held task, which
   `NoHolds` excludes). -/
@@ -1349,6 +1391,23 @@ inductive CloseAct : State → Act → Prop
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r → CloseAct s (.write (startWrite s r run rows))
+  /-- G16a. The start of a merging task's retro (`EngineWrite.retroStart`, its premises): beside the merge at the
+  task's first move into merging (`startMove`, `workflow/engine_phase_start.go:180-184`), which the close's `Settle` can
+  make (`EnterStep`, `core_doors.go:260`, from the owe_task carrier, `carry.go:272`). -/
+  | retroStart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.entry = 0 → r.retroOpen = false →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false ∧ r.generation = s.generation ∧ phaseAt t = Merging ∨
+          s.outOfWorkflow = true ∧ r.generation ≤ s.generation ∧ t.state = TaskDone)) →
+      CloseAct s (.write (startWrite s r run s.rows))
+  /-- G16c. The restart of an open retro run (`EngineWrite.retroRestart`, its premises). -/
+  | retroRestart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.generation = s.generation →
+      r.retroOpen = true →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false → r.place = 0 ∧ r.entry = 0 ∧ phaseAt t = Merging)) →
+      CloseAct s (.write (startWrite s r run s.rows))
   /-- The nested `SettleStart` apply before each start's run (`workflow/steps.go:344` → `run_end.go:485-488` →
   `corerun/workflowcore/events.go:91-112`, at #10082's head 0d2156a2), and before each hand-off, of its place with entry
   0 and no role (`giveStarts`, `run_end.go:348`; `HeldRelease.give`, `HeldRelease.lean`). The start it precedes is owed
@@ -1470,6 +1529,21 @@ inductive AvailAct : State → Act → Prop
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r → AvailAct s (.write (startWrite s r run rows))
+  /-- G16a. The start of a merging task's retro (`CloseAct.retroStart`), with its premises. -/
+  | retroStart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.entry = 0 → r.retroOpen = false →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false ∧ r.generation = s.generation ∧ phaseAt t = Merging ∨
+          s.outOfWorkflow = true ∧ r.generation ≤ s.generation ∧ t.state = TaskDone)) →
+      AvailAct s (.write (startWrite s r run s.rows))
+  /-- G16c. The restart of an open retro run (`CloseAct.retroRestart`), with its premises. -/
+  | retroRestart (s : State) (r : OpenRun) (run : Run) : r.role = Implementer → r.generation = s.generation →
+      r.retroOpen = true →
+      run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
+      (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) →
+      (∃ t ∈ s.tasks, t.id = r.task ∧ merges t = true ∧ (r.place = 0 ∨ (stepAt t r.place).1.phase = Retro) ∧
+        (s.outOfWorkflow = false → r.place = 0 ∧ r.entry = 0 ∧ phaseAt t = Merging)) →
+      AvailAct s (.write (startWrite s r run s.rows))
   /-- The nested `SettleStart` apply before a released start's run (`CloseAct.settleStart`). -/
   | settleStart (s : State) («at» : Core.Time) (p : StartPlace) :
       AvailAct s (.event (NewSettleStartAgain «at» p.task p.place p.entry p.role))
@@ -1480,6 +1554,9 @@ theorem AvailAct.closeAct {s : State} {a : Act} (h : AvailAct s a) : CloseAct s 
   | runEnd r => exact CloseAct.runEnd s r
   | startRun r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =>
     exact CloseAct.startRun s r run rows h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+  | retroStart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 => exact CloseAct.retroStart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9
+  | retroRestart r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 =>
+    exact CloseAct.retroRestart s r run h1 h2 h3 h4 h5 h6 h7 h8 h9 h10
   | settleStart at_ p => exact CloseAct.settleStart s at_ p
 
 /-- The state the close's `AgentAvailable` leaves, before that apply's own end: the core's `Settle`, the engine's acts

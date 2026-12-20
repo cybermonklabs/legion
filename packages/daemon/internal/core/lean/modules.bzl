@@ -1127,6 +1127,12 @@ MODULES = {
     "Cores.Workflow.Faults.RestartMoots": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.RetroBesideMerge": [
+        "Cores.Workflow.Faults.ProgressPullCleared",
+        "Cores.Workflow.Faults.ProgressReadmitOwes",
+        "Cores.Workflow.ProgressFinal",
+        "Cores.Workflow.RetroStart",
+    ],
     "Cores.Workflow.Faults.ReturnOweFailure": [
         "Cores.Workflow.ProofsReturn",
     ],
@@ -1531,6 +1537,7 @@ MODULES = {
         "Cores.Workflow.ProgressJoinedHeadEvents",
         "Cores.Workflow.ProgressSelfCoveredStep11",
         "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.RetroStart",
     ],
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
@@ -1734,6 +1741,10 @@ MODULES = {
         "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleStill",
         "Cores.Workflow.SettleWaits",
+    ],
+    "Cores.Workflow.RetroStart": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -2136,6 +2147,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressVersionOverEnded",
             "Cores.Workflow.Faults.ProgressWaitingOnMain",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.RetroBesideMerge",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
@@ -2159,6 +2171,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSelfCoveredStep10",
             "Cores.Workflow.ProgressStated",
+            "Cores.Workflow.RetroStart",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
