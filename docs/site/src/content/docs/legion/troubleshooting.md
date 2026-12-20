@@ -974,15 +974,22 @@ deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution; completion is uncertain` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on) the supervisor stops relaunching it on its own and fails its claim. A phase
-worker's failed claim holds nothing: the workflow owes the step's entry again, so the claim is
-started again with that entry, and its architect is told one `worker-died` for each attempt that
-failed. A claim whose launches failed `launch_failure_limit` times within the hour is not launched
-again until the oldest of those failures is an hour old (the line `supervise: this claim's
-launches failed launch_failure_limit times within the hour`), and that hold tells no one more. The
-daemon logs JSON lines, and the one to look for is the error whose `msg` is
-`supervise: claim failed`, whose `why` says which budget ran out (`launch failures ran out`,
-`deaths with work outstanding ran out`, `prompt retirements ran out`):
+never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
+own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+entry again, so the claim is started again with that entry, and its architect is told one
+`worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
+of a step: once `launch_failure_limit` of them fall within the hour, whatever ended them and
+whether or not the agent reached ready in between, it starts that worker no more and tells the
+architect once, with a `worker-restarts-stopped` notice. That notice names the claim and the run,
+and the way on: the architect finds what ends the sessions, then escalates (the legion tool's
+`escalate`) so the controller retries the claim (`legion claims retry`). A retry starts the worker
+once more, but the failures already counted still count. Separately, a claim whose launches failed
+`launch_failure_limit` times within the hour is not launched again until the oldest of those
+failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
+times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
+to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
+out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
+out`):
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
