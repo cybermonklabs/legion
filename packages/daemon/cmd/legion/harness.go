@@ -122,9 +122,26 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, stdin io.Reader,
 	return serveGateway(ctx, g, flags, stdin, stdout, logger)
 }
 
-// openHarnessLog opens the log in the database the DSN file names, with cfg, and brings its
-// schema forward.
+// openHarnessLog opens the log in the database the DSN file names, with cfg, and refuses a
+// schema older than this binary's: bringing it forward is the operator's step, `legion harness
+// migrate`, since a serving role need not own the schema.
 func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
+	log, err := dialHarnessLog(ctx, flags, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := log.CheckSchema(ctx); err != nil {
+		log.Close()
+		if errors.Is(err, sessionlog.ErrSchemaOld) {
+			return nil, fmt.Errorf("%w; run `legion harness migrate --postgres-dsn-file %s` first", err, flags.dsnFile)
+		}
+		return nil, fmt.Errorf("read the log's schema version: %w", err)
+	}
+	return log, nil
+}
+
+// dialHarnessLog opens the log in the database the DSN file names, with cfg, and checks nothing.
+func dialHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
 	raw, err := os.ReadFile(flags.dsnFile)
 	if err != nil {
 		return nil, fmt.Errorf("read the DSN: %w", err)
@@ -132,10 +149,6 @@ func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Conf
 	log, err := sessionlog.Open(ctx, strings.TrimSpace(string(raw)), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open the log: %w", err)
-	}
-	if _, err := log.Migrate(ctx); err != nil {
-		log.Close()
-		return nil, fmt.Errorf("bring the log's schema forward: %w", err)
 	}
 	return log, nil
 }

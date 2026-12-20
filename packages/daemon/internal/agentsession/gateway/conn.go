@@ -420,9 +420,7 @@ func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) error 
 	if err != nil {
 		return err
 	}
-	body := struct {
-		DeliveryID string `json:"delivery_id"`
-	}{DeliveryID: "acp:" + c.id.String() + ":cancel:" + uuid.NewString()}
+	body := event.CancelRequested{DeliveryID: "acp:" + c.id.String() + ":cancel:" + uuid.NewString()}
 	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, event.KindCancelRequested, body)
 	return err
 }

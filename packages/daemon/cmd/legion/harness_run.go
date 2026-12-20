@@ -46,11 +46,14 @@ func runHarness(ctx context.Context, flags harnessFlags, stdin io.Reader, stdout
 	if err := flags.check(); err != nil {
 		return err
 	}
-	log, err := openHarnessLog(ctx, flags, sessionlog.Config{})
+	log, err := dialHarnessLog(ctx, flags, sessionlog.Config{})
 	if err != nil {
 		return err
 	}
 	defer log.Close()
+	if _, err := log.Migrate(ctx); err != nil {
+		return fmt.Errorf("bring the log's schema forward: %w", err)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g, err := gateway.New(ctx, log, gateway.Options{Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), Logger: logger})
