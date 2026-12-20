@@ -56,6 +56,7 @@ It serves, on port 8418:
   files, with no loose object or configuration.
   At most 32 streams are sent at once (`maxStreams`, `internal/repocache/server.go`).
   A request past them waits, first come first served, for one to end within its own deadline.
+  A stream of the snapshot whose history the cache checked whole ("The checked history", below) names that history's digest in a `Legion-Verified-History` header.
 
 - `GET /packs`: served only where the cache's bucket is on ("The bucket", below): the listed set's refs, each with its file's exact bytes, and each of its packs and indexes with an address signed for it at this answer, good for 15 minutes (`workspace.PackManifest`).
   It answers 503 while the cache is not ready with its clone narrowed, as `/tar` does, while no set is listed, and when an address cannot be signed.
@@ -76,6 +77,7 @@ Git's checksums
 that pack's
 — and checks every object the refs reach is there (`git fsck --connectivity-only`) before its
 clone uses it; a damaged or incomplete history fails the provision.
+Where the `/tar` answer names a checked history and the clone holds exactly that history, the cache's check stands for this one and no `git fsck` runs ("The checked history", below).
 A pack the tar streamed without its index is indexed here instead (`git index-pack`); from the
 bucket each pack comes with its index, and none is indexed in the pod ("The bucket", below).
 The clone takes the index's names on the cache's word, which trusts every writer of the cache's
@@ -87,6 +89,23 @@ nothing proves the cache to the pod.
 It then fetches the clone's narrow GitHub delta with the provisioning token.
 The daemon checks the cache's Service is the cache's own before it hands a pod the address and
 token.
+
+**The checked history.**
+After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness, and until it ends `/tar` vouches for no history.
+A snapshot is the clone's refs, `HEAD` and `packed-refs`, each by the SHA-256 of its bytes, and its packs and indexes, each by the checksum git wrote at its end, all as `/tar` streams them; its digest is the SHA-256 of that listing (`workspace.HistoryDigest`).
+The check runs in a repository of exactly those files: the refs copied and the packs and indexes linked, in a directory `.legion-history-check-*` at the volume's root that the check removes, and that a new cache process removes where a killed one left it.
+So a loose object of the clone, or a ref `/tar` leaves out (a name of `tmp_*` or `incoming-*`), makes no history whole that a pod would receive broken.
+Where that repository holds every pack of the snapshot checked before, by name and trailing checksum, as after a fetch, which adds a pack and moves a ref, the check is `git rev-list --objects` from the new refs, with the history of the refs checked before taken as there, which reads only what the fetch added, as git's own check of a fetch does.
+Otherwise (a fill, a narrowing that repacks, the daily repack, or no snapshot checked yet), or where that check fails, it is `git fsck --connectivity-only` of the whole history, under a bound of two hours.
+The cache logs `checked the history of <clone> whole (<how>) in <duration>: <digest>`, where `<how>` is `the whole history` or `since <digest checked before>`.
+It keeps the snapshot it checked in `.legion-verified-history` at the volume's root, beside `.legion-last-repack` and outside the clone, so a cache pod made again on the volume vouches for that snapshot with no new check; a record it cannot read, or that is not of the shape the cache writes, is logged and ignored.
+A check that fails drops the record and logs `the history of <clone> is not checked whole, so /tar vouches for none: …`; each issue pod then runs its own check, and refuses the history only where that check fails.
+
+A `/tar` answer names the digest in `Legion-Verified-History` only where the snapshot it streams is the one checked, read from the bytes it streams: the refs' bytes the snapshot took and the checksum at the end of each pack and index it opened.
+`workspace-init` reads the clone's history the same way once `pack-check` has held every pack and index to its checksums, and takes the cache's check only where the two digests are equal and the clone holds no ref the digest leaves out: then it logs `history=<digest> checked whole by the repository cache` after its `source=` line, and the `history-check` step runs no `git fsck`.
+A clone that holds another history (a ref or a pack more, fewer or other), and an answer that names no checked history, as a cache of an earlier release sends, are checked in the pod with `git fsck --connectivity-only`; where the answer named one, the pod logs `history=<vouched> vouched for, the clone holds <its digest, or what it could not read>: git fsck checked it`.
+Taking the cache's word adds nothing to what the clone trusts: it already takes every index's names on that word, from the same answer.
+A `/packs` answer names no checked history, so a provision from the bucket checks the history in the pod.
 
 The issue pods reach the cache on port 8418 at its Service's name,
 `<cache>.<namespace>.svc`, the headless Service the Agent Sandbox controller makes for the cache's

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Legion plugins this package builds no longer hold the `legion-pr-state` skill, which is
+  removed.
+time: 2026-12-17T22:13:04Z
+custom:
+    Issue: INFRA-6469

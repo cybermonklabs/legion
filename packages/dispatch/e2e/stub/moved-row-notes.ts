@@ -41,6 +41,7 @@ export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "issue-details.diagnostic.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "issue-header-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
+  "layout-measure-column.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-rule.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
 };
 

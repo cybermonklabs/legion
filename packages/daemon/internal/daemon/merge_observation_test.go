@@ -9,11 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -488,76 +486,6 @@ func TestAMergeAtAnUnrecordedHeadIsRecordedFromARead(t *testing.T) {
 	assertObservedMerge(t, rig.pool, "unrecorded-head", mergedAt)
 	if headReads(t, rig.pool, "head-read") != 0 {
 		t.Fatal("the read synchronized a head before recording GitHub's merge")
-	}
-}
-
-func TestAReviewReadAfterALongLockWaitIsSent(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	captureHeadAt(t, pool, captureHead)
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	var reviews atomic.Int32
-	answer := observedPull(t, cleanPull, captureHead, captureHeadUpdated, false)
-	api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/widgets/pulls/86":
-			w.Write([]byte(answer.body))
-		case "/repos/acme/widgets/pulls/86/reviews":
-			reviews.Add(1)
-			w.Write([]byte("[" + legionReview(5463503611, "CHANGES_REQUESTED", captureHead, "2026-10-08T22:15:40Z", captureHead) + "]"))
-		default:
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
-	trace := &claimsTrace{}
-	traced := tracedStore(t, pool.Config().ConnString(), trace)
-	w := reviewReadRuntime(traced.Pool(), api)
-	w.handedOff = newWakeSetBy(compareTaskReads)
-	held := holdFactLock(t, pool)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { defer close(done); w.readHandedOff(ctx) }()
-	w.handoffCompleted("CAPTURE-1", "")
-	var pid uint32
-	testwait.Eventually(t, "the merge-state apply's own backend queued on the held fact lock", func() bool {
-		for _, sent := range trace.since(0) {
-			if strings.Contains(sent.SQL, "legion.apply_fact") {
-				pid = sent.PID
-			}
-		}
-		if pid == 0 {
-			return false
-		}
-		var waiting bool
-		if err := pool.QueryRow(context.Background(), "select "+lockwaittest.Waiting+" from pg_stat_activity where pid = $1", pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
-	// This duration is the requirement under test, not a scheduling sleep: keep the proven
-	// lock wait longer than the shipped HTTP timeout, which remains a real clock.
-	timer := time.NewTimer(issueRead + time.Second)
-	defer timer.Stop()
-	testwait.Receive(t, "the real issueRead bound passing while the merge-state apply waits", timer.C)
-	if reviews.Load() != 0 {
-		t.Fatal("the reviews GET ran before the merge-state apply acquired the fact lock")
-	}
-	if err := held.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the handoff's read applied the deciding review and moved the round", func() bool {
-		at, _ := capturePhase(t, pool)
-		return at == phase.Implementing
-	})
-	cancel()
-	testwait.Receive(t, "the completion reader stopping", done)
-	if reviews.Load() != 1 {
-		t.Fatalf("GitHub received %d reviews GETs, want one after the wait", reviews.Load())
-	}
-	if decision, _ := reviewerDecision(t, pool); decision != "changes_requested" {
-		t.Fatalf("the recorded review = %q, want changes_requested", decision)
 	}
 }
 

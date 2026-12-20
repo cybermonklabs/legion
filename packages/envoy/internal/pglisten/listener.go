@@ -1,16 +1,5 @@
-// Package pglisten holds one Postgres LISTEN connection that redials: the loop every feature that
-// learns of another process's commits from the database runs. Two envoy-dispatch processes serve
-// one Postgres (INFRA-66), and the secrets broker now runs two pods over one database of its own,
-// so what one process commits reaches the others only through the database, and a connection
-// waiting for a notification must outlive every failure between it and the server. Its Dispatch
-// users are the delivery hub, the event stream relay and, under DISPATCH_TEST_HOOKS alone, the
-// test hooks' fan-out to every process (internal/dispatch/api), the events outbox
-// (internal/dispatch/outbox), and the process's shared listener hub (Hub), on which the document
-// rooms' room sync is registered (internal/dispatch/docs) and every change-driven background
-// loop of the server takes its wake (cmd/dispatch); the other is the broker's cross-pod
-// secret-reread fan-out (internal/cipher/reread). Serving two programs is why the package sits
-// here rather than under internal/dispatch, as internal/pgmigrate does for the two migration
-// runners.
+// Package pglisten receives PostgreSQL notifications. A [Listener] holds one LISTEN connection
+// and redials after failures. A [Hub] shares one Listener across subscribers.
 package pglisten
 
 import (

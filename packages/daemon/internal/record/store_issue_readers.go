@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -43,6 +42,17 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	issues, err := queryIssues(ctx, tx, string(liveIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
+	}
+	return issues, nil
+}
+
+// PublicationIssues is every issue of project that Dispatch does not show as done, with each done
+// root that an unfinished issue of its tree still names: the issues the daemon's boot publishes
+// a design-gate verdict for, and the roots whose rows that verdict reads.
+func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, string(publicationIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list gate publication issues of project %s: %w", project, err)
 	}
 	return issues, nil
 }

@@ -9,10 +9,9 @@
 # packages/envoy/internal/tests3/seaweedfs.go), which were the SeaweedFS image's: that image's
 # entrypoint added -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 to every
 # `server` it ran, and -master.raftHashicorp -master.raftBootstrap make a one-node master its own
-# leader within a second rather than about 19 s
-# (.github/ci-notes/dispatch-browser.md, "The file store the shard job starts, and the flags it
-# needs"). The filer's and the S3 gateway's unix sockets go in svcinit's short socket directory,
-# not weed's default /tmp/seaweedfs-<name>-<port>.sock, so no run leaves one behind.
+# leader within a second rather than about 19 s. The filer's and the S3 gateway's unix sockets go
+# in svcinit's short socket directory, not weed's default /tmp/seaweedfs-<name>-<port>.sock, so no
+# run leaves one behind.
 #
 # Usage: WEED=<runfiles path of weed> LOG=<file> SOCKETS=<directory> weed_server.sh <flag>...
 #   Each flag goes on weed server's command line after the settings above: the itest_service

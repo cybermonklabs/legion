@@ -114,6 +114,16 @@ func WithoutCounting(ctx context.Context) context.Context {
 	return context.WithValue(ctx, withoutCountKey{}, true)
 }
 
+// Counted reports whether a request sent on ctx counts as a call to GitHub: false where
+// WithoutCounting marked ctx. Dispatch's access line reads it too (accesslog.GitHubTransport), so
+// neither counts a request WithoutCounting marks. The two differ on the rest: a Counter counts no
+// 304 answer and no GET /rate_limit (Transport), which GitHub does not charge, and the access line
+// counts both.
+func Counted(ctx context.Context) bool {
+	skip, _ := ctx.Value(withoutCountKey{}).(bool)
+	return !skip
+}
+
 type appKey struct{}
 
 // WithApp marks ctx's calls to GitHub as calls the App's JWT signs, app being the App's id: a
@@ -369,26 +379,8 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 // read.
 const limitPeek = 64 << 10
 
-// longestSecondaryWait bounds the wait a secondary limit is noted for. GitHub counts its limits
-// within the hour, so an answer asking for longer is read as an hour, never as no wait.
-const longestSecondaryWait = time.Hour
-
-// secondaryWording is what GitHub's secondary limit says in its refusal's message: "You have
-// exceeded a secondary rate limit", and the older wording of the same limit, "You have triggered
-// an abuse detection mechanism". GitHub writes those sentences for nothing else.
-var secondaryWording = []string{"secondary rate limit", "abuse detection mechanism"}
-
-// noteSecondary notes the secondary limit GitHub answered request with, a 403 or 429 refusal,
-// under the installation of the registered token it carries, as GitHub's REST documentation
-// describes one: a refusal whose message names the secondary limit, whatever
-// X-RateLimit-Remaining says, as GitHub's own client (octokit's throttling plugin) reads it first;
-// else, with requests remaining (X-RateLimit-Remaining is not 0), one that carries Retry-After, is
-// a 429, or whose message names a rate limit. A refusal with no requests remaining and no such
-// message is the primary limit, whose refusal still names the spent counter, and is not noted; a
-// 403 that is none of these is GitHub refusing that request, not limiting the installation. The
-// wait is Retry-After's, in seconds or as an HTTP date, else the minute GitHub asks for when it
-// gives none, bounded by longestSecondaryWait, and the end noted is the latest any answer asked
-// for. The head of the body is read for the message and put back whole for the caller.
+// noteSecondary records the latest secondary limit answered to a registered token, leaving
+// the body available for the caller.
 func (c *Counter) noteSecondary(request *http.Request, response *http.Response) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
@@ -402,20 +394,11 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
 		return
 	}
-	message := peekBody(response)
-	named := false
-	for _, wording := range secondaryWording {
-		named = named || ContainsFold(message, wording)
-	}
-	retryAfter := response.Header.Get("Retry-After")
-	switch {
-	case named:
-	case response.Header.Get("X-RateLimit-Remaining") == "0":
-		return
-	case retryAfter == "" && response.StatusCode == http.StatusForbidden && !ContainsFold(message, "rate limit"):
+	kind, wait := ClassifyLimit(response.StatusCode, response.Header, peekBody(response), at)
+	if kind != SecondaryLimit {
 		return
 	}
-	until := at.Add(secondaryWait(retryAfter, at))
+	until := at.Add(wait)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if until.After(c.secondary[held.installation]) {
@@ -453,18 +436,6 @@ type peekReadError struct{ err error }
 
 func (r peekReadError) Read([]byte) (int, error) { return 0, r.err }
 
-// secondaryWait is the wait a secondary limit asked for at at: Retry-After's seconds, or its HTTP
-// date, else a minute, bounded by longestSecondaryWait.
-func secondaryWait(retryAfter string, at time.Time) time.Duration {
-	wait := time.Minute
-	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds >= 0 {
-		wait = time.Duration(seconds) * time.Second
-	} else if date, err := http.ParseTime(retryAfter); err == nil {
-		wait = date.Sub(at)
-	}
-	return min(max(wait, 0), longestSecondaryWait)
-}
-
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation's
 // registered tokens with, and the zero time when none was. A time already past is a limit that
 // ended; the caller compares it with its own clock. It is this Counter's alone, so it holds the
@@ -486,10 +457,10 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 // recorder is told of the call after the lock is let go, so a slow recorder holds up no other
 // call's count.
 func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
-	if skip, _ := request.Context().Value(withoutCountKey{}).(bool); skip {
+	ctx := request.Context()
+	if !Counted(ctx) {
 		return
 	}
-	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var answer Bucket
 	if headers != nil {
