@@ -904,8 +904,9 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
     let moved := returnedInput st.s id
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
       carried "" default
-    markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (lastImplementation input)
-      (returnWhy st.s t row id) } q.effects.length id (lastImplementation input) (returnWhy st.s t row id)
+    markAgentWait { p with
+      effects := oweFailedFrom p.effects q.effects.length id (lastImplementation input) (returnWhy st.s t row id) }
+      q.effects.length id (lastImplementation input) (returnWhy st.s t row id)
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping
@@ -954,8 +955,9 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
       let moved := returnedInput st.s id
       let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
-      markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id
-        (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) (returnWhy st.s t row id) }
+      markAgentWait { p with
+        effects := oweFailedFrom p.effects q.effects.length id
+          (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) (returnWhy st.s t row id) }
         q.effects.length id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
         (returnWhy st.s t row id) := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
@@ -985,9 +987,10 @@ def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
   let moved := returnedInput st.s id
   let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true default ""
     default
-  markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id
-    (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why } q.effects.length id
-    (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why
+  markAgentWait { p with
+    effects := oweFailedFrom p.effects q.effects.length id
+      (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why }
+    q.effects.length id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why
 
 theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
@@ -1898,7 +1901,7 @@ theorem returnAttested_duplicate_coverage :
 /-- info: 'Workflow.input_tells_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms input_tells_prefix
 
-/-- info: 'Workflow.oweFailedFrom_shape' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.oweFailedFrom_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_shape
 
 /-- info: 'Workflow.returnInputStep_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1913,13 +1916,15 @@ theorem returnAttested_duplicate_coverage :
 /-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputTrace_chain
 
-/-- info: 'Workflow.oweFailedFrom_none' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.oweFailedFrom_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_none
 
-/-- info: 'Workflow.oweFailedFrom_last' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.oweFailedFrom_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_last
 
-/-- info: 'Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Quot.sound] -/
+/--
+info: 'Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms oweFailedFrom_last_returned_owe
 
 

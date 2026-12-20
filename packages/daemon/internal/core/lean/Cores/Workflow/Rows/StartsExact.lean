@@ -244,8 +244,11 @@ theorem starts_enterMembers_exact (i : String) (t : Task) (mb : Bool) (c : Hando
       simp [List.countP_cons, ha, h, one] <;> omega
 
 /-- A group's entry (`enterGroup`): its withdrawals remove no start, and each active member that is not its
-acceptance owes or holds one start of the task; no other task gains a start. Each member is a step place
-(`mem_groupOf_isStepPlace`), so none is the merge. -/
+acceptance owes or holds one start of the task; no other task gains a start. This is Go's `enterGroup`
+(`core/workflow/group.go:180-192`): it withdraws the task's held starts (`:184`) and enters each member of `groupOf`
+(`:185-190`). A member at its acceptance puts a run and starts nothing (`:203-206`). A busy member holds its start in
+the agent queue (`:208-214`, `waitMember`, `:228`). Any other member owes its start (`:218`, `enterReady`). Each member
+is a step place (`mem_groupOf_isStepPlace`), so none is the merge. -/
 theorem starts_enterGroup_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (hs : isStepPlace t t.«at» = true) :
     starts i (enterGroup st t mb c reason ended) =

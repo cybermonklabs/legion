@@ -7475,8 +7475,9 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id
       generalize returnWhy p.s t row id = w
       generalize Lq.effects.length = n
       obtain ⟨ws, hws⟩ := markAgentWait_eq
-        { E with effects := oweFailedFrom E.effects n id
-          (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) w } n id
+        { E with
+          effects := oweFailedFrom E.effects n id
+            (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) w } n id
         (place := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) w
       rw [hws]
       exact ⟨E.s.lastEffect, ws, rfl, hat.trans hLa⟩
