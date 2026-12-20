@@ -338,17 +338,18 @@ func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
 }
 
 // A list that fits its own bound, cut by the end of the file reads, keeps its place: the next pass
-// reads it, even after another pull request's push. The repository's open pull request list takes
-// 30 s of each pass on the reconcile's clock. #7 to #9 list 30 pages of five seconds, so each meets
-// its own bound at a minute; #10 lists 30 pages of a second and a half, 45 s, and the pass's end at
-// 240 s cuts it at 210 s + 30 s. Then #7 is pushed, which gives it a head with no failed read. The
-// second pass reads #7 (cut again by its bound) and then #10, which completes at 135 s. Fails where
-// a read records its attempt before it starts or on the pass's end: #10 goes behind #8 and #9, and
-// the pass's end cuts it again.
+// reads it, even after another pull request's push. The repository's read takes 30 s of each pass on
+// the reconcile's clock, 7.5 s for each of four pull requests' checks. #7 to #9 list 30 pages of five
+// seconds, so each meets its own bound at a minute; #10 lists 30 pages of a second and a half, 45 s,
+// and the pass's end at 240 s cuts it at 210 s + 30 s. Then #7 is pushed, which gives it a head with
+// no failed read. The second pass reads #7 (cut again by its bound) and then #10, which completes at
+// 135 s. Fails where a read records its attempt before it starts: #10 goes behind #8 and #9, and the
+// pass's end cuts it again.
 func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 10, 0, 7, 8, 9, 10)
 	clock := r.clock.(*clocktest.Fake)
+	r.ci = windowPerHeadCI{clock: clock, per: 7500 * time.Millisecond}
 	g.mu.Lock()
 	g.slowFiles = func(number int) {
 		switch number {
@@ -356,11 +357,6 @@ func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 			clock.Advance(5 * time.Second)
 		case 10:
 			clock.Advance(1500 * time.Millisecond)
-		}
-	}
-	g.slowQuery = func(_, query string) {
-		if strings.Contains(query, "pullRequests(states:OPEN") {
-			clock.Advance(30 * time.Second)
 		}
 	}
 	g.mu.Unlock()
