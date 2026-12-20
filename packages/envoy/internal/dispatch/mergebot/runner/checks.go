@@ -53,6 +53,8 @@ const (
 		"GitHub group run the runner replaces never runs it; the queue's merge_group run keeps it."
 	dispatchOnlyReason = "Not needed: its if: admits only a workflow_dispatch of a force-march " +
 		"branch, never a group run."
+	forceMarchRefReason = "Not needed: its if: needs a force-march ref, which of ci.yaml's " +
+		"triggers only a workflow_dispatch gives, so no group run runs it."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
@@ -231,6 +233,7 @@ var RequiredChecks = func() []Check {
 
 	return append(checks,
 		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
+		notNeeded("train-refused", "ci-ok", "Refuse an attempt of the train that another actor started", forceMarchRefReason, true),
 		setup("ci-ok", "uses actions/checkout"),
 		setup("ci-ok", "uses ./.github/actions/setup-bun"),
 		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its
