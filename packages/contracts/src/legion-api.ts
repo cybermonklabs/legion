@@ -3472,8 +3472,11 @@ export function legionHandoffReportRules(
  * are held to no base.
  * `verdict` is `pass`
  * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
+ * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `fail` or the empty string for the
+ * reviewer's (entry 20261220131921 (reviewer-verdict); a client before it sends the empty
+ * string), `pass`, `pending` or `fail` for a check report (`CHECK_VERDICT_REQUIRED`), and the empty
+ * string for every other completion (`VERDICT_ROLE_FORBIDDEN`, which also refuses a reviewer's
+ * verdict that is neither `pass` nor `fail`); it stays a string
  * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
@@ -3494,7 +3497,9 @@ export function legionHandoffReportRules(
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
  * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
+ * one, whatever its verdict, and a reviewer's completion that names one, its `fail` included,
+ * since the workflow returns no reviewed task to a named step). Which step the task then runs is
+ * the workflow's to decide. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no report, no `wakeAt` and no `returnTo`. The report of the retro beside the merge

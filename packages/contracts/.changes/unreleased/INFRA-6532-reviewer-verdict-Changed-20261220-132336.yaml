@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Daemon API entry `20261220131921_reviewer-verdict` records that a reviewer's completion takes the
+  verdict `pass` or `fail`, and that a client that sends none is taken as before.
+  `LegionHandoffCompleteRequest`'s documentation says so; the request schema does not change. The
+  new fixture `fixtures/daemon-api/verdict-role-forbidden.json` holds the code and the words of
+  `VERDICT_ROLE_FORBIDDEN`, which the `legion` tool's description quotes.
+time: 2026-12-20T13:23:36Z
+custom:
+    Issue: INFRA-6532

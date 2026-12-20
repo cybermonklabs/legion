@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A reviewer passes a `verdict` to `handoff_complete` again, `pass` or `fail`, on every
+  completion: the daemon takes it from the reviewer since its contract entry `reviewer-verdict`,
+  where it refused it from every role but the tester (`VERDICT_ROLE_FORBIDDEN`). The `legion`
+  tool's description names the reviewer among the roles that send a verdict and quotes the
+  daemon's `VERDICT_ROLE_FORBIDDEN` words, which now name the reviewer; it says that a reviewer's
+  completion names no `return_to`, and `submit_review`'s text tells the reviewer to complete with
+  its report and its verdict. The reviewer's prompt says it sends its verdict on every completion.
+time: 2026-12-20T13:23:36Z
+custom:
+    Issue: INFRA-6532

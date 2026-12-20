@@ -1028,14 +1028,19 @@ export function createLegionTool(deps: {
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations. tools.test.ts holds two things of this text and no other word of
+    // controller's operations. tools.test.ts holds three things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
-    // pass|fail, and the description carries the rules for ending a child and the sentence after
-    // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
-    // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
-    // daemon's TestTheEndChildRuleGolden writes both texts to
-    // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
-    // description to that file, so the copies change together.
+    // pass|fail; the description given the reviewer quotes the daemon's words of
+    // VERDICT_ROLE_FORBIDDEN after the code, which name the roles that report a verdict
+    // (verdictRoleForbidden in packages/daemon/internal/api/handoff.go, which its
+    // TestVerdictRoleForbiddenGolden writes to
+    // packages/contracts/fixtures/daemon-api/verdict-role-forbidden.json); and the description
+    // carries the rules for ending a child and the sentence after them. Those rules are the words
+    // of the daemon's record.EndChildRule, and that sentence is the daemon's
+    // record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The daemon's
+    // TestTheEndChildRuleGolden writes both texts to
+    // packages/contracts/fixtures/daemon-api/end-child-rule.json. tools.test.ts holds this
+    // description to both files, so the copies change together.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,

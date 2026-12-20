@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `POST /legion/v1/handoff/complete` takes the verdict `pass` or `fail` from a reviewer, on any
+  task (daemon API contract entry `20261220131921`, reviewer-verdict). A reviewer that sends no
+  verdict is taken as before, so no refusal is added. Any other verdict of a reviewer is refused
+  `400 VERDICT_ROLE_FORBIDDEN`, whose words now name the reviewer, and a reviewer's `returnTo` is
+  still refused `400 RETURN_TO_NEEDS_FAIL` in the same words, with the verdict `fail` too. The
+  workflow reads the reviewer's verdict only for a task whose own work is already on main, where
+  the report alone decides the round: a fail records one defect of the issue and the task goes on.
+  A started worker's task names a reviewer's verdict `Reviewer's verdict: <verdict>.`, where it said
+  `Tester's verdict`. The reviewer's prompt tells it to send its verdict on every completion.
+time: 2026-12-20T13:23:36Z
+custom:
+    Issue: INFRA-6532
