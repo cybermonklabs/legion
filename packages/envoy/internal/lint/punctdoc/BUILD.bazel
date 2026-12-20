@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "punctdoc",
+    srcs = ["punctdoc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/punctdoc",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "punctdoc_test",
+    srcs = ["punctdoc_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":punctdoc",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

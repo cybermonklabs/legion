@@ -1,4 +1,5 @@
 -- 20261115130000_graph_supertags_element_versions.up.sql
+-- replaces: 20261115130000_graph_supertags_element_versions.up.sql sha256:0b8b9e934ca74b080752f3fddf394dc47dfd6452bc7dc8b8e1e00fa234757040
 --
 -- The type nodes take the element versions of the block schema's manifest. On main, #2461 (two
 -- builds serve one database and one message bus at once) made `pmdoc/schema/blocks.json` a
@@ -34,6 +35,8 @@
 -- each tuple insert appends only a fact the node does not already carry. The migration records no
 -- event, so every tuple it writes carries the `source_event` sentinel 0, and its tuples carry a
 -- writer of their own, so a reader of the store can tell them from the seed's.
+--
+-- Apply `20261113230000` first; it creates the `check/ci_check` node this migration updates.
 
 -- The values, on the node rows. Neither version is the name of a base attribute
 -- (graphstore.IsBaseAttribute), so each is stored under its own name. A node is changed in place

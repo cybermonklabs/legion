@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,12 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // adoptionTree is the live tree each release here releases into, and adoptionChild the issue that
@@ -54,7 +57,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
@@ -874,6 +877,169 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	}
 	if len(a.statuses.writes) != 3 {
 		t.Fatalf("Dispatch writes = %#v, want the three releases' todo", a.statuses.writes)
+	}
+}
+
+// A member of a parked tree whose work merged, standing in verifying when its root was parked,
+// is released into a live tree in one wave with two other members of that parked tree: a sibling
+// that has no pull request of its own (its approved work rode in the merged member's pull
+// request) and a member whose pull request is still open. The adoption parks each at done
+// (workflow's moveIntoTree), and the release's todo is a request for new work on each (D17):
+//
+//   - The adoption deletes the merged pull request's row with the generation it leaves
+//     (moveIntoTree's ClearGeneration, which keeps the merge as the issue's snapshot), so from
+//     then on the record holds no pull request row of the issue: the snapshot is the record of
+//     the merge. The merged member then starts its next change (workflow's RouteRequest reads
+//     that snapshot, then StartRequestedChange), carrying the architect's request, and the change
+//     keeps the merge and follows it (Issue.NextChangeFollows).
+//   - The sibling never merged, so its todo reruns it as today (workflow's ReenterChild): no next
+//     change, no merge and no pull request row, since none was ever its own.
+//   - The open pull request stays, open, across both generations the release gives its issue.
+//
+// The architect then stops the merged member's first task and withdraws the request, which is
+// the change's one reason, since the merged pull request already holds the whole change. At the
+// next read of the checks the change ends with no pull request (workflow's endChange): the member
+// stands in verifying again at the same generation with its merge kept, and nothing queues a new
+// branch or an implementer's start for it.
+func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *testing.T) {
+	const parked, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
+	const mergedPR, openPR = 42, 43
+	merge := record.Merge{Repo: "acme/widgets", Number: mergedPR, Base: "main", Head: strings.Repeat("8", 40), SHA: strings.Repeat("6", 40),
+		MergedAt: time.Date(2026, 12, 16, 5, 16, 50, 0, time.UTC)}
+	a := newAdoptionHarness(t, 4)
+	ctx := context.Background()
+	lingered := time.Now().Add(-time.Hour)
+	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
+		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
+	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
+		Parent: record.ParentOf(parked), Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: sibling,
+		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B1", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: open, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: open,
+		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
+	if err := store.Transact(ctx, a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := a.records.PutMergeSnapshot(ctx, tx, member, merge); err != nil {
+			return err
+		}
+		if err := a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: member, Repo: merge.Repo, Number: mergedPR,
+			Branch: claim.IssueBranch(member), Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}); err != nil {
+			return err
+		}
+		return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: open, Repo: "acme/widgets", Number: openPR,
+			Branch: claim.IssueBranch(open), Base: "main", HeadSHA: strings.Repeat("4", 40), Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("seed the merged and the open pull request: %v", err)
+	}
+	pullRows := func(key string) int {
+		t.Helper()
+		return a.count(`select count(*) from pull_requests where issue = $1`, key)
+	}
+	defects := func(key string) []record.Defect {
+		t.Helper()
+		var got []record.Defect
+		if err := store.Transact(ctx, a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			got, err = a.records.Defects(ctx, tx, key)
+			return err
+		}); err != nil {
+			t.Fatalf("read the defects of %s: %v", key, err)
+		}
+		return got
+	}
+	keepsMerge := func(when string, got record.Issue) {
+		t.Helper()
+		if got.Merge.Number != merge.Number || got.Merge.Repo != merge.Repo || got.Merge.SHA != merge.SHA || got.Merge.Head != merge.Head || got.Merge.Base != merge.Base {
+			t.Fatalf("%s's merge %s = %+v, want the merge of #%d kept, %+v", member, when, got.Merge, mergedPR, merge)
+		}
+	}
+	if pullRows(member) != 1 {
+		t.Fatalf("%s holds %d pull request rows before the release, want its merged #%d", member, pullRows(member), mergedPR)
+	}
+	for _, key := range []string{member, sibling, open} {
+		status := "in_progress"
+		if key == member {
+			status = "testing"
+		}
+		a.shows(key, status, adoptionTree, 2, false)
+	}
+
+	if recorder := a.release(member, sibling, open); recorder.Code != http.StatusOK {
+		t.Fatalf("release of %s, %s and %s = %d %s, want released", member, sibling, open, recorder.Code, recorder.Body)
+	}
+
+	// The adoption gives each its generation 2, parked at done, and the release's todo its
+	// generation 3, which starts planning at a free slot of the live tree.
+	got := a.record(member)
+	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Planning {
+		t.Fatalf("%s after the release = %#v, want its next change 3 planning in the tree of %s", member, got, adoptionTree)
+	}
+	keepsMerge("after the release", got)
+	if got.NextChangeFollows != mergedPR || got.NextChangeFollowsRepo != merge.Repo {
+		t.Fatalf("%s's next change follows %s#%d, want %s#%d", member, got.NextChangeFollowsRepo, got.NextChangeFollows, merge.Repo, mergedPR)
+	}
+	if n := pullRows(member); n != 0 {
+		t.Fatalf("%s holds %d pull request rows after the release, want none: the adoption's clear deletes the merged row, and the snapshot keeps the merge", member, n)
+	}
+	var request record.Defect
+	for _, defect := range defects(member) {
+		if defect.Open() && defect.Kind == record.DefectKindRequest {
+			if request.ID != 0 {
+				t.Fatalf("%s carries a second open request %+v beside %+v, want the release's one", member, defect, request)
+			}
+			request = defect
+		}
+	}
+	if request.ID == 0 || request.Role != claim.RoleArchitect || request.CarriedBy != 3 {
+		t.Fatalf("%s's open request = %+v, want the architect's release request, carried by change 3", member, request)
+	}
+
+	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 || got.Phase != phase.Planning {
+		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3, planning, with no next change and no merge", sibling, got)
+	}
+	if n := pullRows(sibling); n != 0 {
+		t.Fatalf("%s holds %d pull request rows after the release, want none: no pull request was ever its own", sibling, n)
+	}
+	if got := defects(sibling); len(got) != 0 {
+		t.Fatalf("%s carries %+v after the release, want no request: its rerun carries none", sibling, got)
+	}
+
+	if got := a.record(open); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 {
+		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3", open, got)
+	}
+	if n := a.count(`select count(*) from pull_requests where issue = $1 and number = $2 and state = 'open'`, open, openPR); n != 1 || pullRows(open) != 1 {
+		t.Fatalf("%s holds %d open rows of #%d among %d rows after the release, want its open pull request kept, alone", open, n, openPR, pullRows(open))
+	}
+
+	// The architect stops the change's first task before it acts, and withdraws the request.
+	if stopped := stopTask(a.harness, a.architect.grant(t), member, plan.DefaultTask); stopped.Code != http.StatusOK {
+		t.Fatalf("stop the first task of %s = %d %s, want 200", member, stopped.Code, stopped.Body)
+	}
+	if got := a.record(member); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Planning {
+		t.Fatalf("%s after its task's stop = %#v, want it held from planning", member, got)
+	}
+	branchRows := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, string(record.OutboxKindIssueBranch))
+	withdrawn := withdrawDefectAs(a.harness, a.architect.grant(t), member, strconv.FormatInt(request.ID, 10),
+		fmt.Sprintf("The release asked for no new work: #%d, merged, holds the whole change.", mergedPR))
+	if withdrawn.Code != http.StatusOK || !strings.Contains(withdrawn.Body.String(), `"withdrawn"`) {
+		t.Fatalf("withdraw request %d of %s = %d %s, want withdrawn", request.ID, member, withdrawn.Code, withdrawn.Body)
+	}
+	a.apply("read-after-withdrawal", intake.CloseChecksRead{Issue: member, Generation: 3, ReadAt: time.Now().Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: member}}})
+
+	got = a.record(member)
+	if got.Phase != phase.Verifying || got.Generation != 3 || got.NextChange != 0 || got.Tree != adoptionTree {
+		t.Fatalf("%s after the withdrawal and a read = %#v, want it in verifying at generation 3 with its change ended", member, got)
+	}
+	keepsMerge("after its change ended", got)
+	if n := pullRows(member); n != 0 {
+		t.Fatalf("%s holds %d pull request rows after its change ended, want none: the change opened none", member, n)
+	}
+	if n := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, string(record.OutboxKindIssueBranch)); n != branchRows {
+		t.Fatalf("%s has %d branch rows after the withdrawal, want the %d it had: the end of the change makes no branch", member, n, branchRows)
+	}
+	if n := a.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $2`,
+		member, string(claim.RoleImplementer)); n != 0 {
+		t.Fatalf("%s has %d implementer starts queued, want none: no step of the change ran", member, n)
 	}
 }
 

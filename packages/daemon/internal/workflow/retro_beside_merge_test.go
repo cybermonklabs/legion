@@ -56,13 +56,15 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	return s.walk
 }
 
-// assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and,
-// after it, open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of
-// no phase naming the run, the retro's step row started under its claim, the claim spared and the
-// run's record open, bound 24 hours after that start). The retro's task says the issue is not
-// closed and that the retro holds neither the merge nor the close, and the merger's task names the
-// retro beside the merge and no wait for it (waitForTheRetro). It answers the merger's start and
-// the retro's.
+// assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and
+// open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of no phase
+// naming the run, the retro's step row started under its claim, the claim spared and the run's
+// record open, bound 24 hours after that start). The retro's task says the issue is not closed and
+// that the retro holds neither the merge nor the close, and the merger's task names the retro beside
+// the merge and no wait for it (waitForTheRetro). It answers the merger's start and the retro's.
+// The two rows come in the order the fact makes them: a merger's start the workflow core owes at
+// the move is written there, before the retro's, and one the engine hands the core (a sign-off's
+// move, startMove) is written at the fact's settle, after it, so no order is read.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)
@@ -71,10 +73,6 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 		t.Fatalf("starts of %s's merge since mark = %+v, want the merger's one", key, mergers)
 	}
 	retro = assertRetroOwed(t, pool, key, run, mark)
-	if at := slices.IndexFunc(supervises, func(r record.SuperviseRequest) bool { return r.RetroRun != 0 }); at < slices.IndexFunc(supervises,
-		func(r record.SuperviseRequest) bool { return r.Phase == phase.Merging }) {
-		t.Fatalf("the supervise rows of %s since mark = %+v, want the retro's start after the merger's", key, supervises)
-	}
 	for _, want := range []string{"This issue is not closed: the merger merges its pull request beside this retro.",
 		"holds neither the merge nor the close", "plan_rating and plan_reason", openMergedFindingsClause} {
 		if !strings.Contains(retro.Task, want) {
@@ -1006,7 +1004,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 		if err != nil {
 			return err
 		}
-		again, err = MergeForwardAskEnded(ctx, r.engine.store, tx, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
+		again, err = MergeForwardAskEnded(ctx, r.engine.store, r.engine.log, tx, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
 			Head: asked.Head, Base: asked.Base, Phase: asked.Phase, PullRequest: 42, Why: asked.Why}, reached, false, 0, 3, r.engine.now())
 		return err
 	})
