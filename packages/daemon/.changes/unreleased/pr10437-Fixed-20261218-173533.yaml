@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The daemon's `NATS connection restored` line now says the server is
+  `unknown: the client no longer reports it` when the connection had dropped again before the line
+  read its server, where it said `one the cluster advertised`, a server the client had not reached.
+time: 2026-12-18T17:35:33Z
+custom:
+    Issue: pr10437
