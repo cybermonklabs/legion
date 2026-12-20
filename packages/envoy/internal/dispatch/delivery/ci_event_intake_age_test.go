@@ -40,14 +40,20 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	}
 }
 
+// A changed created time records one unknown-size gap from the next sequence, starting at the
+// oldest uncommitted message where that is older than the last applied one: a delete removed every
+// message above the floor. Mutant: the gap starts at the last applied publish time.
 func TestCIGapWatchRecordsConsumerRecreation(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7, behindSince: now}
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedPublishedAt: now.Add(-time.Minute), consumerCreated: 7, behindSince: now.Add(-5 * time.Minute)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 20, consumerCreated: 8, now: now, maxAge: time.Hour}
 	got := findCIGaps(stored, reading, now)
 	if len(got.gaps) != 1 || got.gaps[0].firstSeq != 11 || got.gaps[0].count != 1 || got.position.consumerCreated != 8 {
 		t.Fatalf("finding = %+v, want one unknown-size gap from sequence 11 and the new consumer creation time", got)
+	}
+	if !got.gaps[0].from.Equal(stored.behindSince) {
+		t.Fatalf("gap from %s, want the oldest uncommitted message's time %s", got.gaps[0].from, stored.behindSince)
 	}
 }
 

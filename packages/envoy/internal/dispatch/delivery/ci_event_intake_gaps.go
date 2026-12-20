@@ -104,9 +104,10 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		from, to := stored.behindSince, now.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
 		if createdChanged {
+			// A delete removed every message above the floor, the oldest at behind_since.
 			reason = ciGapConsumerRecreated
 			from, to = stored.lastAppliedPublishedAt, now
-			if tooOld && stored.behindSince.Before(from) {
+			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
 				from = stored.behindSince
 			}
 		}
