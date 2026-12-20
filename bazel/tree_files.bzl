@@ -17,6 +17,9 @@ A file is kept where any of these holds:
   directories  its path is below one of them, a path from the repository's root (`.github`);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
+A file whose own name ends with one of drop_name_suffixes is left out where only names, prefixes,
+suffixes or directories keep it (`_test.go`, for a walk that skips test files); a file paths names
+is kept all the same.
 An output that keeps no file fails the analysis too: a check run over nothing proves nothing.
 """
 
@@ -24,6 +27,7 @@ def _tree_files_impl(ctx):
     names = {name: True for name in ctx.attr.names}
     prefixes = tuple(ctx.attr.name_prefixes)
     suffixes = tuple(ctx.attr.name_suffixes)
+    dropped = tuple(ctx.attr.drop_name_suffixes)
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
     paths = {path: False for path in ctx.attr.paths}
     kept = []
@@ -37,7 +41,7 @@ def _tree_files_impl(ctx):
             (prefixes and name.startswith(prefixes)) or
             (suffixes and name.endswith(suffixes)) or
             (directories and path.startswith(directories))
-        ):
+        ) or (dropped and name.endswith(dropped)):
             continue
         kept.append(file)
     missing = [path for path, found in paths.items() if not found]
@@ -52,6 +56,7 @@ tree_files = rule(
     implementation = _tree_files_impl,
     attrs = {
         "directories": attr.string_list(doc = "Directories, as paths from the repository's root: every file below one is kept."),
+        "drop_name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is left out, unless paths names it."),
         "name_prefixes": attr.string_list(doc = "A file whose own name starts with one of these is kept."),
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),

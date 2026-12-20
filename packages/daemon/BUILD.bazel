@@ -244,6 +244,36 @@ tree_files(
     name_suffixes = [".go"],
 )
 
+# The module's production Go files, for the source walks that read every Go file of the module but
+# its tests: every *.go file of :tree but a *_test.go file, testdata's among them, which each walk
+# skips itself, and the module's go.mod, which a walk finds the module's root by
+# (bazel/tree_files.bzl). An edit to a test file, a document, a prompt or any other file of the
+# module leaves those walks cached. Readers: internal/api's api_contract_walk_test, internal/dispatch's
+# dispatch_approval_scan_test, internal/record's record_copy_writers_test and internal/platform/pg's
+# pg_source_walk_test.
+# keep
+tree_files(
+    name = "go_source_files",
+    srcs = [":tree"],
+    drop_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+    names = ["go.mod"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# The module's Go test files, for the walks that read every test file of the module: every
+# *_test.go file of :tree, and the module's go.mod, which a walk finds the module's root by. An edit
+# to a production file, a document or any other file of the module leaves those walks cached.
+# Readers: internal/testtmp's testtmp_test and internal/fixtureenv's fixtureenv_test.
+# keep
+tree_files(
+    name = "go_test_sources",
+    srcs = [":tree"],
+    name_suffixes = ["_test.go"],
+    names = ["go.mod"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
 # Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go

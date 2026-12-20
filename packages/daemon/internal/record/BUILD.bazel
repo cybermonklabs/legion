@@ -156,8 +156,9 @@ go_library(
 )
 
 # The census of the copy's writers reads every production Go file of the daemon: it is
-# record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
-# change to the daemon outside this package's data reaches that part alone.
+# record_copy_writers_test's, whose data is //packages/daemon:go_source_files, every Go file of the
+# daemon module but its tests; record_test skips it, so a change to the daemon's Go files outside
+# this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
@@ -414,7 +415,7 @@ go_test_part(
         "-test.run",
         anchored(COPY_WRITERS),
     ],
-    data = ["//packages/daemon:tree"],
+    data = ["//packages/daemon:go_source_files"],
     # The census reads files alone, and testpg.Main opens no database until a test clones one, so
     # it starts no Postgres.
     tags = [
