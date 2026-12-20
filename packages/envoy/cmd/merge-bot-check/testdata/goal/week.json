@@ -44,7 +44,6 @@
       {
         "sha": "landed-c",
         "committed_at": "2026-12-09T07:00:00Z",
-        "number": 3,
         "pulls": [
           {
             "number": 3,
@@ -58,7 +57,6 @@
       {
         "sha": "landed-2",
         "committed_at": "2026-12-09T07:00:00Z",
-        "number": 2,
         "pulls": [
           {
             "number": 2,
@@ -72,7 +70,6 @@
       {
         "sha": "landed-1",
         "committed_at": "2026-12-09T07:00:00Z",
-        "number": 1,
         "pulls": [
           {
             "number": 1,
@@ -86,7 +83,6 @@
       {
         "sha": "0000000000000000000000000000000000000091",
         "committed_at": "2026-12-02T05:02:00Z",
-        "number": 91,
         "pulls": [
           {
             "number": 91,
@@ -100,7 +96,6 @@
       {
         "sha": "0000000000000000000000000000000000000090",
         "committed_at": "2026-12-02T05:01:00Z",
-        "number": 90,
         "pulls": [
           {
             "number": 90,

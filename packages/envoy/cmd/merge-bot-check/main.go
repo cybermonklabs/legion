@@ -62,6 +62,15 @@ type subcommand struct {
 	newRecord   func() any
 	collect     func(context.Context, *apiClient, options, any) error
 	check       func(any, options) result
+	// failFirst exits 1 for a FAIL over an UNKNOWN: each FAIL such a check reports comes only from
+	// inputs it read, so one decides the run.
+	failFirst bool
+}
+
+// failingFirst is command with failFirst set.
+func failingFirst(command subcommand) subcommand {
+	command.failFirst = true
+	return command
 }
 
 // newSubcommand pairs a record type with its collector and checker. The record each subcommand
@@ -88,10 +97,12 @@ var subcommands = []subcommand{
 		collectStaging, checkStaging),
 	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
-	newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's own first-parent history at --main-ref (run goal in a fetched checkout of the repository), which counts the merges into main, each commit's merged pull request read through GitHub's commits/pulls; Dispatch's recorded groups, stagings and merge journal back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover with their stacks, group runs, each landed staging's exact-tree job artifacts and the main record at its last merge. The runner job-minutes of both weeks, which gate nothing, come from --job-minutes-file, the file cmd/merge-bot-check/job-minutes.sh writes from the spend dataset for the same --from and --days.",
-		collectGoal, checkGoal),
-	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
-		collectPrivateNames, checkPrivateNames),
+	failingFirst(
+		newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's own first-parent history at --main-ref (run goal in a fetched checkout of the repository), which counts the merges into main, each commit's merged pull request read through GitHub's commits/pulls; Dispatch's recorded groups, stagings and merge journal back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover with their stacks, group runs, each landed staging's exact-tree job artifacts and the main record at its last merge. The runner job-minutes of both weeks, which gate nothing, come from --job-minutes-file, the file cmd/merge-bot-check/job-minutes.sh writes from the spend dataset for the same --from and --days.",
+			collectGoal, checkGoal)),
+	failingFirst(
+		newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
+			collectPrivateNames, checkPrivateNames)),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
 }
@@ -257,7 +268,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
-	if (command.name == "private-names" || command.name == "goal") && len(r.failures) > 0 {
+	if command.failFirst && len(r.failures) > 0 {
 		return 1
 	}
 	if len(r.unknown) > 0 {
