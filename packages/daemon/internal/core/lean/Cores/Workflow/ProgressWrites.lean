@@ -1742,7 +1742,7 @@ theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Mo
     simpa using hok
 
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
-nothing: it waits for its attestation (or, where its own work is on main, is rejoined after the returns), tells the
+nothing: it waits for its attestation (or, where its own pull request merged, is rejoined after the returns), tells the
 failed inputs' heads, and returns each failed input that passed to its last implementation step, idle
 (`moves_return`). The rejoin after the returns reads the attester again: it stands where the wait left it, since each
 return writes the task of a failed input, which the walk took passed, at an index the attester's, running, is not
@@ -1759,8 +1759,8 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
   dsimp only
   split
   · exact opt_failure_bind
-  generalize hT : (if (onMain (y.s.tasks.getD ti default) && !implements (y.s.tasks.getD ti default)) = true then y
-    else engineWait y ti) = x
+  generalize hT : (if (onMainByOwnPullRequest (y.s.tasks.getD ti default) &&
+      !implements (y.s.tasks.getD ti default)) = true then y else engineWait y ti) = x
   have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning ∧
       (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true ∧
       x.s.attests = y.s.attests ∧

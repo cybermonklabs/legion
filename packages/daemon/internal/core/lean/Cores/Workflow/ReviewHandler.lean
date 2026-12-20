@@ -71,14 +71,14 @@ A decided rule whose Go note changes only the core (the on-main gate of 15:49Z, 
 and the on-main needs, `attest-coverage-for-go.md`; the revocable returns, `input-return-for-go.md`, `rule-2-for-go.md`)
 does not change the review path, which keeps the engine's own readings.
 
-The engine's rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19 01:28:29Z) is
-the core's rejoin (`rejoinAttester`, `Step.lean`) without the core's effects: the task back at its first attesting
-place waiting for its join (`SettleAttest.Rejoined`), and the round of the step it enters cleared as the core's rejoin
-clears it (`clearRejoinedRound`, `rejoinedRow`: LEGION 2026-12-19 11:30:16Z, and ruling (A) at 12:50:38Z, which keeps a
-person's approval on an `unreported` reviewer's row). So a decision recorded before the rejoin decides no round of the
-new join, on the engine's rejoin as on the core's. The Go engine's twin writes the same: `returnAttested` rejoins an
-attester whose own pull request merged as the issue's work (`attestation.go:257-269`, `:338-340`) by `rejoinAttester`
-(`:344-390`), which clears the round by `clearRejoinedRound` (`:392-424`).
+The engine's rejoin of an attester whose own pull request merged as the issue's work (`engineRejoinAttester`, LEGION
+2026-12-19 01:28:29Z) is the core's rejoin (`rejoinAttester`, `Step.lean`) without the core's effects: the task back at
+its first attesting place waiting for its join (`SettleAttest.Rejoined`), and the round of the step it enters cleared
+as the core's rejoin clears it (`clearRejoinedRound`, `rejoinedRow`: LEGION 2026-12-19 11:30:16Z, and ruling (A) at
+12:50:38Z, which keeps a person's approval on an `unreported` reviewer's row). So a decision recorded before the rejoin
+decides no round of the new join, on the engine's rejoin as on the core's. The Go engine's twin writes the same:
+`returnAttested` rejoins an attester whose own pull request merged as the issue's work (`attestation.go:257-269`,
+`:338-340`) by `rejoinAttester` (`:344-390`), which clears the round by `clearRejoinedRound` (`:392-424`).
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -491,21 +491,21 @@ def engineRejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
 entry errs (`:254-256`); else it waits for its attestation, each failed input's head is told (`tellInputHead`, the told
 marks the core loads), and each failed input whose record state is passed, and only such (`:295-298`, FactNext §5
 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its start handed off; one with
-no implementation step errs (`:299-302`). An attester whose own work is on main is rejoined in place of that wait
-(`engineRejoinAttester`, `:257-269`, `:338-340`; LEGION 2026-12-19 01:28:29Z), after the inputs it fails are told and
-returned. "On main" is R7's one fact, `onMain`, as the core reads it: its own pull request merged, or its passed head on
-main (`passedHeadOnMain`). Go reads the merge alone (`ownPullRequestMerged`, `:259`), since no record holds the other
-way yet: the loader leaves `passedHeadOnMain` false, so the two agree on every state it gives; INFRA-6532 plan task
-t-g1-f3, which adds that read, switches Go's condition to the same fact. The core's revocable returns
-(`input-return-for-go.md`, `rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the
-children's hold of a returned input (`:309-327`) is deleted by the holds' note. -/
+no implementation step errs (`:299-302`). An attester whose own pull request merged as the issue's work is rejoined in
+place of that wait (`engineRejoinAttester`, `:257-269`, `:338-340`; LEGION 2026-12-19 01:28:29Z), after the inputs it
+fails are told and returned. Go and the copy read the merge alone (`ownPullRequestMerged`, `:259`;
+`onMainByOwnPullRequest`), not yet R7's two-way fact `onMain` (the merge, or the passed head on main,
+`passedHeadOnMain`): this pull request widens both to that fact at its rebase onto t-g1-ho, once t-g1-f3's read of the
+passed head on main is on main. The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the
+core's `returnAttested`, not the review path's; the children's hold of a returned input (`:309-327`) is deleted by the
+holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.isEmpty then
     failure
-  let rejoins := onMain t && !implements t
+  let rejoins := onMainByOwnPullRequest t && !implements t
   let mut st := if rejoins then st else engineWait st ti
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
@@ -887,12 +887,13 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
    mints no core effect (item 1); an input done, not passed, is failed but not returned, and the attester waits
    (item 3, `attestation.go:295-298`); on a plan that does not attest, `m`, with no implementation step before its
    review, runs its step again, its pass counted, as LEGION decided at 15:01Z (item 4);
-9. a rejection that fails an input whose work is not on main, by an attester that implements nothing and whose own work
-   is on main, keeps the fail and the input's return, and moves the attester by the rejoin form in the same step
-   (LEGION 2026-12-19 01:28:29Z, `engineRejoinAttester`): running again at its first attesting place, waiting for its
-   join, its Pass and JoinAttempt raised, its id, pull request, on-main facts and passed head kept, the join asked, and
-   its reviewer's row cleared of the request for changes, its review history kept (`clearRejoinedRound`). The control
-   is the route itself (`handler_leaves_unstood`), whose attester is not on main and still waits. -/
+9. a rejection that fails an input whose work is not on main, by an attester that implements nothing and whose own pull
+   request merged as the issue's work, keeps the fail and the input's return, and moves the attester by the rejoin form
+   in the same step (LEGION 2026-12-19 01:28:29Z, `engineRejoinAttester`): running again at its first attesting place,
+   waiting for its join, its Pass and JoinAttempt raised, its id, pull request, on-main facts and passed head kept, the
+   join asked, and its reviewer's row cleared of the request for changes, its review history kept
+   (`clearRejoinedRound`). The control is the route itself (`handler_leaves_unstood`), whose attester is not on main
+   and still waits. -/
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧

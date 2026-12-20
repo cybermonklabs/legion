@@ -254,8 +254,8 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(failedOrder) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
-	// An attester whose own work is on main waits for no report that could end its wait, so it rejoins
-	// below. Its own merge alone is read: no record holds the core's other way (PassedHeadOnMain) yet.
+	// An attester whose own pull request merged waits for no report that could end that wait, so it rejoins
+	// below. At its rebase onto t-g1-ho, after t-g1-f3's on-main read, t-g1-rha reads the two-way onMain here.
 	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, task)
 	if err != nil {
 		return err
