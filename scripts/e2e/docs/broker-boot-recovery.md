@@ -375,7 +375,7 @@ A connect-stage failure versus a TLS-stage failure is not per-call proof of a li
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
 The recorder, direct dialer/origin guard, kernel reader and their regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go`, `broker_boot_recovery_origin_test.go` and `broker_boot_recovery_kernel_test.go`), so they also compile in ordinary daemon tests.
-`TestBootDiagnosticsPreservesArmLabels` checks the persisted arm labels of the base, candidate and unpaced control and keeps unrecognized arm labels sanitized as `unknown`.
+`TestBootDiagnosticsPreservesArmLabels` checks that an unrecognized arm label is sanitized as `unknown`.
 The Docker owner/reaper and its fake-Docker suite are also tagless, in `broker_boot_recovery_docker_test.go` and `broker_boot_recovery_docker_owner_test.go` respectively.
 
 ### Attributing Dispatch's 503s

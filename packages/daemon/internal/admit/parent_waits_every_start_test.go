@@ -312,8 +312,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 // more. They are the words record.PhaseEnded.Message gives and the implementer's role message
 // carries.
 // internal/record's TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords reads the
-// three forms of the phase-ended message word for word, and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart reads the published texts.
+// three forms of the phase-ended message word for word.
 const (
 	// pwCommitAndPush is what the plain form and the implementer's form tell the worker of the
 	// phase that ended (%s).
@@ -957,10 +956,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// which finds a child filed under the parent, stops the tester into awaiting_children, holding
 	// testing, and drops the record's merge forward before it landed (R11: no role of a waiting
 	// parent works). The ask row still queued then finishes undelivered and wakes no role. The
-	// implementer is sent a role message that names the dropped merge forward (the daemon's
-	// TestParentWaitsHoldsEveryPhaseStart reads that a released implementer gets nothing of it),
-	// and the tester, whose hold was delivered, is told in the R10 message to write and push
-	// nothing more, with no `Commit and push`.
+	// implementer is sent a role message that names the dropped merge forward, and the tester,
+	// whose hold was delivered, is told in the R10 message to write and push nothing more, with no
+	// `Commit and push`.
 	t.Run("a merge forward an older daemon asked in testing, its hold delivered, is dropped when the next pass stops the tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

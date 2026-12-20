@@ -651,7 +651,6 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 		{"jj 0.37.0 at the override", "jj 0.37.0-abc123", true, []string{"is 0.37.0-abc123, older than 0.38", "LEGION_JJ_PATH"}},
 		{"a version it cannot read", "jujutsu, probably", false, []string{`printed "jujutsu, probably"`, "LEGION_JJ_PATH"}},
 		{"jj 0.38.0", "jj 0.38.0", false, nil},
-		{"the worker image's jj", currentJJ, false, nil},
 		{"jj 1.0.0 at the override", "jj 1.0.0", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

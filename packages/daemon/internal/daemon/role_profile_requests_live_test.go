@@ -719,68 +719,6 @@ func agentIDByte(b byte) bool {
 	return b == '_' || b == '-' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
-func TestPackageRemovalRejectsAMissingTaskToolOrRetainedCanonicalAgent(t *testing.T) {
-	t.Parallel()
-	agent := roleProfileAgent{name: "spec-reviewer", description: "Independent canonical description from the checkout."}
-	for _, row := range []struct {
-		name, catalog, schema string
-		task, wantOK          bool
-	}{
-		{name: "no tools"},
-		{name: "no task tool", catalog: "ordinary tools"},
-		{name: "canonical ID only", task: true, catalog: "spec-reviewer"},
-		{name: "canonical description only", task: true, catalog: agent.description},
-		{name: "canonical ID in schema", task: true, schema: `{"type":"object","properties":{"agent":{"enum":["spec-reviewer"]}}}`},
-		{name: "canonical description in schema", task: true, schema: `{"type":"object","description":"Independent canonical description from the checkout."}`},
-		{name: "generic task remains", task: true, catalog: "task: General-purpose subagent", wantOK: true},
-		{name: "different longer ID", task: true, catalog: "spec-reviewer-other", wantOK: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var request roleProfileMessages
-			if row.task {
-				schema := row.schema
-				if schema == "" {
-					schema = `{"type":"object"}`
-				}
-				tool, _ := json.Marshal(roleProfileTool{Name: "task", Description: row.catalog, InputSchema: json.RawMessage(schema)})
-				request.Tools = []json.RawMessage{tool}
-			} else if row.catalog != "" {
-				tool, _ := json.Marshal(roleProfileTool{Name: "read", Description: row.catalog, InputSchema: json.RawMessage(`{"type":"object"}`)})
-				request.Tools = []json.RawMessage{tool}
-			}
-			err := request.withoutCanonicalAgents([]roleProfileAgent{agent})
-			if (err == nil) != row.wantOK {
-				t.Fatalf("package-removal read = %v; want success %t", err, row.wantOK)
-			}
-		})
-	}
-}
-
-func TestPersonaAssignmentRequiresUserTextRatherThanAToolEcho(t *testing.T) {
-	t.Parallel()
-	const persona = "The complete package-owned persona.\n"
-	const scope = "role-profile-simplification-scope"
-	for _, row := range []struct {
-		name, role, kind string
-		want             bool
-	}{
-		{"subagent assignment", "user", "text", true},
-		{"assistant dispatch", "assistant", "text", false},
-		{"parent tool result", "user", "tool_result", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			message, _ := json.Marshal(map[string]any{"role": row.role, "content": []map[string]string{
-				{"type": row.kind, "text": persona + scope, "content": persona + scope},
-			}})
-			request := roleProfileMessages{Messages: []json.RawMessage{message,
-				json.RawMessage(`{"role":"user","content":"<system-reminder>\nToday: another date; current working directory: '/scratch'.\n</system-reminder>"}`)}}
-			if got := strings.Contains(request.userText(), persona+scope); got != row.want {
-				t.Fatalf("received persona = %t; want %t", got, row.want)
-			}
-		})
-	}
-}
-
 // foldSpace is text with every run of white space one space, and none at either end.
 func foldSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")

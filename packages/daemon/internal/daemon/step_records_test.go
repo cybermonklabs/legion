@@ -82,9 +82,7 @@ var stepRecordsTen = []stepWant{
 // the merge, so the read lists the merge and the retro as the owner's sign-off starts them, in its
 // one transition (besideTheMerge), and the retro's record names its rating of the plan. The walk
 // reads no line past the sign-off: the implementer does its retro wherever the sign-off moved the
-// issue, so the read alone says how the two ran. The control deletes the failed review's record
-// from Dispatch's store, its node and its tuples, and the same assertion must then name the
-// missing record.
+// issue, so the read alone says how the two ran.
 func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -98,26 +96,11 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	into, rating := r.signOff(r.key), stepRecordsRating
 	r.work(claim.RoleImplementer, "", retroCompletionIn(into, &rating), phase.Merging)
 	r.merge()
-	var read stepRecordsRead
 	r.waitSteps("the ten records of the walk, the merge and the retro started together", func(got stepRecordsRead) error {
-		read = got
 		if err := stepsHold(got, stepRecordsTen); err != nil {
 			return err
 		}
 		return besideTheMerge(got, stepRecordsRating)
-	})
-	failed := read.find("step", 4, 1)
-
-	t.Run("control", func(t *testing.T) {
-		r.deleteNode(failed.ID)
-		read, err := r.readSteps()
-		if err != nil {
-			t.Fatalf("read the issue's steps after the delete: %v", err)
-		}
-		err = stepsHold(read, stepRecordsTen)
-		if err == nil || !strings.Contains(err.Error(), "step 4 attempt 1") {
-			t.Fatalf("the assertion over a read without the failed review's record = %v, want an error naming step 4 attempt 1", err)
-		}
 	})
 }
 

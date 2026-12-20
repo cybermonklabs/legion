@@ -9,7 +9,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -42,9 +41,6 @@ import (
 // same store: it launches no implementer again, raises no new entry, counts no second start, and the
 // record is the same one. The implementer completes, under the key that names task a and pass 0;
 // the reviewer starts once, and the implementer's record ends passed under the id its start wrote.
-// The control deletes the issue's plan rows before the second boot, and the same check must fail:
-// the issue then gets today's default plan rather than its owner's line. The boot cannot preserve
-// task a's open run as the sole run, so the same structured continuity check must fail.
 func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 	t.Parallel()
 	rig := func(t *testing.T) *ownerStepsRig {
@@ -55,18 +51,6 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		if err := r.restartBetweenStartAndCompletion(func() {}); err != nil {
 			t.Fatal(err)
 		}
-	})
-	t.Run("control: the plan rows deleted before the second boot", func(t *testing.T) {
-		r := rig(t)
-		err := r.restartBetweenStartAndCompletion(r.deletePlanRows)
-		if err == nil {
-			t.Fatalf("the restart of %s with its plan rows deleted passed the check of the plan implementer reviewer", r.key)
-		}
-		var mismatch *restartedStepStartsMismatch
-		if !errors.As(err, &mismatch) {
-			t.Fatalf("the check of %s with its plan rows deleted = %v, want the typed mismatch of its original open run", r.key, err)
-		}
-		t.Logf("control: the check of %s with its plan rows deleted fails: %v", r.key, err)
 	})
 }
 

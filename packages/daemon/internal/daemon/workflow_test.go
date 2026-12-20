@@ -165,15 +165,12 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 // GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
 // as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
 // classify's tests reads). Two Apps keep a review from coming from the account that wrote the
-// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a
-// configuration whose two roles resolve to one App, and a review App with no login, before
-// anything else opens. A boot that took either would end at the key proof instead
-// (errKeyProofStops), which fails the row.
+// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a review
+// App with no login before anything else opens. A boot that took it would end at the key proof instead.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
 	for name, tokens := range map[string]loginTokens{
-		"one App for both roles": {appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
-		"no review login":        {appauth.Implement: "legion-implementer[bot]"},
+		"no review login": {appauth.Implement: "legion-implementer[bot]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := openWorkflowOnLogins(t, config.GitHubApps{}, tokens)

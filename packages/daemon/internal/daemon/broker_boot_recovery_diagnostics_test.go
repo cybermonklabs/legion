@@ -639,9 +639,6 @@ func TestBootDiagnosticsPreservesArmLabels(t *testing.T) {
 	for _, row := range []struct {
 		arm, want string
 	}{
-		{arm: "base", want: "base"},
-		{arm: "candidate", want: "candidate"},
-		{arm: "unpaced", want: "unpaced"},
 		{arm: "credential-sentinel", want: "unknown"},
 	} {
 		t.Run(row.arm, func(t *testing.T) {

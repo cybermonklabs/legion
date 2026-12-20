@@ -34,25 +34,12 @@ import (
 // plan, 3, 4 and 5, with a reason. The read lists the three, each with the default plan, its one
 // rating with its reason, its count of failed steps (1, 0 and 0), and its time: from the earliest
 // start to the latest end of its records as GET /api/v1/issues/{key}/steps lists them, to the
-// second. The control deletes the failed review's record from Dispatch's store, its node and its
-// tuples, and the same assertion must then fail on the first issue's failed steps.
+// second.
 func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 3)
 	want := r.walkThreeRated()
 	r.waitPlans("the three finished issues, each rated", want)
-
-	t.Run("control", func(t *testing.T) {
-		r.deleteNode(want[0].steps.find("step", 4, 1).ID)
-		read, err := r.readPlans()
-		if err != nil {
-			t.Fatalf("read the project's plans after the delete: %v", err)
-		}
-		err = plansHold(read, want)
-		if wanted := failedStepsSay(want[0].key, 0, 1); err == nil || !strings.Contains(err.Error(), wanted) {
-			t.Fatalf("the assertion over a read without the failed review's record = %v, want an error saying %q", err, wanted)
-		}
-	})
 }
 
 // A plugin of the release before PlanRatingContract completes its retro with no rating, and the

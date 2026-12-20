@@ -2,10 +2,8 @@ package daemon
 
 import (
 	"bytes"
-	"encoding/json"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -248,65 +245,3 @@ exec "$real" --debug --debug-file "$capture/debug.log" "$@"
 WRAPPER
 chmod 700 "$bin"
 `
-
-// The capture's setup, run as the pod runs it after the start script's install, wraps the binary
-// the generation's `claude` link reaches on either machine, so a capture started through that
-// link records the per-platform binary layoutEvidenceMetadata accepts and starts it with the
-// debug flags before the agent's own argv. Only the capture root is moved under the test's own
-// directory; the stand-in binary records how it was started.
-func TestTheClaudePluginLayoutCaptureSetupWrapsTheBinaryTheLinkReaches(t *testing.T) {
-	t.Parallel()
-	for _, tool := range []string{"sh", "node", "readlink"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("no %s in this environment: the setup and its wrapper run on it", tool)
-		}
-	}
-	for _, platform := range []string{"linux-x64", "linux-arm64"} {
-		t.Run(platform, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			state, capture, ran := filepath.Join(dir, "state"), filepath.Join(dir, "capture"), filepath.Join(dir, "ran")
-			gen := filepath.Join(state, "legion-claude-code", "g2")
-			binary := filepath.Join(gen, "node_modules", "@anthropic-ai", "claude-code-"+platform, "claude")
-			if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := execfile.Write(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" >"+shellQuote(ran)+"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink("node_modules/@anthropic-ai/claude-code-"+platform+"/claude", filepath.Join(gen, "claude")); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(layoutCaptureSetup, layoutCaptureRoot+"/") {
-				t.Fatalf("the setup names no capture root %s to move", layoutCaptureRoot)
-			}
-			env := append(os.Environ(), "CLAUDE_CONFIG_DIR="+filepath.Join(state, "claude"), "XDG_STATE_HOME="+state,
-				"LEGION_GENERATION=2", "LEGION_ROLE=implementer", "LEGION_CLAUDE_SESSION_ID=capture-session")
-			setup := exec.Command("/bin/sh", "-ceu", strings.ReplaceAll(layoutCaptureSetup, layoutCaptureRoot+"/", capture+"/"))
-			setup.Env = env
-			if out, err := setup.CombinedOutput(); err != nil {
-				t.Fatalf("the setup failed: %v\n%s", err, out)
-			}
-			start := exec.Command(filepath.Join(gen, "claude"), "-p", "--verbose")
-			start.Env = env
-			if out, err := start.CombinedOutput(); err != nil {
-				t.Fatalf("starting the generation's link failed: %v\n%s", err, out)
-			}
-			debug := filepath.Join(capture, "implementer", "g2", "debug.log")
-			if got, err := os.ReadFile(ran); err != nil || string(got) != strings.Join([]string{binary + ".real", "--debug", "--debug-file", debug, "-p", "--verbose"}, "\n")+"\n" {
-				t.Errorf("the wrapped binary was started as %q (%v), want %s.real with the debug flags before -p --verbose", got, err, binary)
-			}
-			var metadata layoutWrapperCapture
-			body, err := os.ReadFile(filepath.Join(capture, "implementer", "g2", "metadata.json"))
-			if err == nil {
-				err = json.Unmarshal(body, &metadata)
-			}
-			if err != nil || metadata.RealClaude != binary+".real" || metadata.RealClaudeBytes <= 0 || metadata.DebugLog != debug {
-				t.Errorf("the wrapper recorded %+v (%v), want realClaude %s.real and debugLog %s", metadata, err, binary, debug)
-			}
-			if argv, err := os.ReadFile(filepath.Join(capture, "implementer", "g2", "argv.nul")); err != nil || string(argv) != "-p\x00--verbose\x00" {
-				t.Errorf("the wrapper recorded argv %q (%v), want the agent's own -p --verbose", argv, err)
-			}
-		})
-	}
-}

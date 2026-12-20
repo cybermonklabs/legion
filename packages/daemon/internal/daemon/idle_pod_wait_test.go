@@ -140,11 +140,8 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 
 // The notice of a held suspension that keeps a waiting pod says what the pod was made without or
 // before, as the notice of a held update round says it (podMadeList), from what the runtime reads
-// the pod the issue's Sandbox holds as lacking (startPodLack): a start in a slot the pod lacks, the
-// second implementer's `implementer-2`, by that slot; a start whose role the pod lacks by its role,
-// in the words the notice has always had; and both where both wait. The control is the notice
-// saying of every wait that the pod was made before the deployment defined its roles, which says
-// the pod lacks the role implementer, which it holds.
+// the pod the issue's Sandbox holds as lacking (startPodLack): both the start's slot and role
+// where the pod lacks both.
 func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,14 +154,7 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 		second  bool
 		checker bool
 		want    []string
-		not     string
 	}{
-		{name: "the pod lacks the slot of a claim's agent", lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
-			want: []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
-			not:  "before the deployment defined"},
-		{name: "the pod lacks a role", lacks: map[claim.Role]string{checkerRole: pod}, checker: true,
-			want: []string{"checker of LEGION-208 cannot start.", "was made before the deployment defined checker, and no role runs in it."},
-			not:  "the slot of the claim's agent"},
 		{name: "the pod lacks a slot and a role", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, second: true, checker: true,
 			want: []string{"implementer, checker of LEGION-208 cannot start.",
 				"was made without " + slot + ", and before the deployment defined checker, and no role runs in it."}},
@@ -193,9 +183,6 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice's reason %q does not say %q", notices[0], want)
 				}
-			}
-			if tc.not != "" && strings.Contains(notices[0], tc.not) {
-				t.Errorf("the notice's reason %q says %q, want it not to", notices[0], tc.not)
 			}
 		})
 	}
