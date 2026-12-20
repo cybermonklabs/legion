@@ -495,7 +495,7 @@ func safeHorizon(ctx context.Context, deps Deps) (int64, error) {
 			return 0, fmt.Errorf("read the event log's newest event: %w", err)
 		}
 		if safe <= newest {
-			return safe, nil
+			return newest, nil
 		}
 		deps.Horizon.Reset()
 	}
