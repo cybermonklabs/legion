@@ -134,7 +134,7 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
 
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-			HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+			Report: tester.report("test", 1)}))
 		tasks := plannedTasks(t, h, key)
 		assertStands(t, tasks, "m", record.TaskDone, 2)
 		assertStands(t, tasks, "a", record.TaskRunning, 1)

@@ -80,6 +80,12 @@ func (r *answerRun) systemMessage() string {
 // (answerRun.check).
 const noAnswerWords = "Dispatch holds no answer"
 
+// saysNoAnswer reports whether text says Dispatch holds no answer: it writes noAnswerWords, in
+// any case.
+func saysNoAnswer(text string) bool {
+	return containsFold([]byte(text), []byte(noAnswerWords))
+}
+
 // fullAnswerWords are the words an answer says by that the question needs the full answer, as
 // answerRules has it say where the question asks about what no read the model can make returns.
 // To words that ask about the blocks between issues, the check refuses an answer none of whose

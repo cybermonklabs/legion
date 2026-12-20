@@ -1,5 +1,6 @@
--- 20261212195151_pull_request_window_unread_causes.up.sql — why the merge window's last read of a
--- pull request's fact left it unread.
+-- 20261212195151_pull_request_window_unread_causes.up.sql
+-- replaces: 20261212195151_pull_request_window_unread_causes.up.sql sha256:c0ed34a516a04775b25578a3dce4e68c0d360d5d8d5fb314a872f427db78a8a0
+-- Why the merge window's last read of a pull request's fact left it unread.
 --
 -- The window reconcile marks a fact of a pull request unread (pull_request_window_facts.unread)
 -- when its read of GitHub could not give it, and a head's checks unread
@@ -11,12 +12,15 @@
 --                  read of that head's CI record failed or found no record. Each statement that
 --                  edits unread edits it too (delivery.unreadSet): a mark puts in the answer it
 --                  was given for each fact it adds, and an edit that clears a fact takes that
---                  fact's answer out. A successful CI record read takes its head's reason out.
+--                  fact's answer out. A successful CI record read takes its head's reason out in
+--                  the transaction that answers the checks row, so checks that stay unread keep
+--                  their reason. A read of the row (delivery's readWindowPullRequests) takes an
+--                  answer only beside its fact's own mark.
 -- A null is no answer recorded.
 --
 -- The column is nullable with no default and no check, so the ALTER writes only the catalog.
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
--- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- The runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock.
 --
 -- The release before this one names its own columns in every write, so it serves on this schema,
 -- and it edits unread without unread_causes. The trigger pull_request_window_unread_causes makes
