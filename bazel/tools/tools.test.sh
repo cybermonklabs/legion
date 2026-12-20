@@ -155,7 +155,7 @@ case $tool in
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
-    declared tmux >/dev/null
+    names LEGION_TEST_TMUX tmux
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
     [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
     echo "tools.test.sh $tool: tmux -V printed: $out"
