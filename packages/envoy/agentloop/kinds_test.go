@@ -231,8 +231,8 @@ func TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow(t *testing.T) {
 }
 
 // A model asked for no thinking alone (EffortThinkingOff) reaches the Messages API with its
-// thinking disabled and no output_config effort, the request main sent for "off", and reaches Chat
-// Completions as "none", as "off" does.
+// thinking disabled and no output_config effort, and reaches Chat Completions as "none", as "off"
+// does.
 func TestEffortThinkingOffDisablesThinkingAndSendsNoEffort(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
@@ -254,7 +254,7 @@ func TestEffortThinkingOffDisablesThinkingAndSendsNoEffort(t *testing.T) {
 			}
 			if config, _ := body["output_config"].(map[string]any); config != nil {
 				if effort, sent := config["effort"]; sent {
-					t.Errorf("the call's output_config carries effort %v, want none, as main sent for off", effort)
+					t.Errorf("the call's output_config carries effort %v, want no effort", effort)
 				}
 			}
 		})

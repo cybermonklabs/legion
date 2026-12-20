@@ -119,9 +119,7 @@ type Model struct {
 
 // EffortThinkingOff asks a model for no thinking and leaves the rest of its reply at the
 // provider's default effort: on the Messages API thinking disabled with no output_config effort,
-// where "off" sends effort low beside it; on an OpenAI API it is "none", as "off" is. Rewrite asks
-// it: at effort low claude-opus-5-5's rewrites buried the decision, Rewrite's first rule
-// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
+// where "off" sends effort low beside it; on an OpenAI API it is "none", as "off" is.
 const EffortThinkingOff = "thinking-off"
 
 // validate is whether the model is one this package can call at all: it names a model and its

@@ -355,10 +355,10 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	return rig
 }
 
-// On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks the model exactly as
-// main does, thinking disabled and no output_config effort, and a Define asks for thinking
-// disabled at effort low (dispatch://INFRA-1588/artifact/effort-low-quality-md).
-func TestARewriteAsksAsMainDoesAndADefineAsksForEffortLow(t *testing.T) {
+// On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
+// disabled with no output_config effort, and a Define asks for thinking disabled at effort low
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
+func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{kind: agentloop.AnthropicMessages})
 	id := rig.ask(rewriteQuestion)
@@ -378,7 +378,7 @@ func TestARewriteAsksAsMainDoesAndADefineAsksForEffortLow(t *testing.T) {
 			calls["define"] = body
 		}
 	}
-	for name, want := range map[string]any{"rewrite": nil, "define": "low"} {
+	for _, name := range []string{"rewrite", "define"} {
 		body, made := calls[name]
 		if !made {
 			t.Fatalf("the stand-in got no %s request", name)
@@ -386,10 +386,12 @@ func TestARewriteAsksAsMainDoesAndADefineAsksForEffortLow(t *testing.T) {
 		if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
 			t.Errorf("the %s request's thinking is %v, want disabled", name, body["thinking"])
 		}
-		config, _ := body["output_config"].(map[string]any)
-		if effort, sent := config["effort"]; want == nil && sent || want != nil && effort != want {
-			t.Errorf("the %s request's output_config is %v, want effort %v", name, body["output_config"], want)
-		}
+	}
+	if config, _ := calls["rewrite"]["output_config"].(map[string]any); config["effort"] != nil {
+		t.Errorf("the rewrite request's output_config is %v, want no effort", config)
+	}
+	if config, _ := calls["define"]["output_config"].(map[string]any); config["effort"] != "low" {
+		t.Errorf("the define request's output_config is %v, want effort low", config)
 	}
 }
 
