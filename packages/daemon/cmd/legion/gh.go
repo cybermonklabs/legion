@@ -33,7 +33,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // as gh with its arguments untouched and the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
 // (ghroute.DirFor), which is the owner's own — the one directory the bundle holds for that
-// account, whose token reaches every repository its installation holds — except for a
+// account, whose token names the claim's repositories of that account — except for a
 // repository a configured rename moved to another owner, which is answered from the directory
 // of the owner holding it now. Every repository the command names is routed so, each on its own,
 // and every owner a selector names alone is routed to that owner's own directory, and they must
@@ -45,8 +45,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // repository routes to (ghconfig.RouteDir), or a controller's default owner's. A command it
 // cannot read for certain, one whose repositories route to two directories (two owners'
 // repositories, or a repository a rename moved beside another of the owner it moved from), one
-// naming an owner the bundle holds no directory for — an owner the role's App is not installed
-// on — and one naming a repository a pair moved to an owner the bundle holds no directory for are
+// naming an owner the bundle holds no directory for — an owner of no repository of the claim, or
+// one the role's App is not installed on — and one naming a repository a pair moved to an owner
+// the bundle holds no directory for are
 // refused, exit 2, naming why, and the real gh never runs: no token is ever sent for a repository
 // it cannot reach, but by one exception, R4 of dispatch://INFRA-3399 (ghroute.TargetOf): a call
 // that writes nothing, names only owners the bundle holds no directory for and names no
