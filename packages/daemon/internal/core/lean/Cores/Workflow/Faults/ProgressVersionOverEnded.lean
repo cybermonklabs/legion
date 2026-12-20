@@ -78,7 +78,7 @@ theorem control :
       joinInputs changedJoined.tasks (changedJoined.tasks.getD 4 default) = ([], true) := by
   refine ⟨EngineWrite.versionChange endedS v2c (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel), by decide +kernel, ?_,
+    (by decide +kernel) (by decide +kernel) (by decide +kernel), by decide +kernel, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
   unfold Contract
   refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
