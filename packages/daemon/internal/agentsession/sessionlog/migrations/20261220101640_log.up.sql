@@ -8,10 +8,11 @@ create table schema_version (
 
 -- A session's head row. Its lock orders the session's appends and assigns each next seq
 -- (head_seq), so no global id cursor exists. The lease columns fence the driver's writes, judged
--- by the database's clock. pending_inputs, pending_wake, open_turn, open_calls, state, workspace
--- and child_end_published summarise what the log holds, kept by the same transaction that appends
--- the event they follow from, so a driver resumes and Wake finds unfinished work without reading
--- the log. An ended session's wake inputs are no unfinished work: its core takes no input.
+-- by the database's clock. pending_inputs, pending_wake, open_turn, open_calls, state, workspace,
+-- compact_pending and child_end_published summarise what the log holds, kept by the same
+-- transaction that appends the event they follow from, so a driver resumes and Wake finds
+-- unfinished work without reading the log. An ended session's inputs and requests are no
+-- unfinished work: its core takes none.
 create table sessions (
     id uuid primary key,
     parent_id uuid references sessions (id),
@@ -34,9 +35,11 @@ create table sessions (
     pending_inputs bigint[] not null default '{}',
     pending_wake bigint[] not null default '{}',
     open_calls text[] not null default '{}',
+    compact_pending boolean not null default false,
+    close_pending boolean not null default false,
     child_end_published boolean not null default false,
     unfinished boolean generated always as (
-        (state = 'open' and cardinality(pending_wake) > 0)
+        (state = 'open' and (cardinality(pending_wake) > 0 or compact_pending or close_pending))
         or open_turn > 0
         or cardinality(open_calls) > 0
         or (state = 'ended' and parent_id is not null and not child_end_published)
@@ -58,7 +61,7 @@ create table events (
     kind text not null check (kind in (
         'input', 'turn_started', 'model_reply', 'tool_planned', 'tool_started', 'tool_result',
         'cancel_requested', 'compact_requested', 'close_requested', 'workspace_set', 'cancel_applied',
-        'turn_ended', 'checkpoint', 'doc_revision', 'session_ended', 'child_end_published'
+        'compaction_failed', 'turn_ended', 'checkpoint', 'doc_revision', 'session_ended', 'child_end_published'
     )),
     at timestamptz not null default clock_timestamp(),
     author text not null check (author in ('gateway', 'driver', 'executor')),
@@ -97,15 +100,16 @@ create table agent_definitions (
     body bytea not null
 );
 
--- Where each executor serves, and the hash of the bearer token it accepts.
+-- Where each executor serves, and the bearer token it accepts, which a driver sends.
 create table executors (
     id text primary key,
     url text not null,
-    token_hash text not null
+    token text not null
 );
 
 -- The group roles a deployment's logins join, one per part of the harness. Roles belong to the
--- server, not the database, so a second database's migration finds them made.
+-- server, not the database, so a second database's migration finds them made, or makes them at
+-- the same moment.
 do $$
 declare
     name text;
@@ -124,21 +128,28 @@ $$;
 
 grant usage on schema public to agentsession_driver, agentsession_gateway, agentsession_executor, agentsession_reader;
 
--- The reader reads everything; the driver reads and writes everything but deletes nothing.
-grant select on all tables in schema public to agentsession_reader, agentsession_driver, agentsession_gateway, agentsession_executor;
-grant insert, update on sessions, events, output_chunks, agent_definitions, executors to agentsession_driver;
+-- The reader reads everything but an executor's token.
+grant select on schema_version, sessions, events, output_chunks, agent_definitions to agentsession_reader;
+grant select (id, url) on executors to agentsession_reader;
+
+-- The driver reads and writes everything, and deletes nothing.
+grant select on schema_version to agentsession_driver;
+grant select, insert, update on sessions, events, output_chunks, agent_definitions, executors to agentsession_driver;
 
 -- The gateway creates sessions, appends inputs and stores definitions. Its appends lock and update
 -- a session's summary, not its lease, so it can take no lease.
+grant select on sessions, events, output_chunks, agent_definitions to agentsession_gateway;
 grant insert on sessions, events, agent_definitions to agentsession_gateway;
 grant update (head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
-    child_end_published, workspace) on sessions to agentsession_gateway;
+    compact_pending, close_pending, child_end_published, workspace) on sessions to agentsession_gateway;
 
--- The executor writes its fenced tool_started, its results and chunks, and its own record.
+-- The executor writes its fenced tool_started, its results and chunks, and its own record, whose
+-- token it gives but does not read back.
+grant select on sessions, events, output_chunks to agentsession_executor;
 grant insert on events, output_chunks, executors to agentsession_executor;
 grant update (head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
-    child_end_published, workspace) on sessions to agentsession_executor;
-grant update (url, token_hash) on executors to agentsession_executor;
+    compact_pending, close_pending, child_end_published, workspace) on sessions to agentsession_executor;
+grant select (id, url), update (url, token) on executors to agentsession_executor;
 
 -- A table a later migration makes is readable by the reader and writable by the driver at once.
 alter default privileges in schema public grant select on tables to agentsession_reader, agentsession_driver;

@@ -197,6 +197,8 @@ type lockedHead struct {
 	state             State
 	checkpointSeq     int64
 	childEndPublished bool
+	compactPending    bool
+	closePending      bool
 	workspace         *event.WorkspaceRef
 	workspaceSet      bool
 	changed           bool
@@ -214,9 +216,10 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	h := &lockedHead{sid: sid}
 	var state string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published
+			checkpoint_seq, child_end_published, compact_pending, close_pending
 		from sessions where `+where+` for no key update`, args...)).Scan(
-		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished)
+		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
+		&h.compactPending, &h.closePending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -241,11 +244,12 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 		workspace = &text
 	}
 	_, err := tx.Exec(ctx, pg.Write(`update sessions set head_seq = $2, pending_inputs = $3, pending_wake = $4,
-			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9,
+			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9, compact_pending = $12,
+			close_pending = $13,
 			workspace = case when $10 then $11::jsonb else workspace end
 		where id = $1`,
 		h.sid, h.seq, h.pendingInputs, h.pendingWake, h.openTurn, h.openCalls, string(h.state), h.checkpointSeq,
-		h.childEndPublished, h.workspaceSet, workspace))
+		h.childEndPublished, h.workspaceSet, workspace, h.compactPending, h.closePending))
 	return err
 }
 
@@ -296,7 +300,13 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
-			h.checkpointSeq = seq
+			h.checkpointSeq, h.compactPending = seq, false
+		}
+		return seq, false, err
+	case event.KindCompactionFailed:
+		seq, err := h.insert(ctx, tx, ev)
+		if err == nil {
+			h.compactPending = false
 		}
 		return seq, false, err
 	case event.KindSessionEnded:
@@ -330,17 +340,19 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if b.DeliveryID == "" && ev.Kind != event.KindCancelRequested {
+	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
 	}
-	if b.DeliveryID != "" {
-		first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
-		if err != nil || found {
-			return first, found, err
-		}
+	first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
+	if err != nil || found {
+		return first, found, err
 	}
-	if opts.IfIdle && (h.openTurn > 0 || len(h.pendingWake) > 0) {
+	busy := h.openTurn > 0 || len(h.pendingWake) > 0
+	if opts.IfIdle && busy {
 		return 0, false, ErrBusy
+	}
+	if opts.IfBusy && !busy {
+		return 0, false, ErrIdle
 	}
 	wake := b.Wake
 	if ev.Kind == event.KindInput && len(opts.WakeWhenAllOf) > 0 {
@@ -383,6 +395,10 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 			h.pendingInputs = append(h.pendingInputs, seq)
 			h.pendingWake = append(h.pendingWake, seq)
 		}
+	case event.KindCompactRequested:
+		h.compactPending = true
+	case event.KindCloseRequested:
+		h.closePending = true
 	case event.KindWorkspaceSet:
 		h.workspace, h.workspaceSet = b.Workspace, true
 	}

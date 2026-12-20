@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"slices"
 	"strconv"
@@ -30,9 +31,11 @@ const DSNSetting = "harness.postgres_dsn_file"
 const DefaultLease = 30 * time.Second
 
 // Config is the log's configuration. Lease is how long an Acquire or a Renew holds a lease, by the
-// database's clock; a test shortens it.
+// database's clock; a test shortens it. Log takes the log's lines, the process's default logger
+// where it is nil.
 type Config struct {
 	Lease time.Duration
+	Log   *slog.Logger
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
@@ -49,7 +52,11 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultLease
 	}
-	pool, err := pg.Open(ctx, dsn)
+	var opts []pg.Option
+	if cfg.Log != nil {
+		opts = append(opts, pg.WithLog(cfg.Log))
+	}
+	pool, err := pg.Open(ctx, dsn, opts...)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}

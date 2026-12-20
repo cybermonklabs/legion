@@ -131,8 +131,18 @@ type OutputChunk struct {
 }
 
 // CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
-// the turn running when it reads it.
-type CancelRequested struct{}
+// the turn running when it reads it. Like an input, it is kept once per delivery id.
+type CancelRequested struct {
+	DeliveryID string `json:"delivery_id"`
+}
+
+// CompactionFailed is the body of KindCompactionFailed: the driver's compaction by Method failed
+// for Reason, after spending Usage.
+type CompactionFailed struct {
+	Method Method `json:"method"`
+	Reason string `json:"reason"`
+	Usage  Usage  `json:"usage"`
+}
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
 // empty for the agent definition's order. Like an input, it is kept once per delivery id.

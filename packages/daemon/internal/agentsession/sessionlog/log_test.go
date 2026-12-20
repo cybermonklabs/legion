@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,19 +26,28 @@ import (
 // openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
+	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
+	return l
+}
+
+// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
+// test's, and the buffer.
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Lease: lease})
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if n, err := l.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("migrate an empty database: applied %d, %v; want 1, nil", n, err)
+	if n, err := l.Migrate(ctx); err != nil || n > 1 {
+		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
 	}
-	return l
+	return l, lines
 }
 
 func newSession(t *testing.T, l *PG) uuid.UUID {
