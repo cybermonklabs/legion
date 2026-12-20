@@ -9,11 +9,11 @@ import {
   EVENTS,
   entry,
   judgeRun,
-  RUNNER_SESSION,
   RUNS,
   S_B,
   SHADOW,
   shadowArgs,
+  WAKE_SESSION,
   wake,
 } from "./fixtures/graph-items-audit.ts";
 
@@ -66,7 +66,7 @@ test("check-shadow reads the judge runs of the window's entries, a second packet
     [`${old}-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
     [`${old}-p4r7s1-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
   };
-  // The runner's own log says those runs belong to an entry two days before the window.
+  // The state directory's log says those runs belong to an entry two days before the window.
   const before = writeRuns(runs, [earlier, ...SHADOW]);
   const records = [earlier, ...SHADOW];
   expect((await run(shadowArgs(before, writeSnapshot()), { records })).code).toBe(0);
@@ -168,7 +168,7 @@ test.each([
     "line 2 is no wake record",
   ],
 ])(
-  "check-shadow reads the runner's Dispatch writes as unknown, never pass, with %s",
+  "check-shadow reads a wake's Dispatch writes as unknown, never pass, with %s",
   async (_, wakes, words) => {
     const file = join(writeRuns(RUNS, [], wakes), "wakes.jsonl");
     const r = await run(shadowArgs(dirname(file), writeSnapshot()), { records: SHADOW });
@@ -181,7 +181,7 @@ test.each([
   }
 );
 
-test("check-shadow reads the runner's Dispatch writes as unknown when wakes.jsonl cannot be read", async () => {
+test("check-shadow reads a wake's Dispatch writes as unknown when wakes.jsonl cannot be read", async () => {
   const state = writeRuns(RUNS);
   rmSync(join(state, "wakes.jsonl"));
   const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
@@ -214,7 +214,7 @@ test("check-shadow reads the actor of each wake from the last one before the win
     records: SHADOW,
   });
   expect(clean.output).toContain("check-shadow: PASS");
-  expect(clean.output).toContain(`session ${RUNNER_SESSION}, session ${second}`);
+  expect(clean.output).toContain(`session ${WAKE_SESSION}, session ${second}`);
   expect(clean.code).toBe(0);
 
   const events = [...EVENTS, comment(55, "2026-12-10T07:00:00.000000Z", second)];
