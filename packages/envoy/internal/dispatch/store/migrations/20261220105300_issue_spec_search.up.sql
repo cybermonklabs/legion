@@ -20,11 +20,16 @@
 -- so head || spec never passes the limit where the spec row holds a vector, and an issue whose spec
 -- row is null keeps its own row whole.
 --
--- issue_search_owed holds the writes a version of a primary document owes its issue: part 'issue',
--- issues.search rewritten whole from the newest spec (before the cutover), and part 'spec', the
--- spec row written from it. A background pass writes each in a bounded transaction of its own, so
--- the version write enters no spec lexeme in either GIN. lexemes is the spec's lexeme count, which
--- sizes the pass's batches.
+-- A version of a primary document writes no issues row (artifact_versions_issues_search): it
+-- records what it owes its issue in issue_search_owed, part 'issue' (before the cutover: issues.search
+-- rewritten whole from the newest spec, so the release before still finds the new spec once the pass
+-- has run) and part 'spec' (the spec row written from the newest spec; after the cutover also the
+-- issue row's head where that row is still whole). A background pass writes each in a bounded
+-- transaction of its own, so the version write enters no spec lexeme in either GIN. lexemes is the
+-- spec's lexeme count, which sizes the pass's batches.
+--
+-- A title write rewrites no embeddings row that holds a vector (embeddings_enqueue_issue): it
+-- records the issue in embeddings_issue_owed, which the queue embeds in its own transaction.
 --
 -- issue_spec_search_state is the fill's cursor (fill_cursor, fill_retry, filled_at), the cutover
 -- (cut_at; cut_refused_at, set by envoy-dispatch issue-search-widen, holds it off) and the narrowing
@@ -38,8 +43,9 @@
 --
 -- Locks: the one table of an earlier migration this takes a lock on is search_term_queue, ACCESS
 -- EXCLUSIVE for its new column, which every item write inserts into, so it waits at most 500 ms as
--- 20261101182522 gives. The rest are new tables and functions. Rolling back before the cutover is an
--- image rollback; after it, issue-search-widen first (the down file says why).
+-- 20261101182522 gives. The rest are new tables, functions and function bodies, so no other table
+-- is locked. Rolling back before the cutover is an image rollback; after it, issue-search-widen
+-- first (the down file says why).
 set local lock_timeout = '500ms';
 
 create table issue_spec_search (
@@ -114,3 +120,77 @@ create function issue_spec_search_cut() returns boolean
 language sql stable as $$
   select cut_at is not null from issue_spec_search_state
 $$;
+
+create or replace function issues_search() returns trigger language plpgsql as $$
+begin
+  if issue_spec_search_cut() and not exists (
+    select 1 from issue_spec_search s where s.issue_key = new.key and s.search is null
+  ) then
+    new.search := issue_head_vector(new.key, new.title);
+  else
+    new.search := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
+  end if;
+  new.title_lexemes := title_lexemes(new.title);
+  return new;
+end $$;
+
+create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $$
+declare
+  v_key text;
+begin
+  select i.key into v_key
+  from artifacts a join issues i on i.key = a.issue_key
+  where a.id = new.artifact_id and a.is_primary;
+  if found and not exists (
+    select 1 from artifact_versions v
+    where v.artifact_id = new.artifact_id and v.number > new.number and v.markdown is not null
+  ) then
+    insert into issue_search_owed as o (issue_key, part, lexemes, owed_at, next_attempt_at)
+    select v_key, p.part, coalesce(length(new.search), 0), now(), now()
+      from unnest(case when issue_spec_search_cut() then array['spec'] else array['issue', 'spec'] end) as p(part)
+    on conflict (issue_key, part) do update
+      set lexemes = excluded.lexemes,
+          owed_at = greatest(excluded.owed_at, o.owed_at + interval '1 microsecond'),
+          next_attempt_at = excluded.next_attempt_at;
+  end if;
+  return null;
+end $$;
+
+-- Before the cutover every issue row holds its spec whole, so a spec row changes no reader's
+-- vector and queues nothing; the issue row's own rewrite queues the issue.
+create function issue_spec_search_queue() returns trigger language plpgsql as $$
+begin
+  if issue_spec_search_cut() then
+    insert into search_items_queue (kind, item_id) values ('issue', new.issue_key);
+    insert into search_term_queue (kind, issue_key, part, old_search)
+    values ('issue', new.issue_key, 'spec',
+            case when tg_op = 'UPDATE' then coalesce(old.search, ''::tsvector) else ''::tsvector end);
+  end if;
+  return null;
+end $$;
+create trigger issue_spec_search_queue after insert or update on issue_spec_search
+  for each row execute function issue_spec_search_queue();
+
+-- A title write rewrites no embeddings row that holds a vector, which would enter the unchanged
+-- vector in both HNSW indexes again: as a spec version does (20261215120225), it writes the issue's
+-- text only to a vectorless row no claim holds, under the owner key's shared try, and otherwise
+-- records the issue owed for the queue to embed in its own transaction.
+create or replace function embeddings_enqueue_issue() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' then
+    perform 1 from embeddings e
+    where e.kind = 'issue' and e.id = new.key and e.embedding is null
+    for update skip locked;
+    if not (found and pg_try_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || 'issue' || '/' || split_part(new.key, '#', 1), 0))) then
+      insert into embeddings_issue_owed (issue_key, owed_at, next_attempt_at)
+      values (new.key, now(), now())
+      on conflict (issue_key) do update
+        set owed_at = greatest(excluded.owed_at, embeddings_issue_owed.owed_at + interval '1 microsecond'),
+            next_attempt_at = excluded.next_attempt_at;
+      perform pg_notify('dispatch_embeddings', '');
+      return new;
+    end if;
+  end if;
+  perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, issue_embedding_spec(new.key)));
+  return new;
+end $$;
