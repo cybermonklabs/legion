@@ -774,7 +774,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
     (gitHubWrite_pr s pr fun h => absurd h.1 hnm) (gitHubKeepsOwn_of_recorded (Or.inl hopen)), ?_, ?_⟩
   · unfold EventOK
-    simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
+    simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest, hopen, hcommit]
   · have hstand : standing t = Implementing := by
       unfold standing
       simp only [hidleT.1, beq_self_eq_true, Bool.true_or, ↓reduceIte]
