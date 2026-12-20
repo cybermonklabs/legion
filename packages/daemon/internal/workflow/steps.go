@@ -138,6 +138,19 @@ func standingSteps(s TaskScope) []standing {
 	return steps
 }
 
+// rerunsAt says whether place is the place of the stale step that runs again in place while s's
+// task stands at its merge: the task waits for nothing at its merge and place is the first of its
+// reruns (record.PlanTask.Reruns, which the workflow core alone writes). That step's run is open
+// while the task stands at its merge, so the end rule does not hold it over (runOverByStanding), as
+// the workflow core's runOver does not.
+func rerunsAt(s TaskScope, place record.StepPlace) bool {
+	if !s.awaitsMerge() || s.walk.Wait != record.StepWaitNone || place.Kind != record.PlaceStep {
+		return false
+	}
+	task, ok := s.plan.TaskOf(s.walk.Task)
+	return ok && len(task.Reruns) > 0 && task.Reruns[0] == int64(place.Place) && place.Task == s.walk.Task
+}
+
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
 // task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn, as
 // LineOf reads it, then standingStep): the role that works that task's step and the identity of

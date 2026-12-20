@@ -164,10 +164,11 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
 // another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
-// tree lingers, unless that step is the task's merge and that merge can still land in the linger
-// (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
-// tree stays the engine's.
+// stands in no step at r's place (stepStanding) and r is not the run of the stale step that runs
+// again in place while the task stands at its merge (its first rerun place; CHECK's S3OnMain finding
+// of 2026-12-20 11:25Z), or, where it does stand there, while the issue's tree lingers, unless that
+// step is the task's merge and that merge can still land in the linger (MergeCannotLand false, the
+// engine's mergeCanLand). The linger rule of the other members of the tree stays the engine's.
 //
 // Obligations (C5): runOver decides alone, and opens, closes and withdraws nothing. A run the place
 // starting again or the tree's linger makes over is ended by endOverRuns, which withdraws, as run
@@ -188,7 +189,8 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	}
 	t := s.Tasks[ti]
 	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
+	rerun := stands && t.Line[place-1].Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == r.Place
+	if !stands || place != r.Place && !rerun {
 		return true
 	}
 	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
