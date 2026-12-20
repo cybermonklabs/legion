@@ -1,3 +1,5 @@
+-- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:2be4f0b666c18d937faae47240152e24e02af8fe5a6ce74b72845a69ebd134af
+--
 -- 20261124122030_issue_role_holders_any_role.up.sql — a role holder of a role the deployment defines.
 --
 -- A Legion deployment defines roles of its own in its settings (`roles`), and a step of an issue's
@@ -5,22 +7,22 @@
 -- an issue, whatever its role (PUT /api/v1/issues/{key}/role-holders, api/issue_role_holders.go),
 -- and the check 20261116163813 put on issue_role_holders.role names the six alone, so the route
 -- refused the whole set of an issue with a live claim of such a role, and the daemon dropped it.
--- The route now takes a role of the role grammar but the controller's (legionrole.IsRole), and
+-- The route takes a role of the role grammar but the controller's (legionclaim.IsRole), and
 -- this check takes the same names: `^[a-z][a-z0-9-]{0,31}$`, other than `controller`, which is the
 -- project's role and no issue's.
 --
 -- The check widens what the table takes and narrows nothing, so it rolls
--- (packages/envoy/cmd/dispatch/README.md, "Database migrations"): the release before this one
--- writes only the six, each a name of the grammar, and reads a stored role as text, ordering a role
--- it does not list last. It is dropped without `cascade` and added back `not valid`, which records
--- the check for every row written from now on and reads no stored row: every stored row was written
--- under the narrower check, which no name of it can fail. Each statement is one of the census's
--- catalog-only forms (pgmigrate's catalogOnlyAlterTable), so it is exempt from the table size limit
--- at any size, and holds ACCESS EXCLUSIVE on issue_role_holders for its catalogue write alone, under
--- the runner's lock_timeout. No row is refused or rewritten, so the census answers 0. Rolling back
--- past this migration is an image rollback alone while no row names a role outside the six; once
--- one does, that row is deleted, or the check widened again by hand, before an earlier set is
--- restored.
+-- (`internal/dispatch/store/README.md`): the release before this one
+-- writes only the six, each a name of the grammar, and reads a stored role as text, ordering a
+-- role it does not list last. It is dropped without `cascade` and added back `not valid`, which
+-- records the check for every row written from now on and reads no stored row: every stored row
+-- was written under the narrower check, which no name of it can fail. Each statement holds
+-- ACCESS EXCLUSIVE on issue_role_holders for its catalog write alone, under the runner's lock
+-- timeout, and refuses and rewrites no row. Rollback is an image rollback alone while no row
+-- names a role outside the six; once one does, that row is deleted, or the check widened again by
+-- hand, before an earlier set is restored.
+-- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:d06bc1f2e023b191a9f293c792923d099d874aa0f20af32bb28ac4776a6ca7a2
+-- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:a984fed1e3a4970fb117388890f2ce365121306073a2e775ad5cdc62dc848003
 alter table issue_role_holders
   drop constraint issue_role_holders_role_check,
   add constraint issue_role_holders_role_check
