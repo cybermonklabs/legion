@@ -20,6 +20,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
