@@ -100,15 +100,20 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
       D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
+  have hR0 : rerunDone gateBase = gateBase := RerunDone.rerunDone_fixed _ (by decide +kernel)
   have hAb : A = gateBase := hA.still fun y hy => by
+    obtain ⟨R, ⟨hR, -⟩, hs⟩ := hy
+    rw [hR, hR0] at hs
     have hc : SettleChain gateBase y := by
-      obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hy
+      obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hs
       exact (hr (by decide +kernel) (by decide +kernel)).2
     rw [chain_is_the_copy (by decide +kernel) rfl rfl hc, base_still]
   have hL : AttestationsSettled gateBase A := by
     have h := hA.last
     rw [hAb] at h ⊢
-    exact h
+    obtain ⟨R, ⟨hR, -⟩, hs⟩ := h
+    rw [hR, hR0] at hs
+    exact hs
   obtain ⟨hRW, hT⟩ := settled_chain (moves_of_settled hL)
   obtain ⟨-, -, -, -, hno, hlin, -⟩ := keeps4_fields hRW.1
   have hno' : A.s.openRuns = [] := by rw [hno]; decide +kernel

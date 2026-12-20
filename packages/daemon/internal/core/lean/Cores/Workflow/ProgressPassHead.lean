@@ -966,7 +966,7 @@ theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
+  SettleRepeat.settle_inv2 Ph (fun _ _ hx => Ph.rejoinAttester hx) (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by

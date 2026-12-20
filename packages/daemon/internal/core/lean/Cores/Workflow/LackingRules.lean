@@ -24,8 +24,9 @@ otherwise as before.
 
 - `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
   implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
-  `rejoinsUnread` names (`RejoinedBy`); and leaves every other task as it was. `returnLacking_returns` is the
-  statement over a pass (`ReturnsLacking`), which the copy's meets.
+  `rejoinsUnread` names (`RejoinedBy`) where no task verifies, and leaves it as it was where one does (`rejoinAttester`
+  rejoins nothing while a task verifies); leaves every other task as it was; and makes no task verify, nor ends a
+  verification. `returnLacking_returns` is the statement over a pass (`ReturnsLacking`), which the copy's meets.
 - `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input for a task whose own pull request
   did not merge to main: where it opens, the task's own head's read found every input (`gate_opens_on_own_head_read`).
   A task that merges and waits there is returned by `returnLacking_spec`; it reaches the gate again only at the head of
@@ -248,16 +249,17 @@ JoinAttempt raised (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = Rejoined X) ∧ ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- The rejoin of the task at `n`, which implements nothing: only index `n` written (`RejoinedBy`), no start
-removed. -/
+/-- The rejoin of the task at `n`, which implements nothing, where no task verifies (`rejoinAttester`'s guard): only
+index `n` written (`RejoinedBy`), no start removed. -/
 theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false) :
+    (hi : implements (x.s.tasks.getD n default) = false)
+    (hv : (x.s.tasks.any fun t => t.state == TaskVerifying) = false) :
     (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) ∧
     ∀ i, Rows.starts i x ≤ Rows.starts i (rejoinAttester x n) := by
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
-  · rw [rejoin_full x n hi hok]
+  · rw [rejoin_full x n hv hi hok]
     refine ⟨by simp [rejoinedFrom], fun j hj => ?_, ⟨fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩,
       fun i => ?_⟩
     · simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
@@ -267,12 +269,43 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
   · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
 
+/-- Two lists of tasks of one length that agree at each index on whether the task verifies agree on whether any task
+verifies. -/
+theorem lacking_any_congr {a b : List Task} (hl : b.length = a.length)
+    (h : ∀ j, j < b.length → ((b.getD j default).state = TaskVerifying ↔ (a.getD j default).state = TaskVerifying)) :
+    (b.any fun t => t.state == TaskVerifying) = (a.any fun t => t.state == TaskVerifying) := by
+  cases ha : a.any fun t => t.state == TaskVerifying
+  · exact any_verifying_of hl (fun i hi hv => (h i hi).1 hv) ha
+  · cases hb : b.any fun t => t.state == TaskVerifying
+    · exact absurd (any_verifying_of hl.symm (fun i hi hv => (h i (by omega)).2 hv) hb) (by rw [ha]; decide)
+    · rfl
+
+/-- A task the settle's last pass returns or rejoins passed or waits at the merge's gate, so it does not verify. -/
+theorem lacking_case_not_verifying {t : Task} (h : (t.state == TaskPassed ||
+    t.state == TaskRunning && t.wait == WaitAttestation && merges t) = true) : t.state ≠ TaskVerifying := by
+  intro hv
+  have h1 : (TaskVerifying == TaskPassed) = false := by decide
+  have h2 : (TaskVerifying == TaskRunning) = false := by decide
+  rw [hv] at h
+  simp [h1, h2] at h
+
+theorem returnsLacking_verifying {s : State} {t : Task} (h : returnsLacking s t = true) : t.state ≠ TaskVerifying := by
+  unfold returnsLacking at h
+  simp only [Bool.and_eq_true] at h
+  exact lacking_case_not_verifying h.1.2
+
+theorem rejoinsUnread_verifying {s : State} {t : Task} (h : rejoinsUnread s t = true) : t.state ≠ TaskVerifying := by
+  unfold rejoinsUnread at h
+  simp only [Bool.and_eq_true] at h
+  exact lacking_case_not_verifying h.1.1.2
+
 /-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
 (`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the current generation,
 passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task it
 rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's decision of 2026-12-17
-08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z) stands rejoined (`RejoinedBy`); every other
-task is as it was; no start is removed. -/
+08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z) stands rejoined (`RejoinedBy`) where no task
+verifies, and as it was where one does (`rejoinAttester` rejoins nothing while a task verifies); every other task is as
+it was; no start is removed; and a task verifies after the pass where one did before it. -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -280,37 +313,45 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       (returnsLacking st.s (st.s.tasks.getD j default) = true →
         ReturnedBy st out (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
       (rejoinsUnread st.s (st.s.tasks.getD j default) = true →
-        RejoinedBy (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
+        ((st.s.tasks.any fun t => t.state == TaskVerifying) = false →
+          RejoinedBy (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
+        ((st.s.tasks.any fun t => t.state == TaskVerifying) = true →
+          out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
       (returnsLacking st.s (st.s.tasks.getD j default) = false →
         rejoinsUnread st.s (st.s.tasks.getD j default) = false →
         out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
-    ∀ i, Rows.starts i st ≤ Rows.starts i out := by
+    (∀ i, Rows.starts i st ≤ Rows.starts i out) ∧
+    (out.s.tasks.any fun t => t.state == TaskVerifying) = (st.s.tasks.any fun t => t.state == TaskVerifying) := by
   dsimp only
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
+  let V := st.s.tasks.any fun t => t.state == TaskVerifying
   let P : Nat → Stepping → Prop := fun n x =>
     Contract x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     (∀ j < st.s.tasks.length,
       (j < n → returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
-      (j < n → rejoinsUnread st.s (X j) = true → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+      (j < n → rejoinsUnread st.s (X j) = true →
+        (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧ (V = true → x.s.tasks.getD j default = X j)) ∧
       (¬ (j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)) →
         x.s.tasks.getD j default = X j)) ∧
-    ∀ i, Rows.starts i st ≤ Rows.starts i x
+    (∀ i, Rows.starts i st ≤ Rows.starts i x) ∧
+    (x.s.tasks.any fun t => t.state == TaskVerifying) = V
   have hfin : ∀ x, P st.s.tasks.length x →
       x.s.tasks.length = st.s.tasks.length ∧
       (∀ j < st.s.tasks.length,
         (returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
-        (rejoinsUnread st.s (X j) = true → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
+        (rejoinsUnread st.s (X j) = true →
+          (V = false → RejoinedBy (X j) (x.s.tasks.getD j default)) ∧ (V = true → x.s.tasks.getD j default = X j)) ∧
         (returnsLacking st.s (X j) = false → rejoinsUnread st.s (X j) = false → x.s.tasks.getD j default = X j)) ∧
-      ∀ i, Rows.starts i st ≤ Rows.starts i x := by
-    rintro x ⟨-, hids, hall, hst⟩
+      (∀ i, Rows.starts i st ≤ Rows.starts i x) ∧ (x.s.tasks.any fun t => t.state == TaskVerifying) = V := by
+    rintro x ⟨-, hids, hall, hst, hv⟩
     refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun hr => (hall j hj).1 hj hr,
-      fun hu => (hall j hj).2.1 hj hu, fun hr hu => (hall j hj).2.2 (by simp [hr, hu])⟩, hst⟩
+      fun hu => (hall j hj).2.1 hj hu, fun hr hu => (hall j hj).2.2 (by simp [hr, hu])⟩, hst, hv⟩
   rw [returnLacking_eq]
   split
   · rename_i hg
     simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
-    refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun hu => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _⟩
+    refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun hu => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _, rfl⟩
     · exfalso
       unfold returnsLacking at hr
       rcases hg with hg | hg <;> simp [hg] at hr
@@ -318,10 +359,10 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       unfold rejoinsUnread at hu
       rcases hg with hg | hg <;> simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
-      fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
+      fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _, rfl⟩ ?_)
     intro n hn x hx
     refine ⟨lackingStep st.s (st.s.tasks.getD n default) x, rfl, ?_⟩
-    obtain ⟨hcx, hids, hall, hst⟩ := hx
+    obtain ⟨hcx, hids, hall, hst, hvx⟩ := hx
     have hlenx : x.s.tasks.length = st.s.tasks.length := by simpa using congrArg List.length hids
     have hxn : x.s.tasks.getD n default = X n := (hall n hn).2.2 (by omega)
     have hidn : (x.s.tasks.getD n default).id = (st.s.tasks.getD n default).id := by rw [hxn]
@@ -371,8 +412,17 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           exact ⟨hk.1, hk.2.2.2⟩
         · rw [hyx j hjn]
           exact ⟨rfl, rfl⟩
+      have hvy : (y.s.tasks.any fun t => t.state == TaskVerifying) = V := by
+        refine (lacking_any_congr hlen' fun j hj => ?_).trans hvx
+        by_cases hjn : j = n
+        · subst hjn
+          rw [hxn]
+          have h1 : (y.s.tasks.getD j default).state ≠ TaskVerifying := by
+            rcases hent.2.1 with h | h <;> rw [h] <;> decide
+          exact ⟨fun h => absurd h h1, fun h => absurd h (returnsLacking_verifying hr)⟩
+        · rw [hyx j hjn]
       refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
-        fun i => Nat.le_trans (hst i) (hge i)⟩
+        fun i => Nat.le_trans (hst i) (hge i), hvy⟩
       · by_cases hjn' : j = n
         · subst hjn'
           refine ⟨hkeyR, ?_, hent⟩
@@ -401,7 +451,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
         rw [hr', Bool.false_and]
       by_cases hu : rejoinsUnread st.s (X n) = true
-      · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z)
+      · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z), unless a task verifies
         have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
         have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
@@ -409,7 +459,23 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
           rw [hkk]
         rw [hstepEq]
+        cases hV : V
+        case true =>
+          -- a task verifies: the rejoin changes nothing (`rejoinAttester`'s guard)
+          rw [rejoin_verifying x n (by rw [hvx]; exact hV)]
+          refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst, hvx⟩
+          · by_cases hjn' : j = n
+            · subst hjn'; exact absurd hrj hr
+            · exact (hall j hj).1 (by omega) hrj
+          · by_cases hjn' : j = n
+            · subst hjn'; exact ⟨fun h => Bool.noConfusion h, fun _ => hxn⟩
+            · exact (hall j hj).2.1 (by omega) huj
+          · by_cases hjn' : j = n
+            · subst hjn'; exact hxn
+            · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+        case false =>
         obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
+          (by rw [hvx]; exact hV)
         rw [hxn] at hrej
         generalize rejoinAttester x n = y at hlen' hothers hrej hge ⊢
         have hcy := contract_congr hcx hlen' fun j hj => by
@@ -424,8 +490,20 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
               exact ⟨rfl, rfl⟩
           · rw [hothers j hjn]
             exact ⟨rfl, rfl⟩
+        have hvy : (y.s.tasks.any fun t => t.state == TaskVerifying) = V := by
+          refine (lacking_any_congr hlen' fun j hj => ?_).trans hvx
+          by_cases hjn : j = n
+          · subst hjn
+            rw [hxn]
+            have h1 : (y.s.tasks.getD j default).state ≠ TaskVerifying := by
+              obtain ⟨h1, h2⟩ := hrej
+              cases hok : (stepAt (X j) (firstAttesting (X j))).2
+              · rw [h2 hok]; exact rejoinsUnread_verifying hu
+              · rw [h1 hok]; show TaskRunning ≠ TaskVerifying; decide
+            exact ⟨fun h => absurd h h1, fun h => absurd h (rejoinsUnread_verifying hu)⟩
+          · rw [hothers j hjn]
         refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩,
-          fun i => Nat.le_trans (hst i) (hge i)⟩
+          fun i => Nat.le_trans (hst i) (hge i), hvy⟩
         · by_cases hjn' : j = n
           · subst hjn'
             exact absurd hrj hr
@@ -434,7 +512,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             exact ⟨r1, Nat.lt_of_lt_of_le r2 (hge _), r3⟩
         · by_cases hjn' : j = n
           · subst hjn'
-            exact hrej
+            exact ⟨fun _ => hrej, fun h => Bool.noConfusion h⟩
           · rw [hothers j hjn']
             exact (hall j hj).2.1 (by omega) huj
         · by_cases hjn' : j = n
@@ -448,7 +526,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           unfold lackingStep
           simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
         rw [hstepEq]
-        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst⟩
+        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_⟩, hst, hvx⟩
         · by_cases hjn' : j = n
           · subst hjn'; exact absurd hrj hr
           · exact (hall j hj).1 (by omega) hrj

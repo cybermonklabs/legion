@@ -266,12 +266,14 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
-  · rw [clearRejoinedRound_eq, mootOwed_eq]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
-    · exact absurd hw waitJoin_ne
-    · have hf := (List.mem_filter.1 ho).2
-      simp [hot] at hf
+  · split
+    · exact Calm.refl _
+    · rw [clearRejoinedRound_eq, mootOwed_eq]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+      rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+      · exact absurd hw waitJoin_ne
+      · have hf := (List.mem_filter.1 ho).2
+        simp [hot] at hf
 
 /-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
@@ -316,7 +318,8 @@ theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
+  SettleRepeat.settle_inv2 (fun x => AgentInv x.s) (fun x ti hx => calm_keeps (rejoin_calm x ti) hx)
+    (fun x hx => settlePass_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 

@@ -507,7 +507,8 @@ theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (se
 
 /-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+  SettleRepeat.settle_inv2 (AddsOwes a) (fun _ _ hx => AddsOwes.rejoinAttester hx) (fun _ hx => AddsOwes.settlePass hx)
+    x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by

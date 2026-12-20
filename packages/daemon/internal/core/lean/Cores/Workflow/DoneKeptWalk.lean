@@ -843,7 +843,8 @@ theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
+  SettleRepeat.settle_inv2 (KeepsPast a) (fun _ _ hx => KeepsPast.rejoinAttester hx)
+    (fun _ hx => KeepsPast.settlePass hx) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
