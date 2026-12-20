@@ -2840,16 +2840,18 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-// message posts under a row's key and checks the marker first. The marker also settles a retry
-// after KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
+// message posts a notice as a comment under a row's key, and checks first for the row's marker in
+// the issue's comments and in the messages a daemon before comments posted its notices as, so a
+// notice posted just before an upgrade is not posted again. The marker also settles a retry after
+// KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+	bodies, err := r.dispatch.PostBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
+		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
 	for _, body := range bodies {
 		if strings.Contains(body, marker) {
@@ -2862,11 +2864,11 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			return err
 		}
 		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this message links, with status %d and code %s.", refusal.Status, refusal.Code)
+			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
@@ -2875,10 +2877,10 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
 			// A prior attempt may have posted before an artifact refusal changed the body. Retry
 			// without wrapping the refusal so the next marker read can find that post.
-			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
+			return fmt.Errorf("post Dispatch comment for %s under %s: %v", row.Issue, key, err)
 		}
 	}
-	return fmt.Errorf("post Dispatch message for %s: %w", row.Issue, err)
+	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
 }
 
 func messageKey(project string, row int64) string {

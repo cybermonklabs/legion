@@ -1929,10 +1929,11 @@ async function headFromCommitConnection(
 }
 
 /**
- * The reason of a return: the daemon's own message of the move, as backwardMoveReason writes it.
- * It answers null where no message of this role's move stands in the window around the return,
- * and the line that reads it holds `reasonRead` to that answer: a reason nothing answered is a
- * reason not read, and the return rests on no claim at all.
+ * The reason of a return: the daemon's own post of the move, as backwardMoveReason writes it, a
+ * comment or, from a daemon before comments, a message. It answers null where no post of this
+ * role's move stands in the window around the return, and the line that reads it holds
+ * `reasonRead` to that answer: a reason nothing answered is a reason not read, and the return rests
+ * on no claim at all.
  */
 export async function reasonOf(
   dispatch: DispatchReader,
@@ -1940,17 +1941,21 @@ export async function reasonOf(
   record: { role: string },
   at: string
 ): Promise<string | null> {
-  const messages = await dispatch.get<MessageRead[]>(`/api/v1/issues/${issue}/messages`);
+  const route = `/api/v1/issues/${issue}`;
+  const posts = [
+    ...(await dispatch.get<Comment[]>(`${route}/comments`)),
+    ...(await dispatch.get<MessageRead[]>(`${route}/messages`)).map(({ message }) => message),
+  ];
   const moment = timeOf(at);
   const form =
     /^Legion moved this issue from (\S+) back to (\S+) at the ([a-z]+)'s request(?::\s*|,\s*)?([\s\S]*)$/;
   let found: { at: number; reason: string } | null = null;
-  for (const read of messages) {
-    const body = read.message.body ?? "";
+  for (const post of posts) {
+    const body = post.body ?? "";
     const match = form.exec(body.trim());
     if (match === null) continue;
     if (match[3] !== record.role) continue;
-    const when = timeOf(read.message.created_at);
+    const when = timeOf(post.created_at);
     if (when === null || moment === null) continue;
     if (when < moment - 120_000 || when > moment + 900_000) continue;
     const reason = (match[4] ?? "").split("\n\n<!--")[0]?.trim() ?? "";

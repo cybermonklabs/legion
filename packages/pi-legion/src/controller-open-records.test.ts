@@ -41,9 +41,9 @@ interface FakeEvent {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
-/** An issue of the project, with the session that filed it, its asks, its messages and its events.
- *  A read at a cut sees the issue as its newest event at the cut that carries its labels left it,
- *  and sees no issue that has no such event. */
+/** An issue of the project, with the session that filed it, its asks, its comments, its messages
+ *  and its events. A read at a cut sees the issue as its newest event at the cut that carries its
+ *  labels left it, and sees no issue that has no such event. */
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -52,6 +52,7 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
+  readonly comments: { readonly created_at: string; readonly body: string }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
 }
@@ -65,6 +66,7 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     closed_at: null,
     created_by: createdBy,
     asks: [],
+    comments: [],
     messages: [],
     events: [],
   };
@@ -134,14 +136,14 @@ function fakeDispatch(issues: FakeIssue[]) {
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
         return {
-          payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
+          payload: rows.map(({ asks: _a, comments: _c, messages: _m, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
           })),
         };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages|events)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|comments|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
@@ -154,6 +156,15 @@ function fakeDispatch(issues: FakeIssue[]) {
         const after = Number(url.searchParams.get("after") ?? "0");
         return {
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
+        };
+      }
+      if (part === "comments") {
+        return {
+          payload: found.comments.map((comment, index) => ({
+            id: `c-${index}`,
+            deleted_at: null,
+            ...comment,
+          })),
         };
       }
       return {
@@ -368,6 +379,41 @@ describe("a read of the open records", () => {
     expect(text).toContain("dispatch://ACME-3/ask/a-2");
     expect(text).not.toContain("ACME-2");
     expect(text).not.toContain("a-3");
+  });
+
+  test("takes a close reason posted as a comment, and one posted as a message, whichever is the last before the close", async () => {
+    const closedAt = iso(START - 10 * 60 * 1_000);
+    const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
+    commented.status = "done";
+    commented.closed_at = closedAt;
+    commented.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    commented.comments.push(
+      { created_at: iso(START - 11 * 60 * 1_000), body: "done: ACME-7 is P1." },
+      { created_at: iso(START - 5 * 60 * 1_000), body: "A comment after the close." }
+    );
+    const messaged = issue("ACME-4", "Drop the old flag", "ses_old");
+    messaged.status = "done";
+    messaged.closed_at = closedAt;
+    messaged.comments.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    messaged.messages.push({
+      created_at: iso(START - 11 * 60 * 1_000),
+      body: "done: the flag is gone.",
+    });
+    const dispatch = fakeDispatch([commented, messaged]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    const outcomes = Object.fromEntries(
+      read.closed.map((record) => [
+        record.kind === "ask" ? record.id : record.key,
+        record.outcome,
+      ])
+    );
+    expect(outcomes).toEqual({
+      "ACME-1": "done: ACME-7 is P1.",
+      "ACME-4": "done: the flag is gone.",
+    });
   });
 
   test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {

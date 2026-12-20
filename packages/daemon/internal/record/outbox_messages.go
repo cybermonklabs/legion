@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// MessagePost is a Dispatch message body. The runner posts it as Posted: the body, then its outbox
+// MessagePost is the body of a notice the daemon posts as a comment on its issue, the payload of an
+// outbox row of kind dispatch_message. The runner posts it as Posted: the body, then its outbox
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's

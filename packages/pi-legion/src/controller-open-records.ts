@@ -264,22 +264,31 @@ async function issueAsks(
   return { open, closed };
 }
 
-/** The last message closed issue `key` holds from before its close, `closedAt`: the reason that a
- *  close with `--reason` posts. Undefined when it holds none. */
+/** The last comment or message closed issue `key` holds from before its close, `closedAt`: the
+ *  reason that a close with `--reason` posts, as a comment or, from a client before comments, as a
+ *  message. A comment anchored in a document or on an ask's thread is no such reason. Undefined
+ *  when it holds neither. */
 async function closingMessage(
   client: RecordsClient,
   key: string,
   closedAt: string
 ): Promise<string | undefined> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/messages`;
+  const issue = `/api/v1/issues/${encodeURIComponent(key)}`;
+  const comments = `${issue}/comments`;
+  const messages = `${issue}/messages`;
+  const posts = [
+    ...rowsOf(await readJSON(client, comments), comments).filter(
+      (comment) => comment.anchor == null && comment.ask_id == null && comment.artifact_id == null
+    ),
+    ...rowsOf(await readJSON(client, messages), messages).map((thread) => row(thread.message)),
+  ];
   const closed = Date.parse(closedAt);
   let last: { readonly at: number; readonly body: string } | undefined;
-  for (const thread of rowsOf(await readJSON(client, path), path)) {
-    const message = row(thread.message);
-    if (message === undefined || message.deleted_at != null) continue;
-    const at = Date.parse(text(message.created_at));
+  for (const post of posts) {
+    if (post === undefined || post.deleted_at != null) continue;
+    const at = Date.parse(text(post.created_at));
     if (Number.isNaN(at) || at > closed || (last !== undefined && at < last.at)) continue;
-    last = { at, body: text(message.body) };
+    last = { at, body: text(post.body) };
   }
   return last === undefined ? undefined : summary(last.body);
 }

@@ -251,7 +251,7 @@ func TestTheLiveBoardMovesAnIssuePastEachStatusWriteAndMessage(t *testing.T) {
 		t.Fatalf("write ABC-1's status: %v", err)
 	}
 	read("the status write", 2)
-	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
+	if err := client.PostComment(t.Context(), "ABC-1", "a message", ""); err != nil {
 		t.Fatalf("post a message on ABC-1: %v", err)
 	}
 	read("the message", 3)
@@ -310,7 +310,7 @@ func TestTheLiveBoardsReadersAgreeOnAnIssuesSequence(t *testing.T) {
 		t.Fatalf("write ABC-1's status: %v", err)
 	}
 	agree("the status write", 6, true)
-	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
+	if err := client.PostComment(t.Context(), "ABC-1", "a message", ""); err != nil {
 		t.Fatalf("post a message on ABC-1: %v", err)
 	}
 	agree("the message", 7, true)

@@ -72,9 +72,9 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		t.Fatalf("outbox rows after recovery = %d, want finished row", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).PostBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	markers := 0
 	for _, body := range bodies {
@@ -83,16 +83,16 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		}
 	}
 	if markers != 1 {
-		t.Fatalf("outbox-marked messages = %d in %#v, want one post across crash recovery", markers, bodies)
+		t.Fatalf("outbox-marked posts = %d in %#v, want one post across crash recovery", markers, bodies)
 	}
 }
 
-// A long READY packet posts whole and reads back byte for byte. Dispatch bounds a message body
-// block by block, so a 40,000-unit packet of ordinary paragraphs is taken; its message.created
+// A long READY packet posts whole and reads back byte for byte. Dispatch bounds a comment body
+// block by block, so a 40,000-unit packet of ordinary paragraphs is taken; its comment.created
 // event carries only the first part of it and says so (body_truncated), which leaves the outbox's
-// marker off the end of the event's body. The runner reads such a body from the message itself,
+// marker off the end of the event's body. The runner reads such a body from the comment itself,
 // so the row run again after a crash before its finish finds its own marker and posts nothing,
-// and the issue holds exactly one message.
+// and the issue holds exactly one comment.
 func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -131,17 +131,17 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("outbox rows after recovery = %d, want the row posted and finished", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).PostBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	if want := packet.Posted(id); len(bodies) != 1 || bodies[0] != want {
-		t.Fatalf("Dispatch messages = %d of %d characters, want the 40,000-character packet posted once, whole, under row %d's marker",
+		t.Fatalf("Dispatch posts = %d of %d characters, want the 40,000-character packet posted once, whole, under row %d's marker",
 			len(bodies), len(strings.Join(bodies, "")), id)
 	}
-	cut, truncated := messageCreatedEvent(t, baseURL, token, issue)
+	cut, truncated := commentCreatedEvent(t, baseURL, token, issue)
 	if !truncated || strings.Contains(cut, record.MessageMarker(id)) {
-		t.Fatalf("the message.created event carries %d characters (truncated=%v), want a cut body with no marker in it", len(cut), truncated)
+		t.Fatalf("the comment.created event carries %d characters (truncated=%v), want a cut body with no marker in it", len(cut), truncated)
 	}
 }
 
@@ -167,12 +167,12 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).PostBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	if len(bodies) != 0 {
-		t.Fatalf("Dispatch messages = %#v, want the refused post on no issue", bodies)
+		t.Fatalf("Dispatch posts = %#v, want the refused post on no issue", bodies)
 	}
 	var kind string
 	var payload []byte
@@ -195,7 +195,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 
 // A done write posts its reason on the issue before it writes the status, and the reason here is
 // one block over Dispatch's own block bound, which Dispatch refuses on every attempt. Against the
-// real server: no message is on the issue, the status is set all the same, and the issue's
+// real server: no comment is on the issue, the status is set all the same, and the issue's
 // architect is told what was refused and that the status stands. Without that, the daemon's
 // record would read done while the Dispatch issue kept the status it had, and nobody would know.
 func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch(t *testing.T) {
@@ -223,12 +223,12 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := client.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := client.PostBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	if len(bodies) != 0 {
-		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
+		t.Fatalf("Dispatch posts = %#v, want the refused reason on no issue", bodies)
 	}
 	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
@@ -487,9 +487,18 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	}
 }
 
-// messageCreatedEvent is the issue's message.created event as Dispatch serves it: the body the
-// event carries, and whether Dispatch says that body is only the first part of the message's.
-func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
+// postEvent is an event of an issue's log as Dispatch serves it: its type, the body it carries,
+// and whether Dispatch says that body is only the first part of the post's.
+type postEvent struct {
+	Type    string `json:"type"`
+	Payload struct {
+		Body          string `json:"body"`
+		BodyTruncated bool   `json:"body_truncated"`
+	} `json:"payload"`
+}
+
+// postEvents is the first page of the issue's event log, oldest first.
+func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
@@ -506,23 +515,36 @@ func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bo
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET the issue's events = %s", response.Status)
 	}
-	var events []struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Body          string `json:"body"`
-			BodyTruncated bool   `json:"body_truncated"`
-		} `json:"payload"`
-	}
+	var events []postEvent
 	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
 		t.Fatalf("decode the issue's events: %v", err)
 	}
-	for _, event := range events {
-		if event.Type == "message.created" {
+	return events
+}
+
+// commentCreatedEvent is the issue's comment.created event as Dispatch serves it: the body the
+// event carries, and whether Dispatch says that body is only the first part of the comment's.
+func commentCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
+	t.Helper()
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if event.Type == "comment.created" {
 			return event.Payload.Body, event.Payload.BodyTruncated
 		}
 	}
-	t.Fatal("the issue has no message.created event")
+	t.Fatal("the issue has no comment.created event")
 	return "", false
+}
+
+// markedEvents are the types of the issue's events, oldest first, whose body carries marker.
+func markedEvents(t *testing.T, baseURL, token, issue, marker string) []string {
+	t.Helper()
+	var marked []string
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if strings.Contains(event.Payload.Body, marker) {
+			marked = append(marked, event.Type)
+		}
+	}
+	return marked
 }
 
 type crashAfterPostStore struct{ record.Store }

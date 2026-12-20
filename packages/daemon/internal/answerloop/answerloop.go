@@ -309,6 +309,11 @@ const (
 	ReasonUnmetered    Reason = Reason(answer.Unmetered)
 	// ReasonPostRefused is a reply Dispatch or the listener refused for good.
 	ReasonPostRefused Reason = "post_refused"
+	// ReasonNoRoute is a reply that every send met a Dispatch process serving no route for
+	// (dispatch.NoRoute), through each wait of noRouteRetryDelays: an older build of Dispatch
+	// answered every one while a release rolled out. The reply is not posted, and its question
+	// ends, holding no later question of its conversation.
+	ReasonNoRoute Reason = "no_route"
 )
 
 // Config is the loop's configuration and collaborators.
@@ -357,7 +362,11 @@ type Config struct {
 	// the resume (keepForResume), whose Poke answers it.
 	Paused func() bool
 	Now    func() time.Time
-	Log    *slog.Logger
+	// Sleep waits d, or until ctx ends, whose error it then answers: the wait before a reply that
+	// met a Dispatch process serving no route for it is sent again (noRouteRetryDelays). Nil waits
+	// on a timer.
+	Sleep func(ctx context.Context, d time.Duration) error
+	Log   *slog.Logger
 	// Sweep is how often the loop looks again at the questions it holds: a held forward, and a
 	// question an error left (30 s when zero).
 	Sweep time.Duration
@@ -417,6 +426,9 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleep
 	}
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }

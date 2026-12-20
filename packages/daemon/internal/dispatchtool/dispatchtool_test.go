@@ -243,12 +243,12 @@ func TestACallRunsWithTheEnvironmentTheDaemonBuildsAndNoOther(t *testing.T) {
 	}
 }
 
-// Each of the sixteen reads and the four writes the tool runs reaches dispatch as the model
-// gave it, the write's mark aside.
+// Each of the sixteen reads and the two writes the tool runs reaches dispatch as the model gave
+// it, the write's mark aside.
 func TestEachReadAndEachWriteRuns(t *testing.T) {
 	f := newFixture(t, "")
-	if len(ReadCommands) != 16 || len(WriteCommands) != 4 {
-		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 4: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
+	if len(ReadCommands) != 16 || len(WriteCommands) != 2 {
+		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 2: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
 	}
 	for i, command := range slices.Concat(ReadCommands, WriteCommands) {
 		got := f.run(i+1, "", command, "--help")
@@ -258,11 +258,11 @@ func TestEachReadAndEachWriteRuns(t *testing.T) {
 	}
 }
 
-// A command outside the twenty is refused before dispatch starts, with the reason the model reads:
-// the daemon runs only those for a stopped agent, whose session holds no claim. One the dispatch
-// command adds later is refused as well, since the tool keeps a list of what it runs and none of
-// what it refuses.
-func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
+// A command outside the tool's lists is refused before dispatch starts, with the reason the model
+// reads: the daemon runs only those for a stopped agent, whose session holds no claim. One the
+// dispatch command adds later is refused as well, since the tool keeps a list of what it runs and
+// none of what it refuses, and so are `message` and `send-to-agent`, which the CLI offers.
+func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
 		{"issue-update", "--issue", "LEGION-9", "--status", "done"},
@@ -270,6 +270,8 @@ func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
 		{"ask", "--issue", "LEGION-9", "--question", "Which?"},
 		{"doc-edit", "--issue", "LEGION-9", "--edits-json", "[]"},
 		{"issue-archive-everything", "--issue", "LEGION-9"},
+		{"message", "--issue", "LEGION-9", "--body", "Plum."},
+		{"send-to-agent", "--session", "ses_asker", "--body", "Plum.", "--delivery", "btw"},
 		{"--help"},
 		{},
 	} {
@@ -301,7 +303,7 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 		{"comment", "--issue", "LEGION-9", "--body-file=/x"},
 		{"read", "--payload-json-file", "x"},
 		{"read", "--issue-file"},
-		{"message", "--issue", "LEGION-9", "--body", "See.", "--image", "/etc/hostname"},
+		{"resolve-comment", "--comment", "c-1", "--image", "/etc/hostname"},
 		{"comment", "--issue", "LEGION-9", "--body", "See.", "--image=/etc/hostname"},
 	} {
 		got := f.run(i+1, "", argv...)
@@ -322,9 +324,9 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 	}
 }
 
-// Every body a comment, a message or an agent's message posts carries the loop's mark, whether it
-// is given in --body, in --body=, or on stdin under --body-file -, so the loop answers nothing its
-// own tool posted; a read and a resolution run as they are given.
+// Every body a comment posts carries the loop's mark, whether it is given in --body, in --body=, or
+// on stdin under --body-file -, so the loop answers nothing its own tool posted; a read and a
+// resolution run as they are given.
 func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	f := newFixture(t, "")
 	mark := "\n\n<!-- legion-answer:dispatch:m-1." // the call's seq and the marker's end follow
@@ -332,13 +334,13 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	if want := []string{"comment", "--issue", "LEGION-12", "--body", "Plum." + mark + "1 -->"}; !got.Ran || !slices.Equal(f.argv(), want) {
 		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(2, "", "message", "--issue", "LEGION-12", "--body=Plum.")
-	if want := []string{"message", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
-		t.Errorf("a message ran with %q; want %q", f.argv(), want)
+	f.run(2, "", "comment", "--issue", "LEGION-12", "--body=Plum.")
+	if want := []string{"comment", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
+		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(3, "Plum, from stdin.", "send-to-agent", "--session", "ses_asker", "--body-file", "-")
-	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}) {
-		t.Errorf("an agent's message ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
+	f.run(3, "Plum, from stdin.", "comment", "--reply-to", "c-1", "--body-file", "-")
+	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}) {
+		t.Errorf("a reply ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
 	}
 	f.run(4, "Plum.", "comment", "--issue", "LEGION-12", "--body-file=-")
 	if want := "Plum." + mark + "4 -->"; f.file("stdin") != want {
@@ -385,10 +387,10 @@ func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	}{
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room)}, true, flag},
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room+1)}, false, flag},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
-		{strings.Repeat("a", room), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, true, stdin},
-		{strings.Repeat("a", room+1), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, false, stdin},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
+		{strings.Repeat("a", room), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, true, stdin},
+		{strings.Repeat("a", room+1), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, false, stdin},
 	} {
 		seq := i + 1
 		got := f.run(seq, c.stdin, c.argv...)
@@ -600,12 +602,12 @@ func TestWritesAreTheDispatchCallsThatRanAWrite(t *testing.T) {
 }
 
 // A call the model asks for writes, by its arguments as the tool is handed them, exactly when its
-// command is one of WriteCommands, the four the tool runs that write, and it asks for neither
-// help nor a dry run, wherever its `--help` or `--dry-run` stands. Every read is none, and so is a
-// write's help or dry run, which posts nothing, a command the tool does not run and arguments
-// that are no JSON array of strings, which the tool refuses before dispatch starts. The project's
-// pause refuses the calls that write and runs the rest (internal/answer's run.startTool).
-func TestCallWritesIsACallOfOneOfTheFourWrites(t *testing.T) {
+// command is one of WriteCommands, the writes the tool runs, and it asks for neither help nor a dry
+// run, wherever its `--help` or `--dry-run` stands. Every read is none, and so is a write's help or
+// dry run, which posts nothing, a command the tool does not run and arguments that are no JSON
+// array of strings, which the tool refuses before dispatch starts. The project's pause refuses the
+// calls that write and runs the rest (internal/answer's run.startTool).
+func TestCallWritesIsACallOfOneOfTheWrites(t *testing.T) {
 	for _, command := range WriteCommands {
 		if args := `["` + command + `","--issue","LEGION-9","--body","x"]`; !CallWrites(args) {
 			t.Errorf("CallWrites(%s) = false, want true", args)
@@ -644,7 +646,7 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum."}, true, true},
 		{[]string{"resolve-comment", "--comment", "c-1"}, true, true},
 		{[]string{"comment", "--issue", "LEGION-9", "--help"}, true, false},
-		{[]string{"message", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
+		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
 		{[]string{"claim", "--issue", "LEGION-9"}, false, false},
 		{[]string{"comment", "--issue", "LEGION-9", "--reply-to-ask", theAsk, "--body", "Plum."}, false, false},
 	} {
@@ -669,11 +671,8 @@ const (
 	theRoot        = "c0000000-0000-4000-8000-000000000001"
 	theReply       = "c0000000-0000-4000-8000-000000000002"
 	theMention     = "c0000000-0000-4000-8000-000000000003"
-	theMessage     = "d0000000-0000-4000-8000-000000000001"
-	theAsker       = "ses_asker"
 	anotherAsk     = "e10f5bb9-0000-4000-8000-000000000002"
 	anotherComment = "c0000000-0000-4000-8000-000000000009"
-	anotherMessage = "d0000000-0000-4000-8000-000000000009"
 )
 
 // A write aimed where the loop posts the answer itself is a second reply there, and is refused
@@ -754,7 +753,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 				at("comment", "--issue", "ALP-8", "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
 				at("resolve-comment", "--comment", theRoot),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
 			},
 		},
 		{
@@ -779,43 +777,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 			elsewhere: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", anotherAsk, "--body", "Plum."),
-			},
-		},
-		{
-			// A Dispatch message: the loop replies to it (its delivery's reply route), as a message
-			// replying to it does, on its issue or in a direct conversation.
-			kind: "a message", place: Place{Message: theMessage},
-			refused: []aimed{
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to="+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage+"#b-b1", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to=dispatch://ALP-8/message/uRn:uUiD:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/URN:UUID:"+strings.ToUpper(compact(theMessage))+"#b-b1", "--body", "Plum."),
-				onStdin(theMessage, "message", "--in-reply-to-file", "-", "--body", "Plum."),
-				at("send-to-agent", "--session", session, "--in-reply-to", theMessage, "--body", "Plum.", "--delivery", "btw"),
-			},
-			elsewhere: []aimed{
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", anotherMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(anotherMessage), "--body", "Plum."),
-				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum.", "--dry-run"),
-			},
-		},
-		{
-			// Another agent's Envoy message: the loop sends its reply back to that session.
-			kind: "an Envoy message", place: Place{Session: theAsker},
-			refused: []aimed{
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw"),
-				at("send-to-agent", "--session="+theAsker, "--body", "Plum.", "--delivery", "aside"),
-				onStdin(theAsker, "send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "btw"),
-			},
-			elsewhere: []aimed{
-				at("send-to-agent", "--session", "ses_reviewer", "--body", "Plum.", "--delivery", "btw"),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw", "--help"),
 			},
 		},
 	} {

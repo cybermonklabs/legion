@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1449,6 +1450,77 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 			r.drain()
 			if q := r.only(); q.State != store.QuestionPosted || len(r.rec.passed) != 0 || r.answerCount() != 1 {
 				t.Fatalf("once Dispatch takes the post: question = %s, passed on %+v, %d answers; want it posted from the one answer", q.State, r.rec.passed, r.answerCount())
+			}
+		})
+	}
+}
+
+// A reply that meets a Dispatch process serving no route for it (dispatch.NoRoute: the router's
+// 404) is a wait, not a refusal: while a release of Dispatch rolls out, an older build answers too.
+// The loop sends it again after 1, 2 and 4 seconds, each jittered by a quarter. Met with no route
+// once and served the next time, the reply is posted once and nothing is passed on. Met with no
+// route at every send, the question is passed on to the controller as no_route with its reply
+// unposted, and ends, so the next question of the same conversation is answered and posted.
+func TestAReplyThatMeetsNoRouteIsSentAgainAndThenPassedOnUnposted(t *testing.T) {
+	mention := func(id string) intake.Handoff {
+		return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
+			map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
+			map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)}))
+	}
+	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	for _, tc := range []struct {
+		name     string
+		noRoutes int
+		sends    int
+	}{
+		{name: "served on the second send", noRoutes: 1, sends: 2},
+		{name: "no route at every send", noRoutes: -1, sends: len(schedule) + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			const first, later = "/api/v1/comments/c-1/reply", "/api/v1/comments/c-2/reply"
+			r.noRoute = map[string]int{first: tc.noRoutes}
+			r.receive(mention("c-1"))
+			r.receive(mention("c-2"))
+			r.drain()
+			sent := map[string]int{}
+			for _, post := range r.dispatch.posts() {
+				sent[post.Path]++
+			}
+			if sent[first] != tc.sends || sent[later] != 1 {
+				t.Fatalf("sends = %v; want %d of the first reply and one of the later", sent, tc.sends)
+			}
+			r.mu.Lock()
+			waits := slices.Clone(r.waits)
+			r.mu.Unlock()
+			if len(waits) != tc.sends-1 {
+				t.Fatalf("waits = %v; want one before each send again", waits)
+			}
+			for i, wait := range waits {
+				if wait < schedule[i]*3/4 || wait > schedule[i]*5/4 {
+					t.Errorf("wait %d = %v; want %v jittered by at most a quarter", i+1, wait, schedule[i])
+				}
+			}
+			byIdentity := map[string]store.AnswerQuestion{}
+			for _, q := range r.questions() {
+				byIdentity[q.Identity] = q
+			}
+			early, next := byIdentity["dispatch:c-1"], byIdentity["dispatch:c-2"]
+			if next.State != store.QuestionPosted {
+				t.Errorf("the later question = %s; want it answered and posted", next.State)
+			}
+			if tc.noRoutes > 0 {
+				if early.State != store.QuestionPosted || len(r.rec.passed) != 0 {
+					t.Errorf("the first question = %s, passed on %+v; want it posted and nothing passed on", early.State, r.rec.passed)
+				}
+				return
+			}
+			switch {
+			case early.State != store.QuestionDropped || early.PassReason != string(ReasonNoRoute):
+				t.Errorf("the first question = %s, pass_reason %q; want it ended as no_route", early.State, early.PassReason)
+			case len(r.rec.passed) != 1 || r.rec.passed[0].ID != early.ID || r.rec.passed[0].Reason != string(ReasonNoRoute):
+				t.Errorf("passed on = %+v; want the first question passed on once as no_route", r.rec.passed)
 			}
 		})
 	}
