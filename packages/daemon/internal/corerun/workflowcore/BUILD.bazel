@@ -69,6 +69,7 @@ go_test(
         "premise_merge_role_test.go",
         "premise_move_keeps_pull_test.go",
         "premise_pull_state_test.go",
+        "premise_report_run_phase_test.go",
         "project_state_test.go",
         "report_test.go",
         "rig_test.go",
