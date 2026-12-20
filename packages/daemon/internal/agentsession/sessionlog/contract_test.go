@@ -630,3 +630,47 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 		}
 	}
 }
+
+// The executor reports a call that never ran as not_started, and that is the call's one result: it
+// reads back as not_started, closes the call, answers a later result as a dup and refuses a later
+// start. The driver cannot write it.
+func TestNotStartedIsTheCallsOneResult(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
+	notStarted := func(author event.Author) event.Event {
+		return mustEvent(t, event.KindToolResult, author, event.ToolResult{
+			CallID: "c1", Status: event.StatusNotStarted, Result: event.TextResult("the executor ended before the tool ran", true),
+		})
+	}
+	if _, err := l.Write(ctx, sid, epoch, notStarted(event.AuthorDriver)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("a driver's not_started: %v, want ErrWriter", err)
+	}
+	seqs, err := l.AppendResult(ctx, sid, notStarted(event.AuthorExecutor))
+	if err != nil || len(seqs) != 1 {
+		t.Fatalf("the executor's not_started: %v, %v", seqs, err)
+	}
+	evs, err := l.Range(ctx, sid, seqs[0], seqs[0])
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("range the result: %v, %v", evs, err)
+	}
+	if back, err := event.Decode[event.ToolResult](evs[0].Body); err != nil || back.Status != event.StatusNotStarted || !back.Result.IsError {
+		t.Fatalf("the result read back %+v, %v; want status not_started", back, err)
+	}
+	ok := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK})
+	if again, err := l.AppendResult(ctx, sid, ok); err != nil || !slices.Equal(again, seqs) {
+		t.Fatalf("a later result: %v, %v; want the not_started seq %v", again, err, seqs)
+	}
+	start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1"})
+	if _, err := l.Write(ctx, sid, epoch, start); !errors.Is(err, ErrResultExists) {
+		t.Fatalf("a start after not_started: %v, want ErrResultExists", err)
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil || len(snap.Head.OpenCalls) != 0 {
+		t.Fatalf("open calls after not_started: %v, %v; want none", snap.Head.OpenCalls, err)
+	}
+}
