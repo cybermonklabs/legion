@@ -368,7 +368,7 @@ set -euo pipefail
 printf 'runtime-inputs %s in %s BROWSER_IMAGE=%s BROWSER_CONTAINER_OPTIONS=%s\n' "$*" "$PWD" \
   "${BROWSER_IMAGE-unset}" "${BROWSER_CONTAINER_OPTIONS-unset}" >> "$STUB_LOG"
 if [ -n "${STUB_BROWSER_EXIT:-}" ]; then
-  echo "runtime-inputs: browser runtime input is missing or empty: packages/contracts/dist" >&2
+  echo "runtime-inputs: browser runtime tool is missing: weed" >&2
   exit "$STUB_BROWSER_EXIT"
 fi
 printf '%s' "${STUB_BROWSER_OUTPUT-$(printf 'LEGION_SERVICE_IMAGES=v1:sha256:%064d\nLEGION_SERVICE_SETTINGS=v1:sha256:%064d\n' 3 4)}"
@@ -1084,7 +1084,7 @@ for refusal in missing partial failed; do
     failed)
       export STUB_BROWSER_EXIT=1
       browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
-      check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
+      check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime tool is missing: weed")"
       ;;
   esac
 done

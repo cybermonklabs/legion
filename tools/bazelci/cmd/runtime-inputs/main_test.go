@@ -83,7 +83,7 @@ func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 			t.Errorf("lane %s: exit %d, stdout %q, stderr %q; want services' stdout %q", lane, code, &stdout, &stderr, &want)
 		}
 		if read.Lane != lane || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
-			read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
+			read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
 			t.Errorf("lane %s: BrowserService read %+v", lane, read)
 		}
 	}
@@ -286,8 +286,8 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 	}{
 		{"pull-request", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
 		{"pull-request", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
-		// Every variable is set; the empty working directory holds none of the prepared contracts.
-		{"full", "browser runtime input is missing or empty: packages/contracts/dist", nil},
+		// Every variable is set; PATH, an empty directory, holds none of the leg's tools.
+		{"full", "browser runtime tool is missing: node", nil},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			for _, name := range c.unset {

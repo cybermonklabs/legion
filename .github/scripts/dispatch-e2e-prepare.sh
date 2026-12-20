@@ -6,18 +6,20 @@
 # It reads the leg's entry in the targets job's manifest (.github/scripts/ci-targets/targets.py),
 # never its labels, so a target gets a preparation by declaring it in the graph:
 #   playwright     a test of the part reaches //packages/dispatch:e2e_data, as every Dispatch
-#                  Playwright target does: the checkout needs node_modules, the assembled OpenAPI
-#                  documents and the contracts bundle Playwright's Node runner reads. A target in
-#                  the browser container needs nothing more: it uses that container's tools.
+#                  Playwright target does: the checkout needs node_modules. Each target puts the
+#                  contracts bundle and the generated OpenAPI documents Bazel built for it where the
+#                  checkout resolves them (.github/scripts/dispatch-browser-contracts.sh), so the leg
+#                  builds neither. A target in the browser container needs nothing more: it uses
+#                  that container's tools.
 #   dispatch_host  a test of the part carries leg-prepare:dispatch-host, a Dispatch Playwright
-#                  target that runs on the host: it needs the contracts bundle too, and
-#                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
-#                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps.
+#                  target that runs on the host: it needs packages/dispatch's Chromium and the pinned
+#                  Postgres image, whose reference DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV
+#                  for the later steps.
 #   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
 #                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
 #                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
 #                  contracts from Bazel runfiles and its database from the leg's own Postgres
-#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
+#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs nothing more.
 # A part with none of them needs none of these inputs. Each shard owns its store. Each target
 # receives the web dist and Go binaries through its Bazel runfiles, via
 # dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
@@ -57,12 +59,6 @@ if [[ -d node_modules ]]; then
   echo "dispatch-e2e-prepare: the leg's node_modules is in place, so the script installs nothing"
 else
   bun install --frozen-lockfile --ignore-scripts
-fi
-# The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
-# contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
-if [[ $playwright == true || $dispatch_host == true ]]; then
-  bun packages/contracts/scripts/gen-api.ts
-  (cd packages/contracts && bun run build:dispatch)
 fi
 
 if [[ $dispatch_host == true ]]; then

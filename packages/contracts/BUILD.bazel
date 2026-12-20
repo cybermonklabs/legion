@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -73,6 +73,23 @@ bun_script_test(
         exclude = _GENERATED,
     ),
     deadline = 900,
+)
+
+# The contracts bundle a Dispatch Playwright target's Node runner loads (`bun run build:dispatch`,
+# the package's dist/): built once by a cached action from the package's sources, which a target
+# declares and .github/scripts/dispatch-browser-contracts.sh puts where the checkout's
+# @legion/contracts resolves it, in place of a build of the job's own.
+bun_build(
+    name = "dispatch_dist",
+    srcs = [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+        ":srcs",
+    ],
+    out_dir = "dist",
+    script = "build:dispatch",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,

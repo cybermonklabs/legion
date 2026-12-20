@@ -92,6 +92,7 @@ exports_files(
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-built-inputs.sh",
+        "dispatch-browser-contracts.sh",
         "dispatch-browser-run-identity.sh",
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-by-name.sh",

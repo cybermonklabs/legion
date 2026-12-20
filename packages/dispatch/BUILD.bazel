@@ -611,7 +611,7 @@ filegroup(
 # What every Dispatch Playwright target reads, whatever it runs: the group inputs, the workspace's
 # install inputs and the API documents and harness fixtures of contracts. The test legs of ci.yaml
 # read a test that reaches this label as a Playwright target (.github/scripts/ci-targets/targets.py,
-# PLAYWRIGHT_DATA), and build the contracts bundle and declare the browser runtime for its leg.
+# PLAYWRIGHT_DATA), and install the workspace's packages and declare the browser runtime for its leg.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -646,15 +646,35 @@ filegroup(
     ],
 )
 
-# The start of each browser target's command, after any run identity reader: it exports
-# what Bazel built for the leg, from its runfiles, as the variables the harness reads
+# The start of every Playwright target's command, after any run identity reader: it puts the
+# contracts bundle and the generated API documents Bazel built (//packages/contracts:dispatch_dist,
+# :api_generated) where the checkout's @legion/contracts resolves them
+# (.github/scripts/dispatch-browser-contracts.sh), since Playwright's Node runner loads the package
+# from the checkout, so the run reads the bytes its key holds and no leg builds them.
+_CONTRACTS = [
+    "../../.github/scripts/dispatch-browser-contracts.sh",
+    "--dist",
+    "$(rlocationpath //packages/contracts:dispatch_dist)",
+    "--generated",
+    "$(rlocationpath //packages/contracts:api_generated)",
+    "--",
+]
+
+_CONTRACTS_DATA = [
+    "//.github/scripts:dispatch-browser-contracts.sh",
+    "//packages/contracts:api_generated",
+    "//packages/contracts:dispatch_dist",
+]
+
+# The rest of the start of each browser target's command that runs a stack: it exports what Bazel
+# built for the leg, from its runfiles, as the variables the harness reads
 # (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
 # job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
 # and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
 # that :e2e_verified_github's rows run.
 # A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
 # where $(rlocationpath) finds it.
-_BUILT_OPTIONS = [
+_BUILT_OPTIONS = _CONTRACTS + [
     "../../.github/scripts/dispatch-browser-built-inputs.sh",
     "--web-dist",
     "$(rlocationpath :web_dist)",
@@ -664,7 +684,7 @@ _BUILT_OPTIONS = [
 
 _BUILT = _BUILT_OPTIONS + ["--"]
 
-_BUILT_DATA = [
+_BUILT_DATA = _CONTRACTS_DATA + [
     ":web_dist",
     "//.github/scripts:dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
@@ -942,7 +962,7 @@ _REAL_BROWSER_DATA = [
             "packages/dispatch",
             "--",
             _RUN_IDENTITY,
-        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else []) + [
+        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else _CONTRACTS) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
@@ -965,7 +985,7 @@ _REAL_BROWSER_DATA = [
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"] + _CONTRACTS_DATA
         ),
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",

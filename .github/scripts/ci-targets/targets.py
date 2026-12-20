@@ -73,7 +73,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data (a filegroup's srcs counting as its data); playwright, true where
      one reaches //packages/dispatch:e2e_data the same way, the data of every Dispatch
-     Playwright target, whose contracts bundle the leg then builds;
+     Playwright target, whose leg then installs the workspace's packages and declares the
+     browser runtime;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag

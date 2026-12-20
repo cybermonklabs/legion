@@ -485,7 +485,7 @@ filegroup(
 
 # Browser shards read these setup declarations as well as their package data. These pins
 # describe the runtime the shard job sets up around the target: the container image's recipe and
-# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
+# the image and tool pins it is built from, and the Bun the job's steps run outside Bazel.
 # The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
 # keep
 filegroup(

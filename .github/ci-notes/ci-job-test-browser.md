@@ -20,7 +20,8 @@ The repository-cache path stays `/tmp/legion-bazel`, which bare and container jo
 
 ## The browser runtime inputs
 
-A Dispatch browser shard runs bytes that no target declares: the contracts bundle the leg's preparation builds, the generated API types and OpenAPI document, the leg's tools, the container's image and options, and the container's PostgreSQL server.
+A Dispatch browser shard runs bytes that no target declares: the leg's tools, the container's image and options, and the container's PostgreSQL server.
+The contracts bundle and the generated API types and OpenAPI document are no part of them: each Playwright target declares Bazel's builds of them (`//packages/contracts:dispatch_dist` and `:api_generated`) and puts them where the checkout resolves them before its command runs (`.github/scripts/dispatch-browser-contracts.sh`), so the leg builds neither.
 `runtime-inputs browser <lane>` (`tools/bazelci/cmd/runtime-inputs`) reads them into the identities `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` of the one service `dispatch-browser`, as main's dispatch-browser workflow did before each shard.
 In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh service`) writes those two identities into the frozen `runtime.bazelrc` in place of `runtime-inputs services`' identities, so a change to any of those bytes reaches the shards' cache keys.
 The lane is `pull-request` on the pull_request route and `full` on every other route.

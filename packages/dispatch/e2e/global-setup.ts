@@ -157,8 +157,9 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 // that: `e2e/playwright.config.ts` imports `e2e/api.ts`, which imports the package, and
 // Playwright loads the config before it runs any hook, so the run is already dead when this file
 // is reached. The build belongs to whoever starts Playwright: `bun run e2e` and the package's
-// other e2e scripts carry `build:contracts`, and every CI job that runs the suite itself carries
-// a `Build contracts for dispatch e2e` step (.github/workflows/dispatch-browser.yaml).
+// other e2e scripts carry `build:contracts`, and each Bazel target that runs the suite puts the
+// bundle it declares, //packages/contracts:dispatch_dist, in place first
+// (.github/scripts/dispatch-browser-contracts.sh).
 
 /** The environment a reader of `stack` reads: this process's, with the index that selects that
  *  stack's record out of the manifest. `TEST_PARALLEL_INDEX` is the one place a reader picks its

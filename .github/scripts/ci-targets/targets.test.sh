@@ -1264,16 +1264,16 @@ class Legs(unittest.TestCase):
                         entry = self.leg_of(graph, job, label)
                         self.assertEqual(entry[fact], tagged)
                         self.assertFalse(entry[other])
-                        # No e2e data in its graph: the contracts bundle's fact stays false.
+                        # No e2e data in its graph: the Playwright fact stays false.
                         self.assertFalse(entry["playwright"])
 
     def test_contracts_fact_follows_a_filegroups_srcs(self):
         # The alone job's four targets reach e2e_data only through :e2e_harness_data, a filegroup
         # that holds it in its srcs, not its data. A change that selects them alone (#9923's: a
         # harness script no spec imports) put them in a test-browser leg of their own, and a leg
-        # that read no e2e_data built no contracts bundle, so each failed at once: "Cannot find
-        # module .../@legion/contracts/dist/index.js" (run 49843628146). The control is a browser
-        # target whose filegroups hold no e2e_data, which needs no bundle.
+        # that read no e2e_data made no Playwright preparation, so each failed at once: "Cannot find
+        # module .../@legion/contracts/dist/index.js" (run 49843628146; the leg built the bundle
+        # then). The control is a browser target whose filegroups hold no e2e_data, which needs none.
         harness = "//packages/dispatch:e2e_harness_data"
         shared = "//packages/dispatch:e2e_shared_inputs"
         alone = [f"//packages/dispatch:e2e_{project.replace('-', '_')}"
