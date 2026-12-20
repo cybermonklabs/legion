@@ -51,7 +51,8 @@ func newLateTake(t *testing.T, leases DurableLeases) *lateTake {
 	return l
 }
 
-// errNoBegin is a lease pool that opens no transaction, which this row's forcing needs.
+// errNoBegin is the error a lease pool that opens no transaction returns. The one-statement
+// control sends the take through Exec instead.
 var errNoBegin = errors.New("the test's lease pool opens no transaction")
 
 // Begin opens a transaction of the pool's, in the wrapper that holds this row's take (lateTx).
@@ -75,11 +76,11 @@ func (l *lateTake) Begin(ctx context.Context) (pgx.Tx, error) {
 // before the test lets the take go (letGo).
 func (l *lateTake) takeEnded() bool { return l.take.Err() != nil }
 
-// Exec sends every statement as it comes. duty sends the take in a transaction (lateTx); a take
-// sent as one statement on the pool, as a pool that opens no transaction takes, is held here the
-// same way: let go while its context lasts, it lands and answers as the row asks (loseAnswer);
-// where its context ends first, the caller is answered with that end, and the statement lands
-// afterwards on a context of its own, as one the database ran after the caller gave it up.
+// Exec sends every statement but the take as it comes. duty sends the take in a transaction
+// (lateTx), which holds it and rolls it back when its context ends. The one-statement control
+// sends the take through here: let go while its context lasts, it lands as the row asks
+// (loseAnswer); where its context ends first, the caller is answered with that end, and the
+// statement reaches the database afterwards on a context of its own.
 func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if !strings.HasPrefix(sql, "insert into duty_holds") {
 		return l.DurableLeases.Exec(ctx, sql, arguments...)

@@ -240,7 +240,7 @@ type heldDurable struct {
 	settled *atomic.Bool
 	// unsettledTake is whether the last take may have landed and its cleanup failed
 	// (duty.ErrTakeUnsettled). The run retries that cleanup before its next hold read and at
-	// stop; an answered take clears it. Only the run goroutine reads and writes this flag.
+	// stop. Only the run goroutine reads and writes this flag.
 	unsettledTake bool
 	// recorded is the token the hold's row records (intakeHoldToken): the deliver subject the last
 	// holder made the durable deliver to, which may be this intake's own, and the start a take-over
@@ -694,8 +694,9 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 // over without waiting for the hold to lapse and is redelivered whatever this intake handed back.
 // A hold whose token still records a take-over's start (intakeHoldToken) is lapsed instead, which
 // frees it as Release does and keeps the row, so the next holder reads that start.
-// The release runs on a context of its own: it is one statement, and it must reach the database
-// even when the stop's budget has run out.
+// When the intake holds no hold, it retries a lapse that an earlier take's cleanup left unsettled
+// (lapseUnansweredTake). The release runs on a context of its own: it is one statement, and it
+// must reach the database even when the stop's budget has run out.
 //
 // A hand-back still pending when the stop's context ends does not keep Run past that context, and
 // does not give the hold up either. A hand-back is a publish at the message's reply subject, which

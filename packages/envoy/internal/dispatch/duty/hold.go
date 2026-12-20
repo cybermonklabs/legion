@@ -97,8 +97,9 @@ const (
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
-	// lapseUnanswered reserves the name even when no committed row exists. Its conflict check
-	// waits for an in-flight take before deciding which holder owns the resulting row.
+	// lapseUnanswered inserts a lapsed placeholder when no committed row exists, and lapses
+	// an existing row of this holder. Its insert waits for an in-flight take's row lock before
+	// checking the holder on the resulting row.
 	lapseUnanswered = `with lapsed as (
 			insert into duty_holds (name, holder, token, expires_at) values ($1, $2, '', now())
 			on conflict (name) do update set expires_at = now()
@@ -271,10 +272,11 @@ func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
 	}
-	if err := tx.Commit(ctx); err != nil {
-		if takeIdleExpired(err) {
-			return false, fmt.Errorf("take hold %q: %w: %w", name, ErrTakeIdleTimeout, err)
-		}
+	if err := tx.Commit(ctx); takeIdleExpired(err) {
+		// PostgreSQL ended the idle transaction before the commit. No row landed; a later try
+		// may take the hold, so this is a retryable refusal, not a database error.
+		return false, fmt.Errorf("take hold %q: %w: %w", name, ErrTakeIdleTimeout, err)
+	} else if err != nil {
 		// Every caller can stop while this answer is lost. Free a row the commit may have left
 		// before returning, on a context that survives the caller's cancellation.
 		cleanup, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
