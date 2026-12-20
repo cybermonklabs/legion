@@ -6688,6 +6688,32 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 			})
 
+			t.Run("a-mixed-build-case-whose-seed-ran-as-its-child-is-listed", func(t *testing.T) {
+				const (
+					prefix  = "TestIdentifierRefusalsLive/mixed-build/"
+					seeded  = "r12-patch-api-v1-delivery-session-groups-id-add"
+					grouped = "TestIdentifierRefusalsLive/whole-set/labels"
+				)
+				rec := identifierMixedBuildRecord{Entry: seeded, Outcome: idRefMixedBuildNotComparable, Class: "other", RowsByClass: map[string]int{"other": 1},
+					Rows: []identifierMixedBuildRow{{Table: "request_keys", KeySHA256: sha256HexString("k")[:16], Side: "B-own", Class: "other"}}}
+				nothing := func(*testing.T, *identifierInventoryCase) {}
+				byCase, _, sum, _ := run(t,
+					inventoryCase{name: prefix + seeded + "/w-seed", compare: nothing},
+					inventoryCase{name: prefix + seeded, compare: func(_ *testing.T, c *identifierInventoryCase) { c.inv.markMixedBuild(c, rec) }},
+					inventoryCase{name: grouped + "/exact-read", compare: nothing},
+					inventoryCase{name: grouped, compare: nothing},
+				)
+				if got := byCase[prefix+seeded]; got["reason"] != idRefMixedBuildNotComparableReason || got["mixed_build"] == nil {
+					t.Fatalf("a not-comparable mixed-build case whose W seed ran as its child must be listed with its outcome: %v", got)
+				}
+				if sum.MixedBuild.CasesNotComparable != 1 || sum.MixedBuild.Entries[seeded].NotComparable != 1 {
+					t.Fatalf("the summary must count the case whose seed ran as its child: %+v", sum.MixedBuild)
+				}
+				if _, listed := byCase[grouped]; listed {
+					t.Fatalf("a test whose subtests are cases and that recorded nothing of its own must stay unlisted: %v", byCase[grouped])
+				}
+			})
+
 			t.Run("each-comparison-record-lists-its-bindings-without-values", func(t *testing.T) {
 				const taken, bound = "TestIdentifierRefusalsLive/r4/take-out", "TestIdentifierRefusalsLive/r4/bindings"
 				line := func(msg string) r4LogEntry { return r4LogEntry{Attrs: map[string]any{"msg": msg}, Window: window} }
@@ -9323,28 +9349,86 @@ type identifierInventoryModeRecord struct {
 }
 
 // identifierMixedBuildRecord is a mixed-build case's outcome for its inventory entry (Entry):
-// compared, its two B answers compared under b-on-h-database, or not comparable, the rows of its
-// route's tables differing between the two databases B answers on before B's requests
+// compared, its two B answers compared under b-on-h-database, or not comparable, the rows the
+// prior-state check holds differing between the two databases B answers on before B's requests
 // (famMiscPriorStateDiffs), so its answers were never compared. Class is the case's class and
 // RowsByClass counts its differing rows by their own; Rows names the first
 // idRefMixedBuildRowsKept of them, each by its table and the SHA-256 of its key, which can hold a
-// protected identifier. Unread names each side whose prior rows its capture did not read.
+// protected identifier, with why the check held it. Unread names each side whose prior rows its
+// capture did not read. Selection is which rows the check held, and why.
 type identifierMixedBuildRecord struct {
-	Entry       string                    `json:"entry"`
-	Outcome     string                    `json:"outcome"`
-	Class       string                    `json:"class,omitempty"`
-	RowsByClass map[string]int            `json:"differing_rows_by_class,omitempty"`
-	Rows        []identifierMixedBuildRow `json:"rows,omitempty"`
-	Unread      []string                  `json:"unread_sides,omitempty"`
+	Entry       string                         `json:"entry"`
+	Outcome     string                         `json:"outcome"`
+	Class       string                         `json:"class,omitempty"`
+	RowsByClass map[string]int                 `json:"differing_rows_by_class,omitempty"`
+	Rows        []identifierMixedBuildRow      `json:"rows,omitempty"`
+	Unread      []string                       `json:"unread_sides,omitempty"`
+	Selection   *identifierMixedBuildSelection `json:"selection,omitempty"`
 }
 
-// identifierMixedBuildRow is one row of one side's prior state that pairs with none of the other's:
-// its table, the SHA-256 of its key, the side that holds it (B-own or B-shared) and its class.
+// identifierMixedBuildRow is one row of one side's prior state: its table, the SHA-256 of its key,
+// the side that holds it (B-own or B-shared), its class where it pairs with none of the other's,
+// and why the prior-state check held it (famMiscSelection).
 type identifierMixedBuildRow struct {
-	Table     string `json:"table"`
-	KeySHA256 string `json:"key_sha256"`
-	Side      string `json:"side"`
-	Class     string `json:"class"`
+	Table     string   `json:"table"`
+	KeySHA256 string   `json:"key_sha256"`
+	Side      string   `json:"side"`
+	Class     string   `json:"class,omitempty"`
+	Reasons   []string `json:"reasons,omitempty"`
+}
+
+// identifierMixedBuildSelection is the rows of the two prior states a mixed-build case's check held
+// (famMiscSelectPriorRows): the commit of B its read census was taken at, the route's read sites,
+// and each side's selection.
+type identifierMixedBuildSelection struct {
+	CensusBase string                              `json:"census_base_commit"`
+	Sites      []identifierMixedBuildSite          `json:"sites"`
+	Sides      []identifierMixedBuildSideSelection `json:"sides"`
+}
+
+// identifierMixedBuildSite is one read site of the route (famMiscReadSite): its table, its file:line
+// in B's tree, its rule, the key columns of a keyed one, the constants a keyed or matched one sets
+// columns to, and the values a conflict one inserts.
+type identifierMixedBuildSite struct {
+	Table    string                                  `json:"table"`
+	Pos      string                                  `json:"pos"`
+	Rule     string                                  `json:"rule"`
+	Keys     []string                                `json:"keys,omitempty"`
+	Match    map[string][]string                     `json:"match,omitempty"`
+	Inserted map[string]identifierMixedBuildInserted `json:"inserted,omitempty"`
+}
+
+// identifierMixedBuildInserted is what a conflict site's INSERT puts into one column: a bound value
+// (a parameter or another table's column, held to the request's values), constants, or a value of
+// any other kind, which no row can be held to.
+type identifierMixedBuildInserted struct {
+	Bound   bool     `json:"bound,omitempty"`
+	Const   []string `json:"const,omitempty"`
+	Unknown bool     `json:"unknown,omitempty"`
+}
+
+// identifierMixedBuildSideSelection is one side's selection: the rounds its keyed reads took to a
+// fixpoint and the values they held then, by table the rows a whole-table read alone held, every
+// other held row with why, and the viewer B's code computes from its read of VisibleProjectsSQL
+// (famMiscViewer), with how many of the projects it sees the comparison kept.
+type identifierMixedBuildSideSelection struct {
+	Side           string                      `json:"side"`
+	FixpointRounds int                         `json:"fixpoint_rounds"`
+	FixpointValues int                         `json:"fixpoint_values"`
+	WholeTables    map[string]int              `json:"whole_tables,omitempty"`
+	Rows           []identifierMixedBuildRow   `json:"rows,omitempty"`
+	Viewer         *identifierMixedBuildViewer `json:"viewer,omitempty"`
+}
+
+// identifierMixedBuildViewer is one side's viewer as a case's record carries it: whether a
+// restricted member, whether any project is private, whether its list is held, how many projects it
+// sees and how many of those the comparison kept (famMiscViewerSeesDiffs).
+type identifierMixedBuildViewer struct {
+	Restricted bool `json:"restricted"`
+	AnyPrivate bool `json:"any_private"`
+	Held       bool `json:"held"`
+	Sees       int  `json:"sees"`
+	SeesKept   int  `json:"sees_kept"`
 }
 
 // identifierMixedBuildSummary counts the run's mixed-build cases, compared or not comparable
@@ -10675,7 +10759,8 @@ func (inv *identifierDifferenceInventory) finishCase(c *identifierInventoryCase)
 
 // record is c's case record: compared where one of its W-to-B comparisons compared an area, and
 // otherwise not compared, for a reason. A test whose subtests are cases is not listed (false)
-// unless it made a comparison itself.
+// unless it made a comparison itself or recorded a mixed-build outcome: mixed-build's group seeds
+// run as children of the entry's own case (famMiscMixedGroupPair).
 func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInventoryCaseRecord, bool) {
 	compared, uncompared := c.wToB.areas()
 	rec := identifierInventoryCaseRecord{
@@ -10699,7 +10784,7 @@ func (c *identifierInventoryCase) record(failed, skipped bool) (identifierInvent
 		rec.Status = "compared"
 	case c.wToB.comparisons > 0:
 		rec.Status, rec.Reason = "not-compared", idRefInventoryNoAreaReason
-	case c.hasChild && len(c.modes) == 0:
+	case c.hasChild && len(c.modes) == 0 && c.mixedBuild == nil:
 		return rec, false
 	default:
 		rec.Status = "not-compared"

@@ -181,7 +181,7 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
 	trimmed := strings.TrimSpace(sent)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row3 follower %s %s", entry.ID, form))
 
 	isComment := strings.Contains(entry.Pattern, "/comments/")
@@ -299,7 +299,7 @@ func fieldRowBuildIssueLabelsCreateV2(t *testing.T, env *identifierCaseEnv, entr
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	label := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, fmt.Sprintf("%s|%d", entry.ID, env.Seq), form)
+	project := fieldRowIsolatedProject(t, env.Stack, fmt.Sprintf("%s|%d", entry.ID, env.Seq), form, env.Seq)
 	payload, err := json.Marshal(map[string]any{
 		"project": project,
 		"title":   fmt.Sprintf("Row4 label create v2 %s", form),
@@ -347,7 +347,7 @@ func fieldRowBuildIssuePatchLabels(t *testing.T, env *identifierCaseEnv, entry i
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	label := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row5 patch %s %s", entry.Field, form))
 
 	jsonField := "labels"
@@ -394,7 +394,7 @@ func fieldRowBuildLabelFilterRead(t *testing.T, env *identifierCaseEnv, entry id
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	if form != "only" {
 		issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row6 filter %s %s", entry.ID, form))
 		if _, err := env.Stack.Pool.Exec(context.Background(),
@@ -425,7 +425,7 @@ func fieldRowBuildExternalLinksURL(t *testing.T, env *identifierCaseEnv, entry i
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sentURL := fieldRowURLFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row7 link %s", form))
 	path := fmt.Sprintf("/api/v%d/issues/%s", entry.Version, issueKey)
 	payload, err := json.Marshal(map[string]any{
@@ -463,7 +463,7 @@ func fieldRowBuildStepFixCheck(t *testing.T, env *identifierCaseEnv, entry ident
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row8 step %s", form))
 	stepID := fieldRowDeterministicUUID(entry.ID + "|" + form + "|" + issueKey)
 	fieldRowPutStep(t, env.Stack, issueKey, stepID, project)
@@ -510,7 +510,7 @@ func fieldRowBuildArtifactUpload(t *testing.T, env *identifierCaseEnv, entry ide
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 
 	var path string
 	var column, owner string
@@ -610,7 +610,7 @@ func fieldRowBuildArtifactRename(t *testing.T, env *identifierCaseEnv, entry ide
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row10 rename %s", form))
 	docID, _ := fieldRowUploadDocument(t, env.Stack, issueKey, "plain-source.md", "# Source\n")
 	path := fmt.Sprintf("/api/v%d/artifacts/%s", entry.Version, docID)

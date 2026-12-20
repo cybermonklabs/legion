@@ -578,7 +578,7 @@ func fieldRowBuildDismissed(t *testing.T, env *identifierCaseEnv, entry identifi
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row16 dismissed %s", form))
 	payload, err := json.Marshal(map[string]any{
 		"dismissed": []string{sent},
@@ -613,7 +613,7 @@ func fieldRowBuildPinnedItems(t *testing.T, env *identifierCaseEnv, entry identi
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row17 pinned %s %s", entry.Branch, form))
 
 	var path string
@@ -711,7 +711,7 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row19 gates %s", form))
 
 	gates := []map[string]any{{"step": "spec", "artifact_id": sent}}
@@ -804,7 +804,7 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
 	sent := fieldRowFormValue(form, left, right)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	path := fmt.Sprintf("/api/v%d/projects/%s/controller", entry.Version, project)
 	rev := fieldRowNextControllerRev(env.Stack, project)
 	payload, err := json.Marshal(map[string]any{
@@ -850,7 +850,7 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 func fieldRowBuildResultScreenshots(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
 	t.Helper()
 	left, right := fieldRowTokens(entry.ID + "-" + form)
-	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form)
+	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	issueKey, _ := fieldRowCreateIssue(t, env.Stack, project, fmt.Sprintf("Row21 results %s %s", entry.Branch, form))
 	fieldRowUploadDocument(t, env.Stack, issueKey, "verification.md", fieldRowTwoChecks)
 

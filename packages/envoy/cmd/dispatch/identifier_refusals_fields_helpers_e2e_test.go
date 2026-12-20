@@ -87,21 +87,55 @@ func fieldRowEnsureProject(t *testing.T, stack *identifierRoleStack, key string)
 	c.projects[key] = true
 }
 
+// fieldRowOwnProjects holds each Seq whose build takes a project of its own while the build runs:
+// mixed-build's H request, built on the database H shares with B (famMiscMixed.runEntry), so the
+// rows H's builder seeds never land in the project B's builder seeds there. Every other build of an
+// entry and form shares its project: the keyed family's W seeds and mixed-build's B and B-own
+// builds meet it.
+var fieldRowOwnProjects = struct {
+	sync.Mutex
+	seqs map[int64]bool
+}{seqs: map[int64]bool{}}
+
+// fieldRowOwnProject gives the build of seq a project of its own until release is called.
+func fieldRowOwnProject(seq int64) (release func()) {
+	fieldRowOwnProjects.Lock()
+	defer fieldRowOwnProjects.Unlock()
+	fieldRowOwnProjects.seqs[seq] = true
+	return func() {
+		fieldRowOwnProjects.Lock()
+		defer fieldRowOwnProjects.Unlock()
+		delete(fieldRowOwnProjects.seqs, seq)
+	}
+}
+
 // fieldRowIsolatedProject gives each (row, version, form) class its own project key so
 // tests-only lone-CR writes accepted on H cannot shift issue numbers or near-copy state
-// on ordinary/lf/crlf twins compared B-to-H.
-func fieldRowIsolatedProject(t *testing.T, stack *identifierRoleStack, tag, form string) string {
+// on ordinary/lf/crlf twins compared B-to-H, and a build fieldRowOwnProject names one of its own.
+func fieldRowIsolatedProject(t *testing.T, stack *identifierRoleStack, tag, form string, seq int64) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(tag + "|" + form))
+	key := fieldRowIsolatedProjectKey(tag, form, seq)
+	fieldRowEnsureProject(t, stack, key)
+	return key
+}
+
+// fieldRowIsolatedProjectKey is fieldRowIsolatedProject's key.
+func fieldRowIsolatedProjectKey(tag, form string, seq int64) string {
+	name := tag + "|" + form
+	fieldRowOwnProjects.Lock()
+	own := fieldRowOwnProjects.seqs[seq]
+	fieldRowOwnProjects.Unlock()
+	if own {
+		name = fmt.Sprintf("%s|%d", name, seq)
+	}
+	sum := sha256.Sum256([]byte(name))
 	const alpha = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	var b strings.Builder
 	b.WriteByte('F')
 	for i := range 7 {
 		b.WriteByte(alpha[int(sum[i])%len(alpha)])
 	}
-	key := b.String()
-	fieldRowEnsureProject(t, stack, key)
-	return key
+	return b.String()
 }
 
 func fieldRowTokens(tag string) (left, right string) {
