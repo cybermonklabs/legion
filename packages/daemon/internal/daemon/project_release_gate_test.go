@@ -348,7 +348,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // issue's close wait onto its document (close_wait_publish), the GitHub branch of a task of an
 // issue's plan (task_branch), the close of open pull requests of tasks of an issue
 // (task_pull_requests_close) and the removal of the working copy of a task a later version of the
-// plan removed (task_copy_remove) run: none of them starts or prompts a role. The time of a
+// plan removed (task_copy_remove) run: none of them starts or prompts a role. So do the open or
+// close of the project's outage issue on Dispatch (core_outage) and a point of an obligation the
+// workflow core keeps (core_point), which start or prompt no role themselves. The time of a
 // worker's declared wait (wait_due) waits: its fact hands the worker the task of its wait's time or
 // wakes its released pod for it.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
@@ -440,6 +442,8 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
 		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
+		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
+		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

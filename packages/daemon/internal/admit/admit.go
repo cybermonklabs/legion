@@ -5627,7 +5627,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
 		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
-			return finished, err
+			return err
 		}
 		finished = true
 		return nil
