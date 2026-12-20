@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -145,25 +148,42 @@ func TestOneAdoptionOfAnIssueRunsAtATime(t *testing.T) {
 	}
 }
 
-// Claims of two issues adopt working copies of two clones, so neither holds the other: both
-// adoptions run at once.
-func TestAdoptionsOfTwoIssuesRunAtOnce(t *testing.T) {
-	t.Parallel()
-	rig := newIssueRig(t)
-	gate := rig.gateAdoptions()
+// repositorySpecs launches each claim on the repository of its issue, which its launch records as
+// the repository its process works (supervise.Claim.WorkingRepository).
+type repositorySpecs map[string]ghrepo.Repository
+
+func (r repositorySpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{Repository: r[c.Issue]}, nil
+}
+
+// sendTwoIssues readies a planner of LEGION-209 and an implementer of LEGION-210, launched on the
+// repositories repositories names for their issues, and sends each a phase task of a working copy
+// of its own.
+func sendTwoIssues(t *testing.T, rig *issueRig, repositories repositorySpecs) []*adoptingWorker {
+	t.Helper()
+	rig.sup.deps.Specs = repositories
 	workers := []*adoptingWorker{
 		{role: claim.RolePlanner, phase: phase.Planning, branch: "legion/LEGION-209.gateway"},
 		{role: claim.RoleImplementer, phase: phase.Implementing, branch: "legion/LEGION-210.rows"},
 	}
 	for i, w := range workers {
 		w.conn = fake.NewConn()
-		issue := fmt.Sprintf("LEGION-%d", 209+i)
-		w.token, w.machine = rig.readyOn(issue, w.role, w.conn)
+		w.token, w.machine = rig.readyOn(fmt.Sprintf("LEGION-%d", 209+i), w.role, w.conn)
 		if err := w.machine.Handle(rig.ctx, supervise.RequestDeliver{Claim: w.token, Task: "work " + w.branch,
 			ID: fmt.Sprintf("outbox:%d", i+1), Phase: w.phase, Generation: 1, Branch: w.branch}); err != nil {
 			t.Fatalf("deliver the task of %s: %v", w.branch, err)
 		}
 	}
+	return workers
+}
+
+// Claims of two issues of two repositories adopt working copies of two clones, so neither holds the
+// other: both adoptions run at once.
+func TestAdoptionsOfTwoIssuesRunAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	gate := rig.gateAdoptions()
+	workers := sendTwoIssues(t, rig, repositorySpecs{"LEGION-209": ghrepo.MustParse("acme/gateway"), "LEGION-210": ghrepo.MustParse("acme/rows")})
 	testwait.Receive(t, "the first issue's adoption to reach the runtime", gate.entered)
 	testwait.Receive(t, "the second issue's adoption to reach the runtime beside it", gate.entered)
 	if sending := inFlight(workers); len(sending) != 2 {
@@ -175,5 +195,126 @@ func TestAdoptionsOfTwoIssuesRunAtOnce(t *testing.T) {
 	})
 	if most := gate.mostAtOnce(); most != 2 {
 		t.Fatalf("adoptions running at one time reached %d, want the two issues' 2", most)
+	}
+}
+
+// On the tmux runtime every issue of a repository works one clone of that repository under the
+// daemon's state directory, so two issues of one repository adopt working copies of one clone, and
+// jj's one lock of it is theirs to share: one adoption runs at a time, as for two tasks of one
+// issue, and the other is sent when it ends.
+func TestAdoptionsOfTwoIssuesOfOneRepositoryRunOneAtATimeOnTheTmuxRuntime(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	gate := rig.gateAdoptions()
+	widgets := ghrepo.MustParse("acme/widgets")
+	workers := sendTwoIssues(t, rig, repositorySpecs{"LEGION-209": widgets, "LEGION-210": widgets})
+	first := testwait.Receive(t, "the first adoption to reach the runtime", gate.entered)
+	if sending := inFlight(workers); len(sending) != 1 || sending[0] != first {
+		t.Fatalf("sends in flight = %v, want only the one adopting %s: the clone is one", sending, first)
+	}
+	gate.release <- struct{}{}
+	testwait.Receive(t, "the second adoption once the first ended", gate.entered)
+	gate.release <- struct{}{}
+	testwait.Eventually(t, "each worker to be sent its own task", func() bool {
+		return len(workers[0].conn.Prompts()) == 1 && len(workers[1].conn.Prompts()) == 1
+	})
+	if most := gate.mostAtOnce(); most != 1 {
+		t.Fatalf("adoptions running at one time reached %d, want 1", most)
+	}
+}
+
+// settledAdoptions waits until at least want adoptions were asked for, then one second more, and
+// answers how many were asked for in all. Nothing in the rig sweeps, says hello, ends a turn or
+// says ready after the start, so every adoption past want is a retry nothing asked for.
+func settledAdoptions(t *testing.T, rig *issueRig, want int) int {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("%d adoptions to be asked for", want), func() bool { return rig.adoptions() >= want })
+	time.Sleep(time.Second)
+	return rig.adoptions()
+}
+
+// sendTwoTasks readies a planner and an implementer of LEGION-209 and sends each a phase task of a
+// working copy of its own, as the tasks of a plan of several do.
+func sendTwoTasks(t *testing.T, rig *issueRig) []*adoptingWorker {
+	t.Helper()
+	workers := []*adoptingWorker{
+		{role: claim.RolePlanner, phase: phase.Planning, branch: "legion/LEGION-209.gateway"},
+		{role: claim.RoleImplementer, phase: phase.Implementing, branch: "legion/LEGION-209.rows"},
+	}
+	for _, w := range workers {
+		w.conn = fake.NewConn()
+		w.token, w.machine = rig.ready(w.role, w.conn)
+	}
+	for i, w := range workers {
+		if err := w.machine.Handle(rig.ctx, supervise.RequestDeliver{Claim: w.token, Task: "work " + w.branch,
+			ID: fmt.Sprintf("outbox:%d", i+1), Phase: w.phase, Generation: 1, Branch: w.branch}); err != nil {
+			t.Fatalf("deliver the task of %s: %v", w.branch, err)
+		}
+	}
+	return workers
+}
+
+// Every retry of a failed send waits for the next sweep, hello, turn end or ready (supervise's
+// refused). The end of an adoption wakes only the claims whose sends it held, so two claims of one
+// issue whose adoptions fail with no answer (a transport loss, charged nothing) are each tried
+// once when none of those comes, rather than retrying each other with no pause.
+func TestFailedAdoptionsOfTwoClaimsAreNotRetriedOnTheSpot(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	rig.rt.FailAdoptWorkingCopy(errors.New("worker-stream: the connection closed"))
+	sendTwoTasks(t, rig)
+	if got := settledAdoptions(t, rig, 2); got != 2 {
+		t.Fatalf("adoptions asked for after one task each and no sweep, hello, turn end or ready = %d, want 2", got)
+	}
+}
+
+// The same with the shim's refusal, a charged failure as the shim's own command timeout is: each
+// claim is charged once, and neither is retired by retries nothing asked for.
+func TestRefusedAdoptionsOfTwoClaimsAreChargedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	rig.rt.FailAdoptWorkingCopy(fmt.Errorf("%w: command timed out: jj workspace update-stale", runtime.ErrAdoptRefused))
+	workers := sendTwoTasks(t, rig)
+	got := settledAdoptions(t, rig, 2)
+	for _, w := range workers {
+		c := w.machine.Claim()
+		if c.Budgets.PromptFailures != 1 || c.Budgets.PromptRetires != 0 || c.State != supervise.StateReady {
+			t.Errorf("%s after one refused adoption: state %s, prompt failures %d, retires %d; want ready, 1, 0 (adoptions asked for in all: %d)",
+				w.role, c.State, c.Budgets.PromptFailures, c.Budgets.PromptRetires, got)
+		}
+	}
+	if got != 2 {
+		t.Fatalf("adoptions asked for after one task each and no sweep, hello, turn end or ready = %d, want 2", got)
+	}
+}
+
+// A send that adopts writes its prompt while a claim's admission is in flight (Create holds the
+// supervisor's lock across the store's admission, which takes no deadline): nothing between an
+// adoption and its prompt waits on that lock, the release's wake included.
+func TestAnAdoptingSendPromptsWhileAnAdmissionHoldsTheSupervisorsLock(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	conn := fake.NewConn()
+	token, machine := rig.ready(claim.RolePlanner, conn)
+	rig.sup.mu.Lock()
+	held := true
+	defer func() {
+		if held {
+			rig.sup.mu.Unlock()
+		}
+	}()
+	if err := machine.Handle(rig.ctx, supervise.RequestDeliver{Claim: token, Task: "plan the gateway", ID: "outbox:1",
+		Phase: phase.Planning, Generation: 1, Branch: "legion/LEGION-209.gateway"}); err != nil {
+		t.Fatalf("deliver the planner's task: %v", err)
+	}
+	until := time.Now().Add(3 * time.Second)
+	for len(conn.Prompts()) == 0 && time.Now().Before(until) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sent, adopted := len(conn.Prompts()), rig.adoptions()
+	rig.sup.mu.Unlock()
+	held = false
+	if sent != 1 {
+		t.Fatalf("prompts written within 3s while an admission held the supervisor's lock = %d (adoptions made: %d), want 1", sent, adopted)
 	}
 }
