@@ -25,13 +25,18 @@ go_test(
         "head_test.go",
     ],
     deadline = 900,  # keep
-    # The joined-map test runs the host go, which writes the build cache that GOCACHE names:
-    # outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
-    # TestMoveRegeneratesATypeScriptMove starts a bridge in Bun, which installs the bridge's
-    # TypeScript with `bun install --frozen-lockfile` from npm's registry.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    # In the sandbox, with no network: the joined-map test runs the declared go (`go run` of the
+    # registry's splitter and joiner, with go's caches under the test's own directory);
+    # TestMoveRegeneratesATypeScriptMove starts a bridge in the declared bun, which loads the
+    # TypeScript of the workspace install bun_checkout publishes into the declared tree
+    # (source_tree; testrepo.RequireBun gives it to tsbridge), not one `bun install` fetches from
+    # npm's registry; TestHeadReadsTheCheckoutsHead runs the declared jj.
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+        "jj",
+        "source_tree",
     ],  # keep
     deps = [
         ":check",

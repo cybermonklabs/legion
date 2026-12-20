@@ -1092,7 +1092,7 @@ class Shape(unittest.TestCase):
         _, changed_options, changed_container = browser_inputs(changed)
         self.assertEqual(changed_options, "--cap-add=SYS_PTRACE " + options)
         self.assertEqual(changed_options, changed_container["options"])
-        unrelated = CI_TEXT.replace("timeout-minutes: 5\n", "timeout-minutes: 6\n", 1)
+        unrelated = CI_TEXT.replace("timeout-minutes: 60\n", "timeout-minutes: 61\n", 1)
         self.assertNotEqual(unrelated, CI_TEXT)
         self.assertEqual(browser_inputs(unrelated)[:2], (image, options))
 
