@@ -309,10 +309,6 @@
       "uncached_seconds": 10.3,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:dispatch_browser_shard_record_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:dispatch_modules_mode_test": {
       "uncached_seconds": 2.9,
       "uncached_runs": ["49384048764"]
