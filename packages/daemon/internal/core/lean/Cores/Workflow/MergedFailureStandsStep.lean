@@ -392,7 +392,7 @@ theorem out_ends (h : Prem s r) :
       · have hf' : f ∈ (failSt s t r).effects ++ lm := by
           rw [← hlm]; exact hf
         rcases List.mem_append.1 hf' with hf' | hf'
-        · rcases failSt_kind h hf' with e | e <;> rw [hk] at e <;> exact absurd e (by decide)
+        · rcases failSt_kind h hf' with e | e | e <;> rw [hk] at e <;> exact absurd e (by decide)
         · rw [hlm2 f hf' hk]
           have hne : (ResultFailed == "") = false := by decide
           simp [hne, worked_returnedTo]
