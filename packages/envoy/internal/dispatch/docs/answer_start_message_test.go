@@ -102,33 +102,32 @@ func reconnectAnswer(t *testing.T, marker bool) (messages []roomFrame, answer []
 
 // markedAnswerFault answers why messages, what the server wrote to a reconnect's socket, are not
 // one answer-start message followed by the answer's Updates and SyncStep2 with nothing between
-// them, carrying answer, the frames the browser read; "" where they are, with the indexes of the
-// start message and of the SyncStep2.
-func markedAnswerFault(messages []roomFrame, answer [][]byte) (fault string, start, end int) {
-	start = slices.IndexFunc(messages, func(m roomFrame) bool {
+// them, carrying answer, the frames the browser read; "" where they are.
+func markedAnswerFault(messages []roomFrame, answer [][]byte) string {
+	start := slices.IndexFunc(messages, func(m roomFrame) bool {
 		return m.tag == hocuspocusStatelessType && m.stateless == contracts.DocumentAnswerStartMessage
 	})
 	if start < 0 {
-		return fmt.Sprintf("the reconnect's socket read no stateless message %q before its answer: %+v", contracts.DocumentAnswerStartMessage, messages), 0, 0
+		return fmt.Sprintf("the reconnect's socket read no stateless message %q before its answer: %+v", contracts.DocumentAnswerStartMessage, messages)
 	}
 	if slices.ContainsFunc(messages[:start], answersSyncStep1) {
-		return fmt.Sprintf("a frame of the answer came before the answer's start message: %+v", messages), 0, 0
+		return fmt.Sprintf("a frame of the answer came before the answer's start message: %+v", messages)
 	}
-	end = start + 1
+	end := start + 1
 	for end < len(messages) && messages[end].tag == hocuspocusSync && messages[end].sync == ygsync.MsgUpdate {
 		end++
 	}
 	if end == len(messages) || messages[end].tag != hocuspocusSync || messages[end].sync != ygsync.MsgSyncStep2 {
-		return fmt.Sprintf("the answer's start message is not followed by Updates and then the SyncStep2: %+v", messages), 0, 0
+		return fmt.Sprintf("the answer's start message is not followed by Updates and then the SyncStep2: %+v", messages)
 	}
 	wire := messages[start+1 : end+1]
 	if len(wire) != len(answer) {
-		return fmt.Sprintf("the browser read an answer of %d frames, and the socket carried %d after the start message", len(answer), len(wire)), 0, 0
+		return fmt.Sprintf("the browser read an answer of %d frames, and the socket carried %d after the start message", len(answer), len(wire))
 	}
 	for i, message := range wire {
 		_, content, err := ygsync.ReadSyncMessage(message.message)
 		if err != nil || !bytes.Equal(content, answer[i]) {
-			return fmt.Sprintf("frame %d of the answer the browser read is not the socket's frame %d after the start message (%v)", i+1, i+1, err), 0, 0
+			return fmt.Sprintf("frame %d of the answer the browser read is not the socket's frame %d after the start message (%v)", i+1, i+1, err)
 		}
 	}
 	starts := 0
@@ -138,9 +137,9 @@ func markedAnswerFault(messages []roomFrame, answer [][]byte) (fault string, sta
 		}
 	}
 	if starts != 1 {
-		return fmt.Sprintf("the reconnect's socket read %d answer start messages, and the browser sent one SyncStep1", starts), 0, 0
+		return fmt.Sprintf("the reconnect's socket read %d answer start messages, and the browser sent one SyncStep1", starts)
 	}
-	return "", start, end
+	return ""
 }
 
 // A browser that reconnects with the copy it kept asks the room for what the copy lacks, and the
@@ -149,24 +148,19 @@ func markedAnswerFault(messages []roomFrame, answer [][]byte) (fault string, sta
 // before its first, the answer's Updates and its SyncStep2 follow with nothing between them, and
 // the one answer the browser read (docspeer's Answers) is those frames, in that order, which leave
 // its copy holding what was written while it was away. A socket's write queue holds such an answer
-// whose Updates fill the byte budget at the sync frame target (peerWriteQueueFrames), its frames
-// beside the Updates counted off the socket.
+// whose Updates fill the byte budget at the sync frame target (peerWriteQueueFrames), with the
+// start message and the SyncStep2 the reading found beside them.
 func TestAReconnectingBrowserReadsTheAnswerStartMessageAndThenTheAnswer(t *testing.T) {
 	t.Parallel()
 	messages, answer := reconnectAnswer(t, true)
-	fault, start, end := markedAnswerFault(messages, answer)
-	if fault != "" {
+	if fault := markedAnswerFault(messages, answer); fault != "" {
 		t.Fatal(fault)
 	}
-	besideUpdates := 0
-	for _, message := range messages[start : end+1] {
-		if message.tag != hocuspocusSync || message.sync != ygsync.MsgUpdate {
-			besideUpdates++
-		}
-	}
-	if want := peerWriteQueueBytes/syncFrameTargetBytes + besideUpdates; peerWriteQueueFrames < want {
-		t.Errorf("a socket's write queue holds %d frames, and an answer whose Updates fill the %d-byte budget at the %d-byte target queues %d with the %d beside its Updates: the count closes that socket before the answer's last frame",
-			peerWriteQueueFrames, peerWriteQueueBytes, syncFrameTargetBytes, want, besideUpdates)
+	// markedAnswerFault found one start message before the Updates and one SyncStep2 after them.
+	const startMessage, syncStep2 = 1, 1
+	if want := peerWriteQueueBytes/syncFrameTargetBytes + startMessage + syncStep2; peerWriteQueueFrames < want {
+		t.Errorf("a socket's write queue holds %d frames, and an answer whose Updates fill the %d-byte budget at the %d-byte target queues %d with its start message and SyncStep2: the count closes that socket before the answer's last frame",
+			peerWriteQueueFrames, peerWriteQueueBytes, syncFrameTargetBytes, want)
 	}
 }
 
@@ -178,7 +172,7 @@ func TestARoomWithNoAnswerStartMessageFailsTheMarkedAnswerReading(t *testing.T) 
 	if slices.ContainsFunc(messages, func(m roomFrame) bool { return m.tag == hocuspocusStatelessType }) {
 		t.Fatalf("a room with no answer-start message sent the reconnect's socket a Stateless message: %+v", messages)
 	}
-	if fault, _, _ := markedAnswerFault(messages, answer); !strings.HasPrefix(fault, "the reconnect's socket read no stateless message") {
+	if fault := markedAnswerFault(messages, answer); !strings.HasPrefix(fault, "the reconnect's socket read no stateless message") {
 		t.Fatalf("the marked-answer reading of a room with no answer-start message answered %q, want that the socket read no stateless message", fault)
 	}
 }

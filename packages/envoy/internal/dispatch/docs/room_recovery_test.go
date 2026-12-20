@@ -269,26 +269,27 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 }
 
 // publishWaitsForALoadingRoom reports whether a committed write's publish is parked on the ready
-// barrier of a room that is still loading: past the room's inject check, which ygo runs before it
-// looks the room up, and inside that lookup's wait, where the publish meets whatever the load
-// answers (sjawhar/ygo v1.55.1-sami.2, provider/websocket/inject.go:319-331 and
-// provider/websocket/server.go:1770-1783). The publish waits there in the wait for a load its
-// catch-up runs first, on a goroutine of that wait's own (awaitRoomLoad), or in its own Apply.
-// Neither the service nor ygo reports that a caller has reached that wait, which is what the
-// goroutine dump is read for (goroutinetest).
+// barrier of a room that is still loading (parkedOnALoadingRoom), in any goroutine of the process.
 func publishWaitsForALoadingRoom() bool {
-	for _, goroutine := range goroutinetest.Traces() {
-		header, _, _ := strings.Cut(goroutine, "\n")
-		if !strings.Contains(header, "[select") {
-			continue
-		}
-		publishing := strings.Contains(goroutine, "(*Service).publishLiveUpdate(") ||
-			strings.Contains(goroutine, "(*Service).awaitRoomLoad.func")
-		if publishing && strings.Contains(goroutine, "(*Server).getOrCreateRoom(") {
-			return true
-		}
+	return slices.ContainsFunc(goroutinetest.Traces(), parkedOnALoadingRoom)
+}
+
+// parkedOnALoadingRoom reports whether trace, one goroutine's of a dump (goroutinetest.Traces), is
+// a committed write's publish parked on the ready barrier of a room that is still loading: past
+// the room's inject check, which ygo runs before it looks the room up, and inside that lookup's
+// wait, where the publish meets whatever the load answers (cybermonklabs/ygo v1.55.1-legion.27,
+// provider/websocket/inject.go:322-331 and provider/websocket/server.go:2256-2259). The publish
+// waits there in the wait for a load its catch-up runs first, on a goroutine of that wait's own
+// (awaitRoomLoad), or in its own Apply. Neither the service nor ygo reports that a caller has
+// reached that wait, which is what the goroutine dump is read for (goroutinetest).
+func parkedOnALoadingRoom(trace string) bool {
+	header, _, _ := strings.Cut(trace, "\n")
+	if !strings.Contains(header, "[select") {
+		return false
 	}
-	return false
+	publishing := strings.Contains(trace, "(*Service).publishLiveUpdate(") ||
+		strings.Contains(trace, "(*Service).awaitRoomLoad.func")
+	return publishing && strings.Contains(trace, "(*Server).getOrCreateRoom(")
 }
 
 // A failure drops the room's settlement: the queued one is stopped, a running one refuses, and

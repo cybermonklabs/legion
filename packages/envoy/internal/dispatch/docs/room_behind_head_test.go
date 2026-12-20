@@ -1827,20 +1827,14 @@ func releaseOnceThePublishWaits(t *testing.T, release chan<- struct{}) {
 }
 
 // publishWaitsForTheLoad reports whether the publish on the goroutine publisher is parked on the
-// ready barrier of a room still loading, where publishWaitsForALoadingRoom finds any publish: in
-// the wait for the load its catch-up runs first, on the goroutine that wait starts
-// (awaitRoomLoad), or in its own Apply. It reads that publish's goroutines alone, so the publish of
-// a test running beside this one does not count.
+// ready barrier of a room still loading (parkedOnALoadingRoom), on its own goroutine or on one it
+// started (awaitRoomLoad's). It reads that publish's goroutines alone, so the publish of a test
+// running beside this one does not count.
 func publishWaitsForTheLoad(publisher uint64) bool {
 	own := fmt.Sprintf("goroutine %d ", publisher)
 	startedByIt := fmt.Sprintf(" in goroutine %d\n", publisher)
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-		header, _, _ := strings.Cut(trace, "\n")
-		if !strings.Contains(header, "[select") || !strings.Contains(trace, "(*Server).getOrCreateRoom(") {
-			return false
-		}
-		return strings.HasPrefix(header, own) ||
-			strings.Contains(trace, "(*Service).awaitRoomLoad.func") && strings.Contains(trace, startedByIt)
+		return parkedOnALoadingRoom(trace) && (strings.HasPrefix(trace, own) || strings.Contains(trace, startedByIt))
 	})
 }
 
