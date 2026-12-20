@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -259,13 +260,18 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		input := contracts.GithubEnvelopeInput{
 			Event:    event,
 			Delivery: delivery,
 			Body:     payload,
 			EventID:  id.New(),
 			TraceID:  id.New(),
-		}, trigger)
+		}
+		if options.bodies {
+			input.Raw = body
+		}
+		items := contracts.GithubEnvelopes(input, trigger)
+		carried := &deliveryBody{input: input, size: len(body)}
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -275,7 +281,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if event == "merge_group" {
 				fields = mergeGroupFields(item.Payload)
 			}
-			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
+			// An envelope the hub refuses as too large whole goes as its marker, answered 2xx, since
+			// the same body would be refused on every redelivery (deliveryBody.omit).
+			item = carried.prepare(answer, publisher, item)
+			err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
+				item = carried.omit(item, err.Error())
+				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			}
+			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}

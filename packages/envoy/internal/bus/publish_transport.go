@@ -106,6 +106,14 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 	return nil
 }
 
+// MaxPayload is the max payload the server c is connected to advertises, read within ctx, and
+// whether the read answered with a limit (advertisedMaxPayload): false without a connection, for a
+// read that did not answer and for a limit of 0 or less. The GitHub webhook route weighs an
+// envelope that carries GitHub's body against it before the publish (webhook.Publisher).
+func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {
+	return advertisedMaxPayload(ctx, c.Connection())
+}
+
 // PublishAckWithin publishes item on its own topic as PublishReportingDuplicateWithin does, over
 // the same two transports and bounded as PublishWithin is, by the earlier of ctx's own deadline and
 // publishBound on either path, and returns the stream's whole acknowledgement rather than its
