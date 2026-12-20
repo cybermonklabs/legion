@@ -548,11 +548,10 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 // conflict notice owed to that claim, the ask of the merge, the hold and the claim the hold is
 // addressed to, and the phase's task with the reviewer's round it names each take that one read
 // (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
-// the hold's address (tellRole); a claim that also works the implementer's step is asked the merge
-// again, which reads the asked role's worker; a reviewer with nothing pending is given its
-// phase's resume task, which names its round; and a reviewer behind the entry its row names, which
-// stores no task of it, is sent the phase's resume task at that entry (sendOwedEntry), which names
-// its round from that row. On a stored plan the resume task writes the reports of the steps before
+// the hold's address (tellRole); a reviewer with nothing pending is given its phase's resume task,
+// which names its round; and a reviewer behind the entry its row names, which stores no task of it,
+// is sent the phase's resume task at that entry (sendOwedEntry), which names its round from that row.
+// On a stored plan the resume task writes the reports of the steps before
 // from that read too (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1
 // reported, is told that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {

@@ -170,8 +170,6 @@ func architectOf(t *testing.T) claim.Token {
 // An issue that started its work before Legion took plans is refused and walks today's line, and
 // so is a plan given at a generation the issue has left, and one given to a member of a lingering
 // tree, which the linger keeps admitted; each refusal writes nothing and leaves the fact unspent.
-// The twin: a root given no plan opens to planning, the first of the default steps, in the rows of
-// the task default that its first step writes.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	t.Parallel()
 	t.Run("a root at admitted takes it, and its gate opens to the plan's first step", func(t *testing.T) {

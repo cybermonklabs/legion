@@ -117,7 +117,8 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 // a changes request approves nothing; a fact with no view of the issue — the gate seed's, the boot
 // catch-up's — was not prepared as a person's approval; and a child, an unlabelled root, a document
 // that is not the issue's primary one, or a root that is not parked is not Legion's handover to
-// queue. Each writes nothing and wakes nobody, while the person's own approval queues the root.
+// queue. Each writes nothing and wakes nobody. The person's own approval is covered by
+// TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon.
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
 	// Dispatch's carry of the person's approval of version 1 onto version 2, told by its
@@ -461,10 +462,10 @@ var (
 // which the preparation reads, says, and each approval here is built as the preparation builds it
 // from the log the case states (preparedApprovalOf). The person approved the spec at sequence 9
 // and moved the root to icebox at sequence 10, and the park reached the daemon first: the
-// approval queues nothing, whether the daemon records the root or not. An event after the
-// approval that changed no status, a rename after a park that came before it, leaves the root
-// queued. The root's issue events are applied before the approval, as the daemon applies them,
-// and they change nothing of the decision, which reads the log.
+// approval queues nothing for the recorded root. TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce
+// covers an unrecorded root. An event after the approval that changed no status, a rename after a
+// park that came before it, leaves the root queued. The root's issue events are applied before
+// the approval, and they change nothing of the decision, which reads the log.
 func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {

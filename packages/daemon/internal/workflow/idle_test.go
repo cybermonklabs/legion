@@ -638,26 +638,19 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 // An idle pod whose reviewer claim is on another plugin contract is released like any other idle pod.
 func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		backend string
-		role    claim.Role
-	}{
-		{backend: "a Claude Code claim", role: claim.RoleReviewer},
-	} {
-		t.Run(tc.backend, func(t *testing.T) {
-			view := idleChild()
-			view.Claims[0].Role = tc.role
-			view.Claims[0].PluginContract = idleContract - 1
-			got := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-			if !got.Release || got.Hold != IdleHoldNone {
-				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
-					tc.role, idleContract-1, got.Release, got.Hold)
-			}
-			if len(got.Roles()) != 1 || got.Roles()[0] != tc.role {
-				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), tc.role)
-			}
-		})
-	}
+	t.Run("a Claude Code claim", func(t *testing.T) {
+		view := idleChild()
+		view.Claims[0].Role = claim.RoleReviewer
+		view.Claims[0].PluginContract = idleContract - 1
+		got := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
+		if !got.Release || got.Hold != IdleHoldNone {
+			t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
+				claim.RoleReviewer, idleContract-1, got.Release, got.Hold)
+		}
+		if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleReviewer {
+			t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), claim.RoleReviewer)
+		}
+	})
 }
 
 // The idle release still holds an idle pod whose image the runtime could not read (R2): the

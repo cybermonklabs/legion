@@ -67,62 +67,51 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 // report is refused RETRO_NOT_OPEN.
 func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		key   string
-		run   uint64
-		seed  func(t *testing.T, r *retroRig)
-		merge intake.PullRequestMerged
-	}{
-		{name: "a root, whose close lingers its tree", key: "LEGION-208", run: 1,
-			seed:  func(t *testing.T, r *retroRig) { r.root(t, phase.Admitted) },
-			merge: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			tc.seed(t, r)
-			r.runTo(t, tc.key, phase.Merging)
-			agent := treeRoleToken(t, tc.key, claim.RoleImplementer)
-			seedRunClaim(t, r.pool, tc.key, claim.RoleImplementer, tc.run, "working", "", "ses-implementer-"+tc.key)
-			if row, found := runRetroOf(t, r.pool, tc.key, tc.run); !found || !row.open() || row.agent != agent {
-				t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open, run by %s", tc.key, row, found, agent)
-			}
+	t.Run("a root, whose close lingers its tree", func(t *testing.T) {
+		t.Parallel()
+		const key, run = "LEGION-208", uint64(1)
+		r := newRetroRig(t)
+		r.root(t, phase.Admitted)
+		r.runTo(t, key, phase.Merging)
+		agent := treeRoleToken(t, key, claim.RoleImplementer)
+		seedRunClaim(t, r.pool, key, claim.RoleImplementer, run, "working", "", "ses-implementer-"+key)
+		if row, found := runRetroOf(t, r.pool, key, run); !found || !row.open() || row.agent != agent {
+			t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open, run by %s", key, row, found, agent)
+		}
 
-			r.apply("merged-"+tc.key, tc.merge)
-			issueStandsIn(t, r.pool, tc.key, phase.Verifying)
-			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() {
-				t.Fatalf("the run_retros row of %s after its merge = %+v, want the retro beside the merge still open", tc.key, row)
-			}
+		r.apply("merged-"+key, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+		issueStandsIn(t, r.pool, key, phase.Verifying)
+		if row, _ := runRetroOf(t, r.pool, key, run); !row.open() {
+			t.Fatalf("the run_retros row of %s after its merge = %+v, want the retro beside the merge still open", key, row)
+		}
 
-			closed := lastOutboxID(t, r.pool)
-			r.closeOnChecks(t, tc.key, tc.run)
-			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); !row.open() || row.ended != nil || row.outcome != "" || row.endedBy != "" {
-				t.Fatalf("the run_retros row of %s after its close from verifying = %+v, want the retro beside the merge still open, with no end and no outcome",
-					tc.key, row)
-			}
-			assertNoRetroQueued(t, r.pool, tc.key, closed)
-			if _, ends, _ := retroStepsSince(t, r.pool, tc.key, closed); len(ends) != 0 {
-				t.Fatalf("ends of the retro's step row at the close of %s = %+v, want none: the retro goes on", tc.key, ends)
-			}
-			assertSpared(t, r.pool, tc.key, closed, claim.RoleImplementer)
+		closed := lastOutboxID(t, r.pool)
+		r.closeOnChecks(t, key, run)
+		if row, _ := runRetroOf(t, r.pool, key, run); !row.open() || row.ended != nil || row.outcome != "" || row.endedBy != "" {
+			t.Fatalf("the run_retros row of %s after its close from verifying = %+v, want the retro beside the merge still open, with no end and no outcome",
+				key, row)
+		}
+		assertNoRetroQueued(t, r.pool, key, closed)
+		if _, ends, _ := retroStepsSince(t, r.pool, key, closed); len(ends) != 0 {
+			t.Fatalf("ends of the retro's step row at the close of %s = %+v, want none: the retro goes on", key, ends)
+		}
+		assertSpared(t, r.pool, key, closed, claim.RoleImplementer)
 
-			reported := lastOutboxID(t, r.pool)
-			if result := r.report(t, tc.key, tc.run); result.Refusal != nil {
-				t.Fatalf("the retro's report after the close of %s from verifying was refused: %+v", tc.key, result.Refusal)
-			}
-			if row, _ := runRetroOf(t, r.pool, tc.key, tc.run); row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
-				t.Fatalf("the run_retros row of %s after the report = %+v, want it ended passed by the report", tc.key, row)
-			}
-			_, ends, rated := retroStepsSince(t, r.pool, tc.key, reported)
-			if len(ends) != 1 || resultOf(ends[0]) != string(ResultPassed) || len(rated) != 1 || rated[0].PlanRating.Rating != 4 {
-				t.Fatalf("the retro's step records of %s after the report: ends %+v, ratings %+v; want one end, passed, and the plan rated 4", tc.key, ends, rated)
-			}
-			if stops := stopsOf(supervisesSince(t, r.pool, tc.key, reported), claim.RoleImplementer); len(stops) != 1 || stops[0].Op != "issue_close" {
-				t.Fatalf("stops of %s's implementer at the retro's report = %+v, want the one issue_close the retro's end writes", tc.key, stops)
-			}
-		})
-	}
+		reported := lastOutboxID(t, r.pool)
+		if result := r.report(t, key, run); result.Refusal != nil {
+			t.Fatalf("the retro's report after the close of %s from verifying was refused: %+v", key, result.Refusal)
+		}
+		if row, _ := runRetroOf(t, r.pool, key, run); row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
+			t.Fatalf("the run_retros row of %s after the report = %+v, want it ended passed by the report", key, row)
+		}
+		_, ends, rated := retroStepsSince(t, r.pool, key, reported)
+		if len(ends) != 1 || resultOf(ends[0]) != string(ResultPassed) || len(rated) != 1 || rated[0].PlanRating.Rating != 4 {
+			t.Fatalf("the retro's step records of %s after the report: ends %+v, ratings %+v; want one end, passed, and the plan rated 4", key, ends, rated)
+		}
+		if stops := stopsOf(supervisesSince(t, r.pool, key, reported), claim.RoleImplementer); len(stops) != 1 || stops[0].Op != "issue_close" {
+			t.Fatalf("stops of %s's implementer at the retro's report = %+v, want the one issue_close the retro's end writes", key, stops)
+		}
+	})
 }
 
 // The next change a check's fail starts waits for run 1's retro beside the merge (R22): that

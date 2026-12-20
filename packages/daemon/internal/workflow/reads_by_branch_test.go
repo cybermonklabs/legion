@@ -37,6 +37,8 @@ func assertStoredBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[i
 	}
 }
 
+// A fact naming only a branch can reach more than one open pull request on that branch.
+// A synchronize naming a number asks only that pull request's merge state.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 

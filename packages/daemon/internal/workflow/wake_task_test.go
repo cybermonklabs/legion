@@ -14,21 +14,15 @@ import (
 // A followed-topic wake's task names the topic and the release.
 func TestWakeTaskNamesItsWake(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeFollowedTopic, detail: "notifications.team_x",
-			want: "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
-				"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
-				"reaches this session from its own consumer, possibly before this task."},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
-			if !strings.Contains(task, tc.want) || !strings.Contains(task, "released") {
-				t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", tc.kind, task, tc.want)
-			}
-		})
-	}
+	t.Run(pods.WakeFollowedTopic, func(t *testing.T) {
+		const want = "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
+			"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
+			"reaches this session from its own consumer, possibly before this task."
+		task := WakeTask(pods.WakeFollowedTopic, "notifications.team_x", StoppedByRelease)
+		if !strings.Contains(task, want) || !strings.Contains(task, "released") {
+			t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", pods.WakeFollowedTopic, task, want)
+		}
+	})
 }
 
 // Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.

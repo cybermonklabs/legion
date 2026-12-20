@@ -22,10 +22,10 @@ import (
 // left in issue_plans, plan_tasks and plan_steps, so its walk never reads it, also where it stood at
 // the issue's own generation: the first step stores the project's default steps in their place. The
 // owner is any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan
-// for an issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
-// control); each is carried to the issue's generation and its first step starts, and nobody is
-// told or logged. The twin: an issue given no plan starts planning on the default steps, with no
-// notice and no log line.
+// for an issue of its tree is the owner's: it is carried to the issue's generation and its first
+// step starts, and nobody is told or logged. TestAnOwnersPlanStartsItsFirstStep holds the tree
+// root architect's plan for its child. The twin: an issue given no plan starts planning on the
+// default steps, with no notice and no log line.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"

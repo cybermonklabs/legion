@@ -56,7 +56,6 @@ type silenceRecord struct {
 	// phase entry, zero for a row that carries none (record.PhaseRow.CompletedAt).
 	completedAt time.Time
 	state       supervise.ClaimState
-	updateRound string
 	// stepped is the moment the claim's agent last stepped as the record holds it, zero for the
 	// silenceStep() every fact of these cases names: the moment the sweep read.
 	stepped time.Time
@@ -144,8 +143,8 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, update_round, step_at, activity_at, activity_background, given_entry,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, $6, $7, $8, $9, $10, 0, 0, 0, 0)`,
-		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), rec.updateRound, stepped,
+		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, '', $6, $7, $8, $9, 0, 0, 0, 0)`,
+		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), stepped,
 		reported, rec.background, rec.given); err != nil {
 		t.Fatalf("seed the tester's claim of %s: %v", silenceIssue, err)
 	}
@@ -327,8 +326,8 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 
 // Every reading that says there is nothing to do leaves the record exactly as it stood: no
 // supervise row of the handler's and no notice at all. Each row changes one term of the told
-// case above, and together they are R6 of dispatch://INFRA-3163, the workers the daemon must
-// not prompt.
+// case above; the claim's state and its update round are the rule's own rows in
+// silent_phase_worker_test.go.
 func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

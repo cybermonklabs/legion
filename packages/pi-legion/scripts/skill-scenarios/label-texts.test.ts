@@ -29,9 +29,10 @@ const tests = [
   ["daemon", "rig_daemon_test.go", "TestRigDaemon"],
   ["daemon", "rig_daemon_live_test.go", "TestRigDaemonLive"],
 ] as const;
-// The three tests build runs without a request. TestRigDaemonLive requires a request, and
-// TestRigDaemon is a separate check (//packages/daemon/internal/daemon:daemon_test).
-const buildTests = tests.filter(
+// The tests whose own cases build runs: the three that read a request. TestRigDaemonLive has none,
+// and TestRigDaemon is a check of its own (//packages/daemon/internal/daemon:daemon_test), never a
+// step of a label's build.
+const ownCases = tests.filter(
   ([, , name]) => name !== "TestRigDaemonLive" && name !== "TestRigDaemon"
 );
 
@@ -233,7 +234,7 @@ function withPlantedGo(env: Environment): Environment {
   return { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
 }
 
-// A supplied binary must run the label's build tests and answer requests without consulting Go.
+// A supplied binary must run the label's own cases and answer requests without consulting Go.
 // A different checkout must still compile its own tree, even when the caller supplies binaries.
 
 function checkPrebuiltTexts() {
@@ -290,7 +291,7 @@ echo "--- PASS: $name (0.00s)"
     status: 0,
     stderr: "",
   });
-  for (const [, , name] of buildTests) expect(built.stdout).toContain(`--- PASS: ${name} (`);
+  for (const [, , name] of ownCases) expect(built.stdout).toContain(`--- PASS: ${name} (`);
   expect(readFileSync(xml, "utf8")).toBe("outer test report");
   const request = path.join(directory("request"), "request.json");
   const answer = path.join(directory("answer"), "answer.json");
@@ -334,7 +335,7 @@ echo "--- PASS: $name (0.00s)"
     stderr: "",
   });
   expect(readFileSync(goLog, "utf8")).toContain("test -c -tags e2e");
-  for (const [, , name] of buildTests) expect(old.stdout).toContain(`--- PASS: ${name} (`);
+  for (const [, , name] of ownCases) expect(old.stdout).toContain(`--- PASS: ${name} (`);
 
   writeFileSync(path.join(current.label, "changed.txt"), "changed\n");
   const changedLog = path.join(directory("changed-log"), "go.log");
@@ -387,7 +388,7 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
     status: 0,
     stderr: "",
   });
-  for (const [, , name] of buildTests) expect(built.stdout).toContain(`--- PASS: ${name} (`);
+  for (const [, , name] of ownCases) expect(built.stdout).toContain(`--- PASS: ${name} (`);
   expect(built.stdout).not.toContain("TestRigDaemonLive");
   // Catches: a build that runs the daemon rig, whose shared NATS or missing route then makes a label
   // that compiles read red.
