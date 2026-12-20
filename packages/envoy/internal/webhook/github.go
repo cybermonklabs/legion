@@ -190,7 +190,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, group)
 			}
 		}
-		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
+		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		// A pull request's CI events update durable state, and are published on GitHub's lane only
 		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
 		// so a delivery is answered 2xx only once both are done. The summary loop publishes one

@@ -899,14 +899,18 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
 			default:
-				fed := slices.Concat(a.fed, b.fed)
-				if a.fed == nil && b.fed == nil {
-					fed = nil
+				var fed []int
+				if a.fed != nil || b.fed != nil {
+					fed = slices.Concat(a.fed, b.fed)
 				}
 				subjects = slices.Delete(subjects, j, j+1)
 				subjects = slices.Delete(subjects, i, i+1)
-				for _, tokens := range mergeTokens(a.tokens, b.tokens) {
-					subjects = append(subjects, filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: slices.Clone(fed)})
+				for k, tokens := range mergeTokens(a, b) {
+					part := fed
+					if k > 0 {
+						part = slices.Clone(fed)
+					}
+					subjects = append(subjects, filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: part})
 				}
 				return subjects, true, weighed
 			}
@@ -919,27 +923,28 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 var ciCopyTokens = []string{"notifications", "github", "*", "*", contracts.GithubCIKind, ">"}
 
 // mergeTokens is what a and b, two filters that overlap with neither containing the other, merge
-// into: their longest common prefix followed by `>`, one filter. Where that filter would take a CI
-// delivery's copy (ciCopyTokens), neither a nor b takes one, and their generalization
-// (generalTokens), which contains both, is a filter of GitHub's lane, it is that generalization's
-// filters of every kind of the lane but the copies' (contracts.GithubTopicWithoutCI): a session
-// that names the copies' kind nowhere gets none from a merge, as it gets none from a topic of its
-// own (cmd/listener sessionFilter). A pair whose generalization is no filter of GitHub's lane, such
-// as one with a wildcard where the lane's name goes, merges as before.
-func mergeTokens(a, b []string) [][]string {
-	if len(a) > 4 && len(b) > 4 && a[0] == "notifications" && b[0] == "notifications" &&
-		a[1] == "github" && b[1] == "github" && a[4] == contracts.GithubCIKind && b[4] == contracts.GithubCIKind {
-		return [][]string{generalTokens(a, b)}
+// into: their longest common prefix followed by `>`, one filter. Two filters that both name the
+// copies' kind (contracts.NamesGithubCI) merge into their generalization (generalTokens), which
+// keeps the kind and the tokens after it they share. Where the common prefix would take a CI
+// delivery's copy (ciCopyTokens), neither a nor b takes one, and their generalization is a filter
+// of GitHub's lane, it is that generalization's filters of every kind of the lane but the copies'
+// (contracts.GithubTopicWithoutCI): a session that names the copies' kind nowhere gets none from a
+// merge, as it gets none from a topic of its own (cmd/listener sessionFilter). A pair whose
+// generalization is no filter of GitHub's lane, such as one with a wildcard where the lane's name
+// goes, merges into the common prefix and `>`.
+func mergeTokens(a, b filterSubject) [][]string {
+	if contracts.NamesGithubCI(a.subject) && contracts.NamesGithubCI(b.subject) {
+		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
-	merged := append(commonTokenPrefix(a, b), ">")
-	if !tokensOverlap(merged, ciCopyTokens) || tokensOverlap(a, ciCopyTokens) || tokensOverlap(b, ciCopyTokens) {
+	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")
+	if !tokensOverlap(merged, ciCopyTokens) || tokensOverlap(a.tokens, ciCopyTokens) || tokensOverlap(b.tokens, ciCopyTokens) {
 		return [][]string{merged}
 	}
-	general := generalTokens(a, b)
-	if len(general) < 3 || general[0] != ciCopyTokens[0] || general[1] != ciCopyTokens[1] {
+	general := strings.Join(generalTokens(a.tokens, b.tokens), ".")
+	if !strings.HasPrefix(general, contracts.GithubTopicPrefix) {
 		return [][]string{merged}
 	}
-	parts := contracts.GithubTopicWithoutCI(strings.Join(general, "."))
+	parts := contracts.GithubTopicWithoutCI(general)
 	split := make([][]string, 0, len(parts))
 	for _, part := range parts {
 		tokens := strings.Split(part, ".")

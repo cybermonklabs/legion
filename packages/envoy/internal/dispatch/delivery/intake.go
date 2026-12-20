@@ -573,9 +573,8 @@ const intakeAckLanding = time.Minute
 // too (jobConsumerConfig).
 //
 // AckWait and MaxAckPending keep the values of the build before generations, whose processes
-// update a durable whose values differ from theirs in place on every settings poll. Its filter
-// subjects changed in generation 3, once no process of that build served. A change to this config
-// takes a new consumerConfigGeneration and a new row in
+// update a durable whose values differ from theirs in place on every settings poll. A change to
+// this config takes a new consumerConfigGeneration and a new row in
 // TestTheConsumerConfigEqualsItsGenerationsPinnedRow. Its AckWait and MaxAckPending are tuning's,
 // production's values outside tests.
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {

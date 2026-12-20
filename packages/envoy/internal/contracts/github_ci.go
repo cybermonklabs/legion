@@ -9,9 +9,9 @@ import (
 
 // GithubCIKind is the kind token, after a repository, of the copy GitHub's lane carries of a CI
 // delivery whole (GithubCICopy): notifications.github.<owner>.<repo>.ci.<event>.<token>. check_run
-// and check_suite are named by it in githubEventKinds too, and the listener publishes no envelope of
-// either under it: a pull request's CI folds into the CI store, and a finished Actions job is
-// published as job.<run_id>.completed.
+// and check_suite are named by it in githubEventKinds too, and the listener publishes no other
+// envelope of either: a pull request's CI folds into the CI store, and a finished Actions job is
+// also published as job.<run_id>.completed.
 const GithubCIKind = "ci"
 
 // GithubWorkflowJob and GithubWorkflowRun are the GitHub events of an Actions job and of a run.
@@ -42,18 +42,36 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 }
 
 // IsGithubCICopySubject reports whether subject is under the CI kind on GitHub's lane,
-// notifications.github.<owner>.<repo>.ci.>.
+// notifications.github.<owner>.<repo>.ci.>. The subject index asks it of every subject it
+// matches, so it allocates nothing.
 func IsGithubCICopySubject(subject string) bool {
-	tokens := strings.Split(subject, ".")
-	return len(tokens) >= 6 && tokens[0] == "notifications" && tokens[1] == "github" && tokens[4] == GithubCIKind
+	kind, more, ok := githubKindToken(subject)
+	return ok && more && kind == GithubCIKind
 }
 
 // NamesGithubCI reports whether topic, a session's topic, names the CI copies' kind literally:
 // notifications.github.<owner>.<repo>.ci, with any tokens after it. A topic that reaches the
 // copies only through a wildcard at or before the kind token does not (GithubTopicWithoutCI).
 func NamesGithubCI(topic string) bool {
-	tokens := strings.Split(topic, ".")
-	return len(tokens) > 4 && tokens[0] == "notifications" && tokens[1] == "github" && tokens[4] == GithubCIKind
+	kind, _, ok := githubKindToken(topic)
+	return ok && kind == GithubCIKind
+}
+
+// githubKindToken is the kind token, the fifth, of subject on GitHub's lane, whether a token
+// follows it, and whether subject has one: false for a subject outside the lane or of fewer than
+// five tokens.
+func githubKindToken(subject string) (kind string, more, ok bool) {
+	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	if !ok {
+		return "", false, false
+	}
+	for range 2 {
+		if _, rest, ok = strings.Cut(rest, "."); !ok {
+			return "", false, false
+		}
+	}
+	kind, _, more = strings.Cut(rest, ".")
+	return kind, more, true
 }
 
 // GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the copies
@@ -64,15 +82,15 @@ func NamesGithubCI(topic string) bool {
 // names an owner and a repository. Every other topic, one that names a kind, ci among them, and
 // one outside GitHub's lane, is itself. A session follows the copies only by naming the kind.
 func GithubTopicWithoutCI(topic string) []string {
-	tokens := strings.Split(topic, ".")
-	if len(tokens) < 3 || tokens[0] != "notifications" || tokens[1] != "github" {
+	if !strings.HasPrefix(topic, GithubTopicPrefix) {
 		return []string{topic}
 	}
+	tokens := strings.Split(topic, ".")
 	full := slices.Index(tokens, ">")
 	if full >= 2 && full <= 4 {
-		prefix := tokens[:full]
+		prefix := slices.Clone(tokens[:full])
 		for len(prefix) < 4 {
-			prefix = append(slices.Clone(prefix), "*")
+			prefix = append(prefix, "*")
 		}
 		return GithubFiltersWithoutCI(strings.Join(prefix, "."))
 	}
@@ -156,16 +174,16 @@ func GithubCICopyMarker(input GithubEnvelopeInput, bodyBytes int, reason string)
 // keys a run by its repository, id and attempt reads the attempt here. CheckRun keeps the fields
 // needed to place a check run whose body was omitted.
 type GithubCIMarker struct {
-	BodyOmitted string `json:"body_omitted"`
-	BodyBytes   int    `json:"body_bytes"`
-	Event       string `json:"event"`
-	Action      string `json:"action"`
-	Delivery    string `json:"delivery"`
-	Repository  string `json:"repository"`
-	ObjectID    string `json:"object_id"`
-	ObjectName  string `json:"object_name,omitempty"`
-	RunAttempt  string `json:"run_attempt"`
-	HeadSHA     string `json:"head_sha"`
+	BodyOmitted string         `json:"body_omitted"`
+	BodyBytes   int            `json:"body_bytes"`
+	Event       string         `json:"event"`
+	Action      string         `json:"action"`
+	Delivery    string         `json:"delivery"`
+	Repository  string         `json:"repository"`
+	ObjectID    string         `json:"object_id"`
+	ObjectName  string         `json:"object_name,omitempty"`
+	RunAttempt  string         `json:"run_attempt"`
+	HeadSHA     string         `json:"head_sha"`
 	CheckRun    map[string]any `json:"check_run,omitempty"`
 }
 

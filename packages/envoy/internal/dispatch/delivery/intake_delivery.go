@@ -179,10 +179,9 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 		natsgo.DeliverSubject(deliverSubject),
 		natsgo.SkipConsumerLookup(),
 	}
-	// The subject is the consumer's own one filter subject, which nats.go checks a bound
-	// subscription's subject against when it looks the durable up ("subject does not match
-	// consumer"). A durable of several filter subjects, the delivery durable's
-	// (githubIntakeSubjects), has none, and its subscription names none either.
+	// The subject is the consumer's one filter subject, empty for a durable of several, the
+	// delivery durable's (githubIntakeSubjects). With SkipConsumerLookup nats.go does not compare
+	// it with the durable's filters.
 	return client.Subscribe(wanted.FilterSubject, deliver, options...)
 }
 

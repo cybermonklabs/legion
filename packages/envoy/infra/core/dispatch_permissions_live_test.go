@@ -146,12 +146,11 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				// pass of that intake, so the bound is in passes of the intake that could starve them,
 				// as one lease held over every durable once did, not in seconds alone. Then the
 				// delivery durable reads missing at each read until refusedPassesMissing refusals.
-				want := deliveryCreate
-				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, want)
-				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, want)
-				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, want)
-				for _, violation := range violationsOnceLogged(t, live.server, want) {
-					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
+				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryCreate)
+				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryCreate)
+				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryCreate)
+				for _, violation := range violationsOnceLogged(t, live.server, deliveryCreate) {
+					require.Equal(t, []string{"Publish", deliveryCreate}, violation[1:], "the server refused something else: %s", violation[0])
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})

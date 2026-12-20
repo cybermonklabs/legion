@@ -545,8 +545,8 @@ func TestAWorkflowRunTheLaneCannotStoreIsAnswered5xxAfterItsGitHubLaneEnvelopes(
 	rig := newCILaneRig(t, nil)
 	body, delivery := recordedRun(t, "completed"), uuid.NewString()
 	want := githubLaneTopics(t, delivery, body)
-	if len(want) == 0 {
-		t.Fatal("contracts.GithubEnvelopes gives the documented completed run no envelope; the test needs one")
+	if len(want) < 2 {
+		t.Fatal("contracts.GithubEnvelopes gives the documented completed run no envelope beside its copy; the test needs one")
 	}
 	if rec := rig.post(t, contracts.GithubWorkflowRun, delivery, body); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("with no %s: status = %d %q, want 503", topology.CIEventsStream, rec.Code, rec.Body.String())

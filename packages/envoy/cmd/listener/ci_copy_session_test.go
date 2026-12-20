@@ -108,8 +108,8 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 
 	body := map[string]any{
-		"action": "completed",
-		"repository": map[string]any{"full_name": "acme/widgets"},
+		"action":       "completed",
+		"repository":   map[string]any{"full_name": "acme/widgets"},
 		"workflow_run": map[string]any{"path": ".github/workflows/ci.yml", "status": "completed"},
 	}
 	raw, err := json.Marshal(body)

@@ -1566,6 +1566,17 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // each CI delivery's body whole, the busiest subjects of the lane, and a session follows them only
 // by naming their kind (notifications.github.acme.widgets.ci.>).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
+	filter, leftOut := sessionFilterRules(sessionID, topics)
+	expanded := make([]string, 0, len(filter))
+	for _, topic := range filter {
+		expanded = append(expanded, contracts.GithubTopicWithoutCI(topic)...)
+	}
+	return expanded, leftOut
+}
+
+// sessionFilterRules is sessionFilter before the GitHub expansion, which leaves nothing out:
+// a caller that reads only what is left out (planWithoutLeftOut, leftOutCache) skips it.
+func sessionFilterRules(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter := make([]string, 0, len(topics)+1)
 	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
 	var leftOut []filterLeftOut
@@ -1580,11 +1591,7 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 		filter = append(filter, topic)
 	}
 	filter, merges := leaveOutLeakingMerges(sessionID, filter)
-	expanded := make([]string, 0, len(filter))
-	for _, topic := range filter {
-		expanded = append(expanded, contracts.GithubTopicWithoutCI(topic)...)
-	}
-	return expanded, append(leftOut, merges...)
+	return filter, append(leftOut, merges...)
 }
 
 // wildcardReachesAnotherSession reports whether topic, a topic of sessionID's interest row, has a

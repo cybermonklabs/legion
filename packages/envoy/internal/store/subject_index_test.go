@@ -225,14 +225,6 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 		interests[fmt.Sprintf("stopped-%02d", index)] = Interest{SessionID: fmt.Sprintf("stopped-%02d", index), Stopped: true, Topics: []string{topic}}
 	}
 	r := holding(t, interests)
-	ids := func(items []Interest) []string {
-		var got []string
-		for _, item := range items {
-			got = append(got, item.SessionID)
-		}
-		slices.Sort(got)
-		return got
-	}
 	var wantLive, wantStopped, wantPR []string
 	for index, topic := range slices.Concat(wildcards, named) {
 		if !routing.Match(topic, copied) {
@@ -245,26 +237,25 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 			wantPR = append(wantPR, fmt.Sprintf("live-%02d", index))
 		}
 	}
-	if got := ids(r.Match("m1", copied)); !slices.Equal(got, wantLive) {
+	if got := interestIDs(r.Match("m1", copied)); !slices.Equal(got, wantLive) {
 		t.Errorf("Match of the copy = %v, want the live rows that name ci, %v", got, wantLive)
 	}
-	if got := ids(r.MatchStopped(copied)); !slices.Equal(got, wantStopped) {
+	if got := interestIDs(r.MatchStopped(copied)); !slices.Equal(got, wantStopped) {
 		t.Errorf("MatchStopped of the copy = %v, want the stopped rows that name ci, %v", got, wantStopped)
 	}
-	if got := ids(r.MatchAllMachines(copied)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
+	if got := interestIDs(r.MatchAllMachines(copied)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
 		t.Errorf("MatchAllMachines of the copy = %v, want every row that names ci", got)
 	}
-	var stoppedWild []string
+	var stopped []string
 	r.AnyStopped(copied, func(sessionID string) bool {
-		if !slices.Contains(wantStopped, sessionID) {
-			stoppedWild = append(stoppedWild, sessionID)
-		}
+		stopped = append(stopped, sessionID)
 		return false
 	})
-	if len(stoppedWild) != 0 {
-		t.Errorf("AnyStopped weighs the stopped rows %v for the copy, which name ci nowhere", stoppedWild)
+	slices.Sort(stopped)
+	if !slices.Equal(stopped, wantStopped) {
+		t.Errorf("AnyStopped weighs the stopped rows %v for the copy, want those that name ci, %v", stopped, wantStopped)
 	}
-	live := ids(r.Match("m1", pr))
+	live := interestIDs(r.Match("m1", pr))
 	for _, id := range wantPR {
 		if !slices.Contains(live, id) {
 			t.Errorf("Match of %s = %v, which leaves out %s: a wildcard of the lane still follows its other subjects", pr, live, id)

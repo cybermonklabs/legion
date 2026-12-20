@@ -76,7 +76,7 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 		return item.SourceEventID != "" && (item.DedupeKey == "github."+item.SourceEventID ||
 			item.DedupeKey == GithubCICopyDedupeKey(item.SourceEventID))
 	case "slack":
-		return item.SourceEventID != "" && item.DedupeKey == item.Source+"."+item.SourceEventID
+		return item.SourceEventID != "" && item.DedupeKey == "slack."+item.SourceEventID
 	default:
 		return false
 	}

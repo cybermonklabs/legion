@@ -83,8 +83,8 @@ type GitHubWebhook struct {
 	CILane bool
 	// CICopies is CICopiesEnvVar set to "on": the route publishes the copy of each CI delivery on
 	// GitHub's lane, GitHub's body whole on notifications.github.<owner>.<repo>.ci.<event>.<action>
-	// (WithCICopies). Unset or blank, it publishes none, and each delivery publishes what it did
-	// before; any other value refuses the start. It is turned on only once every durable consumer
+	// (WithCICopies). Unset or blank, it publishes none, and each delivery publishes only its other
+	// envelopes; any other value refuses the start. It is turned on only once every durable consumer
 	// that covers the copies has a running reader, since a durable nobody reads holds them.
 	CICopies bool
 }
