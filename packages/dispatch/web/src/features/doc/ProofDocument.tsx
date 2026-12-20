@@ -1295,13 +1295,9 @@ export function ProofDocument({
                 updateRefusals += 1;
               });
             },
-            // The connection's backstop kept a frame of this page's from the server, since it
-            // would delete a block holding content this page may not create from what the room
-            // last had; the edits that carry the deletion park, and the connection has stopped.
-            // The page settles it as a refused update that changed what the store sends: the
-            // editor takes no edit, the status corner says the edits were not sent, and a fresh
-            // read admits a new connection at once, whose restore judges every kept edit. The
-            // notice is this view's, shown after the teardown that clears its last one.
+            // Settled as a refused update that changed the store: a fresh read admits a new
+            // connection at once, and its restore judges every edit the trip parked. The notice
+            // follows the teardown, which clears this view's last one.
             onBackstopTripped: () => {
               if (!mounted || document !== connection) {
                 return;
