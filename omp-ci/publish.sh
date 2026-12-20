@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+# Publishes one green omp-bun.yml run of cybermonklabs/legion as a release of cybermonklabs/bun, by hand from the pod,
+# in three steps, so that the token record and the release's names are recorded and checked before anything is written.
+#
+#   publish.sh prepare <run id> <scan record> <dir>
+#   publish.sh identify <dir> <profile> <identity> <grant id> <grant session> <issued at>
+#   publish.sh release <dir> <profile>
+#
+# prepare reads cybermonklabs/legion with the caller's own gh configuration and writes nothing to GitHub. It downloads
+# the run with download-run.sh into <dir>/run and refuses unless:
+#   - the run is a completed, successful push run of omp-bun.yml on legion/INFRA-8096-bun-build, and every job of its
+#     last attempt succeeded;
+#   - the run's omp-ci/target.json is valid and in member or stub mode (a port run publishes nothing);
+#   - <scan record> is check-output-names.py's passing record, with the deployment's terms read, and covers each
+#     artifact ZIP by name and SHA-256 and each attempt's logs ZIP by name;
+#   - each bun-<platform> artifact's build-info.txt names this run, its commit, and the target's commit and mode, and
+#     each zip's SHA-256 is the one build-info.txt and the scan record give it;
+#   - on the builds Job route, the linux-x64 build fetched the Job's zip, whose SHA-256 the target gives.
+# It stages the zips and SHASUMS256.txt over them in <dir>/stage.
+#
+# identify and release run inside `agent-secrets <profile> --target cybermonklabs/bun -- …`. They read the token from
+# the variable <profile> names, hand it to gh as GH_TOKEN for cybermonklabs/bun alone, and never print it. identify
+# asks GitHub who the token authenticates as, refuses unless that is <identity>, and writes <dir>/token-record.txt: the
+# profile, that identity, and the broker grant (its id, the session that requested it and when it was issued, as the
+# caller passes them), never the token. It then writes
+# <dir>/body.md and <dir>/release-preview.json, the release's tag, name, body and asset names and labels, which
+# `private-names-scan.sh release` checks before the release is made. It writes nothing to GitHub.
+#
+# release checks that the token still authenticates as the token record's identity and that the staged files and the
+# body are the ones identify saw, then:
+#   member: makes release omp-bun-1.4.5-<first 12 hex of the commit> at the commit, and refuses when a release of that
+#     tag exists. On the builds Job route it completes only the pre-release that names the Job's uid and the commit
+#     and holds the Job's zip with the target's SHA-256 and nothing else: it uploads the other files beside that zip,
+#     puts this run's body above the Job's, and marks the release final. Any other existing release is refused, and
+#     no asset is overwritten.
+#   stub: makes the same release as a draft, omp-bun-stub-<run id>-<attempt>, at BUN-REL's commit, after deleting the
+#     drafts an earlier publish of this run left; reads it back, deletes it, and checks that it and its tag are gone.
+# Reading back checks the tag, the target, each asset's digest and downloaded SHA-256, and that the token record's
+# identity is the release's author and each asset's uploader. <dir>/release.json keeps the release as read back, for
+# `private-names-scan.sh release`, and <dir>/publish-record.txt the token record with the release's and each asset's
+# created_at.
+set -euo pipefail
+
+run_repo=cybermonklabs/legion
+release_repo=cybermonklabs/bun
+branch=legion/INFRA-8096-bun-build
+here=$(cd "$(dirname "$0")" && pwd)
+
+die() {
+  echo "publish.sh: $*" >&2
+  exit 1
+}
+
+sha256() {
+  sha256sum "$1" | cut -d' ' -f1
+}
+
+now() {
+  date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Reads KEY=VALUE file $1 into variables named $2_<key>, for the keys $3...; any other key, or one given twice, fails.
+read_record() {
+  local file=$1 prefix=$2 line key n=0 seen=" "
+  shift 2
+  [ -f "$file" ] || die "no $file"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    [ -n "$line" ] || continue
+    [[ $line =~ ^([a-z_0-9]+)=(.*)$ ]] || die "$file:$n is not KEY=VALUE"
+    key=${BASH_REMATCH[1]}
+    [[ " $* " == *" $key "* ]] || die "$file:$n: $key is no key of this record"
+    [[ $seen != *" $key "* ]] || die "$file:$n gives $key a second time"
+    seen+="$key "
+    printf -v "${prefix}_$key" '%s' "${BASH_REMATCH[2]}"
+  done <"$file"
+}
+
+state_keys=(run_id run_attempt run_url branch_sha tree_sha mode tag job_name job_uid job_asset_name job_asset_sha256)
+token_keys=(profile grant_id grant_session issued_at identity read_at body_sha256 job_release_id)
+s_run_id="" s_run_attempt="" s_run_url="" s_branch_sha="" s_tree_sha="" s_mode="" s_tag=""
+s_job_name="" s_job_uid="" s_job_asset_name="" s_job_asset_sha256=""
+t_profile="" t_grant_id="" t_grant_session="" t_issued_at="" t_identity="" t_read_at="" t_body_sha256=""
+t_job_release_id=""
+
+load_state() {
+  read_record "$1/prepared.txt" s "${state_keys[@]}"
+  [[ $s_run_id =~ ^[1-9][0-9]*$ && $s_run_attempt =~ ^[1-9][0-9]*$ ]] || die "prepared.txt has no run and attempt"
+  [[ $s_tree_sha =~ ^[0-9a-f]{40}$ && $s_branch_sha =~ ^[0-9a-f]{40}$ ]] || die "prepared.txt has malformed commits"
+  [ "$s_mode" = member ] || [ "$s_mode" = stub ] || die "prepared.txt has no publishable mode"
+}
+
+load_token_record() {
+  read_record "$1/token-record.txt" t "${token_keys[@]}"
+  [[ $t_grant_id =~ ^[A-Za-z0-9._:-]+$ && $t_grant_session =~ ^[A-Za-z0-9._:-]+$ ]] ||
+    die "token-record.txt has no broker grant id or requesting session"
+  [[ $t_issued_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+    die "token-record.txt has no grant issue time"
+  [[ $t_read_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+    die "token-record.txt has no identity-read time"
+  [ -n "$t_identity" ] && [ -n "$t_profile" ] || die "token-record.txt has no identity or profile"
+}
+
+# Sets token from the variable $1 names.
+take_token() {
+  [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "the profile is not a variable name"
+  [ -n "${!1:-}" ] || die "$1 is unset or empty: run this step inside agent-secrets $1 --target $release_repo -- …"
+  token=${!1}
+}
+
+# gh against the release repository with the publishing token.
+bun_gh() {
+  GH_TOKEN=$token gh "$@"
+}
+
+viewer() {
+  bun_gh api graphql -f query='query { viewer { login } }' --jq .data.viewer.login
+}
+
+# The value of key $2 in build-info.txt $1.
+info() {
+  sed -n "s/^$2=//p" "$1"
+}
+
+# Fails unless key $2 of build-info.txt $1 is $3.
+expect_info() {
+  local got
+  got=$(info "$1" "$2")
+  [ "$got" = "$3" ] || die "$1 has $2=$got, and should have $3"
+}
+
+prepare() {
+  [ $# -eq 3 ] || die "usage: publish.sh prepare <run id> <scan record> <dir>"
+  local run_id=$1 scan=$2 dir=$3 run attempts head_sha failed mode="" commit="" key value platform triplet file
+  local name sha job_name="" job_uid="" asset_name="" asset_url="" asset_sha="" archive attempt kind
+  [[ $run_id =~ ^[1-9][0-9]*$ ]] || die "not a run id: $run_id"
+  [ -f "$scan" ] || die "no scan record at $scan"
+  [ ! -e "$dir" ] || die "$dir exists"
+  mkdir -p "$dir"
+  "$here/download-run.sh" "$run_id" "$dir/run"
+  run=$dir/run/run.json
+  [ "$(jq -r .repository.full_name "$run")" = "$run_repo" ] || die "run $run_id is not a run of $run_repo"
+  [ "$(jq -r .path "$run")" = .github/workflows/omp-bun.yml ] || die "run $run_id is not a run of omp-bun.yml"
+  [ "$(jq -r .event "$run")" = push ] || die "run $run_id was not started by a push"
+  [ "$(jq -r .head_branch "$run")" = "$branch" ] || die "run $run_id is not a run of $branch"
+  [ "$(jq -r .status "$run")" = completed ] || die "run $run_id has not completed"
+  [ "$(jq -r .conclusion "$run")" = success ] || die "run $run_id did not succeed"
+  attempts=$(jq -r .run_attempt "$run")
+  head_sha=$(jq -r .head_sha "$run")
+  [ "$(jq -r '.jobs | length' "$dir/run/jobs.json")" -gt 0 ] || die "attempt $attempts of run $run_id has no jobs"
+  failed=$(jq -r '.jobs[] | select(.conclusion != "success") | .name' "$dir/run/jobs.json")
+  [ -z "$failed" ] || die "these jobs of attempt $attempts did not succeed: $(tr '\n' ',' <<<"$failed")"
+
+  while IFS='=' read -r key value; do
+    case $key in
+      OMP_MODE) mode=$value ;;
+      OMP_TREE_SHA) commit=$value ;;
+      OMP_JOB_NAME) job_name=$value ;;
+      OMP_JOB_UID) job_uid=$value ;;
+      OMP_ASSET_NAME) asset_name=$value ;;
+      OMP_ASSET_URL) asset_url=$value ;;
+      OMP_ASSET_SHA256) asset_sha=$value ;;
+    esac
+  done < <("$here/target.sh" read "$dir/run/target.json" || echo "BAD=")
+  [ -n "$mode" ] && [ -n "$commit" ] || die "the run's target.json is not valid"
+  [ "$mode" != port ] || die "run $run_id is a port run, which publishes nothing"
+
+  # GitHub records a digest for each artifact ZIP and none for a logs ZIP, so a fresh download of the logs need not
+  # match the bytes scanned: the logs are matched by name, the artifacts by every byte.
+  for attempt in $(seq "$attempts"); do
+    jq -e --arg n "logs-attempt-$attempt.zip" '[.archives[] | select(.name == $n)] | length == 1' "$scan" >/dev/null ||
+      die "the scan record does not cover the logs of attempt $attempt"
+  done
+  python3 "$here/check-output-names.py" --verify --record "$scan" "$dir/run/artifacts"/*.zip ||
+    die "the scan record $scan does not cover every artifact, member and payload of run $run_id"
+
+  mkdir -p "$dir/stage" "$dir/unpacked"
+  for platform in linux-x64:bun-linux-x64 darwin-arm64:bun-darwin-aarch64; do
+    archive="bun-${platform%%:*}.zip"
+    triplet=${platform#*:}
+    [ -f "$dir/run/artifacts/$archive" ] || die "run $run_id has no artifact ${archive%.zip}"
+    unzip -q "$dir/run/artifacts/$archive" -d "$dir/unpacked/${archive%.zip}"
+    file="$dir/unpacked/${archive%.zip}/build-info.txt"
+    [ -f "$file" ] || die "artifact ${archive%.zip} holds no build-info.txt"
+    expect_info "$file" triplet "$triplet"
+    expect_info "$file" repository "$run_repo"
+    expect_info "$file" run_id "$run_id"
+    expect_info "$file" branch_sha "$head_sha"
+    expect_info "$file" commit "$commit"
+    expect_info "$file" target_mode "$mode"
+    kind=build
+    if [ "$mode" = stub ]; then kind=stub; elif [ -n "$asset_url" ] && [ "$triplet" = bun-linux-x64 ]; then kind=fetch; fi
+    expect_info "$file" mode "$kind"
+    if [ "$kind" = fetch ]; then
+      expect_info "$file" fetched_url "$asset_url"
+      expect_info "$file" fetched_sha256 "$asset_sha"
+      expect_info "$file" "zip.$asset_name" "$asset_sha"
+    fi
+    while IFS='=' read -r key sha; do
+      name=${key#zip.}
+      [ -f "$dir/unpacked/${archive%.zip}/$name" ] || die "artifact ${archive%.zip} holds no $name"
+      [ "$(sha256 "$dir/unpacked/${archive%.zip}/$name")" = "$sha" ] || die "$name has another sha256 than build-info.txt's $sha"
+      [ ! -e "$dir/stage/$name" ] || die "two builds made $name"
+      cp "$dir/unpacked/${archive%.zip}/$name" "$dir/stage/$name"
+    done < <(grep '^zip\.' "$file")
+  done
+  (cd "$dir/stage" && sha256sum -- *.zip >SHASUMS256.txt)
+  cat "$dir/stage/SHASUMS256.txt"
+
+  local tag="omp-bun-1.4.5-${commit:0:12}"
+  [ "$mode" = member ] || tag="omp-bun-stub-$run_id-$attempts"
+  {
+    echo "run_id=$run_id"
+    echo "run_attempt=$attempts"
+    echo "run_url=https://github.com/$run_repo/actions/runs/$run_id"
+    echo "branch_sha=$head_sha"
+    echo "tree_sha=$commit"
+    echo "mode=$mode"
+    echo "tag=$tag"
+    echo "job_name=$job_name"
+    echo "job_uid=$job_uid"
+    echo "job_asset_name=$asset_name"
+    echo "job_asset_sha256=$asset_sha"
+  } >"$dir/prepared.txt"
+  echo "publish.sh: prepared $mode run $run_id (attempt $attempts) for $tag in $dir; nothing is written to GitHub yet"
+}
+
+# Fails unless release JSON $1 is the Job's pre-release: final in nothing, naming the Job's uid and the commit, and
+# holding the Job's zip alone.
+check_job_prerelease() {
+  local release=$1 body assets
+  [ "$(jq -r .draft <<<"$release")" = false ] && [ "$(jq -r .prerelease <<<"$release")" = true ] ||
+    die "release $s_tag exists and is not the Job's pre-release; nothing is changed"
+  body=$(jq -r .body <<<"$release")
+  if ! grep -qF "$s_job_uid" <<<"$body" || ! grep -qF "$s_tree_sha" <<<"$body"; then
+    die "pre-release $s_tag does not name Job uid $s_job_uid and commit $s_tree_sha; nothing is changed"
+  fi
+  assets=$(jq -r '.assets[] | "\(.name) \(.digest)"' <<<"$release")
+  [ "$assets" = "$s_job_asset_name sha256:$s_job_asset_sha256" ] ||
+    die "pre-release $s_tag holds other assets than the Job's $s_job_asset_name; nothing is changed"
+}
+
+identify() {
+  [ $# -eq 6 ] || die "usage: publish.sh identify <dir> <profile> <identity> <grant id> <grant session> <issued at>"
+  local dir=$1 profile=$2 expected=$3 grant_id=$4 grant_session=$5 issued_at=$6 identity existing="" release_id="" file
+  load_state "$dir"
+  [ ! -e "$dir/token-record.txt" ] || die "$dir/token-record.txt exists"
+  [[ $grant_id =~ ^[A-Za-z0-9._:-]+$ ]] || die "not a grant id: $grant_id"
+  [[ $grant_session =~ ^[A-Za-z0-9._:-]+$ ]] || die "not a session id: $grant_session"
+  [[ $issued_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+    die "the issue time is not YYYY-MM-DDTHH:MM:SSZ: $issued_at"
+  take_token "$profile"
+  identity=$(viewer) || die "GitHub did not say who the token in $profile authenticates as"
+  [ -n "$identity" ] || die "GitHub did not say who the token in $profile authenticates as"
+  [ "$identity" = "$expected" ] || die "the token in $profile authenticates as $identity, not $expected"
+
+  if [ "$s_mode" = member ]; then
+    if existing=$(bun_gh api "repos/$release_repo/releases/tags/$s_tag" 2>/dev/null); then
+      [ -n "$s_job_uid" ] || die "release $s_tag exists; nothing is changed"
+      check_job_prerelease "$existing"
+      release_id=$(jq -r .id <<<"$existing")
+    elif [ -n "$s_job_uid" ]; then
+      die "there is no pre-release $s_tag of Job $s_job_name to complete"
+    fi
+  fi
+
+  {
+    local info_files=("$dir/unpacked/bun-linux-x64/build-info.txt" "$dir/unpacked/bun-darwin-arm64/build-info.txt")
+    echo "Bun $(info "${info_files[0]}" version) from commit [$s_tree_sha](https://github.com/$release_repo/commit/$s_tree_sha), built by \`omp-bun.yml\` of $run_repo at commit [$s_branch_sha](https://github.com/$run_repo/commit/$s_branch_sha)."
+    if [ "$s_mode" = stub ]; then
+      echo
+      echo "Stub run: BUN-REL's own zips, downloaded and checked, in place of a build, as a draft that is deleted once read back."
+    fi
+    if [ -n "$s_job_uid" ]; then
+      echo
+      echo "\`bun-linux-x64.zip\` is the builds Job $s_job_name's (uid $s_job_uid), which the run's build linux-x64 job fetched and checked; its record follows below."
+    fi
+    echo
+    echo "Run: $s_run_url (attempt $s_run_attempt)."
+    echo
+    echo "Published by \`$identity\` with \`omp-ci/publish.sh\` from the run's artifacts. No job of the run holds a credential that can write here."
+    echo
+    echo "| Asset | SHA-256 |"
+    echo "| --- | --- |"
+    while read -r sha name; do
+      echo "| \`$name\` | \`$sha\` |"
+    done <"$dir/stage/SHASUMS256.txt"
+    echo
+    echo "| Build | \`bun --version\` | \`bun --revision\` | WebKit | WebKit SHA-256 |"
+    echo "| --- | --- | --- | --- | --- |"
+    for file in "${info_files[@]}"; do
+      echo "| $(info "$file" triplet) | $(info "$file" version) | $(info "$file" revision) | $(info "$file" webkit_url) | \`$(info "$file" webkit_sha256)\` |"
+    done
+    echo
+    for file in "${info_files[@]}"; do
+      echo "- $(info "$file" triplet): \`$(info "$file" command)\`"
+    done
+    if [ -n "$existing" ]; then
+      echo
+      echo "---"
+      echo
+      jq -r .body <<<"$existing"
+    fi
+  } >"$dir/body.md"
+
+  {
+    echo "profile=$profile"
+    echo "grant_id=$grant_id"
+    echo "grant_session=$grant_session"
+    echo "issued_at=$issued_at"
+    echo "identity=$identity"
+    echo "read_at=$(now)"
+    echo "body_sha256=$(sha256 "$dir/body.md")"
+    echo "job_release_id=$release_id"
+  } >"$dir/token-record.txt"
+
+  (cd "$dir/stage" && ls -1 -- *.zip SHASUMS256.txt) | jq -R . | jq -s \
+    --arg tag "$s_tag" --rawfile body "$dir/body.md" '{tag_name: $tag, name: $tag, body: $body, assets: [.[] | {name: ., label: ""}]}' \
+    >"$dir/release-preview.json"
+  cat "$dir/token-record.txt"
+  echo "publish.sh: the token authenticates as $identity; check $dir/release-preview.json with private-names-scan.sh release, then run publish.sh release"
+}
+
+# Checks release JSON $1 against the staged files and the token record, and writes the publish record.
+read_back() {
+  local release=$1 dir=$2 want got name id sha downloaded uploaders
+  want=$(cd "$dir/stage" && for name in *.zip SHASUMS256.txt; do echo "$name sha256:$(sha256 "$name")"; done | sort)
+  got=$(jq -r '.assets[] | "\(.name) \(.digest)"' <<<"$release" | sort)
+  [ "$got" = "$want" ] || die "the release holds
+$got
+and should hold
+$want"
+  mkdir -p "$dir/downloaded"
+  while IFS=$'\t' read -r id name; do
+    bun_gh api -H "Accept: application/octet-stream" "repos/$release_repo/releases/assets/$id" >"$dir/downloaded/$name"
+    downloaded=$(sha256 "$dir/downloaded/$name")
+    [ "$downloaded" = "$(sha256 "$dir/stage/$name")" ] || die "$name downloads with sha256 $downloaded, not the staged file's"
+  done < <(jq -r '.assets[] | [(.id | tostring), .name] | @tsv' <<<"$release")
+  [ "$(jq -r .tag_name <<<"$release")" = "$s_tag" ] || die "the release's tag is not $s_tag"
+  [ "$(jq -r .target_commitish <<<"$release")" = "$s_tree_sha" ] || die "the release's target is not $s_tree_sha"
+  grep -qF "$s_run_url" <<<"$(jq -r .body <<<"$release")" || die "the release's body does not name the run"
+  [ "$(jq -r .author.login <<<"$release")" = "$t_identity" ] ||
+    die "the release's author is $(jq -r .author.login <<<"$release"), not the token's identity $t_identity"
+  uploaders=$(jq -r '.assets[] | .uploader.login' <<<"$release" | sort -u)
+  [ "$uploaders" = "$t_identity" ] || die "the release's assets were uploaded by $(tr '\n' ' ' <<<"$uploaders")and not only by $t_identity"
+  printf '%s\n' "$release" >"$dir/release.json"
+  {
+    cat "$dir/token-record.txt"
+    echo "run_id=$s_run_id"
+    echo "run_attempt=$s_run_attempt"
+    echo "run_url=$s_run_url"
+    echo "branch_sha=$s_branch_sha"
+    echo "tree_sha=$s_tree_sha"
+    echo "mode=$s_mode"
+    echo "job_name=$s_job_name"
+    echo "job_uid=$s_job_uid"
+    echo "repository=$release_repo"
+    echo "tag=$s_tag"
+    echo "release_id=$(jq -r .id <<<"$release")"
+    echo "release_url=$(jq -r .html_url <<<"$release")"
+    echo "release_draft=$(jq -r .draft <<<"$release")"
+    echo "release_prerelease=$(jq -r .prerelease <<<"$release")"
+    echo "release_author=$(jq -r .author.login <<<"$release")"
+    echo "release_created_at=$(jq -r .created_at <<<"$release")"
+    jq -r '.assets[] | "asset.\(.name).uploader=\(.uploader.login)", "asset.\(.name).digest=\(.digest)",
+      "asset.\(.name).created_at=\(.created_at)"' <<<"$release"
+    for name in "$dir/downloaded"/*; do echo "asset.${name##*/}.downloaded_sha256=$(sha256 "$name")"; done
+  } >"$dir/publish-record.txt"
+  echo "publish.sh: read back $(jq -r .html_url <<<"$release"): each asset downloads with the staged file's SHA-256, and $t_identity made the release and uploaded each asset"
+}
+
+release() {
+  [ $# -eq 2 ] || die "usage: publish.sh release <dir> <profile>"
+  local dir=$1 profile=$2 identity existing json target ids id name files=() others=()
+  load_state "$dir"
+  load_token_record "$dir"
+  [ ! -e "$dir/publish-record.txt" ] || die "$dir/publish-record.txt exists: this run was published from $dir"
+  [ "$profile" = "$t_profile" ] || die "the token record names profile $t_profile, not $profile"
+  [ -f "$dir/release-preview.json.names-scan" ] || die "the release metadata has no completed private-names scan"
+  grep -qx "sha256=$(sha256 "$dir/release-preview.json")" "$dir/release-preview.json.names-scan" ||
+    die "the private-names scan does not cover this release preview"
+  grep -qE '^check-private-names: PRIVATE_NAME_TERMS: [1-9][0-9]* terms? read$' \
+    "$dir/release-preview.json.names-scan" || die "the release metadata scan read no deployment terms"
+  take_token "$profile"
+  identity=$(viewer) || die "GitHub did not say who the token in $profile authenticates as"
+  [ "$identity" = "$t_identity" ] || die "the token authenticates as $identity, and the token record says $t_identity"
+  (cd "$dir/stage" && sha256sum --quiet -c SHASUMS256.txt) || die "the staged zips are not the ones prepare checked"
+  [ "$(sha256 "$dir/body.md")" = "$t_body_sha256" ] || die "body.md is not the one identify wrote"
+  files=("$dir/stage"/*.zip "$dir/stage/SHASUMS256.txt")
+
+  if [ "$s_mode" = member ]; then
+    if [ -z "$s_job_uid" ]; then
+      if bun_gh api "repos/$release_repo/releases/tags/$s_tag" >/dev/null 2>&1; then
+        die "release $s_tag exists; nothing is changed"
+      fi
+      bun_gh release create "$s_tag" "${files[@]}" --repo "$release_repo" --target "$s_tree_sha" --title "$s_tag" \
+        --notes-file "$dir/body.md" --latest=false
+    else
+      existing=$(bun_gh api "repos/$release_repo/releases/tags/$s_tag") || die "there is no pre-release $s_tag to complete"
+      check_job_prerelease "$existing"
+      [ "$(jq -r .id <<<"$existing")" = "$t_job_release_id" ] || die "pre-release $s_tag is not the one identify read"
+      for name in "${files[@]}"; do
+        [ "${name##*/}" = "$s_job_asset_name" ] || others+=("$name")
+      done
+      bun_gh release upload "$s_tag" "${others[@]}" --repo "$release_repo"
+      bun_gh release edit "$s_tag" --repo "$release_repo" --notes-file "$dir/body.md" --prerelease=false --latest=false
+    fi
+    json=$(bun_gh api "repos/$release_repo/releases/tags/$s_tag")
+    [ "$(jq -r .draft <<<"$json")" = false ] && [ "$(jq -r .prerelease <<<"$json")" = false ] ||
+      die "release $s_tag is not final"
+    if [ -n "$s_job_uid" ]; then
+      [ "$(jq -r --arg n "$s_job_asset_name" '.assets[] | select(.name == $n) | "\(.id) \(.created_at)"' <<<"$json")" = \
+        "$(jq -r --arg n "$s_job_asset_name" '.assets[] | select(.name == $n) | "\(.id) \(.created_at)"' <<<"$existing")" ] ||
+        die "the Job's $s_job_asset_name is not the asset the pre-release held"
+      [[ $(jq -r .body <<<"$json") == *"$(jq -r .body <<<"$existing")"* ]] ||
+        die "release $s_tag no longer holds the Job's own record in its body"
+    fi
+    read_back "$json" "$dir"
+    target=$(bun_gh api "repos/$release_repo/git/ref/tags/$s_tag" --jq .object.sha)
+    [ "$target" = "$s_tree_sha" ] || die "tag $s_tag points at $target, not $s_tree_sha"
+    echo "tag_target=$target" >>"$dir/publish-record.txt"
+    echo "publish.sh: release $s_tag is made at $s_tree_sha; the publish record is $dir/publish-record.txt"
+  else
+    for id in $(bun_gh api "repos/$release_repo/releases" --paginate \
+      --jq ".[] | select(.draft and (.tag_name | startswith(\"omp-bun-stub-$s_run_id-\"))) | .id"); do
+      bun_gh api -X DELETE "repos/$release_repo/releases/$id"
+    done
+    bun_gh release create "$s_tag" "${files[@]}" --repo "$release_repo" --draft --target "$s_tree_sha" --title "$s_tag" \
+      --notes-file "$dir/body.md"
+    ids=$(bun_gh api "repos/$release_repo/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$s_tag\") | .id")
+    [ "$(grep -c . <<<"$ids")" -eq 1 ] || die "expected one draft of $s_tag, found: $ids"
+    read_back "$(bun_gh api "repos/$release_repo/releases/$ids")" "$dir"
+    bun_gh api -X DELETE "repos/$release_repo/releases/$ids"
+    if bun_gh api "repos/$release_repo/releases/$ids" >/dev/null 2>&1; then die "draft $ids of $s_tag is still there"; fi
+    if bun_gh api "repos/$release_repo/git/ref/tags/$s_tag" >/dev/null 2>&1; then
+      die "tag $s_tag exists, and a draft should make none"
+    fi
+    echo "deleted_at=$(now)" >>"$dir/publish-record.txt"
+    echo "publish.sh: draft $s_tag made, read back and deleted; no tag was made; the publish record is $dir/publish-record.txt"
+  fi
+}
+
+case "${1:-}" in
+  prepare | identify | release)
+    step=$1
+    shift
+    "$step" "$@"
+    ;;
+  *) die "usage: publish.sh prepare <run id> <scan record> <dir> | identify <dir> <profile> <identity> <grant id> <grant session> <issued at> | release <dir> <profile>" ;;
+esac
