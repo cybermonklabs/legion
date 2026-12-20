@@ -167,7 +167,9 @@ Body-derived string fields in these two lines are cut to their first 256 bytes b
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A failed delivery
+number of successful stores, including zero when all observations were ignored. A stored CI copy
+makes the outcome `published` only for a `workflow_job` or `workflow_run`; for every other CI kind
+the outcome is what it is without the copy. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -454,5 +455,34 @@ func TestACICopyLineNamesItsAppAndItsJob(t *testing.T) {
 		if !slices.Contains(fields, want) {
 			t.Errorf("the copy's line %q has no field %s", lines[0], want)
 		}
+	}
+}
+
+// A stored copy makes a delivery's outcome published only for workflow_job and workflow_run, where
+// it takes the CI lane's place. A check run of no pull request records nothing, so its outcome is
+// ignored with its copy on as off, and the copy's own github published line logs the copy.
+func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
+	logged := captureLog(t)
+	rig := newCILaneRig(t, smallStream)
+	delivery := uuid.NewString()
+	body := []byte(`{"action":"completed","check_run":{"id":600,"name":"build","status":"completed","conclusion":"success",` +
+		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[],"app":{"id":1}},` +
+		`"repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`)
+	if rec := rig.postFrom(t, "check_run", delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	const topic = "notifications.github.acme.widgets.ci.check_run.completed"
+	var copies int
+	for _, line := range linesStarting(logged.String(), "github published ") {
+		if slices.Contains(logFields(line), "topic="+topic) {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Errorf("github published lines for the copy on %s = %d, want 1:\n%s", topic, copies, logged.String())
+	}
+	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "ignored")
+	if got := linesStarting(logged.String(), "github delivery outcome "); !slices.Equal(got, []string{want}) {
+		t.Errorf("outcome lines = %q, want %q", got, want)
 	}
 }

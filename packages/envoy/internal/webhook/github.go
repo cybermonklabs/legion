@@ -235,16 +235,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o)
 				recorded++
 			}
-			copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine)
-			if !ok {
+			// A copy's own github published line logs it; the outcome stays what the records make
+			// it, as for every CI kind but workflow_job and workflow_run (below).
+			if _, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine); !ok {
 				return
 			}
 			effect := "ignored"
-			switch {
-			case recorded > 0:
+			if recorded > 0 {
 				effect = "ci-recorded"
-			case copied:
-				effect = "published"
 			}
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
@@ -289,8 +287,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
 			return
 		}
+		// A stored copy makes the outcome published only for workflow_job and workflow_run, where
+		// it takes the CI lane's place; for every other CI kind the outcome is what it is without
+		// the copy, whose own github published line still logs it.
 		effect := "ignored"
-		if len(items) > 0 || copied || laneStored {
+		if len(items) > 0 || laneStored || (copied && contracts.IsCILaneEvent(event)) {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
