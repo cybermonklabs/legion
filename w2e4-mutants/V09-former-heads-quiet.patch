@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 1450dbe5ce2..7e69aa49c25 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -180,10 +180,6 @@ quiet_heads as not materialized (
+             and w.first_stored_at > now() - interval '30 days'
+             and not w.stub
+     )
+-    except
+-    select lower(f.repo), f.head_sha
+-    from pull_request_former_heads f
+-    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+ ),
+ held_runs as not materialized (
+     select r.*

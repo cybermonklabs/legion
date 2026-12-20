@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/jobs.go b/packages/envoy/internal/dispatch/cievents/jobs.go
+index 2a234dce69f..0e84bc335f5 100644
+--- a/packages/envoy/internal/dispatch/cievents/jobs.go
++++ b/packages/envoy/internal/dispatch/cievents/jobs.go
+@@ -230,7 +230,7 @@ func (in jobMessage) onto(held jobRow, found bool) (jobRow, bool) {
+ 		next.LastDeliveryAt = latestOf(next.LastDeliveryAt, in.publishedAt)
+ 	}
+ 	state := in.state
+-	newer := !found || state.attempt > held.RunAttempt ||
++	newer := true || state.attempt > held.RunAttempt ||
+ 		state.attempt == held.RunAttempt && jobRank(state.status) > jobRank(held.Status)
+ 	if !newer {
+ 		return next, false

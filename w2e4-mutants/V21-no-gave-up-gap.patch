@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index ac2c0368acf..b01d83a4f7e 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -315,7 +315,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error)
+ 	if err := head.readStatuses(ctx, q, repo, sha, &newest); err != nil {
+ 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
+ 	}
+-	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
++	if err := error(nil); err != nil {
+ 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+ 	}
+ 	head.Generation = uint64(newest.seq)

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index 6624eacc4d1..b50386aa180 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -93,7 +93,7 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
+ 	if statusesOnly {
+ 		return head.Known && !head.Whole(), nil
+ 	}
+-	return !head.Known || !head.Whole(), nil
++	return !head.Known, nil
+ }
+ 
+ // heldContexts are the status contexts the record holds at h (cievents.Head.Statuses), which its

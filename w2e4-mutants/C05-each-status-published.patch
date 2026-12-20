@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_run.go b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+index e0addaf99bd..ac63f3555ce 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_run.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+@@ -315,9 +315,6 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
+ 	seen := map[string]bool{}
+ 	for i := range statuses {
+ 		held := statuses[i].GetContext()
+-		if seen[held] {
+-			continue
+-		}
+ 		seen[held] = true
+ 		encoded, err := json.Marshal(statuses[i])
+ 		if err != nil {

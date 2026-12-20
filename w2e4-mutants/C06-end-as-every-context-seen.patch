@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/githubapp/commits.go b/packages/envoy/internal/dispatch/githubapp/commits.go
+index b3c42df52b3..a458174b49f 100644
+--- a/packages/envoy/internal/dispatch/githubapp/commits.go
++++ b/packages/envoy/internal/dispatch/githubapp/commits.go
+@@ -445,7 +445,7 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
+ 	if err != nil && !errors.Is(err, errStatusListCapped) {
+ 		return statuses, false, err
+ 	}
+-	return statuses, end && err == nil, nil
++	return statuses, err == nil, nil
+ }
+ 
+ // decodeStatusList decodes one page of a commit's status list, a JSON array of statuses.

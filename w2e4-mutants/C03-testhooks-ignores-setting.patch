@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_repair_testhooks.go b/packages/envoy/cmd/dispatch/ci_repair_testhooks.go
+index d29924d75ff..580e8bb9e1c 100644
+--- a/packages/envoy/cmd/dispatch/ci_repair_testhooks.go
++++ b/packages/envoy/cmd/dispatch/ci_repair_testhooks.go
+@@ -10,7 +10,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/cievents"
+ func ciRepairWaits(boot bootConfig) cievents.Waits {
+ 	waits := cievents.DefaultWaits
+ 	if after := boot.CIOverdueAfter; after > 0 {
+-		waits.W, waits.G, waits.GJob = min(waits.W, after), min(waits.G, after), min(waits.GJob, after)
++		_ = after
+ 	}
+ 	return waits
+ }

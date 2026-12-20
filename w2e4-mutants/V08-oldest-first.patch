@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 65a0c8bb33c..76730111bdd 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -302,8 +302,6 @@ func choose(due []owed) []owed {
+ // can hold the listener's settlement first, then one never read, then the earliest due.
+ func quietFirst(a, b owed) bool {
+ 	switch {
+-	case a.canHold != b.canHold:
+-		return a.canHold
+ 	case a.neverRead != b.neverRead:
+ 		return a.neverRead
+ 	case !a.due.Equal(b.due):

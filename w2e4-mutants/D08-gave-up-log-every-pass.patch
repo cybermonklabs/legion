@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 65a0c8bb33c..80590d4630d 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -447,7 +447,7 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
+ 			return err
+ 		}
+ 		counts[[2]bool{canHold, headOpen}]++
+-		if gaveUp.After(since) {
++		if true {
+ 			s.log().Warn("dispatch ci repair: gave up", "kind", kind, "repo", repo, "head_sha", sha, "object_id", id,
+ 				"object_name", name, "attempt", attempt, "need", needNumber, "origin", origin, "gave_up_at", gaveUp,
+ 				"can_hold", canHold, "head_open", headOpen)
