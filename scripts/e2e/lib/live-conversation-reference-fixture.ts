@@ -1,6 +1,6 @@
 // `main`'s drawing read back from `main`'s view's reports as `main-view.json` holds them
-// (`MainReference`), of sessions other than those the head's view of a test draws: a recording of
-// `main`'s view, and the reports of a `checkPhase` run on `main`'s view of the test's own rows.
+// (`MainReference`), for a test that judges the head's view against the reports of a `checkPhase`
+// run on `main`'s view of the test's own rows.
 import type { Check, Result } from "./live-conversation-check";
 import {
   type DrawnRow,
@@ -55,8 +55,7 @@ function recordedWords(value: unknown): DrawnRow["words"] | undefined {
 
 /** A row taken for a case (`DrawnRow`) as a report holds it, or none where it holds less. */
 function recordedRow(value: unknown): DrawnRow[] {
-  const { index, place, style, source, native, drawnWords, frameId, frameAt, words } =
-    fields(value);
+  const { index, place, style, source, native, drawnWords, frameId, words } = fields(value);
   const read = recordedWords(words);
   if (
     typeof index !== "number" ||
@@ -78,7 +77,6 @@ function recordedRow(value: unknown): DrawnRow[] {
       native,
       drawnWords,
       ...(typeof frameId === "string" && { frameId }),
-      ...(typeof frameAt === "number" && { frameAt }),
       words: read,
     },
   ];
@@ -86,7 +84,7 @@ function recordedRow(value: unknown): DrawnRow[] {
 
 /** A row of the page as a report holds it (`PageRow`), or undefined where it holds less. */
 function recordedPageRow(value: unknown): PageRow | undefined {
-  const { id, style, source, drawnWords, model, frameAt, restyled, words } = fields(value);
+  const { id, style, source, drawnWords, model, restyled, words } = fields(value);
   const read = recordedWords(words);
   if (
     typeof id !== "string" ||
@@ -104,7 +102,6 @@ function recordedPageRow(value: unknown): PageRow | undefined {
     source: typeof source === "string" ? source : null,
     drawnWords,
     model,
-    ...(typeof frameAt === "number" && { frameAt }),
     ...(restyled === true && { restyled }),
     words: read,
   };
@@ -133,13 +130,10 @@ function recordedPages(value: unknown): RecordedPage | undefined {
 }
 
 /**
- * `main`'s drawing, read from the reports `main`'s view recorded of a phase (`cases`) of sessions
- * other than those the head's view draws. The head's view takes each recorded case in the order
- * its own cases come, by phase, kind and operation, never by a row's id.
+ * `main`'s drawing, read from the reports `main`'s view recorded of a phase (`cases`). The head's
+ * view takes each recorded case in the order its own cases come, by phase, kind and operation.
  */
 export class MainReference {
-  /** The reports' frames are other sessions', whose ids differ from those the head's view draws. */
-  readonly sameFrames = false;
   private readonly cases = new Map<string, Fields[]>();
   private readonly taken = new Map<string, number>();
   private readonly pages = new Map<string, (RecordedPage | undefined)[]>();

@@ -43,6 +43,6 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 | | `history-page-omits-python` | `//scripts:control_live_conversation_history_page_omits_python` |
-| | `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice` | `//scripts:control_live_conversation_old_clients_*` |
+| | `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice`, `old-clients-step1-ask-drops-question-notice`, `old-clients-step1-ask-failed-call-completed` | `//scripts:control_live_conversation_old_clients_*` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

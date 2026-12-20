@@ -3,16 +3,16 @@
 // page (`pageProblems`), and the pairs whose words no rule compares, which the run's log prints
 // (`unjudgedWords`).
 import type { Wire } from "./live-conversation-browser";
+import type { Failure } from "./live-conversation-check";
 import { blocks, fields, text } from "./live-conversation-runtime";
 
 /**
  * One row taken for a case: its index among the drawn rows, its place among those that are no
  * Send's (`place`), the style it is drawn in (its `data-testid`), the source heading an event row
  * names, whether it is the case's own native row, its words as drawn, whitespace aside, at most
- * `keptWords` characters of them (`drawnWords`), the id and the time of the frame they are read
- * against (`frameId`, `frameAt`), and digests of its words as drawn (`drawn`) and of that frame's
- * words (`frame`), with whether those are the frame's words (`own`), where the observation holds
- * that frame.
+ * `keptWords` characters of them (`drawnWords`), the id of the frame they are read against
+ * (`frameId`), and digests of its words as drawn (`drawn`) and of that frame's words (`frame`),
+ * with whether those are the frame's words (`own`), where the observation holds that frame.
  */
 export type DrawnRow = {
   index: number;
@@ -22,7 +22,6 @@ export type DrawnRow = {
   native: boolean;
   drawnWords: string;
   frameId?: string;
-  frameAt?: number;
   words: { drawn: string; frame?: string; own?: boolean };
 };
 
@@ -54,124 +53,79 @@ function compactionRow({ source }: Pick<DrawnRow, "source">): boolean {
 
 /**
  * What differs between a case as the head's web drew it (`observed`) and as `main`'s own web drew
- * that case of the same plugins (`recorded`). A case `main` drew must be drawn as many times as
- * `main` drew it, each row paired with `main`'s row of the same order: at its place (`placed`,
+ * the same case of the same sessions (`recorded`). A case `main` drew must be drawn as many times
+ * as `main` drew it, each row paired with `main`'s row of the same order: at its place (`placed`,
  * all but a Send, which stands at its journal place), from the frame `main`'s row is drawn from
- * where both views draw the same sessions' frames (`sameFrames`) and both observations hold
- * those frames, else with its frame in the same order among the case's rows, in its style, under
- * its source heading, with its words. Words compare across the runs only where both frames hold
- * the same words; where they differ, a row must hold its own frame's words exactly where
- * `main`'s row held its own, except a model's (`modelWords`). A compaction's summary, which
- * `main`'s row names by its heading, is not compared at all. Where `main`'s row passed the case's
- * own check, the head's must too; where it failed it, the head's may fail only the conditions
- * `main`'s failed (`misses`). A case `main` drew no row of must have none, and no frame where
- * `main`'s stack carried none. A row that is not the person's and that the head's web draws as an
- * event row on purpose (`restyled`) keeps its count, place and frame and is judged by that event
- * check alone.
+ * wherever both observations hold the two rows' frames, in its style, under its source heading,
+ * with its words. Words compare only where both frames hold the same words; where they differ, as
+ * where a frame changed between the two views' reads, a row must hold its own frame's words
+ * exactly where `main`'s row held its own, except a model's (`modelWords`). A compaction's
+ * summary, which `main`'s row names by its heading, is not compared at all. Where `main`'s row
+ * passed the case's own check, the head's must too; where it failed it, the head's may fail only
+ * the conditions `main`'s failed (`misses`). A case `main` drew no row of must have none, and no
+ * frame where `main`'s stack carried none. A row that is not the person's and that the head's web
+ * draws as an event row on purpose (`restyled`) keeps its count, place and frame and is judged by
+ * that event check alone.
  */
 export function referenceProblems(
   observed: Observed,
   recorded: Observed,
-  {
-    restyled,
-    modelWords,
-    placed,
-    sameFrames,
-  }: { restyled: boolean; modelWords: boolean; placed: boolean; sameFrames: boolean }
-): string[] {
-  const failures: string[] = [];
+  { restyled, modelWords, placed }: { restyled: boolean; modelWords: boolean; placed: boolean }
+): Failure[] {
+  const failures: Failure[] = [];
+  const fail = (text: string) => failures.push({ text });
   if (recorded.count === 0) {
     if (observed.count > 0) {
-      failures.push(`${observed.count} matching rendered rows, where main's web draws none`);
+      fail(`${observed.count} matching rendered rows, where main's web draws none`);
     }
     if (observed.transport && !recorded.transport) {
-      failures.push("a frame of this row crossed the transport, where main's stack carried none");
+      fail("a frame of this row crossed the transport, where main's stack carried none");
     }
     return failures;
   }
-  if (!observed.transport) failures.push("no matching frame");
+  if (!observed.transport) failures.push({ text: "no matching frame", class: "unseen" });
   if (observed.count !== recorded.count) {
-    failures.push(
-      `${observed.count} matching rendered rows, where main's web draws ${recorded.count}`
-    );
+    fail(`${observed.count} matching rendered rows, where main's web draws ${recorded.count}`);
   }
   // Other events can share a case's heading, each under its own identity, as `main` drew them.
   if (observed.wireKeys.length > Math.max(1, recorded.wireKeys.length)) {
-    failures.push("duplicate wire identities");
+    fail("duplicate wire identities");
   }
   if (observed.count === 0) return failures;
   if (restyled ? !observed.source : recorded.source && !observed.source) {
-    failures.push("wrong frame shape, source or rendered content");
+    fail("wrong frame shape, source or rendered content");
   } else if (!restyled && !recorded.source && !observed.source) {
     const extra = (observed.misses ?? []).filter((miss) => !recorded.misses?.includes(miss));
     if (extra.length > 0) {
-      failures.push(
+      fail(
         `the case's own check fails on ${extra.join(", ")}, which main's row passes (main's fails on ${(recorded.misses ?? []).join(", ")})`
       );
     }
   }
-  const reordered = frameOrderChanges(observed.rows, recorded.rows);
   for (const [at, mine] of observed.rows.entries()) {
     const main = recorded.rows[at];
     if (main === undefined) break;
     const which = recorded.count > 1 ? `row ${at + 1} of ${recorded.count}: ` : "";
     if (placed && mine.place !== main.place) {
-      failures.push(`${which}drawn at ${mine.place}, where main's web draws it at ${main.place}`);
+      fail(`${which}drawn at ${mine.place}, where main's web draws it at ${main.place}`);
     }
-    const otherFrame =
-      sameFrames &&
-      mine.frameId !== undefined &&
-      main.frameId !== undefined &&
-      mine.frameId !== main.frameId;
-    if (otherFrame) {
-      failures.push(
-        `${which}drawn from ${mine.frameId}, where main's web draws it from ${main.frameId}`
-      );
-    } else if (reordered.has(at)) {
-      failures.push(
-        `${which}drawn in another order among the case's rows than main's web draws it`
-      );
+    if (mine.frameId !== undefined && main.frameId !== undefined && mine.frameId !== main.frameId) {
+      fail(`${which}drawn from ${mine.frameId}, where main's web draws it from ${main.frameId}`);
     }
     if (restyled) continue;
     if (mine.style !== main.style) {
-      failures.push(`${which}drawn as ${mine.style}, where main's web draws ${main.style}`);
+      fail(`${which}drawn as ${mine.style}, where main's web draws ${main.style}`);
     }
     if (mine.source !== main.source) {
-      failures.push(
+      fail(
         `${which}drawn under ${mine.source ?? "no source heading"}, where main's web draws it under ${main.source ?? "none"}`
       );
     }
     if (!compactionRow(main) && otherWords(mine.words, main.words, modelWords)) {
-      failures.push(`${which}drawn in other words than main's web draws`);
+      fail(`${which}drawn in other words than main's web draws`);
     }
   }
   return failures;
-}
-
-/**
- * The pairs of a case's rows whose frames stand in the reverse order among the case's rows of the
- * one `main`'s frames stand in, by each row's own time (`frameAt`), among the pairs whose frames
- * both observations hold: two rows of one heading the head's web swaps keep `main`'s places and
- * styles, and only their frames show the swap. Two frames of one time in either run, whose order
- * the stream breaks by its own tie, reverse nothing.
- */
-function frameOrderChanges(
-  mine: readonly { frameAt?: number }[],
-  main: readonly { frameAt?: number }[]
-): Set<number> {
-  const paired = mine.flatMap((row, at) => {
-    const theirs = main[at]?.frameAt;
-    return row.frameAt === undefined || theirs === undefined
-      ? []
-      : [{ at, mine: row.frameAt, main: theirs }];
-  });
-  const reversed = new Set<number>();
-  for (const one of paired) {
-    for (const other of paired) {
-      if ((one.mine - other.mine) * (one.main - other.main) < 0) reversed.add(one.at);
-    }
-  }
-  return reversed;
 }
 
 /**
@@ -306,16 +260,15 @@ export const PAGE_ROWS = "rows of the page";
 const pageWords = 60;
 
 /** A row of the page: its id, its style, the source heading an event row names, its drawn words as
- *  a case's row keeps them (`drawnWords`), whether they are a model's (`model`), the time of its
- *  own frame (`frameAt`), whether the head's web draws it in another style on purpose, as a case
- *  it takes does (`restyled`), and the digests a case's row keeps (`words`). */
+ *  a case's row keeps them (`drawnWords`), whether they are a model's (`model`), whether the
+ *  head's web draws it in another style on purpose, as a case it takes does (`restyled`), and the
+ *  digests a case's row keeps (`words`). */
 export type PageRow = {
   id: string;
   style: string;
   source: string | null;
   drawnWords: string;
   model: boolean;
-  frameAt?: number;
   restyled?: boolean;
   words: DrawnRow["words"];
 };
@@ -329,27 +282,21 @@ export type RecordedPage = { beforeReload: PageRecord; afterReload?: PageRecord 
 
 /**
  * What differs between every row an observation drew of the page (`observed`) and every row
- * `main`'s web drew in the same observation (`recorded`), taken by a case or not: each row that is
- * no Send's is paired with `main`'s of the same order, in its style, under its source heading and
- * in its words, and each Send row with `main`'s Send row of the same order, in its words. Words
- * compare as a case's row's do (`otherWords`), a model's whose frames differ not at all. Where
- * both views draw the same sessions' frames (`sameFrames`), each row that is no Send's is drawn
- * from the frame `main`'s row is, by the id the page draws it under, which is that frame's id
- * whether or not the observation holds the frame, so a row of an earlier phase, whose frame the
- * capture no longer holds, is compared too; a Send row, whose id can be the view's own key, is
- * compared so where both observations hold its frame. Elsewhere each pair's frames stand in the
- * order `main`'s do, by each row's own frame time, as a case's rows' frames do
- * (`frameOrderChanges`). Each row drawn otherwise, more or fewer, is named by its id and first
- * words.
+ * `main`'s web drew in the same observation of the same sessions (`recorded`), taken by a case or
+ * not: each row that is no Send's is paired with `main`'s of the same order, in its style, under
+ * its source heading and in its words, and each Send row with `main`'s Send row of the same order,
+ * in its words. Words compare as a case's row's do (`otherWords`), a model's whose frames differ
+ * not at all. Each row that is no Send's is drawn from the frame `main`'s row is, by the id the
+ * page draws it under, which is that frame's id whether or not the observation holds the frame,
+ * so a row of an earlier phase, whose frame the capture no longer holds, is compared too; a Send
+ * row, whose id can be the view's own key, is compared so where both observations hold its frame,
+ * and by its drawn words where either does not. Each row drawn otherwise, more or fewer, is named
+ * by its id and first words.
  */
-export function pageProblems(
-  observed: PageRecord,
-  recorded: PageRecord,
-  sameFrames: boolean
-): string[] {
+export function pageProblems(observed: PageRecord, recorded: PageRecord): string[] {
   return [
-    ...pagePairProblems("row", observed.rows, recorded.rows, true, sameFrames),
-    ...pagePairProblems("Send row", observed.sends, recorded.sends, false, sameFrames),
+    ...pagePairProblems("row", observed.rows, recorded.rows, true),
+    ...pagePairProblems("Send row", observed.sends, recorded.sends, false),
   ];
 }
 
@@ -357,15 +304,13 @@ function pagePairProblems(
   what: string,
   mine: readonly PageRow[],
   main: readonly PageRow[],
-  styled: boolean,
-  sameFrames: boolean
+  styled: boolean
 ): string[] {
   const named = ({ id, drawnWords }: PageRow) =>
     `${id} ${JSON.stringify(drawnWords.slice(0, pageWords))}`;
   const drawnAs = ({ style, source }: PageRow) =>
     source === null ? style : `${style} under ${source}`;
   const failures: string[] = [];
-  const reordered = frameOrderChanges(mine, main);
   for (let at = 0; at < Math.max(mine.length, main.length); at++) {
     const head = mine[at];
     const theirs = main[at];
@@ -386,7 +331,7 @@ function pagePairProblems(
     // A Send row whose frame an observation does not hold is compared by its drawn words, which
     // both views draw of the same stored message, in place of its frame.
     const unframedSend =
-      sameFrames && !styled && (head.words.frame === undefined || theirs.words.frame === undefined);
+      !styled && (head.words.frame === undefined || theirs.words.frame === undefined);
     const worded = unframedSend
       ? head.words.drawn !== theirs.words.drawn
       : otherWords(head.words, theirs.words, head.model || theirs.model);
@@ -396,13 +341,7 @@ function pagePairProblems(
         : []),
       ...(!restyled && worded ? ["in other words than main's web draws"] : []),
       // A row's frame is the one its id names.
-      ...(sameFrames &&
-      (styled || (head.words.frame !== undefined && theirs.words.frame !== undefined)) &&
-      head.id !== theirs.id
-        ? ["from another frame than main's"]
-        : reordered.has(at)
-          ? ["in another order among the page's rows than main's web draws it"]
-          : []),
+      ...(!unframedSend && head.id !== theirs.id ? ["from another frame than main's"] : []),
     ];
     if (otherwise.length > 0) {
       failures.push(
@@ -414,45 +353,27 @@ function pagePairProblems(
 }
 
 /**
- * The pairs of the page's rows, in `main`'s order, whose words `pageProblems` does not compare
- * (`wordsUncompared`), as observation `when` drew them, Send rows apart: each with each run's frame
- * id and drawn words, for a person to judge. A row the head's web restyles on purpose is judged by
- * its case's event check instead, and a Send row whose frame an observation does not hold, where
- * both views draw the same sessions' frames (`sameFrames`), by its drawn words.
+ * The pairs of the page's rows that are no Send's, in `main`'s order, whose words `pageProblems`
+ * does not compare (`wordsUncompared`), as observation `when` drew them: each with each view's
+ * frame id and drawn words, for a person to judge. A row the head's web restyles on purpose is
+ * judged by its case's event check instead. A Send row's words are always compared: by its frame's
+ * words where both views hold it, one frame of one session, else by its drawn words.
  */
 export function pageUnjudgedWords(
   when: string,
   observed: PageRecord,
-  recorded: PageRecord,
-  sameFrames: boolean
+  recorded: PageRecord
 ): UnjudgedWords[] {
-  const pairs = (
-    which: string,
-    mine: readonly PageRow[],
-    main: readonly PageRow[],
-    sends: boolean
-  ) =>
-    mine.flatMap((head, at): UnjudgedWords[] => {
-      const theirs = main[at];
-      if (theirs === undefined || head.restyled === true) return [];
-      if (
-        sends &&
-        sameFrames &&
-        (head.words.frame === undefined || theirs.words.frame === undefined)
-      ) {
-        return [];
-      }
-      if (!wordsUncompared(head.words, theirs.words, head.model || theirs.model)) return [];
-      const side = ({ id, words, drawnWords }: PageRow) => ({
-        ...(words.frame !== undefined && { frame: id }),
-        words: drawnWords,
-      });
-      return [{ when: which, row: at + 1, of: main.length, main: side(theirs), head: side(head) }];
+  return observed.rows.flatMap((head, at): UnjudgedWords[] => {
+    const theirs = recorded.rows[at];
+    if (theirs === undefined || head.restyled === true) return [];
+    if (!wordsUncompared(head.words, theirs.words, head.model || theirs.model)) return [];
+    const side = ({ id, words, drawnWords }: PageRow) => ({
+      ...(words.frame !== undefined && { frame: id }),
+      words: drawnWords,
     });
-  return [
-    ...pairs(when, observed.rows, recorded.rows, false),
-    ...pairs(`${when}, Send rows`, observed.sends, recorded.sends, true),
-  ];
+    return [{ when, row: at + 1, of: recorded.rows.length, main: side(theirs), head: side(head) }];
+  });
 }
 
 /**

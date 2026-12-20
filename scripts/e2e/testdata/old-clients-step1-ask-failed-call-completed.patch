@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
+--- a/packages/dispatch/web/src/features/agent-view/conversation.ts
++++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
+@@ -492,7 +492,7 @@ function callStatus(
+   result: AgentStreamToolResult | undefined,
+   turnEnded: boolean
+ ): AgentStreamToolStatus {
+-  if (result !== undefined) return result.status ?? (result.isError ? "failed" : "completed");
++  if (result !== undefined) return result.status ?? "completed";
+   if (part.status !== undefined) return part.status;
+   return turnEnded ? "incomplete" : "pending";
+ }

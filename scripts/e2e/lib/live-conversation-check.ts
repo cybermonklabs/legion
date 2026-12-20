@@ -1,6 +1,4 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamToolKind,
@@ -536,12 +534,20 @@ function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
 /**
  * Whether the web under test draws a case with a source as an event row naming that source. A web
  * with event rows draws so every event a head plugin sends and, of an old plugin's rows, only an
- * Oh My Pi Envoy card, whose id names it a card whatever plugin sent it. A web older than event
- * rows (`olderWeb`, `--older-dispatch`) draws each as the person's row, its source heading first.
+ * Oh My Pi Envoy card, whose id names it a card whatever plugin sent it. A web that predates event
+ * rows (`predatesEventRows`) draws each as the person's row, its source heading first.
  */
-function drawnAsEvent(check: Check, baseline: boolean, olderWeb: boolean): boolean {
-  return check.source !== undefined && !olderWeb && (!baseline || check.piCard === true);
+function drawnAsEvent(check: Check, baseline: boolean, predatesEventRows: boolean): boolean {
+  return check.source !== undefined && !predatesEventRows && (!baseline || check.piCard === true);
 }
+
+/** The web under test as `assess` judges a row it draws: older than the head's (`olderDispatch`),
+ *  and before event rows (`predatesEventRows`). */
+export type Web = Pick<ConversationPage, "olderDispatch" | "predatesEventRows">;
+
+/** The first revision whose web draws event rows: a web built from it or a later revision does
+ *  not predate them (`ConversationPage.predatesEventRows`). */
+export const EVENT_ROWS_FIRST = "f048df29d712c8c7b0d725cebac776f4e8d40b20";
 
 /** A drawn row's first line of words. */
 function firstLine(row: Row): string {
@@ -633,7 +639,7 @@ export function assess(
   expected: Baseline,
   modeIds: ReadonlySet<string>,
   baseline: boolean,
-  olderWeb: boolean,
+  web: Web,
   compactions: ReadonlySet<string> = new Set()
 ): Result {
   const { row, hook, tool, body } = selected;
@@ -643,10 +649,10 @@ export function assess(
   const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
   const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
   const event = check.source !== undefined;
-  const styledEvent = drawnAsEvent(check, baseline, olderWeb);
-  // A head plugin's event on a web older than event rows: the person's row, drawn from the exact
-  // frame, its source heading first. An old plugin's event stays its baseline's row.
-  const legacyEvent = event && olderWeb && !baseline;
+  const styledEvent = drawnAsEvent(check, baseline, web.predatesEventRows);
+  // A head plugin's event on a web that predates event rows: the person's row, drawn from the
+  // exact frame, its source heading first. An old plugin's event stays its baseline's row.
+  const legacyEvent = event && web.predatesEventRows && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const typed = typedTerminal(check, row);
@@ -667,7 +673,7 @@ export function assess(
   // The head's web draws a message's pictures in place of the `[image]` part its publisher writes
   // for older viewers (`toThreadMessages`); an older web keeps that part among the row's words,
   // and so does any web for a baseline's older plugins, which send no picture.
-  const picturesDrawn = !baseline && !olderWeb;
+  const picturesDrawn = !baseline && !web.olderDispatch;
   const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
   // A compaction's summary can quote any earlier row's words, and its row is no case's but its own:
   // a head plugin's frame names its kind, and an older plugin's row is the one `main` drew as its
@@ -881,7 +887,7 @@ export function assess(
       (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
     const named =
       card?.callId === null
-        ? (olderWeb || baseline) && card.name === tool.name
+        ? (web.olderDispatch || baseline) && card.name === tool.name
         : card?.callId === tool.id &&
           (baseline
             ? card.name === tool.name
@@ -907,7 +913,8 @@ export function assess(
           baseline ||
           (view.kind === "question" &&
             formWords(asked) === formWords(tool.form) &&
-            (olderWeb || (card !== undefined && formWords(card.form) === formWords(tool.form)))),
+            (web.olderDispatch ||
+              (card !== undefined && formWords(card.form) === formWords(tool.form)))),
       ],
       ["card", card !== undefined],
       ["kind and title", sent],
@@ -1142,6 +1149,27 @@ type OrderInversion = {
   shown: number;
 };
 
+/**
+ * What a run's verdict reads of a failure beside its words, which the check that pushes the
+ * failure records: that the view saw nothing of the case to judge (`unseen`: no frame, journal
+ * row or observation of it), that an observation did not settle (`unsettled`), or that a check
+ * the session's records decide failed (`records`), which both views read rather than what one
+ * page draws: a Pi mode's `message_end` order against its rows' order, which the records decide
+ * where both pages draw those rows alike. No page-level check of order or place is one of them.
+ */
+export type FailureClass = "unseen" | "unsettled" | "records";
+
+/**
+ * A failure as a check pushes it: its words, its class where a verdict reads one, and the
+ * observation it belongs to, live, the reload's, or the change across the reload (`across`),
+ * which a read `main`'s view drew otherwise meanwhile leaves not judged (`heldApart`).
+ */
+export type Failure = {
+  text: string;
+  class?: FailureClass;
+  observation?: "live" | "reload" | "across";
+};
+
 export type Report = {
   phase: string;
   kind: string;
@@ -1204,74 +1232,56 @@ export type Report = {
    *  the reload. */
   page?: RecordedPage;
   failures: string[];
+  /** The class of each of `failures` that has one, by its words (`Failure`'s `class`). */
+  failureClasses?: Record<string, FailureClass>;
 };
-
-/** The line of the run's log that shows a pair of rows whose words are not compared. */
-function unjudgedLine(
-  { phase, kind }: Pick<Report, "phase" | "kind">,
-  { when, row, of, main, head }: UnjudgedWords
-): string {
-  const side = ({ frame, words }: UnjudgedWords["main"]) =>
-    `${frame ?? "no frame"} ${JSON.stringify(words)}`;
-  return `Words not compared: ${phase} / ${kind}, ${when}, row ${row} of ${of}: main ${side(main)} | head ${side(head)}`;
-}
-
-/**
- * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
- * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), each
- * failure of an observation `main`'s view drew otherwise meanwhile (`notJudged`), and each pair
- * whose words the run did not compare (`unjudgedLine`).
- */
-export function reportLines(item: Report, expectation: string): string[] {
-  return [
-    `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
-    ...item.failures.map((failure) => `  ${failure}`),
-    ...(item.mainFailsToo ?? []).map((both) => `  main fails this check too: ${both}`),
-    ...(item.notJudged ?? []).map((failure) => `  not judged, main's view held still: ${failure}`),
-    ...(item.wordsNotCompared ?? []).map((pair) => unjudgedLine(item, pair)),
-  ];
-}
 
 /** The failure of a Pi mode's case drawn at or above a case whose `message_end` the journal
  *  ended before its own (`Check.nativeOrder`). */
 const nativeOrderReversed = "native message_end order reversed against";
 
-/**
- * The checks of a case whose failure the session's records decide, which both views read, rather
- * than what one page draws: a Pi mode's `message_end` order against its rows' order, which the
- * records decide where both pages draw those rows alike. No page-level check of order or place
- * is one of them.
- */
-const recordChecks: readonly string[] = [nativeOrderReversed];
+/** The failures of `report` of class `of` (`Report`'s `failureClasses`), in their order. */
+export function failuresOf(
+  report: Pick<Report, "failures" | "failureClasses">,
+  ...of: FailureClass[]
+): string[] {
+  return report.failures.filter((failure) => {
+    const recorded = report.failureClasses?.[failure];
+    return recorded !== undefined && of.includes(recorded);
+  });
+}
 
 /**
- * The failures of the head's report of a case (`head`) of a check the records decide
- * (`recordChecks`) that `main`'s report of the same case (`main`) holds identically: the same
- * check of the same journal rows in the same order. Beside `main`'s view they are set apart,
- * beside the case's own conditions that `main`'s row fails too (`mainFailsToo`).
+ * The failures of the head's report of a case (`head`) of a check the records decide (class
+ * `records`) that `main`'s report of the same case (`main`) holds identically: the same check of
+ * the same journal rows in the same order. Beside `main`'s view they are set apart, beside the
+ * case's own conditions that `main`'s row fails too (`mainFailsToo`).
  */
-export function sharedRecordFailures(head: readonly string[], main: readonly string[]): string[] {
-  return head.filter(
-    (failure) =>
-      recordChecks.some((check) => failure.includes(`: ${check} `)) && main.includes(failure)
-  );
+export function sharedRecordFailures(
+  head: readonly Failure[],
+  main: Pick<Report, "failures" | "failureClasses"> | undefined
+): Failure[] {
+  const shared = new Set(main === undefined ? [] : failuresOf(main, "records"));
+  return head.filter((failure) => failure.class === "records" && shared.has(failure.text));
 }
 
 /** The failure of a case's own check of its drawn row: its frame's shape, its source and its
  *  rendered content. */
 const ownCheck = "wrong frame shape, source or rendered content";
 
-export function problems(observed: Result, expected: Baseline): string[] {
+export function problems(observed: Result, expected: Baseline): Failure[] {
   if (expected === "missing" || expected === "withheld") {
     if (observed.count === 0 && !observed.transport) return [];
     return [
-      expected === "withheld"
-        ? "the protected notice reached the conversation"
-        : "the baseline was expected to omit this native event",
+      {
+        text:
+          expected === "withheld"
+            ? "the protected notice reached the conversation"
+            : "the baseline was expected to omit this native event",
+      },
     ];
   }
   const failures: string[] = [];
-  if (!observed.transport) failures.push("no matching frame");
   // Where transcript rows carry the case, each has its own row and frame, so the case is judged by
   // carrier, not by one count of its rows and frames.
   if (observed.carried === undefined) {
@@ -1294,7 +1304,10 @@ export function problems(observed: Result, expected: Baseline): string[] {
   if (observed.pictureDrawn === false) {
     failures.push("the row did not draw its picture's bytes");
   }
-  return failures;
+  return [
+    ...(observed.transport ? [] : [{ text: "no matching frame", class: "unseen" as const }]),
+    ...failures.map((text) => ({ text })),
+  ];
 }
 
 /** A row's drawn words as its record keeps them: at most `keptWords` characters, a cut marked. */
@@ -1306,24 +1319,22 @@ function keptDrawn(drawn: string): string {
 
 /**
  * A drawn row's words, whitespace folded (`drawn`), read against its own frame (`own`) where the
- * observation holds one: that frame's id and time, and digests of the row's words and of the
- * frame's words, with whether those are the frame's words (`DrawnRow`'s `words`).
+ * observation holds one: that frame's id, and digests of the row's words and of the frame's
+ * words, with whether those are the frame's words (`DrawnRow`'s `words`).
  */
 function readRow(
   shown: Row,
   own: Fields | undefined
-): Pick<DrawnRow, "frameId" | "frameAt" | "words"> & { drawn: string } {
+): Pick<DrawnRow, "frameId" | "words"> & { drawn: string } {
   const said =
     shown.testId === eventRow ? [shown.event.source ?? "", shown.event.body ?? ""] : shown.text;
   const drawn = normalize(said.join(" "));
   if (own === undefined) return { drawn, words: { drawn: digest(drawn) } };
   const message = fields(own.message);
   const frameWords = asText(blocks(message.parts)).join("\n");
-  const frameAt = message.at;
   return {
     drawn,
     frameId: text(message.id),
-    ...(typeof frameAt === "number" && { frameAt }),
     words: {
       drawn: digest(drawn),
       frame: digest(frameWords),
@@ -1342,14 +1353,13 @@ export function pageRecord(
 ): PageRecord {
   const page: PageRecord = { rows: [], sends: [] };
   for (const shown of rows) {
-    const { drawn, frameAt, words } = readRow(shown, messages.get(shown.id));
+    const { drawn, words } = readRow(shown, messages.get(shown.id));
     (isSendKey(dispatchKey(shown)) ? page.sends : page.rows).push({
       id: shown.id,
       style: shown.testId,
       source: shown.event.source,
       drawnWords: keptDrawn(drawn),
       model: shown.testId === "agent-message-assistant",
-      ...(frameAt !== undefined && { frameAt }),
       ...(restyled.has(shown.id) && { restyled: true }),
       words,
     });
@@ -1410,187 +1420,8 @@ export type HistoryProbeRecord = Pick<
  * How many console errors Chromium logs of `answers`, a page's answers to its history support
  * probe: one for each answer of 400 or more, after the answer itself.
  */
-function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
+export function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
   return answers.filter(({ status }) => status >= 400).length;
-}
-
-/**
- * Whether every browser error of `page` is a 409 answer to its history support probe, which an
- * older web sends and its Dispatch answers 409 for a session with no history responder: every
- * error at the probe's address, as many as the probe's answers Chromium logs, every answer a 409
- * or a 2xx, and no probe request failed, whether or not Chromium logged it. The address alone
- * excuses nothing: a probe answered 400, 403 or 500, a failed probe, a page error or any other
- * error excuses none.
- */
-export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
-  return (
-    page.errors.length === page.historyProbeErrors.length &&
-    page.historyProbeErrors.length === historyProbeErrorsLogged(page.historyProbeResponses) &&
-    page.historyProbeFailures.length === 0 &&
-    page.historyProbeResponses.every(
-      ({ status }) => status === 409 || (status >= 200 && status < 300)
-    )
-  );
-}
-
-/** The failures of a view's own report that say it saw nothing to judge: no frame of a case, no
- *  journal row of it, or no observation. */
-const unseen = ["no matching frame", "no native journal witness", ": no observation"];
-
-/**
- * Why `main`'s view of the same sessions (`view`) cannot stand as the drawing the head's view is
- * judged against: each console error of its page, each line of its Dispatch's log (`log`) that
- * refuses or fails what was asked of it (`dispatchLogRefusals`), and each failure of its own
- * reports that says it saw nothing to draw (`unseen`) or never settled, rather than that `main`
- * breaks the baseline's expectation of what it drew.
- */
-export function mainViewFailures(
-  view: Pick<ConversationPage, "errors" | "recorded">,
-  log: string
-): string[] {
-  return [
-    ...view.errors.map((error) => `main's view: ${error}`),
-    ...dispatchLogRefusals(log).map((line) => `main's Dispatch's log refused or failed: ${line}`),
-    ...view.recorded.flatMap(({ phase, kind, failures }) =>
-      failures
-        .filter((failure) =>
-          [...unseen, "observation did not settle"].some((words) => failure.includes(words))
-        )
-        .map((failure) => `main's view: ${phase} / ${kind}: ${failure}`)
-    ),
-  ];
-}
-
-/** What a run that holds no failure proves. */
-export type RunProof =
-  | "drawn as main draws"
-  | "negative control proved"
-  | "reference recorded"
-  | "head passed";
-
-/** A run's verdict: what it proves, that the head's view drew otherwise than `main`'s, that a
- *  control failed as its table names (`Control`), or that the run proves nothing. */
-export type Verdict =
-  | RunProof
-  | "drawn otherwise than main"
-  | "control failed as expected"
-  | "invalid proof";
-
-const exitCodes: Record<Verdict, number> = {
-  "drawn as main draws": 0,
-  "reference recorded": 0,
-  "head passed": 0,
-  "negative control proved": 1,
-  "drawn otherwise than main": 1,
-  "invalid proof": 2,
-  "control failed as expected": 3,
-};
-
-/** A control of a step (`--control`): its patch, and the verdict and the failure of one case
- *  (`<phase> / <kind>`) a run of the patched web must end with: a control's patch draws otherwise
- *  than `main`, so no other verdict is a control's. */
-export type Control = {
-  name: string;
-  patch: string;
-  verdict: "drawn otherwise than main";
-  case: string;
-  failure: string;
-};
-
-/** The controls of c-old-clients step 1, by name. */
-export const OLD_CLIENTS_CONTROLS = join(
-  import.meta.dir,
-  "..",
-  "testdata",
-  "old-clients-step1-controls.json"
-);
-
-/** The control `name` of the table at `path` (`OLD_CLIENTS_CONTROLS`), or why there is none. */
-export async function readControl(path: string, name: string): Promise<Control> {
-  const table = fields(JSON.parse(await readFile(path, "utf8")));
-  const { patch, verdict, case: named, failure } = fields(table[name]);
-  if (typeof patch !== "string" || typeof named !== "string" || typeof failure !== "string") {
-    throw new Error(
-      `--control names one of ${Object.keys(table).join(", ")}, the controls ${path} holds`
-    );
-  }
-  if (verdict !== "drawn otherwise than main") {
-    throw new Error(
-      `${path} gives ${name} the verdict ${JSON.stringify(verdict)}, where a control's is "drawn otherwise than main"`
-    );
-  }
-  return { name, patch, verdict, case: named, failure };
-}
-
-/**
- * A run's verdict and exit status: what it proves (`proves`) where every case passed, it holds no
- * failure of its own (`failures`), and its page logged no browser error, or only the history
- * probe's answers that `historyProbeExcused` excuses where the run may hold them (`excused`).
- * Beside `main`'s view (`main`), each reason that view cannot stand (`mainViewFailures`, its
- * Dispatch's log read as empty where the run stopped before it read it) is one more failure, and
- * a head whose cases fail where the run saw all it judged is drawn otherwise than `main`; a read
- * `main`'s view drew otherwise meanwhile (`MAIN_HELD`) or a case that saw nothing (`unseen`)
- * leaves the run invalid. A control's run (`control`) passes only with the verdict and the failure
- * of its case its table names, and is invalid otherwise. `failures` comes back with those reasons
- * added.
- */
-export function runVerdict({
-  cases,
-  failures,
-  browserErrors,
-  excused,
-  main,
-  proves,
-  control,
-}: {
-  cases: readonly Report[];
-  failures: readonly string[];
-  browserErrors: readonly string[];
-  excused?: Omit<HistoryProbeRecord, "session" | "errors">;
-  main?: { view: Pick<ConversationPage, "errors" | "recorded">; log: string | undefined };
-  proves: RunProof;
-  control?: Control;
-}): { verdict: Verdict; exitCode: number; failures: string[] } {
-  const all = [
-    ...failures,
-    ...(main === undefined ? [] : mainViewFailures(main.view, main.log ?? "")),
-  ];
-  const browserHeld =
-    excused === undefined
-      ? browserErrors.length === 0
-      : historyProbeExcused({ errors: [...browserErrors], ...excused });
-  const failed = cases.filter((item) => item.failures.length > 0);
-  const drawnOtherwise =
-    main !== undefined &&
-    failed.every(
-      (item) =>
-        item.kind !== MAIN_HELD &&
-        !item.failures.some((failure) => unseen.some((words) => failure.includes(words)))
-    );
-  const verdict: Verdict =
-    cases.length === 0 || !browserHeld || all.length > 0
-      ? "invalid proof"
-      : failed.length === 0
-        ? proves
-        : drawnOtherwise
-          ? "drawn otherwise than main"
-          : "invalid proof";
-  if (control === undefined) return { verdict, exitCode: exitCodes[verdict], failures: all };
-  const named = cases.some(
-    (item) =>
-      `${item.phase} / ${item.kind}` === control.case && item.failures.includes(control.failure)
-  );
-  if (verdict === control.verdict && named) {
-    return { verdict: "control failed as expected", exitCode: 3, failures: all };
-  }
-  return {
-    verdict: "invalid proof",
-    exitCode: 2,
-    failures: [
-      ...all,
-      `the control ${control.name} (${control.patch}) did not end ${control.verdict} with ${control.case}: ${control.failure}`,
-    ],
-  };
 }
 
 /**
@@ -2105,19 +1936,37 @@ export function earlierTurnsCases(
 /** What `checkPhase` takes of a phase. */
 type PhaseOptions = Parameters<typeof preparePhase>[0];
 
-/** The drawing a phase is judged against: each case's record, or why it holds none (`take`), the
- *  page's (`takePage`), and whether it is drawn from this run's own frames (`sameFrames`), as
- *  `main`'s view beside this one draws the same sessions, so that each row must carry the frame
- *  `main`'s row of the same order carries. */
+/** The drawing a phase is judged against, `main`'s view's of the same sessions: each case's
+ *  record, or why it holds none (`take`), and the page's (`takePage`). */
 type Drawing = {
   take: (phase: string, check: Pick<Check, "kind" | "operation">) => ReferenceCase | string;
   takePage: (phase: string) => RecordedPage | undefined;
-  sameFrames: boolean;
 };
 
 /** The report a phase beside `main`'s view adds where `main`'s view drew otherwise once the
  *  head's had been read: a timing failure of the two reads, not a fault of the head's view. */
 export const MAIN_HELD = "main's view held still";
+
+/** An observation `main`'s view can draw otherwise once the head's had been read: the live one or
+ *  the reload's. */
+export type HeldRead = "live" | "reload";
+
+/**
+ * The failures a held read leaves not judged (`notJudged`), and those still judged: each of an
+ * observation `main`'s view drew otherwise once the head's had been read (`held`), as its
+ * `Failure`'s `observation` names it, and each change across the reload where either read was.
+ */
+export function heldApart(
+  failures: readonly Failure[],
+  held: ReadonlySet<HeldRead>
+): { judged: Failure[]; notJudged: Failure[] } {
+  const heldBy = ({ observation }: Failure) =>
+    observation === "across" ? held.size > 0 : observation !== undefined && held.has(observation);
+  return {
+    judged: failures.filter((failure) => !heldBy(failure)),
+    notJudged: failures.filter(heldBy),
+  };
+}
 
 /**
  * Judges a phase (`preparePhase`). Beside `main`'s view of the same sessions (`view.beside`), both
@@ -2142,16 +1991,20 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
     reference: {
       take: (_phase, check) => byCase.get(check) ?? "main's view recorded no such case",
       takePage: () => drawing.page,
-      sameFrames: true,
     },
   });
   const through = options.pages === undefined ? "" : " and its pages";
   const held: string[] = [];
-  const heldWhen = new Set<string>();
-  const stillDrawn = async (when: string, transport: "frame" | "replay", page: PageRecord) => {
+  const heldWhen = new Set<HeldRead>();
+  const stillDrawn = async (
+    observation: HeldRead,
+    when: string,
+    transport: "frame" | "replay",
+    page: PageRecord
+  ) => {
     const change = heldChange(page, await mainRun.pageNow(transport));
     if (change === undefined) return;
-    heldWhen.add(when);
+    heldWhen.add(observation);
     held.push(
       `${when}: once recorded, main's view drew ${change}, so the two views were not read as one`
     );
@@ -2159,6 +2012,7 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   await mainRun.live();
   await headRun.live();
   await stillDrawn(
+    "live",
     `${options.mode === "frame" ? "live" : "opening replay"}${through}`,
     options.mode,
     drawing.page.beforeReload
@@ -2169,7 +2023,7 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   const headReplay = await headRun.replay();
   const replayed = drawing.page.afterReload;
   if (mainReplay !== undefined && headReplay !== undefined && replayed !== undefined) {
-    await stillDrawn(`reload replay${through}`, "replay", replayed);
+    await stillDrawn("reload", `reload replay${through}`, "replay", replayed);
   }
   const mainReports = mainRun.report();
   main.recorded.push(...mainReports);
@@ -2241,11 +2095,15 @@ type PhaseRun = {
   replay: () => Promise<Observation | undefined>;
   pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
   /** The reports; each failure of an observation in `held`, which `main`'s view drew otherwise
-   *  once this view had been read, is kept as not judged (`Report`'s `notJudged`), and each
-   *  failure of a check the records decide that `main`'s reports (`main`) hold identically is
-   *  set apart (`sharedRecordFailures`). */
-  report: (held?: ReadonlySet<string>, main?: readonly Report[]) => Report[];
+   *  once this view had been read, is kept as not judged (`heldApart`), and each failure of a
+   *  check the records decide that `main`'s reports (`main`) hold identically is set apart
+   *  (`sharedRecordFailures`). */
+  report: (held?: ReadonlySet<HeldRead>, main?: readonly Report[]) => Report[];
 };
+
+/** A report as `preparePhase` pushes its failures (`Failure`), before a held read's are set apart
+ *  (`heldApart`). */
+type Draft = Omit<Report, "failures" | "notJudged" | "failureClasses"> & { failures: Failure[] };
 
 async function preparePhase({
   view,
@@ -2464,11 +2322,10 @@ async function preparePhase({
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
-  const olderWeb = view.olderDispatch;
-  // The head's plugins on a web older than event rows (c-old-clients step 2): that web keeps its
+  // The head's plugins on a web older than the head's (c-old-clients step 2): that web keeps its
   // own place for a Send, so no check of the head's Send placement holds it there; c-send-order
   // and c-shown-local prove that placement at the head.
-  const sendPlacement = baseline || !olderWeb;
+  const sendPlacement = baseline || !view.olderDispatch;
   // The browser opens each case's event row where this web draws one (`drawnAsEvent`); the mode
   // cases' own rows are the head's alone.
   const eventIds = new Set<string>();
@@ -2478,7 +2335,7 @@ async function preparePhase({
     if (!check.source || !row) continue;
     const id = typeof check.id === "string" ? check.id : check.id?.(row);
     if (id === undefined) continue;
-    if (drawnAsEvent(check, baseline, olderWeb)) eventIds.add(id);
+    if (drawnAsEvent(check, baseline, view.predatesEventRows)) eventIds.add(id);
     if (!baseline && selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
   }
   const lineOf = journalLine?.(journalRows);
@@ -2492,7 +2349,7 @@ async function preparePhase({
     result: Result,
     index: number,
     wanted: readonly Baseline[]
-  ): string[] => {
+  ): Failure[] => {
     const record = recorded[index];
     if (when === undefined || record === undefined) {
       return problems(result, wanted[index] ?? "shown");
@@ -2501,18 +2358,15 @@ async function preparePhase({
     if (typeof record === "string") return [];
     const check = cases[index];
     return referenceProblems(result, record[when], {
-      restyled: check !== undefined && drawnAsEvent(check, baseline, olderWeb),
+      restyled: check !== undefined && drawnAsEvent(check, baseline, view.predatesEventRows),
       modelWords: modelWordsOf(check),
       placed: placedByMain(index),
-      sameFrames: reference?.sameFrames === true,
     });
   };
   // Every row of the page, taken by a case or not, in a run that records `main`'s drawing and in a
   // run judged against it, which pairs those rows with the rows `main`'s web drew of the same page.
   const keepsPage = reference !== undefined || view.recordsReference;
   const recordedPage = reference?.takePage(phase);
-  const pageAgainst = (page: PageRecord, wanted: PageRecord) =>
-    pageProblems(page, wanted, reference?.sameFrames === true);
   const inspect = async (
     transport: "frame" | "replay",
     wanted: readonly Baseline[] = expected,
@@ -2570,14 +2424,14 @@ async function preparePhase({
               wanted[index] ?? "shown",
               modeIds,
               baseline,
-              olderWeb,
+              view,
               compactions
             )
           );
           if (keepsPage) {
             const restyled = results.flatMap((result, index) => {
               const check = cases[index];
-              return check !== undefined && drawnAsEvent(check, baseline, olderWeb)
+              return check !== undefined && drawnAsEvent(check, baseline, view.predatesEventRows)
                 ? result.rows.flatMap(({ index: at }) => rows[at]?.id ?? [])
                 : [];
             });
@@ -2593,7 +2447,7 @@ async function preparePhase({
             // event it came from.
             const event =
               row.testId === eventRow ||
-              (view.olderDispatch &&
+              (view.predatesEventRows &&
                 (isAgentStreamEventId(row.id) || isAgentStreamPiCardId(row.id)));
             return (
               (row.testId === personRow ||
@@ -2639,7 +2493,7 @@ async function preparePhase({
                 (selected[index]?.row || selected[index]?.hook) &&
                 judge(when, result, index, wanted).length > 0
             ) ||
-              (wantedPage !== undefined && pageAgainst(page, wantedPage).length > 0))
+              (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0))
           ) {
             settledAt = undefined;
             return undefined;
@@ -2679,7 +2533,7 @@ async function preparePhase({
                 ? [check.kind]
                 : [];
             }),
-            ...(wantedPage !== undefined && pageAgainst(page, wantedPage).length > 0
+            ...(wantedPage !== undefined && pageProblems(page, wantedPage).length > 0
               ? [PAGE_ROWS]
               : []),
           ];
@@ -2816,20 +2670,23 @@ async function preparePhase({
         return [{ when, earlier, below }];
       });
 
-      const reports = cases.map((check, index): Report => {
+      const reports = cases.map((check, index): Draft => {
         const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
         const before = live.results[index];
         const after = replay?.results[index];
         const wants = expected[index] ?? "shown";
-        const failures: string[] = [];
+        const failures: Failure[] = [];
+        const fail = (...texts: string[]) => failures.push(...texts.map((text) => ({ text })));
         const unjudged: UnjudgedWords[] = [];
         const mainFailsToo: string[] = [];
         const record = recorded[index];
-        if (typeof record === "string") failures.push(record);
-        if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
-        if (attachment) failures.push(...attachment.failures);
+        if (typeof record === "string") fail(record);
+        if (!row && !(baseline && check.hook)) {
+          failures.push({ text: "no native journal witness", class: "unseen" });
+        }
+        if (attachment) fail(...attachment.failures);
         if (check.hook && !hook) {
-          failures.push(
+          fail(
             isPiModeKind(check.kind)
               ? "no independent Pi mode message_end witness"
               : "no native provider-input hook witness"
@@ -2844,7 +2701,7 @@ async function preparePhase({
                 item.bodyMatches.length > 0
             )
           ) {
-            failures.push("a post-mode provider request carried prior mode context");
+            fail("a post-mode provider request carried prior mode context");
           }
           const ids = hook.displayRecordIds;
           if (
@@ -2853,14 +2710,11 @@ async function preparePhase({
             new Set(ids).size !== ids.length ||
             hook.modelJournalEntries !== 0
           ) {
-            failures.push(
-              "the journal did not keep exactly the expected display-only mode records"
-            );
+            fail("the journal did not keep exactly the expected display-only mode records");
           }
         }
-        if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
-        if (check.kind === "Dispatch Send" && !check.dispatch)
-          failures.push("no stored Dispatch Send");
+        if (check.bodyRow && !bodyRow) fail("no linked native body witness");
+        if (check.kind === "Dispatch Send" && !check.dispatch) fail("no stored Dispatch Send");
         const held = check.heldTurn;
         if (held) {
           const [first, second] = held.steering;
@@ -2871,12 +2725,12 @@ async function preparePhase({
             first !== held.steer ||
             second !== check.dispatch?.body
           ) {
-            failures.push("the Send was not queued behind the steer while the turn ran");
+            fail("the Send was not queued behind the steer while the turn ran");
           }
           const { firstResult, steer, secondCall, send, reply } = held.lines;
           const order = [firstResult, steer, secondCall, send, reply];
           if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
-            failures.push("the held turn's journal lines are missing or out of order");
+            fail("the held turn's journal lines are missing or out of order");
           }
         }
         const watch = check.dispatch?.watch;
@@ -2887,22 +2741,23 @@ async function preparePhase({
         // The pinned baseline's viewer predates the pending Send row, so only the head is held to it,
         // and not on a web that keeps its own place for a Send (`sendPlacement`).
         if (watch && !baseline && sendPlacement) {
-          failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
+          fail(...sendWatchProblems(watch, check.heldTurn !== undefined));
         }
-        if (check.tool && !tool) failures.push("no exact native tool call ID");
+        if (check.tool && !tool) fail("no exact native tool call ID");
         if (row || hook) {
           const later = pages === undefined ? "" : " and its pages";
-          for (const [when, key, observed] of [
-            [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before],
-            [`reload replay${later}`, "afterReload", after],
+          for (const [when, key, observed, observation] of [
+            [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before, "live"],
+            [`reload replay${later}`, "afterReload", after, "reload"],
           ] as const) {
-            if (!observed) failures.push(`${when}: no observation`);
-            else {
+            if (!observed) {
+              failures.push({ text: `${when}: no observation`, class: "unseen", observation });
+            } else {
               for (const problem of judge(key, observed, index, expected)) {
-                failures.push(`${when}: ${problem}`);
+                failures.push({ ...problem, text: `${when}: ${problem.text}`, observation });
               }
               if (typeof record === "object") {
-                const restyled = drawnAsEvent(check, baseline, olderWeb);
+                const restyled = drawnAsEvent(check, baseline, view.predatesEventRows);
                 const modelWords = modelWordsOf(check);
                 unjudged.push(
                   ...unjudgedWords(when, observed, record[key], { restyled, modelWords })
@@ -2927,13 +2782,15 @@ async function preparePhase({
           for (const { when, earlier, below } of paged) {
             const opening = earlier.opening.results[index];
             if (opening && (opening.count > 0 || opening.transport)) {
-              failures.push(`${when}: drawn or sent before Load earlier turns`);
+              fail(`${when}: drawn or sent before Load earlier turns`);
             }
-            if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
+            if (below.has(index)) fail(`${when}: drawn below a row the replay drew`);
           }
           if (placedByMain(index)) {
             if (before && after && typeof record === "object") {
-              failures.push(...reloadChanges(before, after, record));
+              for (const text of reloadChanges(before, after, record)) {
+                failures.push({ text, observation: "across" });
+              }
             }
           } else if (
             before &&
@@ -2942,7 +2799,10 @@ async function preparePhase({
               before.domDigest !== after.domDigest ||
               JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
           ) {
-            failures.push("reload changed a settled wire identity or rendered row");
+            failures.push({
+              text: "reload changed a settled wire identity or rendered row",
+              observation: "across",
+            });
           }
           // A live Send keeps its local key, so its place, not its key, shows it settled where the
           // replay draws it. A baseline that draws it out of order live and then at its journal place
@@ -2955,7 +2815,10 @@ async function preparePhase({
             after &&
             before.index !== after.index
           ) {
-            failures.push("reload moved the Dispatch Send to another place");
+            failures.push({
+              text: "reload moved the Dispatch Send to another place",
+              observation: "across",
+            });
           }
         }
         return {
@@ -3006,9 +2869,9 @@ async function preparePhase({
         const row = selected[index]?.row;
         return row === undefined ? "none" : (nativeWitness(row).id ?? `at line ${row.line}`);
       };
-      for (const [label, key, observed] of [
-        ["before reload", "beforeReload", live.results],
-        ["after reload", "afterReload", replay?.results ?? []],
+      for (const [label, key, observed, observation] of [
+        ["before reload", "beforeReload", live.results, "live"],
+        ["after reload", "afterReload", replay?.results ?? [], "reload"],
       ] as const) {
         // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here. A
         // case `main` drew stands where `main`'s rows stand (`placedByMain`), so here it stands at its
@@ -3033,7 +2896,10 @@ async function preparePhase({
               shown: current.shown,
             });
           } else {
-            report?.failures.push(`${label}: transcript order reversed against ${against}`);
+            report?.failures.push({
+              text: `${label}: transcript order reversed against ${against}`,
+              observation,
+            });
           }
         }
         // Mode metadata can be appended before its host predecessor has been written.
@@ -3046,26 +2912,28 @@ async function preparePhase({
         for (const [index, current] of nativeOrder.entries()) {
           const previous = nativeOrder[index - 1];
           if (previous && previous.shown >= current.shown) {
-            reports[current.index]?.failures.push(
-              `${label}: ${nativeOrderReversed} ${cases[previous.index]?.kind}, whose journal row ${journalId(previous.index)} ended before ${journalId(current.index)}`
-            );
+            reports[current.index]?.failures.push({
+              text: `${label}: ${nativeOrderReversed} ${cases[previous.index]?.kind}, whose journal row ${journalId(previous.index)} ended before ${journalId(current.index)}`,
+              class: "records",
+              observation,
+            });
           }
         }
       }
       for (const report of reports) {
         const inversions = report.orderInversions;
         if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
-          report.failures.push(
-            "the baseline was expected to draw this row out of journal order, live or after the reload"
-          );
+          report.failures.push({
+            text: "the baseline was expected to draw this row out of journal order, live or after the reload",
+          });
         }
       }
       // Each Send at its native place among every drawn row whose native row the journal holds, the
       // rows of no case among them (`journalLine`), where the web places it as the head does.
       if (lineOf !== undefined && sendPlacement) {
-        for (const [label, observation] of [
-          ["before reload", live],
-          ["after reload", replay],
+        for (const [label, observation, read] of [
+          ["before reload", live, "live"],
+          ["after reload", replay, "reload"],
         ] as const) {
           if (observation === undefined) continue;
           const sends = cases.flatMap((check, index): Placed[] => {
@@ -3075,11 +2943,13 @@ async function preparePhase({
           });
           const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
           for (const { index, against } of misplaced) {
-            reports[index]?.failures.push(
-              against === undefined
-                ? `${label}: the Send's row is not drawn from its native journal row`
-                : `${label}: drawn out of transcript order against ${against}`
-            );
+            reports[index]?.failures.push({
+              text:
+                against === undefined
+                  ? `${label}: the Send's row is not drawn from its native journal row`
+                  : `${label}: drawn out of transcript order against ${against}`,
+              observation: read,
+            });
           }
         }
       }
@@ -3087,20 +2957,36 @@ async function preparePhase({
       // case holds identically is no fault of this web, as the case's own conditions that `main`'s
       // row fails too are not.
       for (const [index, report] of reports.entries()) {
-        const shared = sharedRecordFailures(report.failures, main?.[index]?.failures ?? []);
+        const shared = sharedRecordFailures(report.failures, main?.[index]);
         if (shared.length === 0) continue;
         report.failures = report.failures.filter((failure) => !shared.includes(failure));
         report.mainFailsToo = [
           ...(report.mainFailsToo ?? []),
-          ...shared.map((failure) => `main: ${failure} | head: ${failure}`),
+          ...shared.map(({ text }) => `main: ${text} | head: ${text}`),
         ];
       }
       if (!live.settled || !replay?.settled) {
         reports.push({
           baseline: "shown",
           failures: [
-            ...(!live.settled ? [unsettled("live", live)] : []),
-            ...(!replay?.settled ? [unsettled("reload", replay)] : []),
+            ...(!live.settled
+              ? [
+                  {
+                    text: unsettled("live", live),
+                    class: "unsettled",
+                    observation: "live",
+                  } as const,
+                ]
+              : []),
+            ...(!replay?.settled
+              ? [
+                  {
+                    text: unsettled("reload", replay),
+                    class: "unsettled",
+                    observation: "reload",
+                  } as const,
+                ]
+              : []),
           ],
           kind: "settled conversation",
           operation: "inspect rendered thread",
@@ -3108,7 +2994,7 @@ async function preparePhase({
         });
       }
       if (pages !== undefined) {
-        const failures: string[] = [];
+        const failures: Failure[] = [];
         const earlierTurns: NonNullable<Report["earlierTurns"]> = {
           beforeReload: undefined,
           afterReload: undefined,
@@ -3118,12 +3004,14 @@ async function preparePhase({
           ["afterReload", "reload replay", replayEarlier],
         ] as const) {
           if (!earlier) {
-            failures.push(`${when}: no observation`);
+            failures.push({ text: `${when}: no observation`, class: "unseen" });
             continue;
           }
           const { opening, presses, start, replay: opened } = earlier;
           earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
-          failures.push(...earlierTurnsProblems(when, earlier, historyOffered));
+          failures.push(
+            ...earlierTurnsProblems(when, earlier, historyOffered).map((text) => ({ text }))
+          );
         }
         reports.push({
           baseline: historyOffered ? "shown" : "missing",
@@ -3139,7 +3027,7 @@ async function preparePhase({
       if (exposed || globalPrivateValues !== undefined) {
         reports.push({
           baseline: "shown",
-          failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
+          failures: exposed ? [{ text: "the stream or thread exposed excluded fixture data" }] : [],
           ...(globalPrivateValues !== undefined && {
             privacy: {
               guardedValues: globalGuards.length,
@@ -3159,18 +3047,21 @@ async function preparePhase({
         const liveName = `${mode === "frame" ? "live" : "opening replay"}${throughPages}`;
         const reloadName = `reload replay${throughPages}`;
         const reloaded = replay !== undefined ? recordedPage?.afterReload : undefined;
-        const pageFailures =
+        const pageFailures: Failure[] =
           reference === undefined
             ? []
             : recordedPage === undefined
-              ? ["main's view recorded no rows of this phase's page"]
+              ? [{ text: "main's view recorded no rows of this phase's page" }]
               : [
-                  ...pageAgainst(live.page, recordedPage.beforeReload).map(
-                    (problem) => `${liveName}: ${problem}`
+                  ...pageProblems(live.page, recordedPage.beforeReload).map(
+                    (problem): Failure => ({ text: `${liveName}: ${problem}`, observation: "live" })
                   ),
                   ...(replay !== undefined && reloaded !== undefined
-                    ? pageAgainst(replay.page, reloaded).map(
-                        (problem) => `${reloadName}: ${problem}`
+                    ? pageProblems(replay.page, reloaded).map(
+                        (problem): Failure => ({
+                          text: `${reloadName}: ${problem}`,
+                          observation: "reload",
+                        })
                       )
                     : []),
                 ];
@@ -3178,19 +3069,9 @@ async function preparePhase({
           recordedPage === undefined
             ? []
             : [
-                ...pageUnjudgedWords(
-                  liveName,
-                  live.page,
-                  recordedPage.beforeReload,
-                  reference?.sameFrames === true
-                ),
+                ...pageUnjudgedWords(liveName, live.page, recordedPage.beforeReload),
                 ...(replay !== undefined && reloaded !== undefined
-                  ? pageUnjudgedWords(
-                      reloadName,
-                      replay.page,
-                      reloaded,
-                      reference?.sameFrames === true
-                    )
+                  ? pageUnjudgedWords(reloadName, replay.page, reloaded)
                   : []),
               ];
         reports.push({
@@ -3206,26 +3087,19 @@ async function preparePhase({
           phase,
         });
       }
-      // A held read's failures: those it names, the settle report's in `unsettled`'s words, the
-      // order checks' of the observation they label, and each change across the reload.
-      const heldLive = [...held].some((when) => !when.startsWith("reload"));
-      const heldReplay = [...held].some((when) => when.startsWith("reload"));
-      const heldBy = (failure: string) =>
-        [...held].some((when) => failure.startsWith(`${when}:`)) ||
-        (heldLive &&
-          (failure.startsWith("before reload:") || failure.startsWith("the live observation "))) ||
-        (heldReplay &&
-          (failure.startsWith("after reload:") || failure.startsWith("the reload observation "))) ||
-        (held.size > 0 && /^(?:row \d+ of \d+: )?reload (?:changed|moved) /.test(failure));
-      for (const report of reports) {
-        const notJudged = report.failures.filter(heldBy);
-        if (notJudged.length === 0) continue;
-        report.failures = report.failures.filter((failure) => !heldBy(failure));
-        report.notJudged = notJudged;
-      }
-      for (const [index, report] of reports.entries()) {
+      return reports.map((draft, index): Report => {
+        const { judged, notJudged } = heldApart(draft.failures, held);
+        const failureClasses = Object.fromEntries(
+          judged.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
+        );
+        const report: Report = {
+          ...draft,
+          failures: judged.map(({ text }) => text),
+          ...(notJudged.length > 0 && { notJudged: notJudged.map(({ text }) => text) }),
+          ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
+        };
         // A report with failures not judged has no verdict, as one with failures has none.
-        if (report.failures.length === 0 && report.notJudged === undefined) {
+        if (draft.failures.length === 0) {
           // A report this phase appended after its cases is judged by its own expectation, and a case
           // judged against `main`'s own drawing passes as what `main` drew of it.
           let wants = expected[index] ?? report.baseline;
@@ -3245,8 +3119,8 @@ async function preparePhase({
                     ? "ordering defect witnessed"
                     : "shown";
         }
-      }
-      return reports;
+        return report;
+      });
     },
   };
 }

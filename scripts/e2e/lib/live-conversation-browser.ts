@@ -278,8 +278,13 @@ export class ConversationPage {
   readonly page: Page;
   readonly url: string;
   session = "";
-  /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
+  /** The Dispatch and web under test are older than the head's (`--older-dispatch`): a web that
+   *  draws no picture in place of its `[image]` part, no question form and `main`'s older tool card,
+   *  and keeps its own place for a Send. */
   olderDispatch = false;
+  /** The web under test predates event rows, which came with f048df29, so it draws an event frame
+   *  or an Oh My Pi Envoy card as a person's row, its source heading first. */
+  predatesEventRows = false;
   /** This view's reports are `main`'s drawing for the head's view to be judged against
    *  (`--main-web`, main's view): each phase's report keeps every row its page drew, and each
    *  compaction case's own row is found by its frame (`frameCompactions`). */

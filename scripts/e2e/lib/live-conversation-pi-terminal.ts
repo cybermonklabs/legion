@@ -32,9 +32,9 @@ export function modelWords(model: string): string[] {
  * HOME of its own whose `.config/legion/envoy.json` is the stack's Oh My Pi's (`envoyConfig`), so
  * it registers with the served stack as that session does. Its first-run setup is recorded as done
  * (`setupVersion`, Oh My Pi's current setup version 3), so the terminal opens at its prompt, ready
- * once its status line names the model. It runs no tools, rules, skills or thinking, so each turn
- * asks the model little. The TUI writes its session file at its first message, which `session`
- * waits for.
+ * once its status line names the model. It runs no rules, skills or thinking, and no tools unless
+ * `tools` asks for Oh My Pi's built-in ones, so each turn asks the model little. The TUI writes its
+ * session file at its first message, which `session` waits for.
  */
 export async function startPiTerminal(options: {
   scratch: string;
@@ -43,6 +43,8 @@ export async function startPiTerminal(options: {
   envoyConfig: string;
   provider: ModelProvider;
   signal: AbortSignal;
+  /** Oh My Pi's built-in tools, `ask` among them, which the terminal otherwise runs without. */
+  tools?: boolean;
 }): Promise<PiTerminal> {
   const { scratch, omp, plugin, envoyConfig, provider, signal } = options;
   signal.throwIfAborted();
@@ -105,7 +107,7 @@ export async function startPiTerminal(options: {
         "--no-rules",
         "--no-skills",
         "--no-lsp",
-        "--no-tools",
+        ...(options.tools ? [] : ["--no-tools"]),
         "--no-title",
         "-e",
         resolve(plugin),

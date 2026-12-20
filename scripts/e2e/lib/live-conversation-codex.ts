@@ -8,7 +8,6 @@ import {
   checkPhase,
   dispatchLogRefusals,
   type HistoryProbeRecord,
-  historyProbeExcused,
   historyProbesOwed,
   type Report,
   unreportedFailures,
@@ -36,6 +35,7 @@ import {
   recordFailure,
   user,
 } from "./live-conversation-scenarios";
+import { historyProbeExcused } from "./live-conversation-verdict";
 import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 
 const repository = resolve(import.meta.dir, "../../..");

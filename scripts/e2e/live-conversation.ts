@@ -61,11 +61,13 @@ async function drive(): Promise<number> {
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
       person: { type: "string" },
+      "pi-ask": { type: "boolean" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
       "send-order-case": { type: "string" },
       "sender-origin": { type: "boolean" },
       "web-dist": { type: "string" },
+      "web-revision": { type: "string" },
     },
   });
   if (values.help) {
@@ -73,7 +75,7 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch] [--main-web DIR [--control NAME]]
+                                       [--older-dispatch [--web-revision REV]] [--main-web DIR [--control NAME] [--pi-ask]]
        bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
                                        --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -103,13 +105,18 @@ LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps'
 another revision. With --older-dispatch it records the rows the merge base's own Dispatch and web
 draw; with --codex-reference FILE, that run's report, it requires each of those rows. Each run
 that derives the merge base prints it and records it in its report (mergeBase).
---older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
-the original-main omission control). Expect its legacy person style while retaining every
+--older-dispatch: explicitly names a web older than the head (c-old-clients step 2 or the
+original-main omission control). Where that web predates event rows, built from a revision that
+f048df29 is no ancestor of, expect its legacy person style for an event, while retaining every
 sender, word, identity and order check. Omit it for the head web, even with old plugins.
 Without --baseline (step 2), a head plugin's event must be drawn once, under its frame's id, from
 its exact frame, its first line the source heading; that web renders markdown, so its words are
 not compared with the frame's, and it keeps its own place for a Send. Dispatch's log must hold
 no error, no warning about an agent, a frame or a stream, and no 4xx or 5xx answer.
+--web-revision REV: with --older-dispatch and --web-dist, the revision the web app --web-dist
+names was built from, taken on the caller's word, since a dist that bun run build:web writes
+records no revision of its own. A web the stack builds itself is built from the plugins'
+revision, and --codex-old-plugin's is the merge base's, so neither takes it.
 --main-web DIR: with --baseline --plugins-from and --web-dist on the head's web (c-old-clients
 step 1), DIR is main's web app, which main's envoy-dispatch, SESSION_DELIVERY_MAIN_DISPATCH_BIN,
 serves beside the head's Dispatch on the same stack. Both views read the same sessions; each
@@ -117,9 +124,16 @@ observation reads main's page, then the head's, judged against it, then main's p
 case drawn as main's view drew it, once, from the same frames, in its style and words, and none
 lost or added, but for a row not the person's that this web draws as an event row, and a Send at
 its journal place. main's view's reports are written to main-view.json beside report.json.
+main's web is taken as built from --plugins-from's revision.
 --control NAME: with --main-web, the run is the step 1 control NAME of
 scripts/e2e/testdata/old-clients-step1-controls.json, and passes only with the verdict and the
-failure of a case that table names.
+failure of a case that table names. A control whose row names piAsk is one of the Oh My Pi ask's
+and runs with --pi-ask; any other runs without it.
+--pi-ask: with --main-web, only c-old-clients step 1's interactive Oh My Pi ask: in an Oh My Pi
+terminal with its built-in tools, a call that fails, then an ask form read while the person
+leaves it open, live and after a reload, then answered at the terminal; the head's page must
+also draw the open ask's question notice and each call's state. main's view must hold the ask's
+cases, none failing, or the run is invalid proof.
 The exposure guard still judges a legacy person's row of an event frame as that event.
 --send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
@@ -127,9 +141,10 @@ head with the restored Send placed at its stored time. The guide's patch makes e
 web.
 The regular run asks a Claude Code terminal's model for an AskUserQuestion form and answers it in
 the terminal; --sender-origin's head run pastes its blocks into a Claude Code terminal and an
-interactive Oh My Pi (SESSION_DELIVERY_OMP). Those terminals run on the served model:
-ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and SESSION_DELIVERY_MODEL, as the stack's
-sessions do. A turn any session's model refused for its window fails the run.
+interactive Oh My Pi (SESSION_DELIVERY_OMP), and --pi-ask asks such an Oh My Pi for an ask form.
+Those terminals run on the served model: ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and
+SESSION_DELIVERY_MODEL, as the stack's sessions do. A turn any session's model refused for its
+window fails the run.
 Exit 0: head passed, a Codex reference recorded, or the head's view drawn as main's view draws.
 Exit 1: baseline omissions, misattribution and ordering defects proved, or the head's view drawn
 otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its table names.`);
@@ -252,6 +267,28 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
       "--control names a control of c-old-clients step 1, which runs with --main-web"
     );
   }
+  const piAsk = values["pi-ask"] === true;
+  if (piAsk && values["main-web"] === undefined) {
+    throw new Error("--pi-ask runs c-old-clients step 1's Oh My Pi ask with --main-web");
+  }
+  if (
+    values["older-dispatch"] &&
+    values["web-dist"] !== undefined &&
+    !oldPlugin &&
+    values["web-revision"] === undefined
+  ) {
+    throw new Error(
+      "--older-dispatch with --web-dist names a web older than the head: give the revision it was built from with --web-revision"
+    );
+  }
+  if (
+    values["web-revision"] !== undefined &&
+    (!values["older-dispatch"] || values["web-dist"] === undefined || oldPlugin)
+  ) {
+    throw new Error(
+      "--web-revision names the revision of the web --web-dist names on an --older-dispatch run, outside --codex-old-plugin, whose web is the merge base's"
+    );
+  }
   if (
     values.baseline &&
     (((focused.includes("history-page") || focused.includes("copied-rows")) &&
@@ -266,6 +303,7 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
   if (
     (profile === "normal" ||
+      piAsk ||
       focused.includes("copied-rows") ||
       (codexSteps.includes("sender-origin") && !values.baseline)) &&
     !isAbsolute(omp)
@@ -277,7 +315,9 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
   // The merge base's own run of c-codex-old-plugin records the rows the head's run requires.
   const label =
     oldPlugin && values["older-dispatch"] ? "reference" : values.baseline ? "baseline" : "head";
-  const steps = oldPlugin ? ["codex-old-plugin"] : [...focused, ...codexSteps];
+  const steps = oldPlugin
+    ? ["codex-old-plugin"]
+    : [...focused, ...codexSteps, ...(piAsk ? ["pi-ask"] : [])];
   const evidenceName =
     profile !== undefined
       ? `${label}-native-${profile}`
@@ -308,6 +348,7 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
   const [
     { withBrowser },
     {
+      builtFromOrAfter,
       claudeCommandScenario,
       claudeStopScenario,
       historyPageScenario,
@@ -318,15 +359,10 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    {
-      dispatchLogRefusals,
-      OLD_CLIENTS_CONTROLS,
-      readControl,
-      reportLines,
-      runVerdict,
-      sessionWindows,
-    },
+    { dispatchLogRefusals, EVENT_ROWS_FIRST, sessionWindows },
+    { OLD_CLIENTS_CONTROLS, readControl, reportLines, runVerdict },
     { claudeQuestionScenario },
+    { askMainViewFailures, piAskScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
@@ -335,12 +371,21 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
+    import("./lib/live-conversation-verdict"),
     import("./lib/live-conversation-terminal-cases"),
+    import("./lib/live-conversation-pi-ask"),
   ]);
   const control =
     values.control === undefined
       ? undefined
       : await readControl(OLD_CLIENTS_CONTROLS, values.control);
+  if (control !== undefined && control.piAsk !== piAsk) {
+    throw new Error(
+      control.piAsk
+        ? `--control ${control.name} is a control of the Oh My Pi ask: run it with --pi-ask`
+        : `--control ${control.name} is no control of the Oh My Pi ask: run it without --pi-ask`
+    );
+  }
   const mergeBase = await driverMergeBase(
     {
       oldPlugin,
@@ -370,6 +415,24 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     (rev !== undefined &&
       (focused.includes("claude-stop") || focused.includes("claude-commands")) &&
       (await servesHistoryPages(rev, historyMainRevision, resolve(import.meta.dir, "../.."))));
+  // A web draws an event frame as a person's row where it is built from a revision before the
+  // first that draws event rows. A web the stack builds itself comes from the plugins' revision,
+  // or from this checkout with none, and --codex-old-plugin's is the merge base's.
+  const predatesEventRows = async (revision: string) =>
+    !(await builtFromOrAfter(
+      revision,
+      EVENT_ROWS_FIRST,
+      resolve(import.meta.dir, "../.."),
+      `whether the web built from ${revision} draws event rows`
+    ));
+  const webRevision = oldPlugin
+    ? mergeBase
+    : (values["web-revision"] ?? (web === undefined ? rev : undefined));
+  const headPredates =
+    values["older-dispatch"] === true &&
+    webRevision !== undefined &&
+    (await predatesEventRows(webRevision));
+  const mainPredates = mainWeb !== undefined && rev !== undefined && (await predatesEventRows(rev));
   // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
   // before the stack stops, must refuse nothing they or the view asked of it. c-codex-old-plugin
   // reads its own step's part of the log the same way (`codexOldPluginScenario`).
@@ -524,8 +587,10 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
+        view.predatesEventRows = headPredates;
         if (view.beside !== undefined) {
           view.beside.olderDispatch = true;
+          view.beside.predatesEventRows = mainPredates;
           view.beside.recordsReference = true;
           mainPage = view.beside;
         }
@@ -624,6 +689,19 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
             );
           }
           return reports;
+        }
+        if (piAsk) {
+          return piAskScenario(
+            view,
+            values.baseline === true,
+            {
+              scratch: temp,
+              omp,
+              plugin: join(work, "pi-envoy/dist/envoy.js"),
+              envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+            },
+            join(evidence, "pi-ask")
+          );
         }
         if (profile === undefined) {
           const regular = await scenarios(view, checkedRig, values.baseline === true);
@@ -766,6 +844,7 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
+  if (piAsk) failures.push(...askMainViewFailures(mainPage?.recorded ?? []));
   // An older web's history support probe is answered 409 for a session with no history responder,
   // which Chromium logs as a console error at the probe's address: the no-history answer two runs
   // witness, a reference run, which still records its rows, and the baseline of --codex-history

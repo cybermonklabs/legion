@@ -369,7 +369,10 @@ export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string)
         );
 }
 
-function tools(operation: string, runtime: "pi" | "cc", command: string): Check[] {
+/** The cases of the session's shell call of exactly `command`, which `operation` asks for, and of
+ *  its result: each drawn on the call's card, titled as the session's record titles it
+ *  (`bashTitle`), the result with its words. */
+export function tools(operation: string, runtime: "pi" | "cc", command: string): Check[] {
   const name = runtime === "pi" ? "bash" : "Bash";
   const selectCall = (rows: TranscriptRow[]) => rows.find((row) => bashCall(row, runtime, command));
   return (["call", "result"] as const).map((kind) => ({
@@ -751,14 +754,15 @@ export async function padWithBashCommands(
 }
 
 /**
- * Whether the sessions of plugins built from `revision` answer "Load earlier turns" with history
- * pages: whether `first`, the first revision whose sessions do, is `revision` or an ancestor of it
- * in the checkout `checkout`.
+ * Whether `first` is `revision` or an ancestor of it in the checkout `checkout`, so a build from
+ * `revision` holds what `first` added. `what` names what that decides, in the failure where git
+ * cannot place either revision.
  */
-export async function servesHistoryPages(
+export async function builtFromOrAfter(
   revision: string,
   first: string,
   checkout: string,
+  what: string,
   env: Record<string, string | undefined> = process.env
 ): Promise<boolean> {
   const child = Bun.spawn(["git", "-C", checkout, "merge-base", "--is-ancestor", first, revision], {
@@ -771,7 +775,27 @@ export async function servesHistoryPages(
   if (status === 0) return true;
   if (status === 1) return false;
   throw new Error(
-    `Cannot tell whether ${revision} answers history pages: git merge-base --is-ancestor ${first} ${revision} failed: ${err.trim()}`
+    `Cannot tell ${what}: git merge-base --is-ancestor ${first} ${revision} failed: ${err.trim()}`
+  );
+}
+
+/**
+ * Whether the sessions of plugins built from `revision` answer "Load earlier turns" with history
+ * pages: whether `first`, the first revision whose sessions do, is `revision` or an ancestor of it
+ * in the checkout `checkout`.
+ */
+export function servesHistoryPages(
+  revision: string,
+  first: string,
+  checkout: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+  return builtFromOrAfter(
+    revision,
+    first,
+    checkout,
+    `whether ${revision} answers history pages`,
+    env
   );
 }
 
