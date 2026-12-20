@@ -135,9 +135,17 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	}
 }
 
-// startRetryTest holds the retry timer until the caller has repaired the failed destination.
+// startRetryTest holds the retry until the caller has repaired the failed destination: the retry
+// timer, which the outbox arms on timers, and the event's back-off, which falls due on the
+// database's clock (next_attempt_at against now()). That clock is frozen (frozenDatabaseClock), so
+// the event falls due only when plantRetry makes it due. On the moving clock a back-off of a second
+// (retry.Delay(1)) passed before the caller read it on a loaded runner, and a batch any wake of the
+// outbox started then attempted the event against the repaired destination and published it: in
+// #9943's merge group (run 49992374042) TestRunRetriesEventWhenRequiredAuthorRouteFails then read
+// the published event's next_attempt_at as NULL.
 func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id int64)) {
 	t.Helper()
+	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
 	database := outbox.deps.Store
 	check := recordAttemptMoment(t, database)
 	timers := clocktest.New(time.Time{})
