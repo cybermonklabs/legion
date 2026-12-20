@@ -81,7 +81,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox.
 
-- Handoffs are Dispatch records, not commits, so the branch carries only work; the daemon checks a record's issue, phase, version and writer before it applies the record.
+- Handoffs are Dispatch records, not commits, so the branch carries only work.
+  A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
+  a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
@@ -100,12 +102,27 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
-- A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
+- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+
+### The pure cores and their runner
+
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.
+
+- `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
+
+- `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
+  Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
+
+- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
+
+- An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
+
+- Each pure core has an exact Lean copy in `internal/core/lean`, where its theorems are proved: a build with the tags `leancopy` and `cgo` links the copy into the core's Go tests, whose `TestStepAgreesWithLean` compares the Go step with it after each event, and production runs the Go step alone.
 
 ### Agents, workspaces and pods
 
@@ -137,6 +154,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
+  The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
