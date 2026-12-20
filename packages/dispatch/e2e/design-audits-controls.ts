@@ -286,16 +286,16 @@ async function pressSquares(page: Page): Promise<void> {
     .replace(">Save</button>", ' aria-label="More">…</button>');
   const icon = await read(page, narrow(`${PRESS_SQUARE_STYLE}${iconControl}`), audits);
   expect.soft(fired(icon), "a 36 px icon control with its 44 px press square").toEqual([]);
-  const wide = await read(
-    page,
-    narrow(
-      `${PRESS_SQUARE_STYLE}${iconControl.replace(
-        ">…</button>",
-        ' style="white-space: nowrap">Save the issue</button>'
-      )}`
-    ),
-    audits
-  );
+  // The same 36 px box with a label that runs past it on one line, unclipped, as real content
+  // would: its one `style` holds `white-space: nowrap`. (A second `style` attribute is dropped by
+  // the parser, and the label then wrapped inside the box and drew nothing past it.)
+  const wideControl = control
+    .replace(
+      'style="height: 36px"',
+      'style="height: 36px; width: 36px; padding: 0; white-space: nowrap; overflow: visible"'
+    )
+    .replace(">Save</button>", ">Save the issue</button>");
+  const wide = await read(page, narrow(`${PRESS_SQUARE_STYLE}${wideControl}`), audits);
   expect
     .soft(fired(wide), "the same control with a label wider than its box")
     .toContain("overflow");

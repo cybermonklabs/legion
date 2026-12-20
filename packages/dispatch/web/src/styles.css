@@ -1097,21 +1097,6 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Today's issue head and sidebar draw some links as words of their line, not as controls: the
-   tree's project and parent, the pull request's name, a link of the Code group, the parent's key
-   (`data-inline-words`). Each stays inline under a finger too, rather than take the floor's
-   44 px `inline-flex`, so its line keeps its words' height and the link reads as text (WCAG 2.2
-   exempts a link inside its line's words from 2.5.8; the design's Part 5, 21.2 rule 3 holds the
-   controls beside them to the one control height). Its `[href]` keeps it above the floor's
-   `a:not(.prose a):not(.dispatch-inline-link)`, and it stands after it. */
-@media (width < 80rem) and (any-pointer: coarse) {
-  a[data-inline-words][href] {
-    display: inline;
-    min-width: 0;
-    min-height: 0;
-  }
-}
-
 /* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
    thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
    (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target

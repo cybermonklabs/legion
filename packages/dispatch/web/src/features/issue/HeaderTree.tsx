@@ -36,13 +36,12 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       data-header-tree=""
     >
       {/* The project's and the parent's links are words of the tree's line, not controls: each
-          is an inline link in a box of its own (`data-inline-words`), which the line lays out
+          is an inline link in a box of its own (`dispatch-inline-link`), which the line lays out
           and, for the parent, cuts after it runs out of room (the design's Part 5, 21.2 rule 3).
           The project's box is hidden below 768 px, with the "›" after it. */}
       <span className="shrink-0 max-md:hidden">
         <Link
-          className={`hover:underline ${linkHoverText}`}
-          data-inline-words=""
+          className={`dispatch-inline-link hover:underline ${linkHoverText}`}
           to={buildProjectPath({ kind: "project", project: issue.project })}
         >
           {issue.project}
@@ -59,8 +58,7 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
               link's name alone at that width, so the key is all the link takes. */}
           <span className="min-w-0 truncate max-md:shrink-0" data-header-ancestor="">
             <Link
-              className={`hover:underline ${linkHoverText}`}
-              data-inline-words=""
+              className={`dispatch-inline-link hover:underline ${linkHoverText}`}
               title={
                 ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
               }

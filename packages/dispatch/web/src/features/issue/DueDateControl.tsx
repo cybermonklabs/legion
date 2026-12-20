@@ -321,7 +321,7 @@ export function DueDateControl({
               // 36 px with a finger, its words 14 px at both and 8 px in from its edge (the
               // design's Part 5, 21.2 rules 1 and 3; `ds-control` keeps the 14 px a finger's
               // floor would raise). The new page's box keeps its own.
-              className={`${page === null ? `ds-control ${dsHeight} px-2` : "min-h-11 py-0.5 pl-1.5 md:min-h-7"} ${layout.box} rounded-sm border text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${dueDate === null || page !== null ? (page === null ? "" : "pr-1.5") : "pr-8 pointer-coarse:pr-10"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+              className={`${page === null ? `ds-control ${dsHeight} px-2` : "min-h-11 py-0.5 pl-1.5 md:min-h-7"} ${layout.box} rounded-sm border text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${dueDate === null || page !== null ? (page === null ? "" : "pr-1.5") : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
               disabled={disabled}
               onBlur={(event) => {
                 // Inside `NoTooltips` a focus moved from the box to its clear control stays in the

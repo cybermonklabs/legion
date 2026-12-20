@@ -72,7 +72,8 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     await pickFromList(listTrigger(page, `Priority of ${issue.key}`), /^P1/);
     await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
 
-    await row(page, "Labels").getByRole("button", { name: "Edit labels" }).click();
+    // The Labels group names the property itself, so it draws no row label of its own.
+    await issueSidebar(page).getByRole("button", { exact: true, name: "Edit labels" }).click();
     const search = page.getByRole("combobox", { name: "Search or create label" });
     await search.fill("frontend");
     await search.press("Enter");

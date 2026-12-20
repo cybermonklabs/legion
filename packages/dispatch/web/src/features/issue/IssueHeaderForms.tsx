@@ -311,8 +311,7 @@ export function IssueParentDetails({
       {parent === null ? null : (
         <>
           <Link
-            className={`underline ${linkText} ${linkHoverText}`}
-            data-inline-words=""
+            className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: parent, kind: "issue" })}
           >
             {parent}

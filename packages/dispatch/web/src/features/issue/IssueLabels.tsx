@@ -256,6 +256,9 @@ export function IssueLabels({
           // `setOpenState` is what refuses to reopen until the save has landed, and `aria-disabled`
           // is how the reader is told it is busy without focus being taken away.
           ariaDisabled={saving}
+          // The trigger draws its own look, a square around "+" or its words, so it ends in no
+          // chevron, as the priority's does: a chevron beside "+" ran 8 px past a 28 px square.
+          chevron={false}
           disabled={disabled}
           emptyMessage="No labels yet."
           error={inputError}
