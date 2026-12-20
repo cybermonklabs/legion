@@ -84,7 +84,7 @@ func TestCloudLineReadsTheLinesLoggingNewCloudHandlerWrote(t *testing.T) {
 	cloud := lines(t, "json.stderr")
 	for _, raw := range cloud {
 		line, err := dispatchlog.CloudLine(raw)
-		if err != nil || !slices.Contains(dispatchlog.CloudSeverities, line.Level) || line.Message == "" || line.Raw != raw {
+		if err != nil || !slices.Contains([]string{"DEBUG", "INFO", "WARNING", "ERROR"}, line.Level) || line.Message == "" || line.Raw != raw {
 			t.Errorf("this tree's line reads as %+v, %v: %s", line, err, raw)
 		}
 	}
@@ -135,11 +135,11 @@ func TestCloudLineReadsTheLinesLoggingNewCloudHandlerWrote(t *testing.T) {
 	}
 }
 
-func TestCloudPayloadReadsTheEntriesCloudLoggingKept(t *testing.T) {
+func TestCloudLineOrPayloadReadsTheEntriesCloudLoggingKept(t *testing.T) {
 	t.Parallel()
 	entries := cloudEntries(t)
 	for _, entry := range entries {
-		payload, err := dispatchlog.CloudPayload(string(entry.JSONPayload))
+		payload, err := dispatchlog.CloudLineOrPayload(string(entry.JSONPayload))
 		if err != nil || payload.Level != "" || !strings.HasPrefix(payload.Message, "dispatch: ") {
 			t.Errorf("the entry's payload reads as %+v, %v: %s", payload, err, entry.JSONPayload)
 		}
@@ -152,29 +152,20 @@ func TestCloudPayloadReadsTheEntriesCloudLoggingKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := dispatchlog.CloudPayload(string(entries[2].JSONPayload))
+	payload, err := dispatchlog.CloudLineOrPayload(string(entries[2].JSONPayload))
 	if err != nil || entries[2].Severity != warning.Level || payload.Message != warning.Message || !reflect.DeepEqual(payload.Attrs, warning.Attrs) {
 		t.Errorf("the captured warning's entry reads as %s %+v (%v), want the line %+v", entries[2].Severity, payload, err, warning)
-	}
-	for _, raw := range cloud {
-		if line, err := dispatchlog.CloudPayload(raw); err == nil || !strings.Contains(err.Error(), "it has severity") {
-			t.Errorf("a line of json.stderr reads as a payload: %+v, %v", line, err)
-		}
 	}
 	compact, err := json.Marshal(entries[2].JSONPayload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	refuses(t, dispatchlog.CloudPayload, string(compact), []nearMiss{
+	refuses(t, dispatchlog.CloudLineOrPayload, string(compact), []nearMiss{
 		{"a time not in UTC", `91594808Z"`, `91594808+01:00"`, "not RFC 3339 in UTC", warning.Message, []string{"entry", "path"}, nil},
 		{"msg beside message", `"entry":`, `"msg":"x","entry":`, "it has msg", warning.Message, []string{"entry", "path"}, nil},
 		{"its message written twice", `"entry":`, `"message":"x","entry":`, "names each member once", "", nil, []string{"entry"}},
 	})
-	combined, err := dispatchlog.CloudLineOrPayload(string(entries[2].JSONPayload))
-	if err != nil || combined.Message != warning.Message || !reflect.DeepEqual(combined.Attrs, warning.Attrs) {
-		t.Errorf("the mixed-source reader refused or changed the stored payload: %+v, %v", combined, err)
-	}
-	combined, err = dispatchlog.CloudLineOrPayload(cloud[9])
+	combined, err := dispatchlog.CloudLineOrPayload(cloud[9])
 	if err != nil || combined.Level != warning.Level || !reflect.DeepEqual(combined.Attrs, warning.Attrs) {
 		t.Errorf("the mixed-source reader refused or changed the stderr line: %+v, %v", combined, err)
 	}

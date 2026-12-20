@@ -13,32 +13,21 @@ import (
 	"time"
 )
 
-// CloudSeverities are the severities logging.NewCloudHandler writes.
-var CloudSeverities = []string{"DEBUG", "INFO", "WARNING", "ERROR"}
+// cloudSeverities are the severities logging.NewCloudHandler writes.
+var cloudSeverities = []string{"DEBUG", "INFO", "WARNING", "ERROR"}
 
 // CloudLine reads one Cloud JSON line without its newline. It requires one object with unique
-// member names, an RFC 3339 UTC time string, a CloudSeverities severity, a message string, and no
-// msg or level member. A refused but complete object still supplies its message and attributes,
-// so a caller can identify the line that failed its checks.
+// member names, an RFC 3339 UTC time string, a severity logging.NewCloudHandler writes (DEBUG,
+// INFO, WARNING or ERROR), a message string, and no msg or level member. A refused but complete
+// object still supplies its message and attributes, so a caller can identify the line that failed
+// its checks.
 func CloudLine(raw string) (Line, error) {
 	return readJSON(raw, "severity", "message", cloudLineMembers)
 }
 
-// CloudPayload reads a Cloud Logging jsonPayload: CloudLine's object without severity, which
-// Cloud Logging moves to the entry. Its Line has no Level.
-func CloudPayload(raw string) (Line, error) {
-	return readJSON(raw, "severity", "message", func(members map[string]jsontext.Value) error {
-		if err := cloudMembers(members); err != nil {
-			return err
-		}
-		if _, found := members["severity"]; found {
-			return errors.New("it has severity, which Cloud Logging lifts out of a payload to its entry")
-		}
-		return nil
-	})
-}
-
-// CloudLineOrPayload reads the stderr or stored form for tools that read both sources.
+// CloudLineOrPayload reads a stderr line in CloudLine's form or a Cloud Logging jsonPayload, which
+// is that object without its severity (Cloud Logging moves it to the entry, so the Line has no
+// Level), for tools that read both a process's stderr and the log store.
 func CloudLineOrPayload(raw string) (Line, error) {
 	return readJSON(raw, "severity", "message", func(members map[string]jsontext.Value) error {
 		if _, found := members["severity"]; found {
@@ -67,8 +56,9 @@ func CloudMembers(raw string) (map[string]jsontext.Value, error) {
 }
 
 // JSONRecord reads a CloudLine or SlogJSONLine and returns its message and attributes as JSON,
-// excluding the envelope's time. On an envelope refusal it returns the complete object's members
-// unchanged, so a receipt reader can also accept bare records under its own strict field schema.
+// excluding the envelope's time. On an envelope refusal of a complete object it returns the
+// object's members unchanged beside the error, for a caller that also reads records written with
+// no log envelope.
 func JSONRecord(raw string) (string, map[string]jsontext.Value, error) {
 	members, err := object(raw)
 	if err != nil {
@@ -99,8 +89,8 @@ func cloudLineMembers(members map[string]jsontext.Value) error {
 		return errors.New("no string severity")
 	}
 	severity := MemberText(members["severity"])
-	if !slices.Contains(CloudSeverities, severity) {
-		return fmt.Errorf("severity %q is none of %q", severity, CloudSeverities)
+	if !slices.Contains(cloudSeverities, severity) {
+		return fmt.Errorf("severity %q is none of %q", severity, cloudSeverities)
 	}
 	return nil
 }

@@ -8,15 +8,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 )
 
-// CloudSeverities are the severities logging.NewCloudHandler writes, Cloud Logging's names of
-// slog's four levels.
-var CloudSeverities = dispatchlog.CloudSeverities
-
 // CloudLine reads raw, one line of a log without its newline, as logging.NewCloudHandler writes a
 // line, and answers its members, or what it is not: exactly one JSON object that names no member
 // twice (a reader that takes the last of two members of one name reads an attribute named message
-// as the line's message), whose time is a string in RFC 3339 in UTC, whose severity is one of
-// CloudSeverities, whose message is a string, and which has neither msg nor level.
+// as the line's message), whose time is a string in RFC 3339 in UTC, whose severity is DEBUG,
+// INFO, WARNING or ERROR, whose message is a string, and which has neither msg nor level.
 func CloudLine(raw string) (map[string]jsontext.Value, error) {
 	return dispatchlog.CloudMembers(raw)
 }

@@ -11,7 +11,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -378,6 +380,9 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		}
 		body = bytes.TrimSpace(body)
 		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
+		// A receipt is a log line in either envelope; a record that JSONRecord refuses as a log
+		// line still comes with its members, and receiptFields takes it only where every member is
+		// one of Receipt's, so a refused envelope's time, level or message makes it malformed.
 		if attrs == nil || logErr == nil && message != ReceiptMsg {
 			r.problem("%s:%d malformed receipt", name, line)
 			continue
@@ -391,51 +396,28 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 	}
 }
 
+// receiptMembers is each member name of a receipt, from Receipt's json tags, with its field's
+// index, so a field added to Receipt is read without another change here.
+var receiptMembers = func() map[string][]int {
+	members := map[string][]int{}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Receipt]()) {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.Anonymous && name != "" && name != "-" {
+			members[name] = field.Index
+		}
+	}
+	return members
+}()
+
 func receiptFields(fields map[string]jsontext.Value) (Receipt, error) {
 	var receipt Receipt
+	into := reflect.ValueOf(&receipt).Elem()
 	for key, value := range fields {
-		var target any
-		switch key {
-		case "schema":
-			target = &receipt.Schema
-		case "program":
-			target = &receipt.Program
-		case "process":
-			target = &receipt.Process
-		case "instance":
-			target = &receipt.Instance
-		case "revision":
-			target = &receipt.Revision
-		case "sequence":
-			target = &receipt.Sequence
-		case "kind":
-			target = &receipt.Kind
-		case "at":
-			target = &receipt.At
-		case "attempt":
-			target = &receipt.Attempt
-		case "caller":
-			target = &receipt.Caller
-		case "installation":
-			target = &receipt.Installation
-		case "credential":
-			target = &receipt.Credential
-		case "api":
-			target = &receipt.API
-		case "status":
-			target = &receipt.Status
-		case "resource":
-			target = &receipt.Resource
-		case "amount":
-			target = &receipt.Amount
-		case "outcome":
-			target = &receipt.Outcome
-		case "open":
-			target = &receipt.Open
-		default:
+		index, known := receiptMembers[key]
+		if !known {
 			return Receipt{}, fmt.Errorf("unknown field %q", key)
 		}
-		if err := json.Unmarshal(value, target); err != nil {
+		if err := json.Unmarshal(value, into.FieldByIndex(index).Addr().Interface()); err != nil {
 			return Receipt{}, fmt.Errorf("field %s: %w", key, err)
 		}
 	}
