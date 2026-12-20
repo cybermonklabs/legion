@@ -246,16 +246,18 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
  *  each by the part of its file name that is its own: the GitHub line snippets' access and
- *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer
- *  and subject, two Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth,
- *  so it runs only under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`
- *  (e2e/harness-signin.ts), and every other project ignores it: the one-process projects, which
- *  would otherwise see the snippet spec, and the dev-sign-in two-process project, which would see
- *  the other two. A row then runs in one profile, never in two. */
+ *  display rows, the account-link rows, the shared-cache rows and the GitHub-body rows of the real
+ *  webhook listener. Each needs a verified issuer and subject, two Dispatch processes behind the
+ *  round-robin proxy and the fake GitHub's OAuth or the real listener, so it runs only under
+ *  `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2` (e2e/harness-signin.ts), and every
+ *  other project ignores it: the one-process projects, which would otherwise see the snippet
+ *  spec, and the dev-sign-in two-process project, which would see the other three. A row then
+ *  runs in one profile, never in two. */
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",
   "github-snippet-cache.multiprocess",
+  "github-bodies.multiprocess",
 ];
 
 export const verifiedGithubSpecs = new RegExp(
