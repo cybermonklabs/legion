@@ -222,7 +222,7 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	comments, _ := parseSearchKinds([]string{"comment"})
 	parameters := searchParameters{text: "lodestar", kinds: comments, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	shallow, _ := searchBM25ReadSQL(searchOneProject, searchSince, comments.candidateKinds(), 0, searchBM25Wide, 2)
+	shallow, _ := searchBM25ReadSQL(searchOneProject, searchSince, comments.candidateKinds(), 0, searchBM25Wide, searchBM25ProductionDepths.withRescore(2))
 	for _, read := range []struct {
 		name, text string
 		want       []string
