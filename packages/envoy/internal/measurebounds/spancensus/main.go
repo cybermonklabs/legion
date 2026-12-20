@@ -237,13 +237,13 @@
 // (nats.JSOpt, jetstream.JetStreamOpt, nats.Option, bus.ConnectOption), or a
 // slice of it, and that returns an expression holding a call of a setter,
 // until no function is added. Options are read through append, slicing,
-// composite literals, parentheses and the spread argument of a call of a
-// function of a scope directory that is no setter and whose last parameter
-// is ...<option type>; any other call is one option that sets nothing, or,
-// spread, unseen. A local identifier is read through every value its
-// enclosing top-level declaration assigns or declares it with. A parameter,
-// a range variable, a package-level name, and any other selector or index,
-// are unseen.
+// composite literals, parentheses and the arguments that a call of a
+// function of a scope directory that is no setter passes in its last
+// parameter, where that parameter is ...<option type>; any other call is one
+// option that sets nothing, or, spread, unseen. A local identifier is read
+// through every value its enclosing top-level declaration assigns or
+// declares it with. A parameter, a range variable, a package-level name, and
+// any other selector or index, are unseen.
 //
 // -defaults prints, separated by tabs, a line for each API, span and
 // default: D id, API, span, the default's name and value as its source

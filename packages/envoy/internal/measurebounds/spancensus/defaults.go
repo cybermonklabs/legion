@@ -215,18 +215,25 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 	return t, nil
 }
 
-// takesOptions reports whether fd's last parameter is ...opt.
-func takesOptions(fd *funcDecl, opt funcRef) bool {
+// optionsAt is the position of fd's last parameter when it is ...opt, the
+// first argument a call passes in it, or -1.
+func optionsAt(fd *funcDecl, opt funcRef) int {
 	params := fd.fd.Type.Params.List
 	if len(params) == 0 {
-		return false
+		return -1
 	}
 	e, ok := params[len(params)-1].Type.(*ast.Ellipsis)
 	if !ok {
-		return false
+		return -1
 	}
-	r, ok := ref(fd.f, e.Elt)
-	return ok && r == opt
+	if r, ok := ref(fd.f, e.Elt); !ok || r != opt {
+		return -1
+	}
+	at := 0
+	for _, field := range params[:len(params)-1] {
+		at += max(1, len(field.Names))
+	}
+	return at
 }
 
 // returnsOption reports whether fd's one result is an option of type opt, or
@@ -508,8 +515,10 @@ func (w *optionWalk) expr(e ast.Expr, list bool) {
 				return
 			}
 			if fd := w.t.funcs[r]; fd != nil {
-				if x.Ellipsis.IsValid() && takesOptions(fd, w.opt) {
-					w.expr(x.Args[len(x.Args)-1], true)
+				if at := optionsAt(fd, w.opt); at >= 0 {
+					for i := at; i < len(x.Args); i++ {
+						w.expr(x.Args[i], x.Ellipsis.IsValid() && i == len(x.Args)-1)
+					}
 				}
 				return
 			}
