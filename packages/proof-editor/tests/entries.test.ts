@@ -11,7 +11,7 @@
  * "No editor" is held two ways over the whole of each draw, the import and the schema included:
  * `Editor.make` throws, and the happy-dom window counts the `MutationObserver`s built on it, of
  * which every ProseMirror `EditorView` builds one for its `DOMObserver`, a view destroyed at once
- * included.
+ * included. The trap's own row shows that count sees a direct `EditorView`.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -19,6 +19,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/display";
 import { Editor } from "@milkdown/core";
+import { Schema } from "@milkdown/kit/prose/model";
+import { EditorState } from "@milkdown/kit/prose/state";
+import { EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -304,6 +307,28 @@ test("display entry draws a Go display tree (a-marked-snippet) with server marks
     expect(paragraph.querySelector(`span.${REMOVED_WORDS}`)?.nextSibling?.textContent).toBe(
       "watch the "
     );
+  });
+});
+
+test("the editor trap counts a direct EditorView construction", async () => {
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "text*", toDOM: () => ["p", 0] },
+      text: {},
+    },
+  });
+  await withDomWindow(async (window) => {
+    const { makes, observers } = await withEditorTrap(window, () => {
+      expect(() => Editor.make()).toThrow("Editor.make() was called");
+      const mount = window.document.body.appendChild(window.document.createElement("div"));
+      const view = new EditorView(mount as unknown as HTMLElement, {
+        state: EditorState.create({ schema }),
+      });
+      view.destroy();
+    });
+    expect(makes).toBe(1);
+    expect(observers).toBeGreaterThanOrEqual(1);
   });
 });
 
