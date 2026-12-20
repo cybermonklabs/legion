@@ -20,6 +20,7 @@ import (
 // part's installation under the account as the profile writes it, and the entry names
 // installation 0.
 func TestAComposedValueNamesEachAccountsInstallationWhateverItsCase(t *testing.T) {
+	t.Parallel()
 	expires := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
 	composed := composeInstallations(map[string]secrets.Minted{
 		"Acme": {Value: "acme-token", Expires: expires, Accounts: []string{"acme"}, Scopes: map[string]secrets.TokenScope{"acme": {Account: "acme", InstallationID: 7001}}},
