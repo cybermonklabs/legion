@@ -504,8 +504,8 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 ### GitHub reads
 
-Four background loops read GitHub. Each runs under a lease, so one server makes each read in each
-period. `github` holds one entry for each loop, in this order:
+Three background loops read GitHub. Each runs under a lease, so one server makes each read in each
+period. `github` holds one entry for each loop, and one for a read no server runs, in this order:
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
@@ -516,9 +516,10 @@ period. `github` holds one entry for each loop, in this order:
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches.
-- `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
-  where the App's token for the repository holds Commit statuses, every 5 minutes.
+  nowhere, which no event reaches. Each pass also runs the
+  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
+  no event brought.
+- `ci_reconcile`: always `off`, since no server runs this read.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -528,7 +529,7 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
   - `off`: this server does not run the read. All four are `off` without the App's private key,
-    and `webhook_redelivery` and `ci_reconcile` are `off` without NATS too.
+    `webhook_redelivery` is `off` without NATS too, and `ci_reconcile` is always `off`.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -549,9 +550,9 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no source to read, or a delivery reconcile with
-no delivery settings and no pull request to read again. While a server runs the delivery intake,
+nothing and met no failure: for example, the sweep before NATS connects, an architecture import
+with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
+again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import reads a
 source only once an hour has passed since its last successful sync, so while pushes keep every
 source synced its newest attempt can be any age on a healthy server. The intake counts as running
@@ -573,12 +574,11 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The CI reconcile: a repository it reads that it cannot read (it gets no token for it, GitHub does
-  not answer for it or gives it a name that is not `owner/name`, or its open pull requests cannot
-  be listed), a project's default repository that the App is not installed on, a pull request head it
-  cannot read (an answer too large included), a failed read of a head's commit statuses, or a
-  rate limit that ends the pass, also one already in force when the pass starts. A read that the
-  pass's own time limit cut short is not one of these.
+- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
+  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
+  fails, a project's default repository is one the App is not installed on or whose App
+  installation is suspended, or a rate limit ends the repair, also one already in force when it
+  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -604,12 +604,13 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI reconcile
-  passes over it);
+- a repository that only an issue names, which the App is not installed on (the CI-results
+  repair passes over it);
+- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
+  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
-- a CI reconcile query that fails when the reconcile then reads the same repository over REST;
 - a sync of an architecture source that fails and finds that another sync or a settings save
   changed the source first, once the import syncs the source again and that sync reaches GitHub:
   it sends a request, or meets a failure such as a rate limit already recorded. When the import
@@ -729,11 +730,12 @@ its first reading, and after GitHub no longer has the repository it read before.
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
-  by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
-  counts as `architecture_import` too), `parent_pull_requests` (the delivery reconcile's hourly
-  read of the pull requests of a fork's parent, with the fork's token), `ci_verify` (the CI
-  verify loop), `merge_window` (the
+  by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
+  (two of the loops above; the import a push of a source's branch starts counts as
+  `architecture_import` too), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
+  runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
+  fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route
@@ -911,11 +913,11 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Thirteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
+Together with three leased woken loops, they make sixteen leased loops among twenty-five leased names.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
