@@ -39,7 +39,7 @@ func testPace(tokensPerMinute int, now func() time.Time) *modelpace.Caller {
 	if tokensPerMinute <= 0 {
 		return nil
 	}
-	return modelpace.New(modelpace.Config{Now: now}).Join(modelpace.Share{TokensPerMinute: tokensPerMinute, StatesQuota: true})
+	return modelpace.New(modelpace.Config{Now: now}).Join(modelpace.Share{TokensPerMinute: tokensPerMinute})
 }
 
 // The two items a test's seeding search finds, and one target no citation set holds: the filter
@@ -2008,7 +2008,7 @@ func TestEachHTTPAttemptOfTheAnswererChargesTheSharedQuota(t *testing.T) {
 	ahead := time.Now().Add(time.Hour)
 	pacer := modelpace.New(modelpace.Config{Now: func() time.Time { return ahead }})
 	key := modelpace.Deployment{Name: "chat"}
-	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota, StatesQuota: true})
+	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
 	groupPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
 	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusUnauthorized}, answer("An answer after the credential was read again."))
 	estimate := 0
@@ -2048,7 +2048,7 @@ func TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack(t *testing.T) 
 	ahead := time.Now().Add(time.Hour)
 	pacer := modelpace.New(modelpace.Config{Now: func() time.Time { return ahead }})
 	key := modelpace.Deployment{Name: "chat"}
-	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota, StatesQuota: true})
+	answerPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
 	groupPace := pacer.Join(modelpace.Share{Deployment: key, TokensPerMinute: quota})
 	model := goingtest.NewModel(t, answer("An answer no attempt is sent for."))
 	unread := testModel(model)

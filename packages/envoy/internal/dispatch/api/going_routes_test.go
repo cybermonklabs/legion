@@ -687,24 +687,30 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	}
 }
 
-// The capability route says whether a model is configured and nothing else, to any caller
-// Dispatch admits - a pod holding nothing but an agent token included - so no endpoint,
-// deployment name or credential can be read from it.
-func TestGoingCapabilitySaysWhetherAModelIsConfigured(t *testing.T) {
+// TestTheCapabilityRouteNamesTheGroupsModel: the v1 capability route says whether the card has a
+// model and names the model the command bar's group asks, so an operator compares deployments;
+// the v2 text-model route says whether a model is configured and nothing else. Neither names an
+// endpoint or a credential, and any caller Dispatch admits reads them, a pod holding nothing but an
+// agent token included.
+func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
-	response := sessionRequest(t, none, http.MethodGet, "/api/v1/going/capability", nil)
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"model_configured":false}` {
-		t.Fatalf("with no model: status=%d body=%s, want {\"model_configured\":false}", response.Code, response.Body.String())
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v2/settings/text-model": `{"model_configured":false}`,
+	} {
+		if response := sessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with no model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
-
-	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
-	answered := sessionRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil)
-	if answered.Code != http.StatusOK || strings.TrimSpace(answered.Body.String()) != `{"model_configured":true}` {
-		t.Fatalf("with a model: status=%d body=%s, want {\"model_configured\":true}", answered.Code, answered.Body.String())
-	}
-	if body := answered.Body.String(); strings.Contains(body, "fake:model") || strings.Contains(body, "identity") {
-		t.Fatalf("the capability names a configured value: %s", body)
+	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}, answerModel: "claude-opus-5-5"})
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v2/settings/text-model": `{"model_configured":true}`,
+	} {
+		if response := sessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
 	if unauthenticated := dispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())

@@ -3,7 +3,7 @@ title: Answering a question
 ---
 ## Answering a question
 
-Where the server generates text is one setting, `DISPATCH_ANSWERER` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and `GET /api/v1/going/capability` answers `{"model_configured": <bool>}` and nothing else, so any caller Dispatch admits learns whether a deployment can answer without learning its endpoint, its deployment name or its credential.
+The model the server answers with is the command bar's model group, the `DISPATCH_COMMAND_BAR_MODEL_*` settings (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)): an Anthropic Messages service, asked for no reasoning, whose calls carry cache marks. `GET /api/v1/going/capability` answers `{"model_configured": <bool>, "answer": {"configured": <bool>, "model": <id>}}`, naming the group's model so an operator compares deployments, and `GET /api/v2/settings/text-model` answers `{"model_configured": <bool>}` alone; neither names an endpoint or a credential.
 
 `POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
 the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).

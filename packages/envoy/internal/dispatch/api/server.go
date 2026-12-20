@@ -145,6 +145,10 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks, the command bar's group's deployment
+	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
+	// operator compares deployments; "" where no model is configured.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -487,6 +491,8 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -676,6 +682,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		AnswerModel:              input.AnswerModel,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,

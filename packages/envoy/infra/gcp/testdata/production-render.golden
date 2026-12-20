@@ -819,30 +819,6 @@
                             "value": "example-embed"
                           },
                           {
-                            "name": "DISPATCH_ANSWERER",
-                            "value": "azure"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_ENDPOINT",
-                            "value": "https://example-models.services.ai.azure.com/models"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_DEPLOYMENT",
-                            "value": "example-chat"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE",
-                            "value": "500000"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_API_VERSION",
-                            "value": "2024-05-01-preview"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_SCOPE",
-                            "value": "https://cognitiveservices.azure.com/.default"
-                          },
-                          {
                             "name": "DISPATCH_AZURE_TENANT_ID",
                             "value": "00000000-0000-4000-8000-000000000001"
                           },
@@ -4370,30 +4346,6 @@
                           {
                             "name": "DISPATCH_AZURE_EMBED_DEPLOYMENT",
                             "value": "example-embed"
-                          },
-                          {
-                            "name": "DISPATCH_ANSWERER",
-                            "value": "azure"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_ENDPOINT",
-                            "value": "https://example-models.services.ai.azure.com/models"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_DEPLOYMENT",
-                            "value": "example-chat"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE",
-                            "value": "500000"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_API_VERSION",
-                            "value": "2024-05-01-preview"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_SCOPE",
-                            "value": "https://cognitiveservices.azure.com/.default"
                           },
                           {
                             "name": "DISPATCH_AZURE_TENANT_ID",
@@ -12489,30 +12441,6 @@
                           {
                             "name": "DISPATCH_AZURE_EMBED_DEPLOYMENT",
                             "value": "example-embed"
-                          },
-                          {
-                            "name": "DISPATCH_ANSWERER",
-                            "value": "azure"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_ENDPOINT",
-                            "value": "https://example-models.services.ai.azure.com/models"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_DEPLOYMENT",
-                            "value": "example-chat"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE",
-                            "value": "500000"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_API_VERSION",
-                            "value": "2024-05-01-preview"
-                          },
-                          {
-                            "name": "DISPATCH_AZURE_CHAT_SCOPE",
-                            "value": "https://cognitiveservices.azure.com/.default"
                           },
                           {
                             "name": "DISPATCH_AZURE_TENANT_ID",

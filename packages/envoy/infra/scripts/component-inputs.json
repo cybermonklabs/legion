@@ -64,7 +64,7 @@
     "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds",
     "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off_and_the_keyless_Azure_sign-in",
     "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off_and_azureEmbedKeySecret",
-    "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off,_azureEmbedKeySecret_and_chatTokenSecret",
+    "TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds/the_Secret_Manager_add-on_off,_azureEmbedKeySecret_and_legionStateTokens",
     "TestSeedMountPermissions",
     "TestSeedMountPermissions/unrelated/gcp:Dispatch's_other_secrets,_seeded",
     "TestSeedMountPermissions/unrelated/gcp:Dispatch's_other_secrets,_token",

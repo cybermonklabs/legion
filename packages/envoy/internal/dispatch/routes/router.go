@@ -188,6 +188,9 @@ type AppContextOptions struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer api.Answerer
+	// AnswerModel is the model the Answerer asks (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT).
+	// See api.Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
@@ -374,6 +377,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
+		AnswerModel:              opts.AnswerModel,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,

@@ -100,8 +100,8 @@ func TestSchemaTypes(t *testing.T) {
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
 	// A Legion state token names its project, the daemon URL it is presented to and its secret,
-	// and the secret's path is marked secret, as chatTokenSecret is (daemon API contract entry
-	// 20261130025255); the URL is plain, since Dispatch's own setting shows it.
+	// and the secret's path is marked secret (daemon API contract entry 20261130025255); the URL is
+	// plain, since Dispatch's own setting shows it.
 	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
 	require.ElementsMatch(t, []string{"project", "stateUrl", "secret"}, token.Required)
 	require.True(t, token.Properties["secret"].Secret)
@@ -320,20 +320,14 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
-	// The answerer's inputs are references and identifiers too, with one exception: chatTokenSecret
-	// names a Secret Manager secret whose value is a bearer token, so it carries provider:"secret".
-	// The Azure chat form takes no key at all.
+	// The component renders no chat model: the command bar's model group is the consumer's own
+	// setting, so none of the answerer's old inputs is in the schema.
 	for _, input := range []string{
 		"azureChatEndpoint", "azureChatDeployment", "azureChatApiVersion", "azureChatScope",
-		"azureChatTokensPerMinute", "chatEndpoint", "chatModel",
+		"azureChatTokensPerMinute", "chatEndpoint", "chatModel", "chatTokenSecret",
 	} {
-		require.Contains(t, dispatch.InputProperties, input)
-		require.False(t, dispatch.InputProperties[input].Secret, input)
-		require.NotContains(t, dispatch.RequiredInputs, input)
+		require.NotContains(t, dispatch.InputProperties, input)
 	}
-	require.True(t, dispatch.InputProperties["chatTokenSecret"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "chatTokenSecret")
-	require.NotContains(t, dispatch.InputProperties, "chatToken")
 	// The profiler's port is an optional plain integer.
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)

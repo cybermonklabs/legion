@@ -53,8 +53,8 @@ const goingStreamGrace = 5 * time.Second
 // Answerer generates one answer from what Dispatch holds. It is declared here, with the one
 // method the server calls, rather than taken as *going.Answerer, so a test injects a fake
 // through Deps without an HTTP service behind it; nil is a deployment with no model configured
-// (cmd/dispatch: DISPATCH_ANSWERER unset), where a run is still recorded and its stream carries
-// the error frame contracts.GoingErrorNoModelConfigured.
+// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_* unset), where a run is still recorded and its stream
+// carries the error frame contracts.GoingErrorNoModelConfigured.
 type Answerer interface {
 	// Run answers the request, handing emit each frame of the stream in order with exactly one
 	// terminal frame last; the error it answers is emit's own.
@@ -68,10 +68,25 @@ type createGoingRequestInput struct {
 	Project string `json:"project"`
 }
 
-// goingCapability is what the capability route answers, and all it answers: whether a model is
-// configured. No endpoint, deployment name or credential has a field here, so none can appear
-// in the answer.
+// goingCapability is what GET /api/v1/going/capability answers, and all it answers: whether a
+// model is configured, and the card's answer apart, with the model the command bar's group asks
+// named so an operator compares deployments. No endpoint or credential has a field here, so none
+// can appear in the answer.
 type goingCapability struct {
+	ModelConfigured bool                  `json:"model_configured"`
+	Answer          goingAnswerCapability `json:"answer"`
+}
+
+// goingAnswerCapability is the card's answer: whether a model answers it, and which.
+type goingAnswerCapability struct {
+	Configured bool   `json:"configured"`
+	Model      string `json:"model"`
+}
+
+// textModelSetting is what GET /api/v2/settings/text-model answers, and all it answers: whether
+// an answering model is configured. No model name, endpoint, deployment name or credential has a
+// field here, so none can appear in the answer.
+type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
@@ -527,13 +542,26 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }
 
-// getGoingCapability answers whether this deployment has a model configured, and nothing else:
-// GET /api/v1/going/capability and GET /api/v2/settings/text-model. Any caller Dispatch admits may
-// read it, which is why the answer names no endpoint, no deployment and no credential - a reader
-// learns that a question can be asked, never where it is answered.
+// getGoingCapability answers GET /api/v1/going/capability: whether this deployment has a model
+// configured, and the model the card asks. Any caller Dispatch admits may read it, which is why
+// the answer names no endpoint and no credential - a reader learns that a question can be asked
+// and of which model, never where it is answered.
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, goingCapability{ModelConfigured: s.deps.Answerer != nil})
+	configured := s.deps.Answerer != nil
+	WriteJSON(w, http.StatusOK, goingCapability{
+		ModelConfigured: configured,
+		Answer:          goingAnswerCapability{Configured: configured, Model: s.deps.AnswerModel},
+	})
+}
+
+// getTextModelSetting answers GET /api/v2/settings/text-model: whether this deployment has a model
+// configured, and nothing else.
+func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }
