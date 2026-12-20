@@ -159,6 +159,9 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
+  /-- `workflow.PullRequest.CommentReviews`: the project's `review_on_github: comment`, which the loader gives every pull
+  request, so a round stuck on it names the reviewer's verdict at its completion as what ends it. -/
+  commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/
@@ -508,10 +511,12 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
+pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
+Go's `State.OwnsPullRequest`). -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
-  own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 

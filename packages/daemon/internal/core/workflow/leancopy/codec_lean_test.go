@@ -112,7 +112,7 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
-		Decision: g.reviewDecision()}
+		Decision: g.reviewDecision(), CommentReviews: g.flag()}
 }
 
 func (g *codecGen) mergeForward() workflow.MergeForward {
@@ -229,8 +229,9 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Own: g.flag(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {

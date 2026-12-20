@@ -142,6 +142,11 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
+	// CommentReviews is the project's `review_on_github: comment` (the engine's
+	// Config.CommentReviews), which the loader gives every pull request: no review of the review
+	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
+	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
+	CommentReviews bool
 }
 
 type Task struct {
@@ -416,12 +421,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
