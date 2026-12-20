@@ -167,11 +167,20 @@ token of the exemption list below, with the payloads that hold it.
 
 A file name whose extension is a country code names no host, so a name that equals a token of
 the exemption list, whole, as written and in its letter case, is none.
-The list is `hostExemptions` in `scan.go`, and it holds one token, `README.md`, which
-`check_suite-completed.json` (`.check_suite.head_commit.message`),
-`merge_group-checks_requested.json` (`.merge_group.head_commit.message`) and
-`pull_request_review_comment-created.json` (`.comment.path`) under
-`scripts/fixtures/github/recorded/` hold.
+The list is `hostExemptions` in `scan.go`. It holds four tokens, each with the payloads under
+`scripts/fixtures/github/recorded/` that hold it:
+
+- `README.md`: `check_suite-completed.json` (`.check_suite.head_commit.message`),
+  `merge_group-checks_requested.json` (`.merge_group.head_commit.message`) and
+  `pull_request_review_comment-created.json` (`.comment.path`);
+- `host-go.test.sh` and `test-lib.sh` (`.sh` is Saint Helena's code):
+  `suite-partial-rerun-136193127280.json` (`.suite.head_commit.message`);
+- `github.run`, the GitHub Actions context of `github.run_attempt` in a job's literal `name:`
+  expression, which GitHub posts as the check run's name (`.run` is a top-level domain): the
+  `.latest` and `.all` check runs' names of `suite-full-rerun-136214116973.json`,
+  `suite-failed-rerun-136210303757.json`, `suite-partial-rerun-136193127280.json` and
+  `suite-cancelled-skipped-136221886086.json`.
+
 `README.MD`, `docs.md` and `README.md.bak` are still hosts, and a new token takes a reviewed
 change to that list.
 The scrub runs this scan on each body it would write (Scan one body, below), so one rule refuses
