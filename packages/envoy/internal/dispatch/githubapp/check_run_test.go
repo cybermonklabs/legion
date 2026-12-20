@@ -270,7 +270,7 @@ type rawCIRead struct {
 	read                      func(ctx context.Context, client *Client) ([]byte, int, error)
 }
 
-// rawCIReads are the five REST raw CI readers, each with the one request it must send.
+// rawCIReads are the six REST raw CI readers, each with the one request it must send.
 var rawCIReads = []rawCIRead{
 	{"check run", http.MethodGet, "/repos/acme/web/check-runs/97", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.CheckRunJSON(ctx, "installation-token", "acme", "web", 97)
@@ -286,6 +286,9 @@ var rawCIReads = []rawCIRead{
 	}},
 	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&per_page=100&page=3", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.SuiteCheckRunsPageJSON(ctx, "installation-token", "acme", "web", 9001, 3)
+	}},
+	{"status list page", http.MethodGet, "/repos/acme/web/commits/" + checkRunCommit + "/statuses", "per_page=100&page=2", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.CommitStatusesPageJSON(ctx, "installation-token", "acme", "web", checkRunCommit, 2)
 	}},
 }
 
@@ -319,66 +322,14 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 	}
 }
 
-// statusContextQueryText is the status context query of the CI repair's plan, written out here
-// rather than read from the code, so a change to the query the code sends fails the test.
-const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt creator{__typename login ... on Bot{databaseId} ... on User{databaseId} ... on Organization{databaseId}}}}}}}}`
-
-// StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
-// with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.
-func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
-	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			answer := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"FAILURE","description":"1 failed","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z","creator":{"__typename":"Bot","login":"legion-bot","databaseId":77}}}}}}}`
-			if status != http.StatusOK {
-				answer = `{"message":"Bad Gateway"}`
-			}
-			var sent struct {
-				Query     string         `json:"query"`
-				Variables map[string]any `json:"variables"`
-			}
-			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-					t.Errorf("decode the GraphQL request: %v", err)
-				}
-				w.WriteHeader(status)
-				fmt.Fprint(w, answer)
-			})
-			body, got, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
-			if err != nil {
-				t.Fatalf("StatusContextJSON: %v, want GitHub's %d as an answer", err, status)
-			}
-			if got != status || string(body) != answer {
-				t.Fatalf("StatusContextJSON = %d %q, want %d %q", got, body, status, answer)
-			}
-			if n := fake.sent(); n != 1 {
-				t.Fatalf("GitHub was sent %d requests, want 1", n)
-			}
-			if request := fake.last(t); request.method != http.MethodPost || request.path != "/graphql" {
-				t.Fatalf("StatusContextJSON sent %s %s, want POST /graphql", request.method, request.path)
-			}
-			if !strings.Contains(sent.Query, "context(name:") || sent.Query != statusContextQueryText {
-				t.Fatalf("query = %q, want the plan's query %q", sent.Query, statusContextQueryText)
-			}
-			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
-			if !reflect.DeepEqual(sent.Variables, want) {
-				t.Fatalf("variables = %v, want %v", sent.Variables, want)
-			}
-		})
-	}
-}
-
 // A body past the client's limit is a *ResponseTooLargeError for each raw CI reader, which the
 // repair records as a 200 too large to keep: 1 MiB for one object, and PollResponseLimit for a
-// page of a suite's runs.
+// page of a suite's runs or of a commit's statuses.
 func TestARawCIReadPastTheClientsLimitIsResponseTooLarge(t *testing.T) {
-	reads := append([]rawCIRead{}, rawCIReads...)
-	reads = append(reads, rawCIRead{"status context", http.MethodPost, "/graphql", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
-		return c.StatusContextJSON(ctx, "installation-token", "acme", "web", checkRunCommit, "ci/marked")
-	}})
-	for _, read := range reads {
+	for _, read := range rawCIReads {
 		t.Run(read.name, func(t *testing.T) {
 			size := responseLimit + 1
-			if read.name == "suite runs page" {
+			if strings.HasSuffix(read.name, " page") {
 				size = PollResponseLimit + 1
 			}
 			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -420,8 +371,5 @@ func TestEachRawCIReaderWithNoAppKey(t *testing.T) {
 		if _, _, err := read.read(t.Context(), client); !errors.Is(err, ErrNoAppKey) {
 			t.Fatalf("%s on a nil client: %v, want ErrNoAppKey", read.name, err)
 		}
-	}
-	if _, _, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked"); !errors.Is(err, ErrNoAppKey) {
-		t.Fatalf("StatusContextJSON on a nil client: %v, want ErrNoAppKey", err)
 	}
 }

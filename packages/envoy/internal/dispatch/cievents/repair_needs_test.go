@@ -538,3 +538,27 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 		}
 	}
 }
+
+// A status context's read counts the most pages of the commit's status list it reads, 10, so
+// eleven status markers never read take a whole pass's budget with ten of them. Mutant: a status
+// read counted as one request (all eleven read; fails).
+func TestAStatusReadCountsItsMostPagesAgainstTheBudget(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(81)
+	w.openHead(testRepo, 81, sha)
+	for i := range 11 {
+		w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+			last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, $4, true, $5, $5, $5, $6, $7, 'marker')`,
+			testRepo, testRepoID, sha, fmt.Sprintf("ci/marked-%d", i), mins(i), w.nextSeq(), testEpoch)
+	}
+	at := mins(60)
+	needs, err := w.step().dueNeeds(t.Context(), at, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads := withinBudget(choose(needs)); len(reads) != 10 || reads[0].requests != statusListMaxPages {
+		t.Errorf("of 11 status markers the pass reads %d, the first counting %d requests; want 10 at %d each", len(reads),
+			reads[0].requests, statusListMaxPages)
+	}
+}
