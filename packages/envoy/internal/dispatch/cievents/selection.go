@@ -75,17 +75,23 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		input.Suites[suite.ID] = facts
 	}
 	if !h.Known {
-		input.Unread = func(string) (string, bool) {
+		input.Unread = func(string, int64) (string, bool) {
 			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
 		}
 		return input, writtenOnly
 	}
-	input.Unread = func(name string) (string, bool) {
-		gap, touched := read.Touched(name)
-		if !touched {
-			return "", false
+	apps := make(map[int64]int64, len(h.Suites))
+	for _, suite := range h.Suites {
+		apps[suite.ID] = suite.AppID
+	}
+	input.Unread = func(name string, app int64) (string, bool) {
+		for _, gap := range read.Touching(name) {
+			if suiteApp, known := apps[gap.SuiteID]; known && app > 0 && suiteApp != app {
+				continue
+			}
+			return gap.words(), true
 		}
-		return gap.words(), true
+		return "", false
 	}
 	return input, writtenOnly
 }

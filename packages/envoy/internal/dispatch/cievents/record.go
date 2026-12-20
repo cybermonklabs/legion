@@ -117,17 +117,28 @@ func (h Head) Whole() bool { return len(h.Missing) == 0 }
 // suite and every name the record does not hold at the head, or every name where its suite is
 // unknown.
 func (h Head) Touched(name string) (Gap, bool) {
+	for _, gap := range h.Touching(name) {
+		return gap, true
+	}
+	return Gap{}, false
+}
+
+// Touching is every gap that touches the check-run name or status context name, in the order the
+// record holds them. A caller that knows the App a name's runs must carry reads each gap's suite
+// to leave out a suite of another App, whose runs prove nothing for the name (SelectionInput).
+func (h Head) Touching(name string) []Gap {
+	var touching []Gap
 	for _, gap := range h.Missing {
 		switch {
 		case gap.Name != "":
 			if gap.Name == name {
-				return gap, true
+				touching = append(touching, gap)
 			}
 		case gap.SuiteID == 0 || !h.holds(name, 0) || h.holds(name, gap.SuiteID):
-			return gap, true
+			touching = append(touching, gap)
 		}
 	}
-	return Gap{}, false
+	return touching
 }
 
 // holds reports whether the head holds a run named name of suite suiteID, or, for suiteID 0, a run

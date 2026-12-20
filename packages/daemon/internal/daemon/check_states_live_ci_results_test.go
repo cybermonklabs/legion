@@ -503,22 +503,24 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	if yes.ciCase != "success" {
 		r.fail("current-yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
 	}
+	// The backfill makes the first read of Hc. Once its rows are in the record, the record is owed
+	// the run's suite and its workflow run, so the CI repair reads those: a read after the
+	// backfill's first is the record being completed, not a read the row forbids.
 	read := r.github.readsOf(head, from)
 	var first *statesLoggedRequest
 	for i := range read {
-		if read[i].maker != statesMakerBackfill {
-			r.fail("backfill-read", "%.12s was read by %s, not the backfill: %s", head, read[i].maker, read[i])
-		}
-		if first == nil {
+		if read[i].maker == statesMakerBackfill {
 			first = &read[i]
+			break
 		}
+		r.fail("backfill-read", "%.12s was read by %s before the backfill: %s", head, read[i].maker, read[i])
 	}
 	if first == nil || !slices.ContainsFunc(read, func(request statesLoggedRequest) bool {
-		return strings.HasSuffix(request.path, "/commits/"+head+"/check-runs")
+		return request.maker == statesMakerBackfill && strings.HasSuffix(request.path, "/commits/"+head+"/check-runs")
 	}) {
 		r.fail("backfill-read", "the backfill did not list the check runs of %.12s; the stand-in was asked: %s", head, requestLines(read))
 	}
-	if yes.at.Before(first.at) || isYesAny(statesBefore(r.bus.statesOf(issue.key, "k3", head, from), first.at)) {
+	if first != nil && (yes.at.Before(first.at) || isYesAny(statesBefore(r.bus.statesOf(issue.key, "k3", head, from), first.at))) {
 		r.fail("current-yes", "k3 at %.12s was published yes before the backfill read it (%s): %s", head, first, eventLines(r.bus.statesOf(issue.key, "k3", head, from)))
 	}
 	r.note("read back: the backfill's reads of %.12s (%s), then %s", head, requestLines(read), yes)

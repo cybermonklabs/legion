@@ -75,12 +75,13 @@ type Head struct {
 	// suite of an asked name is then needed. At any other head, only a suite whose facts can
 	// change the answer is needed.
 	OpenCurrent bool
-	// Unread answers, for a check-run name, the reason of a gap of the record that touches it, and
-	// whether one does: a name a gap touches reads unread (CaseReadFailed) with that reason, whatever
-	// its runs say, since a run the record lacks may hold its fail; so does a name resolved through
-	// the map where a gap touches a mapped name and no mapped name failed. Nil where no gap touches
-	// any name.
-	Unread func(name string) (reason string, touched bool)
+	// Unread answers, for a check-run name and the CI App its runs must carry (Map.AppOf, 0 where
+	// the map names none), the reason of a gap of the record that touches it, and whether one does:
+	// a name a gap touches reads unread (CaseReadFailed) with that reason, whatever its runs say,
+	// since a run the record lacks may hold its fail; so does a name resolved through the map where
+	// a gap touches a mapped name and no mapped name failed. A gap of a suite of another App does
+	// not touch the name, since no run of that suite proves it. Nil where no gap touches any name.
+	Unread func(name string, app int64) (reason string, touched bool)
 	// Repo names the head's repository, and Place the head (the commit, and the pull request whose
 	// head it is), in the words of a detail.
 	Repo  string
@@ -174,7 +175,7 @@ func (s *selection) answer(name string) Answer {
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
 	if s.head.Unread != nil {
-		if reason, touched := s.head.Unread(name); touched {
+		if reason, touched := s.head.Unread(name, app); touched {
 			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
 		}
 	}

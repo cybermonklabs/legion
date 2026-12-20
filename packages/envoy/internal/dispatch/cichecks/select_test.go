@@ -235,7 +235,7 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 // touching is head with Unread answering reason for each of names and for no other name, as
 // Dispatch's CI record answers a gap that touches those check-run names.
 func touching(head Head, reason string, names ...string) Head {
-	head.Unread = func(name string) (string, bool) {
+	head.Unread = func(name string, _ int64) (string, bool) {
 		if slices.Contains(names, name) {
 			return reason, true
 		}

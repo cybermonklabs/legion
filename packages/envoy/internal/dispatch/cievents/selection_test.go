@@ -68,17 +68,17 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	if input.Unread == nil {
 		t.Fatal("SelectionInput gives no gap of any name")
 	}
-	if reason, touched := input.Unread("unit-tests"); !touched || !strings.Contains(reason, "9001") {
+	if reason, touched := input.Unread("unit-tests", 15368); !touched || !strings.Contains(reason, "9001") {
 		t.Errorf("unit-tests, which an unresolved run touches, reads touched %t for %q; want touched, naming suite 9001", touched, reason)
 	}
-	if reason, touched := input.Unread("CodeQL"); touched {
+	if reason, touched := input.Unread("CodeQL", 57789); touched {
 		t.Errorf("CodeQL, which no gap touches, reads touched for %q", reason)
 	}
 	empty, _ := SelectionInput(Head{}, DispatchChecks{})
 	if empty.Unread == nil {
 		t.Fatal("SelectionInput of a head with no row gives no gap")
 	}
-	if reason, touched := empty.Unread("unit-tests"); !touched || reason == "" {
+	if reason, touched := empty.Unread("unit-tests", 15368); !touched || reason == "" {
 		t.Errorf("a head the record holds no row of reads touched %t for %q; want every name touched, with a reason", touched, reason)
 	}
 }
@@ -170,15 +170,50 @@ func TestAGapTouchesANameWhoseOnlyRunsAreDispatchs(t *testing.T) {
 	if want := []string{"merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
 		t.Fatalf("SelectionInput names %v written only; want %v", writtenOnly, want)
 	}
-	if reason, touched := input.Unread("merge-window"); !touched || !strings.Contains(reason, "9009") {
+	if reason, touched := input.Unread("merge-window", 0); !touched || !strings.Contains(reason, "9009") {
 		t.Errorf("merge-window, whose only run is Dispatch's, reads touched %t for %q; want the running suite 9009's gap", touched, reason)
 	}
-	if reason, touched := input.Unread("unit-tests"); touched {
+	if reason, touched := input.Unread("unit-tests", 0); touched {
 		t.Errorf("unit-tests, whose run is in a suite of its own, reads touched for %q; want no gap", reason)
 	}
 	input.Repo, input.Place = "acme/widgets", "acme/widgets at the head"
 	if got := cichecks.Select(input, []string{"merge-window"})["merge-window"]; got.Case != cichecks.CaseReadFailed {
 		t.Errorf("merge-window beside the running suite reads %+v; want read_failed, never absent", got)
+	}
+}
+
+// A gap of a suite the record knows touches only a name whose CI App is that suite's App: a queued
+// suite of another App, which GitHub opens on every head and never completes (legion-reviewer's,
+// say), leaves every name of GitHub Actions decided, while a gap of the name's own App's suite
+// still touches it, and a gap of a suite the record holds no facts of touches every name, since
+// nothing says whose it is. Mutant: the App not read (the GitHub Actions name reads unread beside
+// the queued suite; fails).
+func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
+	t.Parallel()
+	const actions, reviewer = 15368, 57790
+	head := Head{Known: true,
+		Runs:    []cievidence.CheckRun{successRun(31, "unit-tests", actions)},
+		Suites:  []Suite{{ID: 7001, AppID: reviewer, Status: "queued"}, {ID: 7002, AppID: actions, Status: "in_progress"}},
+		Missing: []Gap{{SuiteID: 7001, Reason: GapSuiteRunning}},
+	}
+	input, _ := SelectionInput(head, DispatchChecks{})
+	if reason, touched := input.Unread("lint", actions); touched {
+		t.Errorf("lint, a GitHub Actions name, reads touched by the queued suite of App %d, for %q; want it decided", reviewer, reason)
+	}
+	if reason, touched := input.Unread("lint", reviewer); !touched || !strings.Contains(reason, "7001") {
+		t.Errorf("a name of App %d reads touched %t for %q; want its own App's queued suite 7001", reviewer, touched, reason)
+	}
+	ownSuite := head
+	ownSuite.Missing = []Gap{{SuiteID: 7002, Reason: GapSuiteRunning}}
+	own, _ := SelectionInput(ownSuite, DispatchChecks{})
+	if reason, touched := own.Unread("lint", actions); !touched || !strings.Contains(reason, "7002") {
+		t.Errorf("lint reads touched %t for %q beside its own App's running suite 7002; want it unread", touched, reason)
+	}
+	unknown := head
+	unknown.Missing = []Gap{{SuiteID: 7009, Reason: GapSuiteRunning}}
+	none, _ := SelectionInput(unknown, DispatchChecks{})
+	if reason, touched := none.Unread("lint", actions); !touched || !strings.Contains(reason, "7009") {
+		t.Errorf("lint reads touched %t for %q beside a gap of the unknown suite 7009; want it unread", touched, reason)
 	}
 }
 
