@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/objectsv1",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
