@@ -24,19 +24,13 @@
 -- "One-Time Filter: (InitPlan 1).col1" and "Seq Scan on projects p (never executed)"; with the
 -- column and 80 of the 200 rows set, "Tuples Inserted: 80".
 --
--- The gate names no relation of pg_catalog, as a read of pg_attribute would, and the statement is
--- no `do` block. After a statement that names one, or a `do` block, whose code the census does not
--- read, the pre-deploy census can no longer see whether the release creates an event trigger, so
--- it takes every table-size exemption, a concurrent index build's among them, from every later
--- pending migration of the release (pgmigrate's takesLaterExemptions): a later concurrent index
--- build on a table above the limit would be refused, and the deploy would stop on it.
---
 -- The statement reads projects with a reader's ACCESS SHARE only, which waits on no read or write
 -- of the release that still serves, and writes only the new table; a row the table already holds
 -- is kept (`on conflict do nothing`).
 --
 -- The old column stays: no build of this release reads or writes it, and dropping it would take
 -- ACCESS EXCLUSIVE on projects.
+-- replaces: 20261206233626_project_rank_orders_carry.up.sql sha256:2158f67adcc9834bae7a1d3bb68bdddf7a623dac68f8583e3f0c44f7d80b7b04
 create table if not exists project_rank_orders (
   project_key text primary key,
   rank_order text check (rank_order in ('priority_first', 'board_rank_alone'))

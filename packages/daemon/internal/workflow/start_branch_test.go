@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -142,9 +141,17 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
 			}
-			seedTasks(t, pool, key, 1,
-				planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskWaiting},
-				planTask{id: "b", steps: steps, agents: agents, state: record.TaskWaiting})
+			tasks := []planTask{
+				{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskWaiting},
+				{id: "b", steps: steps, agents: agents, state: record.TaskWaiting},
+			}
+			if kind == "hand-on" {
+				// h's step holds the reviewer while b's start is handed to the workflow core, which
+				// holds b on its one wait for that agent (coreWait).
+				tasks = append(tasks, planTask{id: "h", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning,
+					place: stepPlace(1)})
+			}
+			seedTasks(t, pool, key, 1, tasks...)
 			records := record.NewStore()
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				for _, id := range []string{"a", "b"} {
@@ -162,13 +169,17 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						return err
 					}
 				}
-				if kind == "hand-on" {
-					since := stepClock.Add(-time.Hour)
-					return records.SetStepWait(t.Context(), tx, key, 1, "b", record.StepWaitAgent, &since)
-				}
 				return nil
 			})
 			standAsRows(t, pool, key)
+			if kind == "hand-on" {
+				// b waits for the reviewer on the core's wait, and h's step leaves the reviewer with no
+				// fact of the issue to settle it.
+				coreWait(t, pool, engine, key, "b", stepPlace(position), role)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "h"), stepPlace(1), record.TaskDone)
+				})
+			}
 			if kind == "claim ready" || kind == "relaunch" {
 				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},
 					wakeTokenOf(t, key, role), record.RunEntry{Entry: 1}, stepClock, true)

@@ -154,6 +154,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
 	"BROKER_API_ACCOUNTS":                   givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_INTROSPECTORS":         givesNone("narrows which BROKER_API_ACCOUNTS callers read an exchange entry's tokens back, naming accounts other settings list already, and gives none a role"),
 	"BROKER_EXCHANGE_GITHUB_ISSUER":         givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":       givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":          givesNone("an audience"),
@@ -191,6 +192,10 @@ var settingRoles = map[string]settingRole{
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),
 	"BROKER_POD_OPERATORS":             givesNone("the mapping itself"),
+	"BROKER_PERSON_ROSTER_GROUPS":      givesNone("namespaces and their roster groups; an account a setting names is that setting's, whatever namespace it is in (podperson.Persons.Rostered)"),
+	"BROKER_PERSON_POD_ISSUER":         givesNone("an issuer's name"),
+	"BROKER_PERSON_POD_API":            givesNone("the cluster's API server's URL"),
+	"BROKER_PERSON_POD_ACCOUNT":        givesNone("a Google account the cluster read mints for"),
 	"BROKER_PERSON_CONTAINERS":         givesNone("the kinds of a person's container"),
 	"BROKER_PERSON_DOMAIN":             givesNone("a domain name"),
 
