@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -106,7 +107,7 @@ func backfillBeside(t *testing.T, write string, during bool) {
 		for {
 			var waiting int
 			if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like '%phase_completed_at_backfill%'`).Scan(&waiting); err != nil {
+				where datname = current_database() and query like '%phase_completed_at_backfill%' and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			if waiting > 0 {
