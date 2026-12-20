@@ -83,8 +83,8 @@ func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testin
 			if asked := shim.asked(); !slices.EqualFunc(asked, wantAsked, slices.Equal) {
 				t.Errorf("the shim was asked reads with the heads %q, want %q", asked, wantAsked)
 			}
-			if presented := f.origin.Presented(); len(presented) != 1 || presented[0] != provisionToken {
-				t.Errorf("origin was presented %q, want one read with the provisioning token of the pod's repository", presented)
+			if presented := f.origin.Presented(); !slices.Equal(presented, []string{provisionToken, provisionToken}) {
+				t.Errorf("origin was presented %q, want one read, its two requests (the advertisement and ls-refs) each with the provisioning token of the pod's repository", presented)
 			}
 		})
 	}

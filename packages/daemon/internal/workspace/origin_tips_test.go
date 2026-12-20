@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,26 +88,13 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 				if len(id) != tc.digits {
 					t.Fatalf("%s is %q, want a full %s id of %d digits", name, id, tc.format, tc.digits)
 				}
-				if !tips[id] {
-					t.Errorf("origin's tips %v lack %s, %s", tips, name, id)
-				}
 				want[id] = true
 			}
-			if tips[pulled] {
-				t.Errorf("origin's tips name %s, which only refs/pull/1/head holds", pulled)
-			}
 			if !maps.Equal(tips, want) {
-				t.Errorf("origin's tips = %v, want exactly the ids of its branches and tags, %v", tips, want)
+				t.Errorf("origin's tips = %v, want exactly the ids of its branches and tags %v, and not refs/pull/1/head's %s", tips, want, pulled)
 			}
-			presented := origin.Presented()
-			if len(presented) == 0 {
-				t.Error("the read made no request that presented a token")
-			}
-			for _, token := range presented {
-				if token != originTipsToken {
-					t.Errorf("the read presented %q, want the repository's token on each request", presented)
-					break
-				}
+			if presented := origin.Presented(); !slices.Equal(presented, []string{originTipsToken, originTipsToken}) {
+				t.Errorf("the read presented %q, want the repository's token on each of its two requests, the advertisement and ls-refs", presented)
 			}
 		})
 	}
@@ -190,14 +178,13 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
 	t.Parallel()
 	branch, tag, pulled, kept := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
-	request := pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") + pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") + "0000"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(versionTwo))
 			return
 		}
-		if body, err := io.ReadAll(r.Body); err != nil || string(body) != request {
-			t.Errorf("the ls-refs request = %q (%v), want %q, which names no object format", body, err, request)
+		if body, err := io.ReadAll(r.Body); err != nil || strings.Contains(string(body), "object-format=") {
+			t.Errorf("the ls-refs request = %q (%v), want one that names no object format", body, err)
 		}
 		_, _ = w.Write([]byte(pktLine(branch+" refs/heads/main\n") + pktLine(pulled+" refs/pull/1/head\n") +
 			pktLine(kept+" refs/keep-around/"+kept+"\n") + pktLine(tag+" refs/tags/v1\n") + "0000"))

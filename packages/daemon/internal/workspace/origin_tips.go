@@ -96,51 +96,45 @@ func advertisedFormat(ctx context.Context, client *http.Client, url, token strin
 	if err != nil {
 		return "", err
 	}
-	request.Header.Set("Git-Protocol", "version=2")
-	request.SetBasicAuth("x-access-token", token)
-	response, err := client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("origin answered its capability advertisement with %s", response.Status)
-	}
-	reader := bufio.NewReader(io.LimitReader(response.Body, originTipsAnswerBytes))
-	line, _, err := readPktLine(reader)
-	if err != nil {
-		return "", err
-	}
-	// GitHub opens the advertisement with smart HTTP's service line and its flush
-	// (gitprotocol-http); git http-backend leaves both out under version 2.
-	if line == "# service=git-upload-pack" {
-		if _, flush, err := readPktLine(reader); err != nil || !flush {
-			return "", fmt.Errorf("origin's capability advertisement holds no flush after its service line (%v)", err)
-		}
-		if line, _, err = readPktLine(reader); err != nil {
+	return askOrigin(client, request, token, func(reader *bufio.Reader) (string, error) {
+		line, _, err := readPktLine(reader)
+		if err != nil {
 			return "", err
 		}
-	}
-	if line != "version 2" {
-		return "", fmt.Errorf("origin answered %q in place of git protocol version 2's capability advertisement", line)
-	}
-	format := ""
-	for {
-		line, flush, err := readPktLine(reader)
-		switch {
-		case err != nil:
-			return "", err
-		case flush:
-			return format, nil
-		}
-		if name, ok := strings.CutPrefix(line, "object-format="); ok {
-			advertised, known := commitid.FormatNamed(name)
-			if !known {
-				return "", fmt.Errorf("origin stores the repository in the object format %q, which Legion does not work", name)
+		// GitHub opens the advertisement with smart HTTP's service line and its flush
+		// (gitprotocol-http); git http-backend leaves both out under version 2.
+		if line == "# service=git-upload-pack" {
+			_, flush, err := readPktLine(reader)
+			if err != nil {
+				return "", err
 			}
-			format = advertised.Name()
+			if !flush {
+				return "", errors.New("origin's capability advertisement holds no flush after its service line")
+			}
+			if line, _, err = readPktLine(reader); err != nil {
+				return "", err
+			}
 		}
-	}
+		if line != "version 2" {
+			return "", fmt.Errorf("origin answered %q in place of git protocol version 2's capability advertisement", line)
+		}
+		format := ""
+		for {
+			line, flush, err := readPktLine(reader)
+			switch {
+			case err != nil:
+				return "", err
+			case flush:
+				return format, nil
+			}
+			if name, ok := strings.CutPrefix(line, "object-format="); ok {
+				if _, known := commitid.FormatNamed(name); !known {
+					return "", fmt.Errorf("origin stores the repository in the object format %q, which Legion does not work", name)
+				}
+				format = name
+			}
+		}
+	})
 }
 
 // lsRefsRequest is the body of the ls-refs request: the command, the object format where origin
@@ -163,17 +157,25 @@ func lsRefs(ctx context.Context, client *http.Client, url, token, format string)
 	}
 	request.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 	request.Header.Set("Accept", "application/x-git-upload-pack-result")
+	return askOrigin(client, request, token, lsRefsAnswer)
+}
+
+// askOrigin makes request of origin in git protocol version 2, with token presented over Basic auth
+// as GitHub's x-access-token, and reads its answer with read, bounded at originTipsAnswerBytes. A
+// status other than 200 is an error.
+func askOrigin[T any](client *http.Client, request *http.Request, token string, read func(*bufio.Reader) (T, error)) (T, error) {
+	var none T
 	request.Header.Set("Git-Protocol", "version=2")
 	request.SetBasicAuth("x-access-token", token)
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("origin answered %s", response.Status)
+		return none, fmt.Errorf("origin answered %s %s with %s", request.Method, request.URL.Path, response.Status)
 	}
-	return lsRefsAnswer(io.LimitReader(response.Body, originTipsAnswerBytes))
+	return read(bufio.NewReader(io.LimitReader(response.Body, originTipsAnswerBytes)))
 }
 
 // lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
@@ -183,8 +185,7 @@ func lsRefs(ctx context.Context, client *http.Client, url, token, format string)
 // refs/pull/<n>/head, is passed over. An ERR line, a line that is no ref, and an answer that ends
 // before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
 // id is copied out of its line, so the set holds the ids alone.
-func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
-	reader := bufio.NewReader(answer)
+func lsRefsAnswer(reader *bufio.Reader) (map[string]bool, error) {
 	tips := map[string]bool{}
 	for {
 		line, flush, err := readPktLine(reader)
@@ -218,8 +219,8 @@ func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 
 // readPktLine reads one pkt-line: four hexadecimal digits of length, which counts themselves, then
 // the payload. It answers the payload, or flush for 0000; any other length under 4 (a delimiter or
-// a response end) has no place in an ls-refs answer and is an error, and so is an answer that ends
-// before a line does.
+// a response end) has no place in a capability advertisement or an ls-refs answer and is an error,
+// and so is an answer that ends before a line does.
 func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
@@ -232,7 +233,7 @@ func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	case length == 0:
 		return "", true, nil
 	case length < 4:
-		return "", false, fmt.Errorf("origin answered the special pkt-line %q inside its list of refs", header)
+		return "", false, fmt.Errorf("origin answered the special pkt-line %q, which its answer holds no place for", header)
 	}
 	payload := make([]byte, length-4)
 	if _, err := io.ReadFull(reader, payload); err != nil {
