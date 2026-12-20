@@ -1449,11 +1449,11 @@ type streamRead struct {
 }
 
 // decodeStreamRead is the PullRequestStreamRead of cipher's read of pull request number of repo.
-// cipher is the payload's one writer, so a payload that is no object of streamRead's fields and
-// types is a broken contract, refused, and so is a read that names no head or no read_at, which no
-// read of GitHub lacks: a read of no head cannot be bound to one, and one of no time cannot be
-// ordered against the record's. A null or absent `mergeable` is GitHub's null, and an absent or
-// null `reviews_requested` names no count.
+// cipher is the payload's one writer, so a payload that is no object, or whose field of streamRead
+// is of another type, is a broken contract, refused, and so is a read that names no head or no
+// read_at, which no read of GitHub lacks: a read of no head cannot be bound to one, and one of no
+// time cannot be ordered against the record's. A field streamRead lacks is not read. A null or
+// absent `mergeable` is GitHub's null, and an absent or null `reviews_requested` names no count.
 func decodeStreamRead(repo string, number int, payload string) (Fact, error) {
 	var read streamRead
 	if err := json.Unmarshal([]byte(payload), &read); err != nil {
@@ -1480,9 +1480,9 @@ type streamUnwatched struct {
 }
 
 // decodeStreamUnwatched is the PullRequestUnwatched of cipher's notice that it stopped watching pull
-// request number of repo. As with a read, a payload of other fields or types is refused, and so is
-// one that names no reason, which is what a reader of the notice decides on; the reason is kept as
-// cipher gives it.
+// request number of repo. As with a read, a payload that is no object or whose field is of another
+// type is refused, and so is one that names no reason, which is what a reader of the notice decides
+// on; the reason is kept as cipher gives it.
 func decodeStreamUnwatched(repo string, number int, payload string) (Fact, error) {
 	var unwatched streamUnwatched
 	if err := json.Unmarshal([]byte(payload), &unwatched); err != nil {
