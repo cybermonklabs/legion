@@ -64,7 +64,9 @@
 // listed too, so a cancel does not send its request again and a failed compaction does not loop.
 // It waits again only when the turn ends on its cost limit: it then starts the next turn as a
 // starting input, and so runs at most once more. A closing session lists nothing of it and keeps
-// it; the log holds it.
+// it; the log holds it. The split is decided when EndTurn is emitted, not at its turn_ended: the
+// state then holds the listed inputs in Started and Taken and the waiting ones in Joined, so a
+// close that commits in between changes neither the record nor the state.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A call a before-tool hook refused ends with its

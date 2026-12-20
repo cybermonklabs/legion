@@ -62,9 +62,10 @@ func TestAModelCallsSpanReachesTheCollector(t *testing.T) {
 		return agentloop.CallResult{Step: agentloop.Step{Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "hi"}}, Finish: "stop", Model: "m1"}}, nil
 	}}
 	route := modelcall.Route{Route: agentdef.Route{Provider: "fake", Model: "m1"}, Model: agentloop.Model{ID: "m1"}}
-	if _, err := client.Call(ctx, []modelcall.Route{route}, func(modelcall.Route) (modelcall.Request, error) {
+	build := func(modelcall.Route) (modelcall.Request, error) {
 		return modelcall.Request{OutputTokens: 16, Time: 1e9}, nil
-	}, nil); err != nil {
+	}
+	if _, err := client.Call(ctx, []modelcall.Route{route}, 0, build, nil); err != nil {
 		t.Fatal(err)
 	}
 	stop()

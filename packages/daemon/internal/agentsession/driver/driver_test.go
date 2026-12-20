@@ -1,10 +1,14 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,8 +25,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -150,10 +154,10 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
 	call := decode[event.ToolStarted](t, started).CallID
 	path := filepath.Join(r.execDir, sid.String(), call+".json")
-	rec := testwait.Until(t, "the record to say running", func() (executor.Record, bool) {
-		var rec executor.Record
+	rec := testwait.Until(t, "the record to say running", func() (toolwrap.Record, bool) {
+		var rec toolwrap.Record
 		data, err := os.ReadFile(path)
-		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == executor.StateRunning
+		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == toolwrap.StateRunning
 	})
 	// Freeze toolwrap so it records nothing, kill the tool, delete the record, then kill toolwrap:
 	// the machine lost every trace of the call.
@@ -484,16 +488,20 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	}
 }
 
-// A reply the context window cut ends its turn with context_overflow and starts a compaction with
-// no client request, as the size trigger's backstop: a checkpoint follows the turn's end, so the
-// next turn opens a fresh window. Control: a driver that feeds no ContextFull on the cut writes no
-// checkpoint after the turn's end.
-func TestAContextWindowCutCompactsTheSession(t *testing.T) {
+// A reply the context window cut is the size trigger's backstop: the session compacts with no
+// client request and calls the step again, once, and the cut attempt ends nothing. When the
+// retry fits, the turn ends done; when the retry is cut too, the turn ends context_overflow.
+// Control: a driver that ends the turn at the first cut ends both turns with context_overflow
+// and writes no checkpoint between the cut and the turn's end.
+func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	var asked sync.Map
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-		if req.lastUser() == "second" {
+		n, _ := asked.LoadOrStore(req.lastUser(), new(atomic.Int32))
+		count := n.(*atomic.Int32).Add(1)
+		if req.lastUser() == "always too large" || req.lastUser() == "too large once" && count == 1 {
 			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
 		}
 		return say("answered " + req.lastUser()), nil
@@ -502,22 +510,31 @@ func TestAContextWindowCutCompactsTheSession(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
-	r.send(sid, "d2", "second")
-	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
-		t.Fatalf("turn 2 ended %s, want context_overflow", b.Code)
-	}
-	cp := r.await(sid, "a checkpoint after turn 2's end", func(ev event.Event) bool {
-		return ev.Kind == event.KindCheckpoint && ev.Seq > end.Seq
-	})
-	var cut int64
-	for _, ev := range r.events(sid) {
-		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2 {
-			cut = ev.Seq
+	for turn, c := range []struct {
+		input string
+		code  event.TurnCode
+	}{{"too large once", event.CodeDone}, {"always too large", event.CodeContextOverflow}} {
+		r.send(sid, fmt.Sprintf("d%d", turn+2), c.input)
+		end := r.await(sid, fmt.Sprintf("turn %d to end", turn+2), turnEnded(turn+2))
+		if b := decode[event.TurnEnded](t, end); b.Code != c.code {
+			t.Fatalf("turn %d (%q) ended %s, want %s", turn+2, c.input, b.Code, c.code)
 		}
-	}
-	if b := decode[event.Checkpoint](t, cp); b.Method != event.MethodShake || cut == 0 || b.CoversToSeq < cut {
-		t.Fatalf("the checkpoint is %s covering seq %d, want shake covering the cut reply at seq %d", b.Method, b.CoversToSeq, cut)
+		var cut, checkpoint int64
+		for _, ev := range r.events(sid) {
+			switch {
+			case ev.Kind == event.KindModelReply && cut == 0:
+				if b := decode[event.ModelReply](t, ev); b.Turn == turn+2 && b.Fault != nil {
+					cut = ev.Seq
+				}
+			case ev.Kind == event.KindCheckpoint && cut != 0 && checkpoint == 0 && ev.Seq < end.Seq:
+				checkpoint = ev.Seq
+			}
+		}
+		n, _ := asked.Load(c.input)
+		if cut == 0 || checkpoint == 0 || n.(*atomic.Int32).Load() != 2 {
+			t.Fatalf("turn %d: cut at seq %d, checkpoint at %d before the end at %d, %d calls; want a cut, then a checkpoint, then one retry",
+				turn+2, cut, checkpoint, end.Seq, n.(*atomic.Int32).Load())
+		}
 	}
 }
 
@@ -552,6 +569,151 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	}
 }
 
+// sizedRig is a rig whose agent calls fake/big, then fake/small; withWindows sets their windows.
+func sizedRig(t *testing.T) *rig {
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/big, fake/small]\ncompaction: [shake]\n---\nYou code.\n")
+	return r
+}
+
+func withWindows(big, small int) func(*Config) {
+	return func(c *Config) {
+		fake := c.Deployment.Providers["fake"]
+		fake.Models = map[string]agentdef.ModelEntry{"big": {ContextWindow: big}, "small": {ContextWindow: small}}
+		c.Deployment.Providers["fake"] = fake
+	}
+}
+
+// A fallback route whose context window cannot hold the request is skipped, with no request sent
+// to it: big fails, small is too small for a 4000-character tool output, so the session compacts
+// and calls the step again, and small answers the compacted request. A request small can hold is
+// sent to it at once, with no compaction. Control: a driver that skips nothing sends small the
+// over-size request.
+func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
+	t.Parallel()
+	r := sizedRig(t)
+	var mu sync.Mutex
+	var smallSaw []int
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.model == "small" {
+			longest := 0
+			for _, res := range req.results() {
+				longest = max(longest, len(res.text))
+			}
+			mu.Lock()
+			smallSaw = append(smallSaw, longest)
+			mu.Unlock()
+			return say("small answered"), nil
+		}
+		if len(req.results()) > 0 {
+			return failed("big is down"), nil
+		}
+		size := 300
+		if req.lastUser() == "a large output" {
+			size = 4000
+		}
+		res := calls(toolCall{"c", "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)})
+		res.Step.Usage = agentloop.Usage{Input: 50, Output: 20, Metered: true}
+		return res, nil
+	}
+	r.start("driver", withWindows(4000, 400))
+	for _, c := range []struct {
+		input     string
+		compacted bool
+	}{{"a large output", true}, {"a small output", false}} {
+		mu.Lock()
+		smallSaw = nil
+		mu.Unlock()
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+		r.send(sid, "d1", c.input)
+		if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+			t.Fatalf("%s: turn 1 ended %s, want done", c.input, b.Code)
+		}
+		var skipped, compacted bool
+		for _, ev := range r.events(sid) {
+			switch ev.Kind {
+			case event.KindModelReply:
+				if f := decode[event.ModelReply](t, ev).Fault; f != nil && strings.Contains(f.Detail, "larger than this model's context window") {
+					skipped = true
+				}
+			case event.KindCheckpoint:
+				compacted = compacted || decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+			}
+		}
+		mu.Lock()
+		saw := slices.Clone(smallSaw)
+		mu.Unlock()
+		if skipped != c.compacted || compacted != c.compacted || len(saw) != 1 || saw[0] >= 4000 {
+			t.Fatalf("%s: small skipped %v, compacted %v, small saw results of %v characters; want skipped and compacted %v, and one request to small with no 4000-character result",
+				c.input, skipped, compacted, saw, c.compacted)
+		}
+	}
+}
+
+// noisePNG is a size×size PNG of noise, which does not compress: a large data URL for a small
+// image.
+func noisePNG(t *testing.T, size int) string {
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i*7919 + i/3*104729)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// The request size is the newest reply's reported input and output, plus what the window gained
+// after it as a request carries it: an image by the API's image rule, not its base64, and no
+// thinking signature. So a fallback whose window holds the real request is kept although the
+// window's bytes are many times its size. Control: the whole-window byte estimate skips small,
+// and the turn does not end done.
+func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
+	t.Parallel()
+	r := sizedRig(t)
+	var smallAsked atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch {
+		case req.model == "small":
+			smallAsked.Add(1)
+			return say("small answered"), nil
+		case req.lastUser() == "first":
+			res := agentloop.CallResult{Step: agentloop.Step{Finish: "stop", Blocks: []agentloop.Block{
+				{Kind: agentloop.ThinkingBlock, Text: "pondering", Signature: strings.Repeat("s", 8000)},
+				{Kind: agentloop.TextBlock, Text: "big answered"},
+			}, Usage: agentloop.Usage{Input: 50, Output: 20, Metered: true}}}
+			return res, nil
+		}
+		return failed("big is down"), nil
+	}
+	r.start("driver", withWindows(100000, 1000))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	look := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "d2", Source: event.SourceACP, Wake: true,
+		Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
+			{Type: "input_text", Text: "look"}, {Type: "input_image", ImageURL: noisePNG(t, 64)},
+		}}}})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, look, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	end := r.await(sid, "turn 2 to end", turnEnded(2))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone || smallAsked.Load() != 1 {
+		t.Fatalf("turn 2 ended %s with small asked %d times; want done by small, asked once", b.Code, smallAsked.Load())
+	}
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen:
+			t.Fatalf("the session compacted at seq %d: small was skipped first, though the request fits its window", ev.Seq)
+		case ev.Kind == event.KindModelReply:
+			if f := decode[event.ModelReply](t, ev).Fault; f != nil && strings.Contains(f.Detail, "larger than this model's context window") {
+				t.Fatalf("seq %d skipped a route as too small: %s", ev.Seq, f.Detail)
+			}
+		}
+	}
+}
+
 // A session whose next request passes 85% of its model's context window compacts before the model
 // call, with no client request, when the driver keeps the default compaction size. Control: a
 // driver whose default size ignores the context window writes no checkpoint before turn 2's reply.
@@ -565,15 +727,18 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.CompactAt = CompactAtWindow
 		fake := c.Deployment.Providers["fake"]
-		// 85% of 400 tokens is 340: turn 1's request stays under it, turn 2's long input passes it.
+		// 85% of 400 tokens is 340: turn 1's request stays under it, and turn 2's input of about
+		// 360 tokens passes it while it still fits the window, so the model is called.
 		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 400}}
 		c.Deployment.Providers["fake"] = fake
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
-	r.send(sid, "d2", strings.Repeat("a long input ", 400))
-	r.await(sid, "turn 2 to end", turnEnded(2))
+	r.send(sid, "d2", strings.Repeat("a long input ", 110))
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 2 to end", turnEnded(2))); b.Code != event.CodeDone {
+		t.Fatalf("turn 2 ended %s, want done", b.Code)
+	}
 	var compacted, replied bool
 	for _, ev := range r.events(sid) {
 		switch {

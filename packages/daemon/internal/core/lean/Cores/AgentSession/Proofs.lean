@@ -245,6 +245,20 @@ private theorem recoverCalls_mem (s : State) (found : List String) (cs : List Ca
       · exact Or.inr (Or.inr ⟨_, h⟩)
     · exact ih x h
 
+/-- Recovering a call never ends a turn: the end comes from the phase, not from a call's record. -/
+@[simp] private theorem recoverCalls_no_endTurn (s : State) (found : List String) (cs : List Call) :
+    ∀ c ins y, .endTurn c ins y ∉ (recoverCalls s found cs).2 := by
+  induction cs with
+  | nil => simp [recoverCalls]
+  | cons k ks ih =>
+    intro c ins y h
+    simp only [recoverCalls, List.mem_append] at h
+    rcases h with h | h
+    · revert h
+      unfold recoverCall
+      split <;> (try split) <;> (try split) <;> (try split) <;> simp
+    · exact ih c ins y h
+
 private theorem recovered_mem (s : State) (live exited : List String) :
     ∀ x ∈ (recovered s live exited).2, x.benign = true ∨ (∃ k, x = .killTool k) ∨
       (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true) ∨
@@ -266,7 +280,7 @@ private theorem recovered_mem (s : State) (live exited : List String) :
     · rename_i hk
       simp only [keepCompact, Bool.and_eq_true, decide_eq_true_eq] at hk
       simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.1.2, hk.1.2, hk.2⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.1.1.2, hk.1.1.2, hk.2⟩))
     · simp at h
   · split at h <;> simp_all [Effect.benign]
 
@@ -459,6 +473,8 @@ def Keeps (a b : List Call) : Prop :=
 
 private theorem keeps_refl (a : List Call) : Keeps a a := fun _ h => h
 
+private theorem keeps_of_eq {a b : List Call} (h : a = b) : Keeps a b := h ▸ keeps_refl a
+
 private theorem keeps_append (a d : List Call) : Keeps a (a ++ d) := by
   intro id h
   simp only [startedOrDone, List.any_append, Bool.or_eq_true] at h ⊢
@@ -483,6 +499,83 @@ private theorem recoverCall_settled (s : State) (found : List String) (c : Call)
     (recoverCall s found c).1.status.settled = true ∧ (recoverCall s found c).1.id = c.id := by
   unfold recoverCall
   split <;> (try split) <;> (try split) <;> (try split) <;> simp_all [CallStatus.settled]
+
+/-- A turn's end settles its input lists and nothing else. -/
+@[simp] private theorem settleInputs_calls (s : State) (c : TurnCode) :
+    (settleInputs s c).calls = s.calls := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_cancel (s : State) (c : TurnCode) :
+    (settleInputs s c).cancel = s.cancel := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_phase (s : State) (c : TurnCode) :
+    (settleInputs s c).phase = s.phase := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_seq (s : State) (c : TurnCode) :
+    (settleInputs s c).seq = s.seq := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_turn (s : State) (c : TurnCode) :
+    (settleInputs s c).turn = s.turn := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_step (s : State) (c : TurnCode) :
+    (settleInputs s c).step = s.step := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_started (s : State) (c : TurnCode) :
+    (settleInputs s c).started = s.started := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_waiting (s : State) (c : TurnCode) :
+    (settleInputs s c).waiting = s.waiting := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_calling (s : State) (c : TurnCode) :
+    (settleInputs s c).calling = s.calling := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_session (s : State) (c : TurnCode) :
+    (settleInputs s c).session = s.session := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_lost (s : State) (c : TurnCode) :
+    (settleInputs s c).lost = s.lost := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_floor (s : State) (c : TurnCode) :
+    (settleInputs s c).floor = s.floor := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_coversTo (s : State) (c : TurnCode) :
+    (settleInputs s c).coversTo = s.coversTo := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_compacting (s : State) (c : TurnCode) :
+    (settleInputs s c).compacting = s.compacting := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_method (s : State) (c : TurnCode) :
+    (settleInputs s c).method = s.method := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_parent (s : State) (c : TurnCode) :
+    (settleInputs s c).parent = s.parent := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_code (s : State) (c : TurnCode) :
+    (settleInputs s c).code = s.code := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_endCode (s : State) (c : TurnCode) :
+    (settleInputs s c).endCode = s.endCode := by
+  unfold settleInputs; split <;> rfl
+
+@[simp] private theorem settleInputs_endedBy (s : State) (c : TurnCode) :
+    (settleInputs s c).endedBy = s.endedBy := by
+  unfold settleInputs; split <;> rfl
 
 @[simp] private theorem stopTurn_calls (s : State) (code : TurnCode) :
     (stopTurn s code).1.calls = s.calls := by
@@ -524,14 +617,15 @@ private theorem turnEnded_cancel (s : State) (q t : Int64) (c : TurnCode) :
   by_cases h1 : (s.phase != .idle && t == s.turn) = true
   · rw [if_pos h1]
     by_cases h2 : (s.session == .closing) = true
-    · rw [if_pos h2]; exact Or.inl rfl
+    · rw [if_pos h2]
+      exact Or.inl (by simp [endSessionClosed, endedState, apply_ite State.cancel])
     · rw [if_neg h2]
       by_cases h3 : (s.parent != "" && s.session == .active) = true
-      · rw [if_pos h3]; exact Or.inl rfl
+      · rw [if_pos h3]; exact Or.inl (by simp [endedState, apply_ite State.cancel])
       · rw [if_neg h3]
         by_cases h4 : ((endedState s q c).waiting != []) = true
         · rw [if_pos h4]; exact Or.inr ⟨_, _, rfl⟩
-        · rw [if_neg h4]; exact Or.inl rfl
+        · rw [if_neg h4]; exact Or.inl (by simp [endedState, apply_ite State.cancel])
   · rw [if_neg h1]; exact Or.inl rfl
 
 
@@ -603,7 +697,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
       simp only [seqOfFresh, turnStarted, endTurn, callModel]
       split
       · split
-        · split <;> exact keeps_refl _
+        · split <;> exact keeps_of_eq (by simp)
         · exact keeps_refl _
       · exact keeps_refl _
     | reply q t k calls final fault =>
@@ -611,12 +705,12 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
       split
       · split
         · split
-          · exact keeps_refl _
+          · exact keeps_of_eq (by simp [replied])
           · split
             · obtain ⟨d, hd⟩ := addCalls_append (s.turn) q s.calls calls
               simp only [hd]
               exact keeps_append _ _
-            · split <;> exact keeps_refl _
+            · split <;> exact keeps_of_eq (by simp [replied])
         · exact keeps_refl _
       · exact keeps_refl _
     | toolPlanned q id ends =>
@@ -823,7 +917,7 @@ private theorem stopTurn_spec (s : State) (code : TurnCode)
   split
   · refine ⟨⟨killList s.calls, by simp⟩, fun c hc' hm => ?_, fun id => by simp [endTurn],
       by simp [endTurn, stoppedState], by simp [endTurn, stoppedState],
-      fun _ _ => ⟨s.taken, by simp [endTurn, stoppedState]⟩⟩
+      fun _ _ => ⟨endListed (settleInputs (stoppedState s code) code), by simp [endTurn, stoppedState]⟩⟩
     simp only [List.cons_append, List.mem_cons, List.mem_append, List.mem_map]
     exact Or.inr (Or.inl ⟨c.id, hkill c hc' hm, rfl⟩)
   · rename_i h
@@ -874,7 +968,7 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         simp only [seqOfFresh, turnStarted, endTurn, callModel]
         split
         · split
-          · split <;> exact Or.inl hc
+          · split <;> exact Or.inl (by simpa using hc)
           · exact Or.inl hc
         · exact Or.inl hc
       | reply q t k calls final fault =>
@@ -882,10 +976,10 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         split
         · split
           · split
-            · exact Or.inl hc
+            · exact Or.inl (by simpa [replied] using hc)
             · split
               · exact Or.inl hc
-              · split <;> exact Or.inl hc
+              · split <;> exact Or.inl (by simpa [replied] using hc)
           · exact Or.inl hc
         · exact Or.inl hc
       | toolPlanned q id ends =>
@@ -971,7 +1065,7 @@ private theorem advance_fields (s : State) (q : Int64) :
 private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.calling = false)
     (hcan : s.cancel = .none) (hall : ∀ c ∈ s.calls, c.status = .done)
     (hex : ∃ c ∈ s.calls, c.turn = s.turn ∧ c.endsTurn = true) :
-    ∃ who, (afterClose s).2 = [.endTurn .done s.taken who] ∧
+    ∃ who ins, (afterClose s).2 = [.endTurn .done ins who] ∧
       ∃ c ∈ s.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true := by
   have hno : anyOpen s.calls = false := by
     simp only [anyOpen, List.any_eq_false, bne_iff_ne, ne_eq, Decidable.not_not]
@@ -988,7 +1082,7 @@ private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.ca
     have := hf c0 hc0
     simp [ht0, he0, hall c0 hc0] at this
   | some who =>
-    refine ⟨who, rfl, ?_⟩
+    refine ⟨who, _, rfl, ?_⟩
     simp only [endsBy, Option.map_eq_some_iff] at hf
     obtain ⟨c, hfind, rfl⟩ := hf
     have hpred := List.find?_some hfind
@@ -1015,13 +1109,11 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
     rw [ite_eq_right_of_eq_false _ _ (eq_false n1), ite_eq_right_of_eq_false _ _ (eq_false n2)]
   rw [hs, (afterClose_fields X).1] at hall hex
   rw [hs, (afterClose_fields X).1]
-  obtain ⟨who, hw, c, hc1, hid, ht, he⟩ := afterClose_ends X (by rw [hX]; exact h2.trans hp)
+  obtain ⟨who, ins, hw, c, hc1, hid, ht, he⟩ := afterClose_ends X (by rw [hX]; exact h2.trans hp)
     (by rw [hX]; exact h3.trans hc) (by rw [hX]; exact h4.trans hcan) hall (by
       obtain ⟨c, hc1, ht, he⟩ := hex
       exact ⟨c, hc1, by rw [ht, hX]; exact h6.symm, he⟩)
-  refine ⟨who, ?_, c, hc1, hid, by rw [ht, hX]; exact h6, he⟩
-  rw [hw, hX]
-  exact congrArg (fun t => [Effect.endTurn .done t who]) h5
+  exact ⟨who, ins, hw, c, hc1, hid, by rw [ht, hX]; exact h6, he⟩
 
 /-! ## limitKillsRunning -/
 
@@ -1077,7 +1169,7 @@ theorem limitKillsRunning : LimitKillsRunning step := by
       unfold afterClose
       rw [ite_eq_left_of_eq_true _ _ (eq_true (by simp [hr, hno])),
         ite_eq_left_of_eq_true _ _ (eq_true (by simp))]
-      exact ⟨s.taken, by simp [endTurn]⟩
+      exact ⟨_, List.mem_singleton_self _⟩
 
 /-! ## noLostInput -/
 
@@ -1093,7 +1185,8 @@ theorem limitKillsRunning : LimitKillsRunning step := by
 
 @[simp] private theorem pending_endTurn (s : State) (code : TurnCode) (b : String) :
     pending (endTurn s code b).1 = pending s := by
-  simp [pending, endTurn]
+  unfold pending endTurn settleInputs
+  split <;> simp [List.append_assoc]
 
 @[simp] private theorem pending_replied (s : State) : pending (replied s) = pending s := by
   simp [pending, replied, List.append_assoc]
@@ -1225,45 +1318,44 @@ private theorem pending_input (s : State) (q : Int64) (w : Bool) :
     · simp [input, h, hw, hp, pending, List.append_assoc]
     · simp [input, h, hw, hp, pending, startTurn, List.append_assoc]
 
+@[simp] private theorem endListed_setSeq (s : State) (q : Int64) :
+    endListed { s with seq := q } = endListed s := rfl
+
+@[simp] private theorem settleInputs_setSeq (s : State) (q : Int64) (c : TurnCode) :
+    settleInputs { s with seq := q } c = { settleInputs s c with seq := q } := by
+  unfold settleInputs endWaits
+  split <;> rfl
+
 /-- A `turn_ended` of the current turn leaves the inputs a reply confirmed to its record, and keeps
 the rest. -/
 private theorem pending_turnEnded (s : State) (q t : Int64) (c : TurnCode) :
-    (if s.phase != .idle && t == s.turn then endListed s c else []) ++
+    (if s.phase != .idle && t == s.turn then
+        endListed (if s.phase == .ending then s else settleInputs s c) else []) ++
         pending (turnEnded s q t c).1 = pending s := by
   by_cases h : (s.phase != .idle && t == s.turn) = true
-  · simp only [h, if_true, turnEnded]
+  · simp only [h, if_true, turnEnded, endedState, settleInputs, endListed]
     repeat' split
-    all_goals simp [pending, endedState, endSessionClosed, startTurn, List.append_assoc]
+    all_goals simp_all [pending, endSessionClosed, startTurn, List.append_assoc]
   · simp [h, turnEnded]
 
 /-! Every `EndTurn` a branch emits lists what its code's rule lists of the state it leaves. -/
 
 private theorem endTurn_lists (s : State) (code : TurnCode) (b : String) :
-    ∀ c ins y, .endTurn c ins y ∈ (endTurn s code b).2 → ins = endListed (endTurn s code b).1 c := by
-  simp +contextual [endTurn, endListed, endWaits]
+    ∀ c ins y, .endTurn c ins y ∈ (endTurn s code b).2 → ins = endListed (endTurn s code b).1 := by
+  simp +contextual [endTurn, endListed]
 
 @[simp] private theorem taken_endTurn (s : State) (code : TurnCode) (b : String) :
-    (endTurn s code b).1.taken = s.taken := rfl
+    (endTurn s code b).1.taken = (settleInputs s code).taken := rfl
 
 @[simp] private theorem taken_callModel (s : State) : (callModel s).1.taken = s.taken := rfl
 
-@[simp] private theorem taken_afterClose (s : State) : (afterClose s).1.taken = s.taken := by
-  unfold afterClose
-  split
-  · split
-    · simp
-    · split <;> simp
-  · rfl
+@[simp] private theorem started_endTurn (s : State) (code : TurnCode) (b : String) :
+    (endTurn s code b).1.started = s.started := by simp [endTurn]
 
-@[simp] private theorem taken_stopTurn (s : State) (code : TurnCode) :
-    (stopTurn s code).1.taken = s.taken := by
-  unfold stopTurn
-  split
-  · split <;> simp [stoppedState]
-  · rfl
+@[simp] private theorem started_callModel (s : State) : (callModel s).1.started = s.started := rfl
 
 private theorem afterClose_lists (s : State) :
-    ∀ c ins y, .endTurn c ins y ∈ (afterClose s).2 → ins = endListed (afterClose s).1 c := by
+    ∀ c ins y, .endTurn c ins y ∈ (afterClose s).2 → ins = endListed (afterClose s).1 := by
   unfold afterClose
   split
   · split
@@ -1274,7 +1366,7 @@ private theorem afterClose_lists (s : State) :
   · simp
 
 private theorem stopTurn_lists (s : State) (code : TurnCode) :
-    ∀ c ins y, .endTurn c ins y ∈ (stopTurn s code).2 → ins = endListed (stopTurn s code).1 c := by
+    ∀ c ins y, .endTurn c ins y ∈ (stopTurn s code).2 → ins = endListed (stopTurn s code).1 := by
   unfold stopTurn
   split
   · split
@@ -1283,15 +1375,16 @@ private theorem stopTurn_lists (s : State) (code : TurnCode) :
       rcases h with h | ⟨k, -, h⟩ | h
       · simp at h
       · simp at h
-      · simpa [endTurn, endListed, endWaits] using endTurn_lists (stoppedState s code) code "" c ins y h
+      · simpa [endTurn, endListed, endWaits, stoppedState] using
+          endTurn_lists (stoppedState s code) code "" c ins y h
     · intro c ins y h
       simp only [List.mem_cons, List.mem_map] at h
       rcases h with h | ⟨k, -, h⟩ <;> simp at h
   · simp
 
 private theorem seqOfFresh_lists (s : State) (q : Int64) (f : State → State × List Effect)
-    (hf : ∀ s' c ins y, .endTurn c ins y ∈ (f s').2 → ins = endListed (f s').1 c) :
-    ∀ c ins y, .endTurn c ins y ∈ (seqOfFresh s q f).2 → ins = endListed (seqOfFresh s q f).1 c := by
+    (hf : ∀ s' c ins y, .endTurn c ins y ∈ (f s').2 → ins = endListed (f s').1) :
+    ∀ c ins y, .endTurn c ins y ∈ (seqOfFresh s q f).2 → ins = endListed (seqOfFresh s q f).1 := by
   unfold seqOfFresh
   split
   · exact hf _
@@ -1300,7 +1393,7 @@ private theorem seqOfFresh_lists (s : State) (q : Int64) (f : State → State ×
 -- The case split unfolds every branch of `step`, which takes more than the default budget.
 set_option maxHeartbeats 1000000 in
 private theorem step_lists (s : State) (e : Event) :
-    ∀ c ins y, .endTurn c ins y ∈ (step s e).2 → ins = endListed (step s e).1 c := by
+    ∀ c ins y, .endTurn c ins y ∈ (step s e).2 → ins = endListed (step s e).1 := by
   intro c ins y h
   unfold step at h ⊢
   split at h
@@ -1316,9 +1409,13 @@ private theorem step_lists (s : State) (e : Event) :
          exact absurd hp (by simp))
       | (obtain ⟨h1, -, -⟩ := toolPlanned_mem _ _ _ _ h
          exact absurd h1 (by simp))
-      | (rcases recoverCalls_mem _ _ _ _ h with h | ⟨k, h⟩ | ⟨id, h, -, -⟩ <;>
-         simp_all [Effect.benign])
-      | simp_all [endTurn, callModel, startTurn, replied, stoppedState, endedState]
+      | exact absurd h (recoverCalls_no_endTurn _ _ _ _ _ _)
+      | (simp_all [endTurn, callModel, startTurn, replied, stoppedState, endedState, endListed]
+         done)
+      | (repeat' split <;>
+         first
+           | exact absurd h (recoverCalls_no_endTurn _ _ _ _ _ _)
+           | simp_all [endTurn, callModel, startTurn, replied, stoppedState, endedState, endListed])
 
 theorem noLostInput : NoLostInput step := by
   refine ⟨?_, step_lists⟩
@@ -1344,8 +1441,9 @@ theorem noLostInput : NoLostInput step := by
       simp only [admits, listsAt, hl', Bool.not_false, Bool.true_and, List.append_nil]
       by_cases hq : s.seq < q
       · have h := pending_turnEnded { s with seq := q } q t c
+        simp only [pending_seq, settleInputs_setSeq, endListed_setSeq, apply_ite endListed] at h
         simp only [seqOfFresh, hq, if_true, decide_true, Bool.true_and]
-        exact h.symm
+        simpa [apply_ite endListed] using h.symm
       · simp [seqOfFresh, hq]
     | turnStarted q t =>
       simpa [admits, listsAt] using
@@ -1382,6 +1480,7 @@ theorem noLostInput : NoLostInput step := by
       have hc : pending (compactFailed s).1 = pending s := by
         unfold compactFailed
         rw [pending_stopTurn]
+        simp [pending]
       simpa [admits, listsAt] using hc.symm
     | contextFull m => simpa [admits, listsAt] using (pending_contextFull s m).symm
 

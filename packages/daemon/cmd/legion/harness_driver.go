@@ -113,12 +113,12 @@ func (f driverFlags) deployment() (agentdef.Deployment, error) {
 		if err != nil {
 			return agentdef.Deployment{}, fmt.Errorf("--models-file: %w", err)
 		}
-		return t.Deployment(), nil
+		return t.Deployment()
 	}
 	if f.models == nil {
 		return agentdef.Deployment{}, errors.New("no model table: give --models-file, or harness.models in --config")
 	}
-	return f.models.Deployment(), nil
+	return f.models.Deployment()
 }
 
 // executors resolves an executor id: the one in this process, else the one the log's registry
@@ -138,13 +138,15 @@ func executors(log *sessionlog.PG, local executor.Commander, localID string) fun
 
 // executorFlags are the flags of a harness command that runs tools.
 type executorFlags struct {
-	dir     string
-	workdir string
+	dir      string
+	workdir  string
+	toolwrap string
 }
 
 func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.dir, "executor-dir", "", "the directory of the executor's call records, which no other executor may use; <user cache dir>/legion/harness/executor when empty")
 	cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory each tool process starts in; the current directory when empty")
+	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
 }
 
 // open starts an executor that writes to log as id.
@@ -175,7 +177,7 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 		return nil, err
 	}
 	return executor.New(executor.Config{
-		ID: id, Dir: dir, Workdir: workdir,
+		ID: id, Dir: dir, Workdir: workdir, Toolwrap: f.toolwrap,
 		Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
 		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 	})
