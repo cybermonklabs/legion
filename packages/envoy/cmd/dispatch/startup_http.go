@@ -41,7 +41,13 @@ func (state *startupState) listenWhileStarting() {
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
-	state.server = newHTTPServer(state.gate, time.Now, accesslog.NewObserver(state.met, mountedMethods()))
+	// The server times every route's request (newHTTPServer) on an observer that knows no method
+	// yet: mountedMethods reads the API's route table, whose handlers append events, and this runs
+	// before openDatabase takes the copy lock (copylockorder), so serve mounts the methods before it
+	// opens the gate. Until then the gate answers the probes and /metrics and refuses every other
+	// path; none of those responses writes an access line.
+	state.observer = accesslog.NewObserver(state.met, nil)
+	state.server = newHTTPServer(state.gate, time.Now, state.observer)
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -338,6 +344,7 @@ func (state *startupState) serve() {
 	// Timer that stays.
 	go announcer.Run(ctx)
 	if boot.MigrateStep {
+		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			exitAfterIntakes()
 		}

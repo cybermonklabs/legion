@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -57,14 +58,16 @@ type startupState struct {
 	cancel      context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server and the readiness gate after the publisher's stream check, and serveErr is that
-	// server's. In step-off mode serve makes the listener and the server, and the gate stays nil.
+	// server, its request observer and the readiness gate after the publisher's stream check, and
+	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
+	// state.gate and state.observer stay nil.
 	// registration is this process's row in the registry of live server processes once the
 	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
 	gate         *readinessGate
+	observer     *accesslog.Observer
 	registration *processes.Registration
 
 	natsClient     *bus.Client
