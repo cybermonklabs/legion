@@ -734,7 +734,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  -- INFRA-6532 D1 (2026-12-20): current only as the report of the step `t` stands at: its role works that step and the
+  -- run it names, where it names one, is `t`'s run of it; never the late report of another step of `t`.
+  let current := place == t.«at» &&
+    (!(reportedRun s r).2 || (reportedRun s r).1.task == t.id && (reportedRun s r).1.place == t.«at») &&
+    reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

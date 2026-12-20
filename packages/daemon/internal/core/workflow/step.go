@@ -131,7 +131,14 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
+	// A report is current for the step T stands at only where its role works that step (rolePlace is
+	// T's place) and the run it names, where it names one (reportedRun), is T's run of that step:
+	// runsAt reads every task, so a role that runs a step at T's phase elsewhere would otherwise pass
+	// T's step with the late report of another step of T, one a plan version took off T's line or
+	// one T does not stand at.
+	run, named := reportedRun(s, r)
+	current := place == t.At && (!named || run.Task == t.ID && run.Place == t.At) && reported == stands &&
+		(stands != StepPhase || runsAt(s, StepPhase, r.Role))
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}

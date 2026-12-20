@@ -80,6 +80,22 @@ func behindClause(recordBacked bool, commit, head string, movedBack bool) string
 	return clause
 }
 
+// StaleEntryRefusal is the words of rule 8's refusal of role's completion of entry serving at phase
+// p of issue, where the role's entry is current and the role works p: unraisedEntryWords where
+// serving is above current, else staleEntryWords with behindClause's clause, and "" where that clause
+// takes the completion. The completion route answers a late completion of a run whose step left its
+// task's line with it (api's lateRunFence), in the core's own words, because the core reads that run
+// on its own entry and cannot see the role's newer one.
+func StaleEntryRefusal(issue, role string, p Phase, current, serving int64, recordBacked bool, commit, head string, movedBack bool) string {
+	if serving > current {
+		return unraisedEntryWords(issue, role, p, current, serving)
+	}
+	if clause := behindClause(recordBacked, commit, head, movedBack); clause != "" {
+		return staleEntryWords(issue, role, p, current, serving, clause)
+	}
+	return ""
+}
+
 func lingeringWords(tree, role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
 }

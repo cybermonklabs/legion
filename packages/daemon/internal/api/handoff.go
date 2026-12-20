@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -411,18 +412,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A late completion of a run whose step a plan version took off its task's line (runLeftLine)
-	// reaches the workflow core on that task's own run (workflow's ownRunOn), which takes it on that
-	// run's row. Where the role meanwhile works a newer run of another task (completing,
-	// record.RoleEntryRun, above the entry the claim serves) and runs no step at the phase the task
-	// stands in (record.Issue.RunsAt), the completion is of a phase the role no longer works. It is
-	// refused here, before the fact, as the released daemon does (legion-v30.25.4's
-	// intake.EntryFence, which INFRA-3570 p-daemon moved into the core for the run the core reads),
-	// so nothing is recorded and the key is left for the task's own turn. A completion of a run whose
-	// step still stands keeps every rule the workflow core owns (the stale entry, the architect's
-	// sign-off, a changed retry).
-	if works && position.runLeftLine(role) && record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
-		return
+	// reaches the workflow core on that task's own run (workflow's ownRunOn), whose entry is the
+	// claim's own, so the core's entry rule cannot see that the role meanwhile works a newer run of
+	// another task (completing, record.RoleEntryRun). The route holds it to that entry here, before
+	// the fact, as the released daemon does (legion-v30.25.4's intake.EntryFence, which INFRA-3570
+	// p-daemon moved into the core for the run the core reads; lateRunFence), so nothing is recorded
+	// and the key is left for the task's own turn. A completion of a run whose step still stands keeps
+	// every rule the workflow core owns (the stale entry, the architect's sign-off, a changed retry).
+	if works && position.runLeftLine(role) && record.EntriesDiffer(entry, completing.Entry.Entry) {
+		if code, words := lateRunFence(*issue, stands, role, entry, completing.Entry.Entry, completing.Entry.MovedBack, req.Commit,
+			position.pullRequest); code != "" {
+			s.writeFailure(w, r, http.StatusConflict, code, words)
+			return
+		}
 	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
@@ -1556,6 +1558,42 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 // differs from the role's newest and whose phase no running step of the role works).
 func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
+}
+
+// lateRunFence is legion-v30.25.4's intake.EntryFence for a completion whose served entry differs
+// from current, the role's entry now (record.RoleEntryRun), at phase at of issue, and "" where it
+// goes on: HANDOFF_NOT_CURRENT_PHASE where no running step of role works at
+// (notRunningPhaseCompletion), else HANDOFF_STALE_ENTRY in the workflow core's words
+// (coreworkflow.StaleEntryRefusal): an entry above current, or one behind it that its commit does not
+// answer for on the pull request the record holds (pr), or whose phase writes no handoff record of
+// role's (completionPhase), or that a move back raised (movedBack). The words of a stale entry end
+// with the core's StaleEntryInstruction, the text the plugins carry now.
+func lateRunFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current int64, movedBack bool, commit string,
+	pr *record.PullRequest) (code, words string) {
+	if !issue.RunsAt(at, role) {
+		return "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, at, issue.Key)
+	}
+	head := ""
+	if pr != nil {
+		head = pr.HeadSHA
+	}
+	_, _, recordBacked := phase.Handoff(completionPhase(at, role))
+	if words := coreworkflow.StaleEntryRefusal(issue.Key, string(role), coreworkflow.Phase(at), current, entry, recordBacked, commit, head,
+		movedBack); words != "" {
+		return "HANDOFF_STALE_ENTRY", words
+	}
+	return "", ""
+}
+
+// completionPhase is the phase role's completion is of while its step runs at at (legion-v30.25.4's
+// intake.completionPhase): at itself outside a join, and, at a join, whose steps run together at the
+// phase of its first step, the phase role's own step runs as (plan.RunsAs), so the reviewer of
+// tester+reviewer completes reviewing while the join stands at testing.
+func completionPhase(at phase.Phase, role claim.Role) phase.Phase {
+	if _, writer, ok := phase.Handoff(at); ok && writer != role {
+		return plan.RunsAs(string(role))
+	}
+	return at
 }
 
 // runLeftLine says the claim's run (RunOfClaim) is of a step a plan version took off its task's

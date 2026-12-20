@@ -3803,6 +3803,38 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// INFRA-6532 D1: linter-2's late pass of t's linter step, a plan version having taken it off t's line, while t
+			// stands at its checker step and m runs its own linter step at phase step. The report is not current for t's
+			// checker step (it is not the report of that step), so it is refused and t stays. A Go that reads currency
+			// issue-wide (runsAt over every task) passes t's checker step.
+			name:   "step_role_late_report_removed_not_current",
+			start:  stepRoleState(false),
+			events: []workflow.Event{workflow.NewReport(200, stepRoleReport("linter-2", "linter", "t", 1))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				stepRoleStays(t, states[0], effects[0], "t")
+			},
+		},
+		{
+			// The same late pass where t's linter step still stands after its checker step.
+			name:   "step_role_late_report_placed_not_current",
+			start:  stepRoleState(true),
+			events: []workflow.Event{workflow.NewReport(200, stepRoleReport("linter-2", "linter", "t", 1))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				stepRoleStays(t, states[0], effects[0], "t")
+			},
+		},
+		{
+			// The control: t's own checker reports t's step, which is current, and t moves to its linter step.
+			name:   "step_role_own_worker_current",
+			start:  stepRoleState(true),
+			events: []workflow.Event{workflow.NewReport(200, stepRoleReport("checker", "checker", "t", 1))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if task := states[0].Tasks[1]; task.ID != "t" || task.At != 2 {
+					t.Errorf("t stands at %d (%s), want its own checker's report taken and t at its linter step 2", task.At, task.ID)
+				}
+			},
+		},
+		{
 			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
 			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
 			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at
@@ -4588,6 +4620,51 @@ func placeZeroLateMergerAt(claim string, entry int64) workflow.Report {
 	r := placeZeroLateMerger(claim)
 	r.Entry = entry
 	return r
+}
+
+// stepRoleState is a plan of two tasks of deployment roles that run as phase step (core/workflow's
+// TestAReportIsCurrentOnlyForItsOwnRunOfItsTasksStep): t stands at its checker step 1 and holds linter-2's linter run
+// of entry 1, at t's linter step 2 where placed and at place 0 where a plan version took that step off t's line; m
+// runs its own linter step, open at entry 2.
+func stepRoleState(placed bool) workflow.State {
+	tLine := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "checker", Claim: "checker"}}
+	linterPlace := int64(0)
+	if placed {
+		tLine = append(tLine, workflow.LineStep{Phase: workflow.StepPhase, Role: "linter", Claim: "linter-2"})
+		linterPlace = 2
+	}
+	return workflow.State{
+		Issue: "L-8", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "m", Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: "linter", Claim: "linter"}}, At: 1,
+				State: workflow.TaskRunning},
+			{ID: "t", Line: tLine, At: 1, State: workflow.TaskRunning},
+		},
+		Runs: []workflow.Run{
+			{Task: "m", Place: 1, Role: "linter", Claim: "linter", Entry: 2, Given: true, Phase: workflow.StepPhase},
+			{Task: "t", Place: 1, Role: "checker", Claim: "checker", Entry: 1, Given: true, Phase: workflow.StepPhase},
+			{Task: "t", Place: linterPlace, Role: "linter", Claim: "linter-2", Entry: 1, Given: true, Phase: workflow.StepPhase},
+		},
+	}
+}
+
+// stepRoleReport is a pass of task by role under claim at entry.
+func stepRoleReport(claim, role, task string, entry int64) workflow.Report {
+	return workflow.Report{Key: "report-" + claim + "-" + task, Claim: claim, Role: role, Task: task, Generation: 3, Serving: 3,
+		Entry: entry, Commit: "h1", Verdict: workflow.VerdictPass, Summary: "clean"}
+}
+
+// stepRoleStays fails t where the report was not refused HANDOFF_NOT_CURRENT_PHASE or task moved from its checker step.
+func stepRoleStays(t *testing.T, s workflow.State, effects []workflow.Effect, task string) {
+	t.Helper()
+	if len(effects) != 1 || effects[0].Kind != workflow.EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+		t.Errorf("the report's effects = %+v, want one refusal HANDOFF_NOT_CURRENT_PHASE", effects)
+	}
+	for _, u := range s.Tasks {
+		if u.ID == task && (u.At != 1 || u.State != workflow.TaskRunning) {
+			t.Errorf("%s stands at %d, %s; want it at its checker step 1, running", task, u.At, u.State)
+		}
+	}
 }
 
 // placeZeroMergeUntouched fails t where the step wrote m's merge row or named m's step.
