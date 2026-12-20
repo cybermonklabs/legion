@@ -66,12 +66,13 @@ const (
 // Every series the stream census writes beside the three of its committed record
 // (censusstate.Store.RegisterCensusSeries).
 const (
-	streamMessagesStoredMetric    = "envoy_stream_messages_stored_total"
-	streamMessageRecipientsMetric = "envoy_stream_message_recipients"
-	streamMessageSizeMetric       = "envoy_stream_message_size_bytes"
-	streamCensusResetsMetric      = "envoy_stream_census_resets_total"
-	streamCensusPendingMetric     = "envoy_stream_census_pending"
-	streamCensusListReadsMetric   = "envoy_stream_census_list_reads_total"
+	streamMessagesStoredMetric        = "envoy_stream_messages_stored_total"
+	streamMessageRecipientsMetric     = "envoy_stream_message_recipients"
+	streamMessageSizeMetric           = "envoy_stream_message_size_bytes"
+	streamMessageRecipientBytesMetric = "envoy_stream_message_recipient_bytes_total"
+	streamCensusResetsMetric          = "envoy_stream_census_resets_total"
+	streamCensusPendingMetric         = "envoy_stream_census_pending"
+	streamCensusListReadsMetric       = "envoy_stream_census_list_reads_total"
 )
 
 // censusRecipientBuckets are the bounds of envoy_stream_message_recipients: 0 alone, since a stored
@@ -88,12 +89,13 @@ var censusSizeBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576
 // session consumers' calls (censusStore.openOnceGranted). A nil streamCensusSeries records
 // nothing.
 type streamCensusSeries struct {
-	stored     *metrics.FixedCounter
-	recipients *metrics.FixedHistogram
-	size       *metrics.FixedHistogram
-	resets     *metrics.FixedCounter
-	pending    *metrics.FixedGauge
-	listReads  *metrics.FixedCounter
+	stored         *metrics.FixedCounter
+	recipients     *metrics.FixedHistogram
+	size           *metrics.FixedHistogram
+	recipientBytes *metrics.FixedCounter
+	resets         *metrics.FixedCounter
+	pending        *metrics.FixedGauge
+	listReads      *metrics.FixedCounter
 }
 
 // registerStreamCensusSeries registers on met every census series of docs/architecture.md's
@@ -113,6 +115,8 @@ func registerStreamCensusSeries(met *metrics.Registry, store *censusstate.Store)
 			"The distinct eligible recipients of each stored message the census counted, observed once for each kind, 0 included", censusRecipientBuckets, nil, family, kind),
 		size: met.NewFixedHistogramWithMax(streamMessageSizeMetric,
 			"The stored size of each stored message the census counted, its subject, headers and data, in bytes; the count is the stored messages counted", censusSizeBuckets, nil, family),
+		recipientBytes: met.NewFixedCounter(streamMessageRecipientBytesMetric,
+			"The stored size of each stored message the census counted times its distinct eligible recipients of the kind, summed, in bytes", family, kind),
 		resets: met.NewFixedCounter(streamCensusResetsMetric,
 			"New counts the census started after it lost its record, counted by the one listener whose new record won"),
 		pending: met.NewFixedGauge(streamCensusPendingMetric,
@@ -123,9 +127,10 @@ func registerStreamCensusSeries(met *metrics.Registry, store *censusstate.Store)
 }
 
 // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored
-// message once in its family, its recipients once for each kind, 0 included, and its stored size.
-// It reads nothing and cannot fail, so a batch is observed whole or not at all: every result was
-// prepared before it, and a batch judged not ready has none.
+// message once in its family, its recipients once for each kind, 0 included, its stored size, and
+// its stored size times its recipients of each kind. It reads nothing and cannot fail, so a batch
+// is observed whole or not at all: every result was prepared before it, and a batch judged not
+// ready has none.
 func (s *streamCensusSeries) observe(counts []censusCount) {
 	if s == nil {
 		return
@@ -136,6 +141,9 @@ func (s *streamCensusSeries) observe(counts []censusCount) {
 		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
 		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)
 		s.size.Observe(float64(count.size), count.family)
+		s.recipientBytes.Add(int64(count.size*count.sessions), count.family, censusKindSession)
+		s.recipientBytes.Add(int64(count.size*count.roles), count.family, censusKindRole)
+		s.recipientBytes.Add(int64(count.size*count.serviceDurables), count.family, censusKindServiceDurable)
 	}
 }
 

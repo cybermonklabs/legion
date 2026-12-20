@@ -82,6 +82,7 @@
 # TYPE envoy_stream_census_list_reads_total counter
 # TYPE envoy_stream_census_pending gauge
 # TYPE envoy_stream_census_resets_total counter
+# TYPE envoy_stream_message_recipient_bytes_total counter
 # TYPE envoy_stream_message_recipients histogram
 # TYPE envoy_stream_message_recipients_max gauge
 # TYPE envoy_stream_message_size_bytes histogram
