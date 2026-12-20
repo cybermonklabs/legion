@@ -319,7 +319,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				WriteJSON(w, http.StatusOK, stepRecord(steps[index]))
+				WriteJSON(w, http.StatusOK, steps[index].Record())
 				return
 			}
 		}
@@ -364,7 +364,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		s.writeHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
 		return
 	}
-	record := stepRecord(steps[index])
+	record := steps[index].Record()
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -519,46 +519,7 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, stepRecord(step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.Record())
 	}
 	return read
-}
-
-// stepRecord is a run as the routes answer it: an absent ReturnedTo, an empty report, commit or
-// fix_check, a nil Rating and a nil Experiment are a run that has none, which the answer carries as
-// null, the rating and its reason both, and the experiment and the variant both; a return to place
-// 0 carries 0. Answers the node does not hold are null, and an empty list of them is [].
-func stepRecord(step workflowstore.StepRead) model.StepRecord {
-	record := model.StepRecord{
-		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
-		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
-		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
-		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
-		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
-	}
-	if step.Answers != nil {
-		record.Answers = make([]model.StepAnswer, len(*step.Answers))
-		for index, answer := range *step.Answers {
-			record.Answers[index] = model.StepAnswer(answer)
-		}
-	}
-	if step.Rating != nil {
-		rating := *step.Rating
-		record.Rating, record.RatingReason = &rating.Rating, &rating.Reason
-	}
-	if step.Experiment != nil {
-		drawn := *step.Experiment
-		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
-	}
-	return record
-}
-
-// textOrNull is a text field of a record as the answer carries it: null where the record holds
-// none.
-func textOrNull(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
 }
