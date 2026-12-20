@@ -21,8 +21,9 @@ bypassed=3f8a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a
 untested_tree=7e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d
 untested_base=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
 
-# main-bypass-check.sh refuses to run without TRAIN_RUN_FILE and TRAIN_HISTORY_LIMIT and checks their
-# form. No message here carries a Train-Run trailer, so its run is null and the limit decides no case.
+# main-bypass-check.sh refuses to run without TRAIN_RUN_FILE and TRAIN_HISTORY_LIMIT, and checks the
+# limit's form and the file's content. No message here carries a Train-Run trailer, so the file holds
+# null, as the workflow writes it for such a message, and the limit decides no case.
 run_bypass() {
   jq -nc --arg sha "$1" --arg tree "$untested_tree" '[{sha: $sha, tree: $tree}]' > "$work/head-history.json"
   printf '[]\n' > "$work/tree-runs.json"
