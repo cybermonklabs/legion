@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
@@ -159,8 +160,8 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 // lockProbeOutbox is an outbox over pool whose settle is the workflow engine's, as the daemon's
 // is, so a transaction that settles runs the settle a fact runs.
 func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // lingeringTree records root as a done root lingering at generation 1 and member as its testing

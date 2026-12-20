@@ -45,9 +45,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
+	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// Each step of the fresh consumer names' protocol (ENVOY_CONSUMER_NAMES=fresh), by durable,
 	// operation and outcome; registered in every mode, so the series' absence says no step ran.
@@ -90,11 +92,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent). The delivery intakes and the Legion state
-		// intake name their durables by the one naming: each durable's take-over is guarded in the
-		// fixed mode and takes a fresh generation in the fresh one (delivery.IntakeNaming).
+		// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
+		// completed_at through the reader the window reconcile reads the CI records with. The
+		// delivery intakes and the Legion state intake name their durables by the one naming: each
+		// durable's take-over is guarded in the fixed mode and takes a fresh generation in the fresh
+		// one (delivery.IntakeNaming).
 		intakeNaming := delivery.IntakeNaming{Mode: boot.ConsumerNames, Steps: durableNameSteps, Converted: state.storeConverted}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels,
+		// Held duties with a woken settings cache.
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			intakeNaming)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
@@ -108,6 +113,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+		// Held duty with a woken settings worker.
 		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, intakeNaming)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)

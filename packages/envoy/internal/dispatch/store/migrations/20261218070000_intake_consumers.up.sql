@@ -29,10 +29,10 @@
 -- never a first create).
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
--- writes it, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"), and the
--- census answers 0 because the table holds no row at this schema. Rolling back past it is an image
--- rollback alone. The identifier is the UTC moment this file was created, as every migration past
--- the numbered series is named.
+-- writes it, so the two roll side by side (the rolling-release rules of
+-- internal/dispatch/store/README.md). Rolling back past it is an image rollback alone. The
+-- identifier is the UTC moment this file was created, as every migration past the numbered series
+-- is named.
 create table intake_consumers (
     logical text primary key,
     record jsonb not null,
