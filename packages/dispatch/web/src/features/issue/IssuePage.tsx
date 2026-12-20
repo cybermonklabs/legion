@@ -599,7 +599,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         issue={issue.data}
         onRevealSidebar={() => setSidebarOpen(true)}
         priorityWrite={priorityWrite}
-        sidebar={marginSidebarComing ? null : (marginSidebar ?? sidebar)}
+        sidebar={null}
         sidebarFolded={foldsSidebar && !sidebarOpen}
         state={issueState}
       />
