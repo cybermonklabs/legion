@@ -329,6 +329,7 @@ go_test(
         "merge_forward_retained_ask_test.go",
         "merge_forward_sent_launch_test.go",
         "merge_forward_step_test.go",
+        "merge_forward_task_left_plan_test.go",
         "merge_forward_task_rows_test.go",
         "merge_forward_task_step_test.go",
         "merge_of_the_run_test.go",

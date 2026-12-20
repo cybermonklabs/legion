@@ -162,7 +162,7 @@ type Client interface {
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -1107,9 +1107,10 @@ var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event a
 // (NoRoute), or with a 405, which is what a build without the route answers. ArtifactChanges wraps
 // it around Dispatch's own refusal, so errors.Is finds it and the message keeps what Dispatch
 // said. It is no reason to stop asking: while a release of Dispatch rolls out, two builds serve,
-// and the next attempt can reach the one with the route (packages/envoy/cmd/dispatch/README.md,
-// two builds at once), so a caller retries it as any failure of the read, and records the pair
-// unreadable only once its bounded attempts have all failed.
+// and the next attempt can reach the one with the route (the routes rule in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). A caller
+// retries it as any failure of the read and records the pair unreadable only once its bounded
+// attempts have all failed.
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document

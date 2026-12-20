@@ -4,6 +4,7 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "concurrent_index_scan.go",
+        "doc.go",
         "edits.go",
         "identity.go",
         "landed.go",
