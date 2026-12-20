@@ -142,6 +142,10 @@ export const coverage: readonly CoverageEntry[] = [
     'AppShell | AgentsPage | route | <Route path="/agents">',
     cells(`${HOST} · the Agents page left, then back`)
   ),
+  ...answers(
+    'ShellRoutes | AgentsPage | route | <Route path="/agents">',
+    cells(`${HOST} · the Agents page left, then back`)
+  ),
   ...answers("AgentsPage | AgentRow | form | mdViewport={mdViewport}", { reason: REASONS[8] }),
   ...answers("AgentRow | - | form | (mdViewport) ? …", { reason: REASONS[8] }),
   ...answers(
