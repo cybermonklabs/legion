@@ -361,7 +361,7 @@ func (b *bridge) planOutputMetadata(l *heldOutput, data []byte) {
 	}
 	if head.Type == "assistant" {
 		// names, beside each tool request's id, is its tool's name, which a restart that finds
-		// the take with its turn incomplete tells the person (reportIncomplete).
+		// the take with its row missing tells the person (reportIncomplete).
 		var tools, names []string
 		for _, block := range head.Message.Content {
 			if _, seen := b.recordedTools[block.ID]; block.Type == "tool_use" && block.ID != "" && !seen {

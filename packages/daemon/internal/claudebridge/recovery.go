@@ -1256,10 +1256,11 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 
 // recoverTake decides attempt s, d's, whose take the journal holds, on read, a read that
 // succeeded: handed over once more on complete context loss (replayBar) and no stop targeted it,
-// and taken otherwise, with its row missing unless the restored transcript holds it or a turn it
-// began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
-// (repair.go). The log says why it is not handed over again. A person's Send whose client takes
-// receipts, taken with no row of it in read, gets the report of that take
+// and taken otherwise: whole where the restored transcript holds the stopped turn a start wrote of
+// it (repair.go), or holds it or a turn it began and no stop meant to withdraw it, and with its
+// turn incomplete in every other case, a Send a stop meant to withdraw whose row read holds among
+// them. The log says why it is not handed over again. A person's Send whose client takes
+// receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
 // (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
 // told so at once where its client holds its line (recordRowless).
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {

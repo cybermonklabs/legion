@@ -35,8 +35,8 @@ const (
 	takenToolsUnknown   = "unknown"
 )
 
-// reportIncomplete keeps r, what this start's recovery found of the take of a, a take with its
-// turn incomplete, for the take's cannot-tell answer and line (takenOf). Each name of Tools is cut
+// reportIncomplete keeps r, what this start's recovery found of the take of a, a take it found with
+// its row missing, for the take's cannot-tell answer and line (takenOf). Each name of Tools is cut
 // to takenToolNameMaxBytes at a character's start, and Tools is deduplicated in its order and cut
 // to takenToolNamesMax.
 func (b *bridge) reportIncomplete(a JournalAttempt, r takenReport) {
