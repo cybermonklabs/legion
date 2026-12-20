@@ -48,7 +48,7 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 		return text, strings.Contains(text, decisionSeries+"{")
 	})
 	stalled := &stalledScrape{writeGate: newWriteGate(), name: decisionSeries, header: http.Header{}}
-	t.Cleanup(stalled.release)
+	stalled.releaseAtCleanup(t)
 	go registry.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
