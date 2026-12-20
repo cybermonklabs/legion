@@ -961,6 +961,8 @@ filegroup(
         "//packages/envoy/internal/containerhelper:all_files",
         "//packages/envoy/internal/containerhelper/containerlog:all_files",
         "//packages/envoy/internal/contracts:all_files",
+        "//packages/envoy/internal/contracts/contractstest:all_files",
+        "//packages/envoy/internal/contracts/fixturetest:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",

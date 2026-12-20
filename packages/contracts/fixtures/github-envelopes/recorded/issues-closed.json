@@ -1,0 +1,20 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.issue.8809",
+      "payload_summary": "issue closed: scrubbed-login-2/legion#8809 Webhook delivery fixture 20261211T050417Z-ef79bcde",
+      "payload": {
+        "action": "closed",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "body": "Fixture-only issue for recording a real GitHub closed-issue delivery. This issue does not track work and closes immediately.",
+        "kind": "issue",
+        "number": "8809",
+        "repo": "scrubbed-login-2/legion",
+        "title": "Webhook delivery fixture 20261211T050417Z-ef79bcde",
+        "url": "https://example.invalid/scrubbed-login-2/legion/issues/8809"
+      }
+    }
+  ],
+  "ci_observations": []
+}

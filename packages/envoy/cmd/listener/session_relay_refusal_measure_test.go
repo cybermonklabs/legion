@@ -467,6 +467,42 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesIsLoggedThen(t *testing.T
 	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(7), "naks": float64(1), "refused_ms": float64(250), "delivered": float64(2), "end": "edge_withheld"})
 }
 
+// A refused GitHub event the relay withholds from the session on a later delivery
+// (sessionGithubFrame), and acknowledges (withholdGithubFrame), is logged then, naming
+// github_withheld, with the time since its first nak, as an event an earlier listener sent and the
+// session refused is once this listener withholds it: no answer of the session's ends it. An
+// acknowledgement that fails leaves the entry and writes no line, since the consumer delivers the
+// event again.
+func TestARefusedGithubEventTheRelayWithholdsIsLoggedThen(t *testing.T) {
+	t.Parallel()
+	const sessionID, streamID = "ses_refused_github_withheld", "stream-1"
+	fake := clocktest.New(time.Unix(0, 0))
+	m, logs := newUnitRelays(fake)
+	refused := relayRefused{firstNak: fake.Now(), lastActive: fake.Now(), naks: 1, delivered: 2}
+	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: {
+		{streamID: streamID, seq: 7}: refused,
+		{streamID: streamID, seq: 8}: refused,
+	}}
+	fake.Advance(250 * time.Millisecond)
+	const subject = "notifications.github.example-org.example-repo.pr.42"
+	acked := &countingAcker{}
+	m.withholdGithubFrame(sessionID, streamID, bus.SessionMessage{SessionAcker: acked, Subject: subject, StreamSeq: 7}, withheldWorkflowRunNotCompleted)
+	refusedAck := &failingAcker{}
+	m.withholdGithubFrame(sessionID, streamID, bus.SessionMessage{SessionAcker: refusedAck, Subject: subject, StreamSeq: 8}, withheldWorkflowRunNotCompleted)
+
+	if acked.acks.Load() != 1 || refusedAck.acks.Load() != 1 {
+		t.Fatalf("the withheld events were acknowledged %d and %d times, want once each", acked.acks.Load(), refusedAck.acks.Load())
+	}
+	if got, want := slices.Collect(maps.Keys(m.refusals[sessionID])), []relayRefusal{{streamID: streamID, seq: 8}}; !slices.Equal(got, want) {
+		t.Fatalf("session %s keeps refused messages %v, want %v: the event at 7 was acknowledged, the one at 8 was not", sessionID, got, want)
+	}
+	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+	if len(lines) != 1 {
+		t.Fatalf("%d refused-frame lines, want 1, the acknowledged event's:\n%v", len(lines), lines)
+	}
+	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(7), "naks": float64(1), "refused_ms": float64(250), "delivered": float64(2), "end": "github_withheld"})
+}
+
 // A new epoch is no end of a refused message: the run it replaces hands the message back, and the
 // session's next run delivers it to the same session again. The relay writes one line, at the done
 // after the epoch, counting the naks on both sides of it and the time from the first, and naming

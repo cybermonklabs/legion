@@ -1,0 +1,20 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.issue.1",
+      "payload_summary": "issue unlabeled: scrubbed-login-1/Hello-World#1 Spelling error in the README file",
+      "payload": {
+        "action": "unlabeled",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "body": "It looks like you accidently spelled 'commit' with two 't's.",
+        "kind": "issue",
+        "number": "1",
+        "repo": "scrubbed-login-1/Hello-World",
+        "title": "Spelling error in the README file",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/issues/1"
+      }
+    }
+  ],
+  "ci_observations": []
+}

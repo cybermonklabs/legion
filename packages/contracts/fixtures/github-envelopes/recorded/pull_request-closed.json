@@ -1,0 +1,31 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.pr.2",
+      "payload_summary": "pr closed: scrubbed-login-1/Hello-World#2 Update the README with new information.",
+      "payload": {
+        "action": "closed",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "base_ref": "master",
+        "body": "This is a pretty simple change that we need to pull into master.",
+        "draft": "false",
+        "head_ref": "changes",
+        "head_repo": "scrubbed-login-1/Hello-World",
+        "head_sha": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+        "kind": "pr",
+        "merge_commit_sha": "c4295bd74fb0f4fda03689c3df3f2803b658fd85",
+        "merged": "false",
+        "number": "2",
+        "repo": "scrubbed-login-1/Hello-World",
+        "sender": "scrubbed-login-1",
+        "stack_read": "true",
+        "state": "closed",
+        "title": "Update the README with new information.",
+        "updated_at": "2019-05-15T15:21:18Z",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2"
+      }
+    }
+  ],
+  "ci_observations": []
+}

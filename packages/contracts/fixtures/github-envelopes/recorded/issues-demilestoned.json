@@ -1,0 +1,20 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.issue.2",
+      "payload_summary": "issue demilestoned: scrubbed-login-1/Hello-World#2 Update the README with new information.",
+      "payload": {
+        "action": "demilestoned",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "body": "This is a pretty simple change that we need to pull into master.",
+        "kind": "issue",
+        "number": "2",
+        "repo": "scrubbed-login-1/Hello-World",
+        "title": "Update the README with new information.",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2"
+      }
+    }
+  ],
+  "ci_observations": []
+}
