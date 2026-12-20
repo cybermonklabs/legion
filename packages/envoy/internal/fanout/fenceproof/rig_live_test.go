@@ -201,6 +201,25 @@ func (w *world) lastState(key string) (bus.SubjectMessage, bool) {
 	return msg, true
 }
 
+// staleRecords is what of msgs a deposed holder may not have stored: every data-bearing record, and
+// each content-free record, a term marker or a validation record, past the first on its subject.
+// A content-free record holds no data and decides nothing, so it carries its subject's own condition
+// in place of a fence's, and a deposed holder may store one before the fence refuses its next write.
+func staleRecords(msgs []bus.SubjectMessage) []bus.SubjectMessage {
+	var out []bus.SubjectMessage
+	contentFree := map[string]bool{}
+	for _, msg := range msgs {
+		marker := msg.Header[native.HeaderMarker]
+		free := len(msg.Data) == 0 &&
+			(len(marker) == 1 && marker[0] == native.MarkerTerm || len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 1)
+		if !free || contentFree[msg.Subject] {
+			out = append(out, msg)
+		}
+		contentFree[msg.Subject] = contentFree[msg.Subject] || free
+	}
+	return out
+}
+
 func (w *world) move(enabled bool) {
 	if !enabled {
 		return
@@ -352,7 +371,7 @@ func (w *world) provePausedHolder(moving bool) {
 		t.Fatalf("the paused holder's copy landed or was not refused by the mailbox fence: %v", err)
 	}
 	mailbox, _ := native.SessionMailboxSubject(c.SID, c.Ctx)
-	if got := w.messages(native.MailboxStream, mailbox); len(got) != 0 {
+	if got := staleRecords(w.messages(native.MailboxStream, mailbox)); len(got) != 0 {
 		t.Fatalf("the stale copy is stored: %+v", got)
 	}
 	var acknowledged atomic.Bool
@@ -476,7 +495,7 @@ func (w *world) proveStaleAuthority(moving bool) {
 	if err := authority.Pass(w.ctx()); !errors.Is(err, store.ErrFenceRefused) {
 		t.Fatalf("the stopped holder's next authority pass: %v; want its stop", err)
 	}
-	if got := w.messages(bus.Stream, "notifications.envoy.authority.>"); len(got) != 0 {
+	if got := staleRecords(w.messages(bus.Stream, "notifications.envoy.authority.>")); len(got) != 0 {
 		t.Fatalf("the stale authority record is stored: %+v", got)
 	}
 	w.startArm(nil)
