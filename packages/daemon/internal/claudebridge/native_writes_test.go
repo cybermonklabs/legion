@@ -480,6 +480,17 @@ const unreadableProject = "~unreadable"
 // end the bridge.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
+	end, opened := r.transcriptOpened(path, deadlineWait(r.t))
+	if !opened {
+		r.t.Fatalf("waited for the bridge to open the native transcript until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", deadlineMargin, r.log, r.recorded())
+	}
+	return end
+}
+
+// transcriptOpened is transcriptRead's end of the held transcript at path, and whether the
+// bridge's read opened it within bound.
+func (r *rig) transcriptOpened(path string, bound time.Duration) (*os.File, bool) {
+	r.t.Helper()
 	end, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		r.t.Fatal(err)
@@ -498,10 +509,7 @@ func (r *rig) transcriptRead(path string) *os.File {
 		r.t.Fatal(err)
 	}
 	// A walk of /proc is asked at testwait's pace, not at waitFor's.
-	if !testwait.Holds(deadlineWait(r.t), testwait.Poll, func() bool { return heldElsewhere(r.t, fifo, own) }) {
-		r.t.Fatalf("waited for the bridge to open the native transcript until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", deadlineMargin, r.log, r.recorded())
-	}
-	return end
+	return end, testwait.Holds(bound, testwait.Poll, func() bool { return heldElsewhere(r.t, fifo, own) })
 }
 
 // heldElsewhere is whether a descriptor of this process other than own is open on fifo.
@@ -1103,6 +1111,18 @@ func (r *rig) readFails(path string, n int) {
 	r.failRead(path, r.transcriptRead(path), n)
 }
 
+// readFailsWithin is readFails for a read the rig's clock has made due: it waits within's few
+// seconds for the bridge to open the transcript, so a bridge that never reads again fails at once
+// rather than at the binary's deadline.
+func (r *rig) readFailsWithin(path string, n int) {
+	r.t.Helper()
+	reading, opened := r.transcriptOpened(path, 5*time.Second)
+	if !opened {
+		r.t.Fatalf("waited 5s for the bridge to open the native transcript for the read due on its clock; the bridge logged:\n%s\nClaude Code recorded:\n%s", r.log, r.recorded())
+	}
+	r.failRead(path, reading, n)
+}
+
 // failRead ends the bridge's read of the held transcript at path through its write end, reading,
 // and fails that read on a transcript that cannot be read, a directory, in the project directory
 // holdTranscriptIn made after every other (unreadableProject). It waits for the bridge to log
@@ -1213,7 +1233,7 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 	r.stepEnds()
 	r.readFails(held, 1)
 	clock.raise(rereadDelay)
-	r.readFails(held, 2)
+	r.readFailsWithin(held, 2)
 	inbox.noAnswer()
 	clock.raise(rereadDelay + 3*unreadBound)
 	inbox.refusedAs("pasted", codeTranscriptUnread)
@@ -1265,7 +1285,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(
 			r.stepEnds()
 			r.readFails(held, 1)
 			clock.raise(rereadDelay)
-			r.readFails(held, 2)
+			r.readFailsWithin(held, 2)
 			inbox.noAnswer()
 			clock.raise(rereadDelay + 3*unreadBound)
 			inbox.unreconciled("agent")

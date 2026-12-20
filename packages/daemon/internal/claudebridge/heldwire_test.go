@@ -154,6 +154,15 @@ func (r *rig) reported(held *fakeHeld, want heldCall) []heldCall {
 	r.waitFor(fmt.Sprintf("the held report %+v", want), func() bool { return slices.Contains(held.taken(), want) })
 	return held.taken()
 }
+
+// reportedWithin is reported for a report that is due, its bound passed on the rig's clock: it
+// waits within's few seconds, so a bridge that never reports fails at once rather than at the
+// binary's deadline.
+func (r *rig) reportedWithin(held *fakeHeld, want heldCall) {
+	r.t.Helper()
+	within(r.t, r, fmt.Sprintf("the held report %+v", want), func() bool { return slices.Contains(held.taken(), want) })
+}
+
 func heldSyncOf(t *testing.T, r *rig, files *journalFiles, kind JournalKind, uuid string) journalHeld {
 	t.Helper()
 	for {
@@ -1729,8 +1738,8 @@ func TestASendBehindAFrameThatNeverStartsIsHeldTwentySecondsAfterItsHandOver(t *
 		t.Fatalf("G was reported %v before the frame ahead had gone %v from its hand-over", reasons, untakenReportAfter)
 	}
 	clock.advance(time.Millisecond)
-	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
-	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+	r.reportedWithin(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
+	r.reportedWithin(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
 	clock.advance(handed + unreadBound - clock.time())
 	chain.undecidedAnswer("frozen")
 	r.waitFor("G to go past the frame at its bound", func() bool { return r.writes(gUUID) == 1 })

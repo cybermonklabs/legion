@@ -211,20 +211,21 @@ func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 						files.failSyncs(stopped)
 						blocked.free()
 					}
+					// Each answer and report is due now: on the failed sync, or at the open's bound,
+					// which the clock has passed.
 					switch {
 					case kind.marked && kind.person:
-						var got stopWireAnswer
-						inbox.readLine(&got)
-						if got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
-							t.Fatalf("the queued Send got %+v, want refused %s, saying it was not handed over", got, codeFrameUnrecorded)
+						got, answered := inbox.answerWithin(5 * time.Second)
+						if !answered || got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
+							t.Fatalf("the queued Send got %+v (answered %t), want refused %s, saying it was not handed over", got, answered, codeFrameUnrecorded)
 						}
 					case kind.marked:
-						inbox.refusedAs("send", codeFrameUnrecorded)
+						inbox.refusedWithin("send", codeFrameUnrecorded)
 					}
 					if kind.person {
-						r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
+						r.reportedWithin(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldRecordUnsaved})
 					}
-					r.reported(held, heldCall{method: "Session", count: heldCount, reason: HeldRecordUnsaved})
+					r.reportedWithin(held, heldCall{method: "Session", count: heldCount, reason: HeldRecordUnsaved})
 					inbox.noAnswer()
 
 					switch way {

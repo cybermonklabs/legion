@@ -1735,7 +1735,7 @@ func TestAStopAnsweredInAStoreOutageAnswersNothingTwiceOnceTheStoreRecords(t *te
 func TestAStopSettledFromHeldLinesNamesASendWhoseWithdrawalIsDurableBeforeItsMargin(t *testing.T) {
 	s := pressWhileTheStoreStalls(t, "cancelscript queued,init,line:F-queued,cancel:true,waitinterrupt,aborted")
 	s.stop.noAnswer()
-	s.r.logged("stop stop answers once the lines it settled from are acted on")
+	loggedWithin(t, s.r, "stop stop answers once the lines it settled from are acted on")
 	s.release()
 	s.stop.stopAnswer("stop", "stopped", "dispatch-f")
 	s.fc.deliveryAnswer("f", "withdrawn by a stop of turn "+s.turn, "withdrawn")
@@ -1940,7 +1940,7 @@ func TestAStopWhoseJournalFailsFromItsPressWithdrawsTheSendItsHeldPromptCheckRes
 				s.answeredStopped(t)
 			} else {
 				s.stop.noAnswer()
-				s.r.logged("stop stop answers once the lines it settled from are acted on")
+				loggedWithin(t, s.r, "stop stop answers once the lines it settled from are acted on")
 			}
 			s.fc.noAnswer()
 			s.files.failSyncs(nil)
