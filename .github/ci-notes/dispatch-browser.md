@@ -1451,15 +1451,15 @@ of that is gone, and with it this step's removal of the runner image's chrome-st
 apt source, which it carried only because that source's index intermittently failed
 `apt-get update`.
 
-The fonts are not needed: the specs of the two jobs that run this step for two processes are every *.multiprocess.e2e.ts there is --
-coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job, and
-concurrent-witness in the two-process witness job
+The fonts are not needed: the specs of the job that runs this step for two processes are every *.multiprocess.e2e.ts but concurrent-witness's and the verified GitHub job's --
+coedit, cross-build, read-marker-disk-stall, signin and two-builds today in the multiprocess job
 (`packages/dispatch/e2e/configurations.ts#multiprocessSpecs` matches them by that suffix, so a new
 one joins without an edit here) -- and they run
 headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
 `toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on the image
-already. A row that later needs CJK or Thai glyphs would fail visibly. The verified GitHub job's
-three specs, which carry this step too, compare no screenshot either.
+already. A row that later needs CJK or Thai glyphs would fail visibly. The verified GitHub and
+two-process witness jobs run in the browser container, whose Chromium their targets take, so
+neither carries this step.
 
 The 4-minute budget: this step downloads browsers only, and Playwright makes up to
 five attempts, across its download hosts, inside it. Of the 339 s maximum above,
@@ -1583,12 +1583,16 @@ input is a red row and never a skipped one. Their project retries no row
 The target lists each selection with `--list` before it executes that selection.
 
 Where the target runs.
-In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
+In ci.yaml it is a `test-browser` test the graph selects, with the tags `browser`, `e2e-project:verified-github`, `exclusive` and `no-sandbox`: it runs in the browser container, with that image's Chromium (PLAYWRIGHT_BROWSERS_PATH) and its PostgreSQL 18 (`/usr/lib/postgresql/18/bin`), and starts no Docker.
+It is cacheable (`with_tools_test`'s `cacheable`, as the shard targets are): its key holds the specs, the harness and every file of the package it reads (:e2e_harness_data), the builds below, the pinned Bun, psql and declared install (its tools `bun`, `postgresql` and `bun_checkout`), `//:dispatch_browser_runtime_inputs`, and the leg's LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS, which `runtime-inputs browser <lane>` writes from the image, its options, its Chromium, its PostgreSQL, the leg's tools and the contracts bundle the leg built ([Verified GitHub environment](#verified-github-environment)).
+It reads no per-run identity: its module-timing evidence, where the preload is on, carries `action` provenance with the five identity fields null, and `packages/dispatch/e2e/tools/module-timing-records.ts --served-by` stamps the run that reads a log.
+Its rows reach only the stack the harness starts on the loopback: the fake GitHub answers every GitHub request, and the rows route github.com in the page to it.
 It carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it, and so do the merge-group and full routes: its runs are under the 600 s above which a suite is tagged `slow` ([its budget](#verified-github-budget) reads them).
-Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
+Its data are :e2e_harness_data, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
-In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
-Its traces upload on a failure as the two-process job's do ([why](#multiprocess-traces)).
+Its command, `packages/dispatch/e2e/multiprocess-target.sh verified-github`, runs CACHE whether UI and ACCOUNT passed or not and fails if either run failed, and joins both runs' blob reports with `playwright merge-reports` into the one blob report (`blob-report/report-alone-verified-github.zip`) and row count (`rows/alone-verified-github.txt`) ci-ok's browser row reader owes the target's `e2e-project` identity, and into one JSON report, `playwright-report.json`, which holds every row of both runs for the cache upload's retried-row reading (tools/bazelci/cmd/bazel-cache/playwright.go).
+In this file's nightly run the verified-github job runs it by name in the browser container, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
+Its outputs (the reports, the stacks' logs and the traces) upload on every run ([why](#multiprocess-traces)).
 
 ## Verified GitHub budget
 
@@ -1620,23 +1624,32 @@ and its first green run of all 62 rows took 253 s, of which the target took 230.
 on runs of all the rows, and changes this step's and the job's `timeout-minutes` and this section
 together. The build of the three programs above runs inside this step's bound.
 
-The steps with a budget: the Chromium install at its 4 ([why](#chromium-install)) and the browser
-step at 14: 18 min. The steps without one count as the two-process job counts them: 135 s for the
-checkout, Bun and contracts (that job's figure, which also holds its Go set-up and restore), 120 s
-for the image's pull, and the three steps before the browser step at the maxima
-[the Bazel budgets](#bazel-budgets) read, 32 + 32 + 296 s: 615 s. 18 min plus 615 s is 28 min 15 s,
-under the job's 35 minutes, which a change that only lowers the sum leaves as it is.
+The steps with a budget: the browser step at 14 min. The steps without one: the image's pull,
+`Initialize containers`, at the busy-hour 355 s the shard job reads for the same container
+([its measured steps](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)), 135 s for
+the checkout, Bun and contracts (the two-process job's figure, which also holds its Go set-up and
+restore), 2 s for the API types, the three Bazel steps at the maxima
+[the Bazel budgets](#bazel-budgets) read, 32 + 32 + 296 s, and "Declare the browser runtime
+inputs", which builds `//tools/bazelci/cmd/runtime-inputs` and hashes the image's tools and
+PostgreSQL, at 180 s, an estimate no run has read yet: 1,032 s. 14 min plus 1,032 s is 31 min
+12 s, under the job's 35 minutes, which a change that only lowers the sum leaves as it is.
 
 ## Verified GitHub environment
 
-The browser step's `env:` names what it hands the target beside what the target takes from Bazel:
-
-- DISPATCH_E2E_PG_IMAGE, the stack's Postgres image, which the pull step writes again as a
-  literal ([why](#postgres-image)).
-
-The target inherits it (`env_inherit`, `packages/dispatch/BUILD.bazel#e2e_verified_github`), with HOME, under which the Chromium install step puts the browser, LANG, LC_ALL, DISPATCH_E2E_PG_CONNECTIONS and the run identity's file, LEGION_BROWSER_IDENTITY_FILE, which a `test-x86_64` leg names.
-In such a leg the preparation its tag `leg-prepare:dispatch-host` asks for installs the Chromium and sets DISPATCH_E2E_PG_IMAGE (.github/scripts/dispatch-e2e-prepare.sh).
-The browser step passes through `--test_env` only what the target does not inherit: RUNNER_TEMP, from which the run identity's reader takes the identity where no LEGION_BROWSER_IDENTITY_FILE names it (.github/scripts/dispatch-browser-run-identity.sh), and GITHUB_WORKSPACE, as this file's other browser steps pass it.
+The job runs in the browser container, `.github/docker/browser.Dockerfile`'s image at the digest
+the shard job pins, and the target takes that image's Chromium (PLAYWRIGHT_BROWSERS_PATH, which it
+inherits with LANG and LC_ALL, and which the browser step passes with `--test_env`) and its
+PostgreSQL 18 at `/usr/lib/postgresql/18/bin` (`packages/dispatch/e2e/multiprocess-target.sh`
+sets DISPATCH_E2E_PG_BIN to it). The job installs no Chromium, pulls no Postgres image and hands
+the target no Docker.
+The step "Declare the browser runtime inputs", the shard job's, writes LEGION_SERVICE_IMAGES and
+LEGION_SERVICE_SETTINGS (`runtime-inputs browser full`) into the job's environment, which
+`.bazelrc`'s `test:ci` passes every test: the image, its options, the leg's tools, its PostgreSQL
+server and the contracts bundle and API types the two steps before it built, so the target's key
+changes when any of them does. A `test-browser` leg of ci.yaml writes the same two from its
+service step (.github/scripts/ci-leg.sh, `browser_identities`).
+The target inherits no run identity and reads no LEGION_BROWSER_IDENTITY_FILE: a result the cache
+serves carries no identity of the run that executed it.
 
 The rest the target's command takes from its runfiles, as every browser target's does
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)): its command starts with
@@ -1649,10 +1662,6 @@ DISPATCH_E2E_PG_CONNECTIONS, what its `connections` prints; from
 listener CACHE's run starts (e2e/harness-github-events.ts), and DISPATCH_E2E_IAP_SERVER_BIN, the
 signed-IAP pair ACCOUNT's rows start (e2e/iap-pair.ts); and DISPATCH_E2E_WEB_DIST, the
 //packages/dispatch:web_dist both processes serve.
-
-The job hands the target DISPATCH_E2E_PG_IMAGE where packages/dispatch/e2e/README.md's command
-("The verified GitHub profile") hands it DISPATCH_E2E_PG_BIN, a Postgres installation: this runner
-has Docker, and the harness takes the image instead, as the two-process job's does.
 
 ## Verified GitHub binaries
 
@@ -1688,28 +1697,28 @@ This job runs on the full lane alone, as the multiprocess job does, and needs no
 How the file is held to this job.
 e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
 //packages/dispatch:e2e_multiprocess_witness sets the first and names the file (`bun run e2e:multiprocess:run -- concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
-In ci.yaml the target is a `test-x86_64` test the graph selects; it carries `merge-group-placement`, so a pull request leaves it out and every other route runs it, as main held this job back from pull requests.
-In this file's nightly run the job runs it by name, with the 21-minute browser-step bound inside its 37-minute ceiling.
+In ci.yaml the target is a `test-browser` test the graph selects, with the tags `browser`, `e2e-project:multiprocess-witness`, `exclusive`, `no-sandbox` and `merge-group-placement`; the last keeps it off pull requests, and every other route runs it, as main held this job back from pull requests.
+It runs in the browser container with that image's Chromium and PostgreSQL 18, and is cacheable on the same key as the verified GitHub target ([where that target runs](#verified-github-rows), [its environment](#verified-github-environment)), with the witness file in place of the three verified specs and without the verified binaries.
+Its command, `packages/dispatch/e2e/multiprocess-target.sh multiprocess-witness`, runs the file through `bun run e2e:multiprocess:run` with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, and leaves the blob report, row count and Playwright JSON report its `e2e-project` identity owes.
+The preload of that package script records its module-timing evidence with `action` provenance and no run identity.
+In this file's nightly run the job runs it by name in the browser container, with the 21-minute browser-step bound inside its 39-minute ceiling.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 
 What it reads, and the steps it leaves out.
 Both processes serve this tree's web app, the `//packages/dispatch:web_dist` the target takes from Bazel with the stack's Go programs ([what the legs take from Bazel](#what-the-legs-take-from-bazel)), so the step names no DISPATCH_E2E_WEB_DIST_B, and the rows read no previous release, no retention build and none of main's history.
 So the job has none of the multiprocess job's fetch, Go set-up and cache restore, resolve, restore and build of the previous release, nor its web-dist and retention steps.
 It sets no DISPATCH_E2E_PG_STALL_DIR, which only e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
-Each record names the commit it ran from by `git rev-parse HEAD` of the checkout, which the step runs in (`bazel/sh/defs.bzl#step_test`).
-Its other steps are the embedder job's, for the reasons their sections give: the checkout, Bun, the three steps [the Bazel budgets](#bazel-budgets) count before the browser step, the contracts build, the Chromium install and the pull of the Postgres image, whose name says this job's stack.
+Each record names the commit it ran from by `git rev-parse HEAD` of the checkout, which the step runs in (`bazel/sh/checkout.sh`).
+Its other steps are the verified GitHub job's, for the reasons [its environment](#verified-github-environment) gives: the container, the checkout, Bun, the three steps [the Bazel budgets](#bazel-budgets) count before the browser step, the API types, the contracts build and the browser runtime inputs; it installs no Chromium and pulls no Postgres image.
 
 The budget, by the rule in this file's head.
-The Chromium install carries 4 minutes, as in the multiprocess and embedder jobs.
 The browser step carries 21 minutes, its longest run, 1,079 s, plus 15 per cent, rounded up to whole minutes (1,079 x 1.15 = 1,241 s).
 That longest is not yet a GitHub run's: it is the longer of two runs of the witness file on two processes outside witness mode (`DISPATCH_E2E_PROCESSES=2 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/concurrent-witness.multiprocess.e2e.ts`) on a build-cluster pod with a 10-CPU limit, 1,079 s and 775 s, the first of which started the stack cold, with all 16 rows passing in both; the job's own runs replace it when this budget is derived again.
-The steps without a budget count at 135 s, the multiprocess job's measured maximum for every step without one that [the embedder job](#embedder) counts for the same steps, and the image's pull at 120 s, as both those jobs count it.
-The three steps before the browser step count at their maxima, 32 + 32 + 296 s ([Bazel budgets](#bazel-budgets)).
-4 + 21 min plus 135 + 120 + 32 + 32 + 296 s = 2,115 s, 35 min 15 s, under the job's ceiling of 37 minutes, 105 s left.
-That ceiling is the one this job was given before its data moved to Bazel, the sum of its steps then rounded up; the sum fell, and a ceiling rises only for a step whose measured maximum the sum cannot hold, so it stays.
+The steps without a budget count as the verified GitHub job counts them ([its budget](#verified-github-budget)): the container's pull at the busy-hour 355 s, 135 s for the checkout, Bun and contracts, 2 s for the API types, the three Bazel steps at 32 + 32 + 296 s and the browser runtime inputs at the 180 s estimate.
+21 min plus 1,032 s = 2,292 s, 38 min 12 s; the ceiling rises from 37 to 39 minutes, 48 s left, since the container's measured busy-hour pull cannot fit the 37 the host job had.
 
-Its test results upload on `if: failure()`, for the reason [the multiprocess job's traces](#multiprocess-traces) give: the project sets `retries: 0`.
-The merge job needs this job, as it needs every job of this workflow, and its verdict step reads no result of it, as it reads none of the embedder job's: this job uploads no blob report, and a failure of it fails the nightly workflow that calls this one.
+Its outputs (the reports, the stacks' logs and the traces) upload on every run ([why](#multiprocess-traces)).
+The merge job needs this job, as it needs every job of this workflow, and its verdict step reads no result of it, as it reads none of the embedder job's: this job's blob report is the target's own, which ci.yaml's browser row reader reads, and no blob of this job joins the nightly's merged report; a failure of it fails the nightly workflow that calls this one.
 
 ## Embedder
 
