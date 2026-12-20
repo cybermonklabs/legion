@@ -58,7 +58,7 @@ func (s *Store) TakeGraphQLTime(ctx context.Context, scope string, now time.Time
 		}
 		if spent+longest <= GraphQLBudget {
 			return tx.QueryRow(ctx, `insert into github_graphql_time (scope, sent_at, took) values ($1, $2, $3) returning id`,
-				scope, now, longest).Scan(&id)
+				scope, now, time.Duration(0)).Scan(&id) // PLANTED FAULT: an in-flight query holds no room
 		}
 		// The oldest queries leave the window first; the wait ends when enough of them have left.
 		for _, q := range window {
