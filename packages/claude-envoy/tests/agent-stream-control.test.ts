@@ -5124,8 +5124,10 @@ test("a step reported while a restore of its row is applying keeps the step once
 // The live view keeps the step of each row noted while a restore applies, at a bound of
 // AGENT_STREAM_SEEN_ROWS_MAX rows. A note it drops at that bound may be one the restore needs:
 // had the restore drawn that row under its transcript key, the copy would stay beside the step.
-// A row noted before the restore began needs no note: its step was drawn before the restore's
-// cut, which stands at or below the step (`ClaudePlacement.restoreCut`), so no copy of it is drawn.
+// A row noted before the restore began needs no note: while the follower runs, its step stands at
+// or above the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the
+// restore's read draws the row under its step from the identity the transcript keeps
+// (`ClaudeTranscript.noteRow`). Either way no copy of it is drawn.
 test("a step noted while a restore applies is warned of when the bound drops it, and steps noted before the restore are not kept", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)

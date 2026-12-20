@@ -195,8 +195,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let restoredKeys: ReadonlyMap<string, string> | undefined
   /** The step each row identity noted while a restore applies names, by row uuid: a step named
    *  while the restore that read its row was still applying is superseded once it has. A row noted
-   *  before the restore began needs no note: its step was drawn before the restore's cut, which
-   *  stands at or below the step (`ClaudePlacement.restoreCut`), so the restore draws no copy. */
+   *  before the restore began needs no note: while the follower runs, its step stands at or above
+   *  the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the restore's
+   *  read draws the row under its step from the identity the transcript keeps
+   *  (`ClaudeTranscript.noteRow`). Either way the restore draws no copy of it. */
   const notedSteps = new Map<string, string>()
   let restoring: Promise<void> | undefined
   // The link can announce /clear before delivering the queued events that preceded it.
