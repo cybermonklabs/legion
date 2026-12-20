@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,12 +85,12 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 		project := strings.Split(issue.key, "-")[0]
 		exec("seed "+issue.key, `with i as (
 				insert into issues (key, project_key, number, title, created_by, rank)
-				values ($1, $2, $3, $4, '{"kind":"user","id":"alice"}', $3::text) returning key),
+				values ($1, $2, $3, $4, '{"kind":"user","id":"alice"}', $6) returning key),
 			a as (
 				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 				select key, $2, 'spec-' || key, 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from i returning id)
 			insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $5, '[]' from a`,
-			issue.key, project, n+1, issue.title, issue.spec)
+			issue.key, project, n+1, issue.title, issue.spec, strconv.Itoa(n+1))
 	}
 	storetest.WriteOwedIssueSearch(t, database)
 	exec("close EQL-3", `update issues set status = 'done', closed_at = now() where key = 'EQL-3'`)

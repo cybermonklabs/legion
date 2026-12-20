@@ -117,12 +117,11 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if stale := staleIssues(t, database.Pool); len(stale) != 0 {
 		t.Fatalf("coverage inputs are stale for %v, want none after both writes", stale)
 	}
-	_, counts := requireMainsAnswer(t, database, "after A and B committed")
-	if issue := counts["issue"]; issue.items != 1 || issue.current != 1 || issue.failed != 0 || issue.oldest != nil {
-		t.Errorf("issue coverage is %s, want one current issue with no failure or lacking age", issue)
-	}
-	if versions := counts["document_version"].items; versions != 2 {
-		t.Errorf("coverage counts %d document versions, want the original and B's insert", versions)
+	// The issue is owed, which main's statements cannot tell, so the report is compared with them once
+	// the queue has written; here the state row must match the vector of the text both writes make.
+	var matched bool
+	if err := database.Pool.QueryRow(ctx, `select matched from search_coverage_issues where key = $1`, key).Scan(&matched); err != nil || !matched {
+		t.Fatalf("after A and B committed the issue's state row matches its vector %t (%v); want it computed from both writes", matched, err)
 	}
 
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
@@ -131,7 +130,11 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		t.Fatalf("once the queue ran the issue's row holds %q (pending %t) and the issue is owed %t, want %q current and nothing owed",
 			text, pending, issueOwed(t, database, key), wantText)
 	}
-	if _, counts := requireMainsAnswer(t, database, "once the queue wrote the final text"); counts["issue"].current != 1 {
-		t.Errorf("once the queue wrote the final text the issue coverage is %s, want one current issue", counts["issue"])
+	_, counts := requireMainsAnswer(t, database, "once the queue wrote the final text")
+	if issue := counts["issue"]; issue.items != 1 || issue.current != 1 || issue.failed != 0 || issue.oldest != nil {
+		t.Errorf("once the queue wrote the final text the issue coverage is %s, want one current issue with no failure or lacking age", issue)
+	}
+	if versions := counts["document_version"].items; versions != 2 {
+		t.Errorf("coverage counts %d document versions, want the original and B's insert", versions)
 	}
 }

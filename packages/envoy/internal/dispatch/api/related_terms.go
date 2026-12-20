@@ -194,8 +194,11 @@ const searchTermQueuedItemSQL = `
 // are written, and become visible, in that order. An issue's rows have two parts once the issue spec
 // table's cutover is set (migration 20261220105300): its own row's (part null) and its spec row's
 // ('spec'), each ordered by its own row's lock. An issue's old vector is its own row's older vector
-// where that is an insert's (none) or whole (it holds weight C, the spec with it); otherwise the
-// head it held, or holds, joined with the spec row it held, or holds (issue_search_effective). For
+// where that is an insert's (none) or whole (it holds weight C, the spec with it), or where the
+// cutover is not set, when no row is narrowed and one without weight C is that of a spec with no
+// word; otherwise the head it held, or holds, joined with the spec row it held, or holds
+// (issue_search_effective). The cutover clears each project's snapshot (store.StepIssueSpecSearch),
+// so no pass applies a window of rows written on both sides of it. For
 // each item it subtracts the lexemes that vector holds, adds the lexemes the item holds now, and
 // moves items by the items the project now holds less those it held before - both for an edit, the
 // second alone for a delete, the first alone for an insert.
@@ -234,7 +237,7 @@ merged as (
   select kind, issue_key, artifact_id, item_id, old_search from changed where kind <> 'issue'
   union all
   select 'issue', p.issue_key, null::uuid, null::uuid,
-         case when p.has_own and (p.own_old is null or issue_search_whole(p.own_old)) then p.own_old
+         case when p.has_own and (p.own_old is null or issue_search_whole(p.own_old) or not issue_spec_search_cut()) then p.own_old
               else issue_search_effective(
                 case when p.has_own then p.own_old else (select i.search from issues i where i.key = p.issue_key) end,
                 case when p.has_spec then p.spec_old else (select s.search from issue_spec_search s where s.issue_key = p.issue_key) end)
