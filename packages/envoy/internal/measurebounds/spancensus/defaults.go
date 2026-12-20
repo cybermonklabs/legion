@@ -47,16 +47,20 @@ type defaultSpan struct {
 	setters             []funcRef
 }
 
+// defaultAPI is an API that arms spans. A method's recv is its receiver's
+// type; an API of armedSpans has the declaration that arms them.
 type defaultAPI struct {
 	fn     funcRef
 	method bool
+	recv   string
 	fixed  int
 	spans  []*defaultSpan
+	decl   *funcDecl
 }
 
 func (a *defaultAPI) String() string {
 	if a.method {
-		return "(*nats.Conn)." + a.fn.name
+		return "(*" + funcRef{a.fn.path, a.recv}.String() + ")." + a.fn.name
 	}
 	return a.fn.String()
 }
@@ -78,15 +82,18 @@ var (
 	closeSettleBound = &defaultSpan{id: "D5", name: "closeSettleBound", field: "closeSettleBound",
 		opt: busOption, setters: []funcRef{{busPath, "WithCloseSettleBound"}}}
 	connectTimeout = &defaultSpan{id: "D5", name: "connectTimeout", constant: "connectTimeout"}
+	publishBound   = &defaultSpan{id: "D6", name: "publishBound", constant: "publishBound"}
+	flushBound     = &defaultSpan{id: "D7", name: "sessionPullFlushBound", constant: "sessionPullFlushBound"}
 
-	busOption = funcRef{busPath, "ConnectOption"}
-	withClock = funcRef{busPath, "WithClock"}
-	busSpans  = []*defaultSpan{requestWait, startGuard, bucketReadTimeout, closeSettleBound, connectTimeout}
+	busOption  = funcRef{busPath, "ConnectOption"}
+	withClock  = funcRef{busPath, "WithClock"}
+	busSpans   = []*defaultSpan{requestWait, startGuard, bucketReadTimeout, closeSettleBound, connectTimeout}
+	armedSpans = []*defaultSpan{publishBound, flushBound}
 )
 
 var defaultAPIs = []*defaultAPI{
-	{fn: funcRef{natsPath, "JetStream"}, method: true, spans: []*defaultSpan{jsWait}},
-	{fn: funcRef{natsPath, "Flush"}, method: true, spans: []*defaultSpan{flushTimeout}},
+	{fn: funcRef{natsPath, "JetStream"}, method: true, recv: "Conn", spans: []*defaultSpan{jsWait}},
+	{fn: funcRef{natsPath, "Flush"}, method: true, recv: "Conn", spans: []*defaultSpan{flushTimeout}},
 	{fn: funcRef{jetstreamPath, "New"}, fixed: 1, spans: []*defaultSpan{apiTimeout}},
 	{fn: funcRef{jetstreamPath, "NewWithAPIPrefix"}, fixed: 2, spans: []*defaultSpan{apiTimeout}},
 	{fn: funcRef{jetstreamPath, "NewWithDomain"}, fixed: 2, spans: []*defaultSpan{apiTimeout}},
@@ -94,18 +101,23 @@ var defaultAPIs = []*defaultAPI{
 	{fn: funcRef{busPath, "Connect"}, fixed: 1, spans: busSpans},
 	{fn: funcRef{busPath, "ConnectOwningStream"}, fixed: 1, spans: busSpans},
 	{fn: funcRef{busPath, "ConnectSessionConsumers"}, fixed: 3, spans: busSpans},
+	{fn: funcRef{busPath, "ConnectRoleLane"}, fixed: 3, spans: busSpans},
+	{fn: funcRef{busPath, "Dial"}, fixed: 3, spans: []*defaultSpan{connectTimeout}},
 }
 
-var defaultSpans = append([]*defaultSpan{jsWait, flushTimeout, apiTimeout, dialTimeout}, busSpans...)
+var defaultSpans = append(append([]*defaultSpan{jsWait, flushTimeout, apiTimeout, dialTimeout}, busSpans...), armedSpans...)
 
 type spanSource struct{ value, at string }
 
 // defaultTable is what the commit adds to the fixed table: the bus's
-// defaults, and the setters that the scope directories declare.
+// defaults, the setters that the scope directories declare, the bus
+// functions that arm a span of armedSpans, and every directory's methods.
 type defaultTable struct {
 	funcs   map[funcRef]*funcDecl
 	setters map[*defaultSpan]map[funcRef]*funcDecl
 	sources map[*defaultSpan][]spanSource
+	armed   []*defaultAPI
+	methods map[string][]*funcDecl
 }
 
 func dirPath(dir string) string {
@@ -164,7 +176,7 @@ func ref(f *srcFile, e ast.Expr) (funcRef, bool) {
 
 func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, error) {
 	t := &defaultTable{funcs: map[funcRef]*funcDecl{}, setters: map[*defaultSpan]map[funcRef]*funcDecl{},
-		sources: map[*defaultSpan][]spanSource{}}
+		sources: map[*defaultSpan][]spanSource{}, methods: map[string][]*funcDecl{}}
 	var bus *pkgIndex
 	for _, d := range dirs {
 		if dirPath(d) == busPath {
@@ -174,6 +186,9 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 			for _, fd := range list {
 				if fd.recv == "" && fd.fd.Body != nil {
 					t.funcs[funcRef{fd.f.pkgPath(), fd.name}] = fd
+				}
+				if fd.recv != "" {
+					t.methods[fd.name] = append(t.methods[fd.name], fd)
 				}
 			}
 		}
@@ -212,7 +227,143 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 			return nil, fmt.Errorf("no constant of %s that its span %s defaults to", busPath, s.name)
 		}
 	}
+	t.armed = bus.armedAPIs()
 	return t, nil
+}
+
+// armedAPIs are the functions of the package's non-test files that arm a span
+// of armedSpans: each that names the span's constant, and, until none is
+// added, each that calls one of them (callees).
+func (pk *pkgIndex) armedAPIs() []*defaultAPI {
+	var decls []*funcDecl
+	for _, list := range pk.funcs {
+		for _, fd := range list {
+			if fd.fd.Body != nil && !strings.HasSuffix(fd.f.path, "_test.go") {
+				decls = append(decls, fd)
+			}
+		}
+	}
+	apis := map[*funcDecl]*defaultAPI{}
+	for _, s := range armedSpans {
+		arms := map[*funcDecl]bool{}
+		for _, fd := range decls {
+			ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == s.constant {
+					arms[fd] = true
+				}
+				return !arms[fd]
+			})
+		}
+		for changed := true; changed; {
+			changed = false
+			for _, fd := range decls {
+				if !arms[fd] && pk.callsOneOf(fd, arms) {
+					arms[fd] = true
+					changed = true
+				}
+			}
+		}
+		for fd := range arms {
+			a := apis[fd]
+			if a == nil {
+				a = &defaultAPI{fn: funcRef{busPath, fd.name}, method: fd.recv != "", recv: fd.recv, fixed: len(paramTypes(fd)), decl: fd}
+				apis[fd] = a
+			}
+			a.spans = append(a.spans, s)
+		}
+	}
+	out := make([]*defaultAPI, 0, len(apis))
+	for _, a := range apis {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+func (pk *pkgIndex) callsOneOf(fd *funcDecl, arms map[*funcDecl]bool) bool {
+	found := false
+	ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			for _, c := range pk.callees(fd.f, call) {
+				found = found || arms[c]
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// callees are the functions of f's own package that a call reaches: one of
+// the bare name, or a method of the name on the type the receiver resolves to.
+func (pk *pkgIndex) callees(f *srcFile, call *ast.CallExpr) []*funcDecl {
+	var out []*funcDecl
+	switch fn := unwrapCallee(call.Fun).(type) {
+	case *ast.Ident:
+		for _, d := range pk.funcs[fn.Name] {
+			if d.recv == "" && d.pkgName == f.pkgName {
+				out = append(out, d)
+			}
+		}
+	case *ast.SelectorExpr:
+		if pk.isPackage(fn.X) {
+			return nil
+		}
+		recv := ownType(f, pk.typeOf(fn.X, 0))
+		for _, d := range pk.funcs[fn.Sel.Name] {
+			if d.recv != "" && d.recv == recv && d.pkgName == f.pkgName {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// ownType is the name of the type t spells in f, or a pointer to it, when
+// that type is the bus's: a bare name in a file of package bus, or a
+// selector on f's import of it.
+func ownType(f *srcFile, t ast.Expr) string {
+	for {
+		switch x := t.(type) {
+		case *ast.StarExpr:
+			t = x.X
+		case *ast.ParenExpr:
+			t = x.X
+		case *ast.Ident:
+			if f.pkgPath() == busPath {
+				return x.Name
+			}
+			return ""
+		case *ast.SelectorExpr:
+			if id, ok := x.X.(*ast.Ident); ok && f.importPath(id.Name) == busPath {
+				return x.Sel.Name
+			}
+			return ""
+		default:
+			return ""
+		}
+	}
+}
+
+// paramTypes is a type for each parameter fd takes, in order.
+func paramTypes(fd *funcDecl) []ast.Expr {
+	var out []ast.Expr
+	for _, field := range fd.fd.Type.Params.List {
+		for range max(1, len(field.Names)) {
+			out = append(out, field.Type)
+		}
+	}
+	return out
+}
+
+// fits reports whether call passes as many arguments as fd takes.
+func fits(fd *funcDecl, call *ast.CallExpr) bool {
+	params := paramTypes(fd)
+	if n := len(params); n > 0 {
+		if _, variadic := params[n-1].(*ast.Ellipsis); variadic {
+			return len(call.Args) >= n-1
+		}
+	}
+	return len(call.Args) == len(params)
 }
 
 // optionsAt is the position of fd's last parameter when it is ...opt, the
@@ -373,10 +524,14 @@ func (pk *pkgIndex) hasMethod(name string) bool {
 	return false
 }
 
-func lookupAPI(r funcRef, method bool) *defaultAPI {
-	for _, a := range defaultAPIs {
-		if a.fn == r && a.method == method {
-			return a
+// function is the package-level API r names: one of the fixed table, else a
+// bus function that arms a span of armedSpans.
+func (t *defaultTable) function(r funcRef) *defaultAPI {
+	for _, list := range [][]*defaultAPI{defaultAPIs, t.armed} {
+		for _, a := range list {
+			if a.fn == r && !a.method {
+				return a
+			}
 		}
 	}
 	return nil
@@ -384,37 +539,88 @@ func lookupAPI(r funcRef, method bool) *defaultAPI {
 
 // defaultCall is the API a call reaches and the position of the name that
 // calls it.
-func (pk *pkgIndex) defaultCall(f *srcFile, call *ast.CallExpr) (*defaultAPI, token.Pos) {
+func (pk *pkgIndex) defaultCall(f *srcFile, call *ast.CallExpr, t *defaultTable) (*defaultAPI, token.Pos) {
 	switch fn := unwrapCallee(call.Fun).(type) {
 	case *ast.Ident:
 		if r, ok := ref(f, fn); ok {
-			return lookupAPI(r, false), fn.Pos()
+			return t.function(r), fn.Pos()
 		}
 	case *ast.SelectorExpr:
 		if r, ok := ref(f, fn); ok {
-			return lookupAPI(r, false), fn.Sel.Pos()
+			return t.function(r), fn.Sel.Pos()
 		}
-		a := lookupAPI(funcRef{natsPath, fn.Sel.Name}, true)
-		if a == nil || pk.isPackage(fn.X) || a.spans[0] == flushTimeout && len(call.Args) > 0 {
+		if pk.isPackage(fn.X) {
 			return nil, 0
 		}
-		if t := pk.typeOf(fn.X, 0); t != nil {
-			if pk.natsType(t, 0) != "Conn" {
-				return nil, 0
-			}
+		if a := pk.natsMethod(fn, call); a != nil {
 			return a, fn.Sel.Pos()
 		}
-		if pk.hasMethod(fn.Sel.Name) {
-			return nil, 0
+		if a := pk.busMethod(f, fn, call, t); a != nil {
+			return a, fn.Sel.Pos()
 		}
-		for i, arg := range call.Args {
-			if _, isCall := arg.(*ast.CallExpr); !isCall && (!call.Ellipsis.IsValid() || i != len(call.Args)-1) {
-				return nil, 0
-			}
-		}
-		return a, fn.Sel.Pos()
 	}
 	return nil, 0
+}
+
+func (pk *pkgIndex) natsMethod(fn *ast.SelectorExpr, call *ast.CallExpr) *defaultAPI {
+	var a *defaultAPI
+	for _, c := range defaultAPIs {
+		if c.method && c.fn == (funcRef{natsPath, fn.Sel.Name}) {
+			a = c
+		}
+	}
+	if a == nil || a.spans[0] == flushTimeout && len(call.Args) > 0 {
+		return nil
+	}
+	if t := pk.typeOf(fn.X, 0); t != nil {
+		if pk.natsType(t, 0) != "Conn" {
+			return nil
+		}
+		return a
+	}
+	if pk.hasMethod(fn.Sel.Name) {
+		return nil
+	}
+	for i, arg := range call.Args {
+		if _, isCall := arg.(*ast.CallExpr); !isCall && (!call.Ellipsis.IsValid() || i != len(call.Args)-1) {
+			return nil
+		}
+	}
+	return a
+}
+
+// busMethod is the bus method of armedSpans that a call reaches: the one on
+// the type its receiver resolves to, or, where the receiver's type is not
+// shown, the one method of that name that takes as many arguments as the call
+// passes when no other method of a scope directory or of the bus does.
+func (pk *pkgIndex) busMethod(f *srcFile, fn *ast.SelectorExpr, call *ast.CallExpr, t *defaultTable) *defaultAPI {
+	var cands []*defaultAPI
+	for _, a := range t.armed {
+		if a.method && a.fn.name == fn.Sel.Name && fits(a.decl, call) {
+			cands = append(cands, a)
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	if tp := pk.typeOf(fn.X, 0); tp != nil {
+		recv := ownType(f, tp)
+		for _, a := range cands {
+			if a.recv == recv {
+				return a
+			}
+		}
+		return nil
+	}
+	if len(cands) != 1 {
+		return nil
+	}
+	for _, d := range t.methods[fn.Sel.Name] {
+		if d != cands[0].decl && fits(d, call) {
+			return nil
+		}
+	}
+	return cands[0]
 }
 
 func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
@@ -425,7 +631,7 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 			if !ok {
 				return true
 			}
-			a, at := pk.defaultCall(f, call)
+			a, at := pk.defaultCall(f, call, t)
 			if a == nil {
 				return true
 			}
@@ -603,7 +809,7 @@ func printDefaults(t *defaultTable) {
 		return strings.Join(list, ",")
 	}
 	rows := 0
-	for _, a := range defaultAPIs {
+	for _, a := range append(defaultAPIs, t.armed...) {
 		for _, s := range a.spans {
 			for _, src := range t.sources[s] {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.id, a, s.name, src.value, src.at, names(s))
