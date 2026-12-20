@@ -32,6 +32,10 @@ func CompareRank(a, b DeliveryRank) Order {
 // prerequisite and an issue it blocks, or two prerequisites of one issue, are equal, so neither
 // holds the other. It reads no Known, as CompareRank reads none.
 func compareEffective(a, b DeliveryRank) Order {
+	// PLANTED FAULT F3b: a prerequisite that inherits b's own rank is above b.
+	if a.HasIssue && b.HasIssue && a.IssueKey != b.IssueKey && a.Ranked.Effective.Issue == b.IssueKey {
+		return Above
+	}
 	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
 		return deliveryrank.Compare(a.Effective, b.Effective)
 	})
