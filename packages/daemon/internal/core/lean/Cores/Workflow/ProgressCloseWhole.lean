@@ -294,13 +294,31 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
       rw [ht]; unfold putTask; rw [hi]; exact h2 j
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
 
+/-- A task standing at a merge step merges: the step is one of its line. -/
+theorem merges_of_stepAt {t : Task} {p : Int64} {stp : LineStep} (h : stepAt t p = (stp, true))
+    (hm : stp.phase = Merging) : merges t = true := by
+  unfold stepAt at h
+  split at h
+  · exact absurd (Prod.mk.inj h).2 Bool.false_ne_true
+  · obtain ⟨h1, -⟩ := Prod.mk.inj h
+    unfold merges
+    rw [List.any_eq_true]
+    rw [List.getD_eq_getElem?_getD] at h1
+    rcases hx : t.line[(p - 1).toNatClampNeg]? with _ | y
+    · rw [hx, Option.getD_none] at h1
+      subst h1
+      exact absurd hm (by decide)
+    · rw [hx, Option.getD_some] at h1
+      subst h1
+      exact ⟨y, List.mem_of_getElem? hx, by rw [hm]; exact beq_self_eq_true _⟩
+
 /-- **What an act inside the close keeps**: a run's end or start, a `SettleStart` (`endOverRuns`: open runs, owes and
 the effect counter alone), the snapshot and the move time write no task; the start of a task that has not started puts
 it at its first step, running, waiting for nothing or for its join; the clear of a handoff writes the rows of a running
 task that does not attest alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`) changes
 nothing, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
-agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no
-merge (`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. The stop of a
+agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent (`StartMatches`, the
+event's contract), so it does not attest, and the rows it writes are its own; at a merge, its line merges. The stop of a
 lost role and the hold of a start on the issue's children leave a hold, which the contract on acts refuses (`hn`). -/
 theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e)
     (hn : ∀ s', a = .write s' → NoHolds s') : MidKeeps x (applyAct step x a) := by
@@ -377,7 +395,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
         · exact not_attesting_of_running hT.2.2.2.1 (by rw [hw]; exact empty_ne_attestation)
         · exact not_attesting_of_running hT.2.2.2.1 (by rw [hw]; exact waitAgent_ne_attestation)
       have hmerge : stp.phase = Merging → merges (x.tasks.getD ti default) = true := fun hph =>
-        absurd (hT.2.2.2.2.2.1.symm.trans hph) hS.1
+        merges_of_stepAt hT.2.1 hph
       exact enterAgent_keeps hti rfl hidx hT.2.2.2.1 hnat hmerge
     · rw [h]
       unfold AwaitAgentRepeat.held

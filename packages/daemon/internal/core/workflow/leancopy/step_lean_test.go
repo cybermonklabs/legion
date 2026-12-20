@@ -751,7 +751,8 @@ func generateBusyRetro(seed uint64) (workflow.State, []workflow.Event) {
 	return s, events
 }
 
-// withRunningAgents gives s the runner's snapshot of the agents its running tasks hold.
+// withRunningAgents gives s the runner's snapshot of the agents its running tasks hold, a running
+// merge's merger among them (record.RunningOf lists it; LEGION's rule of 2026-12-18 03:02Z).
 func withRunningAgents(s workflow.State) workflow.State {
 	s.RunningAgentsKnown = true
 	s.RunningAgents = nil
@@ -760,7 +761,7 @@ func withRunningAgents(s workflow.State) workflow.State {
 			continue
 		}
 		step := t.Line[t.At-1]
-		if step.Owner || step.Phase == workflow.Merging || step.Claim == "" {
+		if step.Owner || step.Claim == "" {
 			continue
 		}
 		claim := step.ClaimAgent

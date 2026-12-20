@@ -58,6 +58,7 @@
       "Cores.Workflow.Faults.StartWhileBusy",
       "Cores.Workflow.StartAgentStep",
       "Cores.Workflow.Faults.StaleEntryReowes",
+      "Cores.Workflow.Faults.MergeReservesNothing",
       "Cores.Workflow.StartAgentMove",
       "Cores.Workflow.StartAgentSettle",
       "Cores.Workflow.StartAgentRelease",
@@ -5341,19 +5342,34 @@
       "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
     },
     {
-      "name": "Workflow.MergerHandOff.two_starts_owed",
-      "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_two_starts_owed"
+      "name": "Workflow.Faults.MergeReservesNothing.copy_decides",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_copy_decides"
     },
     {
-      "name": "Workflow.MergerHandOff.two_starts_by_theorem",
-      "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_two_starts_by_theorem"
+      "name": "Workflow.Faults.MergeReservesNothing.fires",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_fires"
     },
     {
-      "name": "Workflow.MergerHandOff.owed_beside_live_start",
-      "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_owed_beside_live_start"
+      "name": "Workflow.Faults.MergeReservesNothing.refutes",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.fires_beside",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_fires_beside"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.refutes_beside",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes_beside"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.control",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_control"
     },
     {
       "name": "Workflow.StartAgentStep.entered_quiet",
@@ -7621,11 +7637,6 @@
       "test": "TestLean_Progress_write_selfCovered"
     },
     {
-      "name": "Workflow.Progress.write_noMergeWaits",
-      "module": "Cores.Workflow.ProgressSelfCovered",
-      "test": "TestLean_Progress_write_noMergeWaits"
-    },
-    {
       "name": "Workflow.Progress.selfStale_selfFail_fail",
       "module": "Cores.Workflow.ProgressSelfCovered",
       "test": "TestLean_Progress_selfStale_selfFail_fail"
@@ -7806,9 +7817,9 @@
       "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
+      "name": "Workflow.Progress.Stalls.readmit_merge_stalls",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
+      "test": "TestLean_Progress_Stalls_readmit_merge_stalls"
     },
     {
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
@@ -7874,16 +7885,6 @@
       "name": "Workflow.Progress.Writes.ledger_gitHub",
       "module": "Cores.Workflow.ProgressWrites",
       "test": "TestLean_Progress_Writes_ledger_gitHub"
-    },
-    {
-      "name": "Workflow.Progress.Writes.heldStart_phase",
-      "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_heldStart_phase"
-    },
-    {
-      "name": "Workflow.Progress.Writes.closeAct_noMergeWaits",
-      "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_closeAct_noMergeWaits"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
@@ -9480,6 +9481,16 @@
       "test": "TestLean_Faults_StaleEntryReowes_refutes",
       "valid": "Workflow.Faults.StaleEntryReowes.control",
       "valid_test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "id": "merge-reserves-nothing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "refutes": "Workflow.Faults.MergeReservesNothing.HandoffDecidesOneLiveStart",
+      "witness": "Workflow.Faults.MergeReservesNothing.refutes",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes",
+      "valid": "Workflow.Faults.MergeReservesNothing.control",
+      "valid_test": "TestLean_Faults_MergeReservesNothing_control"
     },
     {
       "id": "attest-wait-keeps-owed",

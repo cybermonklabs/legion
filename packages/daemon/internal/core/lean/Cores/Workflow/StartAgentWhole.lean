@@ -7,10 +7,9 @@ import Cores.Workflow.StartAgentRelease
 The per-agent invariant `AgentInv` (the loader's contract `RunningSnapshot`, the occupants of live starts apart, and
 tasks of distinct ids) holds after every event the copy's `step` takes from a state where it holds, so
 `OneLiveStartPerAgent` holds at every state a run of the copy reaches from one that meets the contract
-(`step_keeps_one_live_start`). The merger's hand-off is among those events: a merge reserves no agent, so its
-hand-off owes the start, takes a merge already made (row 5's rule) or finds the merge in the issue's base, and
-starts no live start of an agent (`owes_merge_keeps`). So on this core the guarantee says nothing of a merger's agent
-(`MergerHandOff`, `StartAgentExclusive.lean`), until p-several-merges, where a merge reserves its merger's agent.
+(`step_keeps_one_live_start`). The merger's hand-off is among those events: a merge reserves its merger's agent as any
+step reserves its own (LEGION's rule of 2026-12-18, agreed 03:02Z), so two merges of one plan under one merger agent
+get one live start at a time, with no contract on how many tasks a plan merges.
 -/
 
 namespace Workflow
@@ -22,16 +21,23 @@ verifying), or sets the task's wait. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
   rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
-  · by_cases hstp : stp.phase = Merging
-    · rcases (owes_merge_fields s at_ start ti stp hstp).2.2.2.1 with h' | h'
-      · rw [h']
-      · have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by
-          have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
-          rw [hT.1] at hf
-          rw [hf.2.2, hT.1]
-        rw [h', hidx]
-        exact C5Frames.map_id_set rfl
-    · rw [(owes_fields s at_ start ti stp hstp).1]
+  · by_cases hm : stp.phase = Merging
+    · have hm' : (stp.phase == Merging) = true := by rw [hm]; rfl
+      by_cases hx : (takesMergeAtMove s (s.tasks.getD ti default) || ((s.tasks.getD ti default).pullState ==
+          PullRequestMerged && (s.tasks.getD ti default).pullMergedIntoIssueBase)) = true
+      · rcases (owes_taken_fields s at_ start ti stp hm hx).2.2.2.1 with ⟨h', -⟩ | h'
+        · rw [h']
+        · have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by
+            have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+            rw [hT.1] at hf
+            rw [hf.2.2, hT.1]
+          rw [h', hidx]
+          exact C5Frames.map_id_set rfl
+      · obtain ⟨h1, h2⟩ := merge_answers _ _ _ hx
+        rw [(owes_fields s at_ start ti stp (by rw [hm', Bool.true_and]; exact h1)
+          (by rw [hm', Bool.true_and]; exact h2)).1]
+    · have hm' : (stp.phase == Merging) = false := by simpa using hm
+      rw [(owes_fields s at_ start ti stp (by rw [hm']; rfl) (by rw [hm']; rfl)).1]
   · rw [(held_fields s at_ start ti stp since hT hk).1, List.map_set]
     have hti : ti < s.tasks.length := by
       have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])

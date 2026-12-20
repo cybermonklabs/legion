@@ -116,7 +116,7 @@ theorem invAt_refShape {s : State} {t : Core.Time} {r : Report} {out : State × 
 /-- `Contract`'s run coherence (`RunsApart`). -/
 theorem contract_runsApart {s : State} (h : Contract s) : RunsApart s := by
   obtain ⟨-, -, -, -, -, -, -, -, h9, -⟩ := h
-  exact h9.1
+  exact h9
 
 theorem runsApart_of {s : State} (h : InvAt P s) : RunsApart s := contract_runsApart h.1
 

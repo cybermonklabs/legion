@@ -27,10 +27,11 @@ namespace Workflow.ProgressEventsFindings
 
 open Workflow Progress
 
-/-- Unfold the statement's predicates the kernel decides, then decide. -/
+/-- Unfold the statement's predicates the kernel decides, then decide. `StartMatches` stays folded, for its own
+instance (`Progress.lean`) to decide it: no instance search decides its unfolded form. -/
 macro "kdecide" : tactic => `(tactic| (
   try dsimp only [Rows.Contract, Rows.ImplementsAtSteps, OneMerge, OwesApart, EntriesBelow, RunsApart, NoHolds,
-    Occupants, Readmitted, StartMatches, IdleCarried, IdsPositive]
+    Occupants, Readmitted, IdleCarried, IdsPositive]
   decide +kernel))
 
 def implStep : LineStep :=

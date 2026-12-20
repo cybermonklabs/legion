@@ -583,11 +583,13 @@ def leftAgents (s : State) (task : String) : List AgentOccupant :=
 
 /-- The running agents once the step `step` of `t` starts under `claim` (doc.go "State": RunningAgents is the
 running-step snapshot, by task, with each step's planned agent and actual claim agent, which each move updates inside
-the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go "A step or retro
-place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task with an id, and a
-claim), `t`'s occupant, not held by children, is put in by task; otherwise they are `s`'s. -/
+the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go's Tasks: "a
+step place, a retro place and a merge place each wait for their own agent", not the owner's, of a task of a plan,
+read as `AgentBusy` reads it: a task with an id, and a claim), `t`'s occupant, not held by children, is put in by
+task; otherwise they are `s`'s. A merge's merger is an agent as any other (LEGION's rule of 2026-12-18, agreed
+03:02Z). -/
 def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : List AgentOccupant :=
-  if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
+  if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false then
     put s.runningAgents
       { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
         claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
@@ -2333,6 +2335,34 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
     simp only [tellEnded_pr, rememberRunningAgent_pr, mootOwed_eq, owe_eq, List.append_assoc] <;>
     split <;> rfl
 
+set_option maxHeartbeats 2000000 in
+/-- An entry that takes no merge (`ht`) and finds none in the issue's base (`hmb`) owes its task, at a merge as at any
+other step: one `owe_task` more than it was handed. A merge waits for its merger's agent (LEGION's rule of 2026-12-18,
+agreed 03:02Z), so a hand-off of a merger's start reaches this case. -/
+theorem owes_enterReady_owing (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
+    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = false) :
+    Rows.count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed) =
+      Rows.count (fun e => e.kind == EffectOweTask) st + 1 := by
+  have hmo : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectOweTask) e = false := by
+    intro e h
+    simp [h, EffectMoot, EffectOweTask]
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite',
+    Rows.count_emit, Rows.count_tellEnded, Rows.count_forget, Rows.count_remember, Rows.count_rememberHeld,
+    Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo, Rows.count_mk, Rows.owes_owe,
+    takesMergeAtMove_mootOwed, takesMergeAtMove_rows, takesMergeAtMove_mootAgentTask, ht, hmb,
+    Bool.false_eq_true, ↓reduceIte]
+  simp (config := { decide := true }) only [EffectOweTask, EffectNotice, EffectOpen, EffectTellCloseHolds,
+    Rows.count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (simp; omega)
+    | (simp_all; done)
+
 theorem holdRetro_eq (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
     let fresh := !t.retroHeldTold.contains hold.code
     let t' := { t with
@@ -2966,8 +2996,7 @@ theorem rememberRunningAgent_agents (st : Stepping) (t : Task) (step : LineStep)
     (rememberRunningAgent st t step claim).s.runningAgents = startedAgents st.s t step claim := by
   unfold rememberRunningAgent startedAgents
   cases hk : st.s.runningAgentsKnown <;> cases ho : step.owner <;>
-    by_cases hi : t.id = "" <;> by_cases hc : claim = "" <;> by_cases hm : step.phase = Merging <;>
-    simp [hk, hi, hc, hm]
+    by_cases hi : t.id = "" <;> by_cases hc : claim = "" <;> simp [hk, hi, hc]
 
 /-- `rememberRunningAgent` changes only the running agents, to what `startedAgents` states. -/
 theorem rememberRunningAgent_started (q : Stepping) (t : Task) (step : LineStep) (claim : String) :

@@ -25,19 +25,14 @@ per-agent property holds only where that snapshot is whole, so the statement nam
   at its place is stored under, else the line's).
 
 `handoff_keeps_one_live_start` proves that a hand-off keeps the contract and keeps the occupants apart
-(`OccupantsApart`), so `OneLiveStartPerAgent` holds of every state a hand-off leaves when both hold of the input. The
-merger's hand-off is one of them, with no premise on the start's phase and no contract on how many tasks a plan
-merges: on this core a merge reserves no agent, as a merge and a step its owner works reserve none in Go (`Reserves`;
-`agentBusyUnder`'s guard, `core/workflow/step.go:465`), so the hand-off finds the agent free and records no occupant,
-and whether it owes the start, takes a merge already made (row 5's rule) or finds the merge in the issue's base, it
-changes no other task's live start (`owes_merge_keeps`).
-
-That is the guarantee's limit on this core: it says nothing of a merger's agent. Kernel-checked in `MergerHandOff`, a
-merger agent is owed two starts at once, of two merges of one plan under one merger claim (`two_starts_owed`), and a
-merger's start is owed while a non-merge start of the same agent is live (`owed_beside_live_start`). Plan validation
-does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:836-840`), a rule the
-several-merges work lifts, and lets a plan name one agent for a merge and for another step (`AgentOf`,
-`plan/validate.go:826`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
+(`OccupantsApart`), so `OneLiveStartPerAgent` holds of every state a hand-off leaves when both hold of the input. A
+merge reserves its merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed 03:02Z), so the
+merger's hand-off is covered too, with no premise on the start's phase and no contract on how many tasks a plan
+merges: where the agent is free the hand-off owes the start and records the merge's occupant as any step's
+(`owes_keeps`); where it takes a merge already made (row 5's rule), its task leaves running; and where the merge went
+into the issue's base it reserves nothing (`owes_taken_keeps`). Two merges of one plan under one merger agent, or a
+merge and another step of one agent, get one live start at a time: `Faults/MergeReservesNothing.lean` plants #10082's
+rule, a merge that never finds its agent busy, and this guarantee refutes it on both.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
 leaves y out, and the copy owes w a start under the same agent too.
@@ -63,12 +58,18 @@ def LiveTask (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
 
 /-- The step a task stands at reserves an agent (`agentBusyUnder`'s guard): the task has an id and a claim, the step
-stands, and it is neither the owner's nor a merge, nor an acceptance. An acceptance makes no start: the entry of an
-accepting step puts its run and tells the owner, and emits no `owe_task` and reads no agent (`enter`'s accepting
-branch, `Step.lean`; the architect accepts by `sign_off`, which `report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
+stands, and it is not the owner's, nor an acceptance, nor a merge whose own pull request went into another issue's
+branch. A merge reserves its merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed
+03:02Z), but the entry of a merge whose own pull request merged into another issue's branch tells the phase
+finished (R24, `enterReady`'s merged-base branch): it owes no start and records no occupant. The entry of a merge
+already made takes it (`takeMerge`) and leaves the task verifying, so no live start of it remains and that case
+needs no exception here. An acceptance makes no start either: the entry of an accepting step puts its run and tells
+the owner, and emits no `owe_task` and reads no agent (`enter`'s accepting branch, `Step.lean`; the architect accepts
+by `sign_off`, which `report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
 def Reserves (s : State) (t : Task) : Prop :=
   t.id ≠ "" ∧ (stepAt t t.«at»).2 = true ∧ claimOf s t t.«at» ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
-    (stepAt t t.«at»).1.phase ≠ Merging ∧ (stepAt t t.«at»).1.phase ≠ Accepting
+    (stepAt t t.«at»).1.phase ≠ Accepting ∧
+    ¬ ((stepAt t t.«at»).1.phase = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true)
 
 instance (s : State) (t : Task) : Decidable (Reserves s t) := by unfold Reserves; infer_instance
 
@@ -367,10 +368,13 @@ theorem held_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   · unfold AwaitAgentRepeat.held
     rw [waitAgent_eq, hra, mootOwed_eq]
 
-/-- The free answer's state, at a step that is no merge: the tasks are the input's, the start is owed, and where the
-step reserves an agent its occupant is recorded. -/
+/-- The free answer's state where the entry owes the start (no merge it takes, and none in the issue's base): the
+tasks are the input's, the start is owed, and where the step reserves an agent its occupant is recorded, a merge's as
+any step's. -/
 theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (hm : step.phase ≠ Merging) :
+    (ht : (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false)
+    (hmb : (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
+      (s.tasks.getD ti default).pullMergedIntoIssueBase) = false) :
     let t := s.tasks.getD ti default
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧
@@ -382,7 +386,6 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
       if (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true
       then s.runningAgents else put s.runningAgents (handed s t step start.claim) byTask := by
   intro t m
-  have hm' : (step.phase == Merging) = false := by simpa using hm
   have hte : ∀ x : Stepping, tellEnded x default = x := by
     intro x
     unfold tellEnded
@@ -390,79 +393,46 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
     simp only [this, Bool.false_eq_true, ↓reduceIte]
   unfold AwaitAgentRepeat.owes
   rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
-    start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
-  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hte]
+    start.reason default start.failed ht hmb, hte]
   unfold rememberRunningAgent
   dsimp only
-  split
-  · rename_i hg
-    have hg' : (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
-      simpa [hm'] using hg
-    rw [if_pos hg']
-    exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
-  · rename_i hg
-    have hg' : ¬ (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
-      simpa [hm'] using hg
-    rw [if_neg hg']
-    exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
+  split <;> split <;> exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
-/-- The free answer's state at a merge: a merge reserves no agent, so the running agents are the input's
-(`rememberRunningAgent` records none at a merge); the tasks are the input's, or the handed task taken to verifying
-where the hand-off takes a merge already made (row 5's rule, `takeMerge`); and every task owed but the handed one is
-owed still. -/
-theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (hm : step.phase = Merging) :
+/-- The free answer's state at a merge the entry takes (row 5's rule, `takeMerge`) or finds in the issue's base: the
+running agents are the input's; the tasks are the input's, the merge in the issue's base, or the handed task left
+verifying; and no start is owed that was not. -/
+theorem owes_taken_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+    (hm : step.phase = Merging)
+    (hx : (takesMergeAtMove s (s.tasks.getD ti default) || ((s.tasks.getD ti default).pullState ==
+      PullRequestMerged && (s.tasks.getD ti default).pullMergedIntoIssueBase)) = true) :
     let t := s.tasks.getD ti default
     (AwaitAgentRepeat.owes s at_ start ti step).s.runningAgentsKnown = s.runningAgentsKnown ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.runningAgents = s.runningAgents ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.ownArchitect = s.ownArchitect ∧
-    ((AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∨
+    (((AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧ t.pullState = PullRequestMerged ∧
+        t.pullMergedIntoIssueBase = true) ∨
       (AwaitAgentRepeat.owes s at_ start ti step).s.tasks =
         s.tasks.set (taskIndex s.tasks t.id).1 { t with state := TaskVerifying }) ∧
-    ∀ o ∈ (AwaitAgentRepeat.owes s at_ start ti step).s.owed, o.task ≠ t.id → o ∈ s.owed := by
+    ∀ o ∈ (AwaitAgentRepeat.owes s at_ start ti step).s.owed, o ∈ s.owed := by
   intro t
   have hm' : (step.phase == Merging) = true := by rw [hm]; rfl
-  have hr : ∀ q : Stepping, rememberRunningAgent q t step start.claim = q := by
-    intro q
-    unfold rememberRunningAgent
-    simp only [hm', Bool.or_true, ↓reduceIte]
-  have hkept : ∀ (l : List Owed) (n : Owed),
-      ∀ o ∈ l.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n],
-        o.task ≠ n.task → o ∈ l := by
-    intro l n o ho hne
-    rcases List.mem_append.1 ho with h | h
-    · exact (List.mem_filter.1 h).1
-    · rw [List.mem_singleton] at h
-      exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
   cases htk : takesMergeAtMove s (s.tasks.getD ti default)
-  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+  · -- the merge in the issue's base
+    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         false := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
-    cases hb : ((s.tasks.getD ti default).pullState == PullRequestMerged &&
-        (s.tasks.getD ti default).pullMergedIntoIssueBase)
-    · -- the start owed
-      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) =
-          false := by
-        show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
-          (s.tasks.getD ti default).pullMergedIntoIssueBase) = false
-        rw [hm', Bool.true_and, hb]
-      rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
-        start.reason default start.failed ht hmb, hr, tellEnded_spec]
-      split
-      · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
-      · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
-    · -- the merge already in the issue's base
-      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) =
-          true := by
-        show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
-          (s.tasks.getD ti default).pullMergedIntoIssueBase) = true
-        rw [hm', Bool.true_and, hb]
-      rw [enterReady_agent_mergedBase { s, effects := [], «at» := at_ } t step start.claim start.movedBack
-        start.report start.reason default start.failed ht hmb, tellEnded_spec]
-      exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
+    rw [htk, Bool.false_or] at hx
+    have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = true := by
+      show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
+        (s.tasks.getD ti default).pullMergedIntoIssueBase) = true
+      rw [hm', Bool.true_and]
+      exact hx
+    rw [enterReady_agent_mergedBase { s, effects := [], «at» := at_ } t step start.claim start.movedBack
+      start.report start.reason default start.failed ht hmb, tellEnded_spec]
+    simp only [Bool.and_eq_true, beq_iff_eq] at hx
+    exact ⟨rfl, rfl, rfl, Or.inl ⟨rfl, hx.1, hx.2⟩, fun o ho => (List.mem_filter.1 ho).1⟩
   · -- the merge already made taken (row 5's rule)
     have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         true := by
@@ -470,14 +440,14 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
       rw [htk, hm']; rfl
     rw [enterReady_agent_take { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
       start.reason default start.failed ht, takeMerge_eq, tellEnded_spec]
-    exact ⟨rfl, rfl, rfl, Or.inr rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
+    exact ⟨rfl, rfl, rfl, Or.inr rfl, fun o ho => (List.mem_filter.1 ho).1⟩
 
 /-! ## A free hand-off reads every occupant -/
 
 /-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children,
 holds that agent. -/
 theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i : AgentIdentity}
-    (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "") (hm : step.phase ≠ Merging)
+    (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "")
     (ho : step.owner = false) (hf : agentBusyUnder s t step claim i = false) :
     ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch i ⟨b.agent, b.claimAgent⟩ = false := by
@@ -489,7 +459,7 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
       unfold RunsUnder
       rw [if_pos hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
-    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
+    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
 
@@ -641,10 +611,14 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     exact hap a (mem_forgotten ha) b (mem_forgotten hb) hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1
       (back _ hlb).1
 
-/-- The free answer keeps the contract and the occupants apart. -/
+/-- The free answer where the entry owes the start keeps the contract and the occupants apart, at a merge as at any
+step. -/
 theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hF : AwaitAgentRepeat.Free s start ti step)
-    (hm : step.phase ≠ Merging) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
+    (ht : (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false)
+    (hmb : (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
+      (s.tasks.getD ti default).pullMergedIntoIssueBase) = false)
+    (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧ OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
   have hti : ti < s.tasks.length := by
@@ -663,7 +637,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
     rw [hT.1] at h
     exact h.2.2
-  obtain ⟨htasks, hkk, harch, ⟨n, hnt, hnp, hnr, howed⟩, hra⟩ := owes_fields s at_ start ti step hm
+  obtain ⟨htasks, hkk, harch, ⟨n, hnt, hnp, hnr, howed⟩, hra⟩ := owes_fields s at_ start ti step ht hmb
   generalize hS : (AwaitAgentRepeat.owes s at_ start ti step).s = S at htasks hkk harch howed hra
   generalize htdef : s.tasks.getD ti default = t at hstep hclaim hfree hsame hnt hnp hnr howed hra hidT
   have hlive : ∀ u : Task, u.id ≠ t.id → (LiveTask S u ↔ LiveTask s u) := by
@@ -699,11 +673,11 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   · -- the step reserves no agent: no occupant is recorded
     simp only [Bool.not_true, Bool.false_or, hg, ↓reduceIte] at hra
     have hnores : ¬ Reserves S t := by
-      rintro ⟨h1, -, h3, h4, h5, -⟩
-      rw [hstep] at h4 h5
-      simp only at h4 h5
+      rintro ⟨h1, -, h3, h4, -⟩
+      rw [hstep] at h4
+      simp only at h4
       rw [claimOf_frame harch, hclaim] at h3
-      simp [h1, h3, h4, h5] at hg
+      simp [h1, h3, h4] at hg
     have hagent : ∀ u : Task, agentOf S u = agentOf s u := by
       intro u
       unfold agentOf
@@ -762,7 +736,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         (by simp [handed, startIdentity_claim_ne s t step hc])
         (fun x hx => by simp only [Bool.and_eq_true, beq_iff_eq] at hx; exact hx.1.1)]
       exact ⟨startIdentity_planned s t step start.claim, rfl⟩
-    have hvfree := free_apart hk hid hc hm ho' hfree
+    have hvfree := free_apart hk hid hc ho' hfree
     refine ⟨⟨by rw [hkk]; exact hk, hsorted', ?_⟩, ?_⟩
     · intro u hu hlu hru
       rw [htasks] at hu
@@ -783,11 +757,13 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) hac hbc (hliveId _ hat hla)
             (hliveId _ hbt hlb)
 
-/-- The free answer at a merge keeps the contract and leaves every occupant of a live start apart, whatever the other
-tasks at a merge under the same agent: the handed task reserves no agent, and every other task's live start, its
-reservation and its agent are the input's. -/
-theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+/-- The free answer at a merge the entry takes or finds in the issue's base keeps the contract and leaves every
+occupant of a live start apart: the handed task is no live start that reserves an agent (verifying, or a merge in the
+issue's base), and every other task's live start, its reservation and its agent are the input's. -/
+theorem owes_taken_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hm : step.phase = Merging)
+    (hx : (takesMergeAtMove s (s.tasks.getD ti default) || ((s.tasks.getD ti default).pullState ==
+      PullRequestMerged && (s.tasks.getD ti default).pullMergedIntoIssueBase)) = true)
     (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧
       OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
@@ -801,29 +777,28 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   have hsame : ∀ u ∈ s.tasks, u.id = (s.tasks.getD ti default).id → u = s.tasks.getD ti default :=
     fun u hu hut => same_task hd hti hu hut
   have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by rw [hidT, hT.1]
-  obtain ⟨hkk, hra, harch, htasks, howed⟩ := owes_merge_fields s at_ start ti step hm
+  obtain ⟨hkk, hra, harch, htasks, howed⟩ := owes_taken_fields s at_ start ti step hm hx
   generalize hS : (AwaitAgentRepeat.owes s at_ start ti step).s = S at hkk hra harch htasks howed
   rw [hidx] at htasks
-  generalize htdef : s.tasks.getD ti default = t at hidT hstep hsame htasks howed
-  -- a task of the answer is the handed one, at its merge, or a task of the input of another id
-  have hcases : ∀ u ∈ S.tasks, (u.id = t.id ∧ stepAt u u.«at» = (step, true)) ∨ (u ∈ s.tasks ∧ u.id ≠ t.id) := by
+  generalize htdef : s.tasks.getD ti default = t at hidT hstep hsame htasks
+  -- a task of the answer is the handed one, no live start that reserves an agent, or a task of the input of another id
+  have hcases : ∀ u ∈ S.tasks, (u.id = t.id ∧ ¬ (LiveTask S u ∧ Reserves S u)) ∨ (u ∈ s.tasks ∧ u.id ≠ t.id) := by
     intro u hu
-    rcases htasks with h | h <;> rw [h] at hu
+    rcases htasks with ⟨h, hps, hpb⟩ | h <;> rw [h] at hu
     · by_cases hut : u.id = t.id
-      · exact Or.inl ⟨hut, by rw [hsame u hu hut]; exact hstep⟩
+      · refine Or.inl ⟨hut, fun ⟨_, hr⟩ => ?_⟩
+        rw [hsame u hu hut] at hr
+        obtain ⟨-, -, -, -, -, h6⟩ := hr
+        rw [hstep] at h6
+        exact h6 ⟨hm, hps, hpb⟩
       · exact Or.inr ⟨hu, hut⟩
     · rcases set_cases hd hti hu with rfl | ⟨hu', hne⟩
-      · exact Or.inl ⟨rfl, hstep⟩
+      · exact Or.inl ⟨rfl, fun ⟨hl, _⟩ => (show TaskVerifying ≠ TaskRunning by decide) hl.1⟩
       · exact Or.inr ⟨hu', htdef ▸ hne⟩
-  have hnores : ∀ u ∈ S.tasks, u.id = t.id → ¬ Reserves S u := by
-    rintro u hu hut ⟨-, -, -, -, h5, -⟩
-    rcases hcases u hu with ⟨-, hs⟩ | ⟨-, hne⟩
-    · rw [hs] at h5; exact h5 hm
-    · exact hne hut
-  have hlive : ∀ u : Task, u.id ≠ t.id → LiveTask S u → LiveTask s u := by
-    rintro u hut ⟨h1, h2, h3 | ⟨o, ho, hot, hop, hor⟩⟩
+  have hlive : ∀ u : Task, LiveTask S u → LiveTask s u := by
+    rintro u ⟨h1, h2, h3 | ⟨o, ho, hot, hop, hor⟩⟩
     · exact ⟨h1, h2, Or.inl h3⟩
-    · exact ⟨h1, h2, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
+    · exact ⟨h1, h2, Or.inr ⟨o, howed o ho, hot, hop, hor⟩⟩
   have hres : ∀ u : Task, Reserves S u ↔ Reserves s u := by
     intro u
     unfold Reserves
@@ -834,18 +809,21 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     rw [claimOf_frame harch, startIdentity_frame hkk hra]
   refine ⟨⟨by rw [hkk]; exact hk, by rw [hra]; exact hsorted, ?_⟩, ?_⟩
   · intro u hu hlu hru
-    rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
-    · exact absurd hru (hnores u hu hut)
-    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu' (hlive u hut hlu) ((hres u).1 hru)
+    rcases hcases u hu with ⟨-, hno⟩ | ⟨hu', -⟩
+    · exact absurd ⟨hlu, hru⟩ hno
+    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu' (hlive u hlu) ((hres u).1 hru)
       exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
   · intro a ha b hb hab hac hbc hla hlb
     rw [hra] at ha hb
     have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
       rintro x ⟨u, hu, hux, hlu, hru⟩
-      rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
-      · exact absurd hru (hnores u hu hut)
-      · exact ⟨⟨u, hu', hux, hlive u hut hlu, (hres u).1 hru⟩, by rw [← hux, ← hidT]; exact hut⟩
+      rcases hcases u hu with ⟨-, hno⟩ | ⟨hu', hut⟩
+      · exact absurd ⟨hlu, hru⟩ hno
+      · exact ⟨⟨u, hu', hux, hlive u hlu, (hres u).1 hru⟩, by rw [← hux, ← hidT]; exact hut⟩
     exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
+
+/-- The three answers of an entry at a merge: it takes the merge, finds it in the issue's base, or owes the start. -/
+theorem merge_answers : ∀ b c d : Bool, ¬ (b || (c && d)) = true → b = false ∧ (c && d) = false := by decide
 
 /-- The free answer keeps the contract and the occupants apart, at a merge or any other step. -/
 theorem owes_answer_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
@@ -854,8 +832,15 @@ theorem owes_answer_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧
       OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
   by_cases hm : step.phase = Merging
-  · exact owes_merge_keeps s at_ start ti step hd hT hm hsnap hap
-  · exact owes_keeps s at_ start ti step hd hT hF hm hsnap hap
+  · have hm' : (step.phase == Merging) = true := by rw [hm]; rfl
+    by_cases hx : (takesMergeAtMove s (s.tasks.getD ti default) || ((s.tasks.getD ti default).pullState ==
+        PullRequestMerged && (s.tasks.getD ti default).pullMergedIntoIssueBase)) = true
+    · exact owes_taken_keeps s at_ start ti step hd hT hm hx hsnap hap
+    · obtain ⟨h1, h2⟩ := merge_answers _ _ _ hx
+      exact owes_keeps s at_ start ti step hd hT hF (by rw [hm', Bool.true_and]; exact h1)
+        (by rw [hm', Bool.true_and]; exact h2) hsnap hap
+  · have hm' : (step.phase == Merging) = false := by simpa using hm
+    exact owes_keeps s at_ start ti step hd hT hF (by rw [hm']; rfl) (by rw [hm']; rfl) hsnap hap
 
 end StartAgent
 
@@ -863,9 +848,9 @@ open StartAgent in
 /-- A hand-off decides the start it is handed against every other live start. Where the occupants of the live
 starts but the handed task's are apart, and the snapshot is whole, the hand-off leaves the snapshot whole and those
 occupants apart; and where it answers (it owes the start, or holds it in a wait), it leaves every occupant of a live
-start apart, so at most one live start per agent. The merger's start among them; but on this core a merge reserves no
-agent, so the guarantee says nothing of a merger's agent (`MergerHandOff.two_starts_owed`,
-`MergerHandOff.owed_beside_live_start`), until p-several-merges, where a merge reserves its merger's agent. -/
+start apart, so at most one live start per agent. The merger's start among them, whose merge reserves its merger's
+agent: two merges of one plan under one merger agent, or a merge and another step of one agent, get one live start
+at a time (`Faults/MergeReservesNothing.lean`). -/
 theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s e.agentStart.task) :
     RunningSnapshot (step s e).1 ∧ OccupantsApartBut (step s e).1 e.agentStart.task ∧
@@ -881,8 +866,7 @@ theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = Ev
     exact ⟨h1, apartBut_of h2 _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
 
 /-- Where every occupant of a live start is apart before a hand-off, it is after: at most one live start per agent at
-every hand-off, the merger's among them. On this core a merge reserves no agent, so this says nothing of a merger's
-agent (`MergerHandOff`), until p-several-merges, where a merge reserves its merger's agent. -/
+every hand-off, the merger's among them. -/
 theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApart s) :
     RunningSnapshot (step s e).1 ∧ OccupantsApart (step s e).1 ∧ OneLiveStartPerAgent (step s e).1 := by
@@ -949,83 +933,6 @@ theorem snapshot_without_y_breaks :
 
 end SnapshotFault
 
-/-! ## The limit on this core: a merge reserves no agent
-
-Tasks `a` and `b` of one issue stand at their merge, place 6, under the one merger claim `m`, and the record lists
-both as running steps. Each merger start handed is owed at once, since a merge reserves no agent: two starts of `m`
-owed together, as Go's `agentBusy` answers (`core/workflow/step.go:465`). Neither reserves an agent, so
-`handoff_keeps_one_live_start` covers both hand-offs (`two_starts_by_theorem`), with no premise on the start's phase
-and no contract that a plan merges one task (`plan/validate.go:836-840`, which the several-merges work lifts). In the
-same way a merger's start is owed while another task's non-merge start of the merger's agent is live
-(`owed_beside_live_start`). Both are the states p-several-merges's busy rule for a merge answers otherwise. -/
-
-namespace MergerHandOff
-
-/-- The merger's start of task `id`: its merge step at place 6, on claim `m`. -/
-def mergerStart (id : String) : Owe :=
-  { (default : Owe) with claim := "m", role := Merger, task := id, place := 6, phase := Merging }
-
-/-- Tasks `a` and `b` at their merge, both running steps of the record under the claim `m`. -/
-def twoMerges : State :=
-  { Witness.at_ 6 with
-    runningAgentsKnown := true,
-    tasks := [{ Witness.task with «at» := 6 }, { Witness.task with id := "b", «at» := 6 }],
-    runningAgents := [{ task := "a", place := 6, agent := "", claimAgent := "m", childrenHeld := false },
-                      { task := "b", place := 6, agent := "", claimAgent := "m", childrenHeld := false }] }
-
-def handA : Event := NewAwaitAgent 300 (mergerStart "a")
-
-def handB : Event := NewAwaitAgent 310 (mergerStart "b")
-
-/-- The state meets the theorem's hypotheses, and both hand-offs owe their start at once: two starts of the merger
-agent `m` owed together. -/
-theorem two_starts_owed :
-    (twoMerges.tasks.map (·.id)).Nodup ∧ RunningSnapshot twoMerges ∧ OccupantsApart twoMerges ∧
-    (step twoMerges handA).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    ((step twoMerges handA).1.tasks.map (·.id)).Nodup ∧
-    (step (step twoMerges handA).1 handB).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    (step (step twoMerges handA).1 handB).1.owed.map (fun o => (o.task, o.place, o.role, o.claim)) =
-      [("a", 6, Merger, "m"), ("b", 6, Merger, "m")] := by
-  decide +kernel
-
-/-- The theorem covers both merger hand-offs: at most one live start per agent after them. -/
-theorem two_starts_by_theorem : OneLiveStartPerAgent (step (step twoMerges handA).1 handB).1 :=
-  have h := two_starts_owed
-  have hA := handoff_keeps_one_live_start twoMerges handA rfl h.1 h.2.1 h.2.2.1
-  (handoff_keeps_one_live_start (step twoMerges handA).1 handB rfl h.2.2.2.2.1 hA.1 hA.2.1).2.2
-
-/-- The merge step and the implementer step of one line name the one planned agent `x`, which plan validation allows
-(`AgentOf`, `plan/validate.go:826`). -/
-def lineX : List LineStep :=
-  [Witness.stepOf Planning Planner "p", { Witness.stepOf Implementing Implementer "i" true with agent := "x" },
-   Witness.stepOf Testing Tester "t", Witness.stepOf Reviewing Reviewer "v", Witness.stepOf Retro Implementer "i",
-   { Witness.stepOf Merging Merger "m" with agent := "x" }]
-
-/-- Task `a` at its merge and task `b` at its implementer step, both on the line `lineX`: `b` runs under the agent
-`x` with no wait, a live start that reserves `x`. -/
-def mergeBesideWork : State :=
-  { Witness.at_ 6 with
-    runningAgentsKnown := true,
-    tasks := [{ Witness.task with line := lineX, «at» := 6 }, { Witness.task with id := "b", line := lineX, «at» := 2 }],
-    runningAgents := [{ task := "a", place := 6, agent := "x", claimAgent := "m", childrenHeld := false },
-                      { task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
-
-/-- The merger's start of `a` is owed at once while `b`'s live start holds the agent `x` that start runs as: a merge
-reads no agent. The state meets the theorem's hypotheses, and the guarantee holds after the hand-off only because
-`a`'s start reserves nothing. -/
-theorem owed_beside_live_start :
-    (mergeBesideWork.tasks.map (·.id)).Nodup ∧ RunningSnapshot mergeBesideWork ∧ OccupantsApart mergeBesideWork ∧
-    (step mergeBesideWork handA).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    (step mergeBesideWork handA).1.owed.map (fun o => (o.task, o.role)) = [("a", Merger)] ∧
-    LiveTask (step mergeBesideWork handA).1 ((step mergeBesideWork handA).1.tasks.getD 1 default) ∧
-    Reserves (step mergeBesideWork handA).1 ((step mergeBesideWork handA).1.tasks.getD 1 default) ∧
-    agentsMatch (agentOf (step mergeBesideWork handA).1 ((step mergeBesideWork handA).1.tasks.getD 1 default))
-      (startIdentity mergeBesideWork (mergeBesideWork.tasks.getD 0 default) (lineX.getD 5 default) "m") = true ∧
-    OneLiveStartPerAgent (step mergeBesideWork handA).1 := by
-  decide +kernel
-
-end MergerHandOff
-
 /-- info: 'Workflow.handoff_decides_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handoff_decides_one_live_start
 /-- info: 'Workflow.handoff_keeps_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1038,11 +945,5 @@ end MergerHandOff
 #guard_msgs in #print axioms SnapshotFault.snapshot_with_y_by_theorem
 /-- info: 'Workflow.SnapshotFault.snapshot_without_y_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SnapshotFault.snapshot_without_y_breaks
-/-- info: 'Workflow.MergerHandOff.two_starts_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergerHandOff.two_starts_owed
-/-- info: 'Workflow.MergerHandOff.two_starts_by_theorem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergerHandOff.two_starts_by_theorem
-/-- info: 'Workflow.MergerHandOff.owed_beside_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergerHandOff.owed_beside_live_start
 
 end Workflow

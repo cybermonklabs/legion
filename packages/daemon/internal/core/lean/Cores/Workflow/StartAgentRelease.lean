@@ -381,9 +381,9 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
         (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
     refine inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap ?_)
-    rintro ⟨-, -, -, -, -, hmg, -⟩
+    rintro ⟨-, -, -, -, -, -, hmg⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hmg (by rw [hstep]; exact hmb.1.1)
+    exact hmg ⟨by rw [hstep]; exact hmb.1.1, hmb.1.2, hmb.2⟩
   have hmb' : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
       t2.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start is owed
@@ -394,8 +394,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm [n]
       (fun o ho => by rw [List.mem_singleton.1 ho, hn, h2id]) (by rw [hSo, hHk.owed]))
   have hSk' : S.runningAgentsKnown = true := (hSk.trans hHk.known).trans hk
-  by_cases hg : H.s.runningAgentsKnown = true ∧ t2.id ≠ "" ∧ claim ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
-      (stepAt t t.«at»).1.phase ≠ Merging
+  by_cases hg : H.s.runningAgentsKnown = true ∧ t2.id ≠ "" ∧ claim ≠ "" ∧ (stepAt t t.«at»).1.owner = false
   · -- the step reserves an agent: its occupant is put in, under the agent the release read free
     have hI : startIdentity H.s t2 (stepAt t t.«at»).1 claim = startIdentity B t (stepAt t t.«at»).1 claim :=
       startIdentity_congr hHk.known hHk.agents h2id h2at _ _
@@ -430,15 +429,13 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       unfold startedAgents
       rw [ite_eq_right hg, hHk.agents]
     refine inv_of_frame F (put_quiet F (Or.inl hra) hsnap hap ?_)
-    rintro ⟨-, hid, -, hcl, how, hmg, -⟩
+    rintro ⟨-, hid, -, hcl, how, -, -⟩
     apply hg
-    refine ⟨hHk.known.trans hk, hid, ?_, ?_, ?_⟩
+    refine ⟨hHk.known.trans hk, hid, ?_, ?_⟩
     · rw [← hclaim2 S (hSa.trans hHk.arch)]
       exact hcl
     · rw [← hstep]
       exact how
-    · rw [← hstep]
-      exact hmg
 
 /-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
 `holdsStart` holds the task: its retro waits for children, or it waits for its open children. -/

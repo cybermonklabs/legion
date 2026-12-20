@@ -218,8 +218,8 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
     obtain ⟨o, ho, h1, h2, h3⟩ := h
     exact ⟨o, hR.keep ho (hfree o ho), h1, h2, h3⟩
   · rw [ite_eq_right hkn] at h ⊢
-    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
-    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, h7, by rw [hc]; exact h8⟩
+    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7⟩ := h
+    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, by rw [hc]; exact h7⟩
     rw [ht]
     refine mem_set_of_ne hu fun he => ?_
     rw [← he, h4] at hT

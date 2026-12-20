@@ -86,8 +86,7 @@ func TestLean_owed_start_not_checked_again(t *testing.T) {
 var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
 	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
 	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
-	"Workflow.SnapshotFault.snapshot_without_y_breaks", "Workflow.MergerHandOff.two_starts_owed",
-	"Workflow.MergerHandOff.two_starts_by_theorem", "Workflow.MergerHandOff.owed_beside_live_start")
+	"Workflow.SnapshotFault.snapshot_without_y_breaks")
 
 func TestLean_handoff_decides_one_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
@@ -105,14 +104,29 @@ func TestLean_SnapshotFault_snapshot_with_y_by_theorem(t *testing.T) {
 func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
 }
-func TestLean_MergerHandOff_two_starts_owed(t *testing.T) {
-	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_owed")
+
+var mergeReservesNothing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeReservesNothing",
+	"Workflow.Faults.MergeReservesNothing.copy_decides", "Workflow.Faults.MergeReservesNothing.fires",
+	"Workflow.Faults.MergeReservesNothing.refutes", "Workflow.Faults.MergeReservesNothing.fires_beside",
+	"Workflow.Faults.MergeReservesNothing.refutes_beside", "Workflow.Faults.MergeReservesNothing.control")
+
+func TestLean_Faults_MergeReservesNothing_copy_decides(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.copy_decides")
 }
-func TestLean_MergerHandOff_two_starts_by_theorem(t *testing.T) {
-	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_by_theorem")
+func TestLean_Faults_MergeReservesNothing_fires(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.fires")
 }
-func TestLean_MergerHandOff_owed_beside_live_start(t *testing.T) {
-	startAgentExclusive.Check(t, "Workflow.MergerHandOff.owed_beside_live_start")
+func TestLean_Faults_MergeReservesNothing_refutes(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.refutes")
+}
+func TestLean_Faults_MergeReservesNothing_fires_beside(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.fires_beside")
+}
+func TestLean_Faults_MergeReservesNothing_refutes_beside(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.refutes_beside")
+}
+func TestLean_Faults_MergeReservesNothing_control(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.control")
 }
 
 var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",

@@ -31,7 +31,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
 | The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
-| A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them | `readmit_stalls`, `readmit_agent_stalls` |
+| A carried running task idle at a step that does not carry what it must after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them, at its merge too | `readmit_stalls`, `readmit_agent_stalls`, `readmit_merge_stalls` |
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
 -/
 
@@ -51,7 +51,6 @@ instance (s : State) : Decidable (OneMerge s) := by unfold OneMerge; infer_insta
 instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_instance
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
-instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
@@ -869,7 +868,7 @@ theorem readmit_agent_stalls :
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
-/-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
+/-! ## A re-admission that ends a merge's wait for its merger's agent (row: p-guarantee-reach PR-9) -/
 
 def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
@@ -877,7 +876,8 @@ def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role :
 def mergeStart : Owe :=
   { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
 
-/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
+/-- The core's held start of `a`'s merge (episode 1) in generation 3: a merge waits for its merger's agent as any step
+waits for its own (LEGION's rule of 2026-12-18, agreed 03:02Z). -/
 def mergeHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
     since := 100, episode := 1, childrenHeld := false, start := mergeStart }
@@ -898,19 +898,19 @@ def beforeMergeReadmit : State :=
 def mergeReadmitted : State :=
   { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
 
-/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
-part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
-merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
-start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
-merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
-`NoMergeWaits` would have to deny. -/
-theorem readmit_needs_noMergeWaits :
-    ¬ NoMergeWaits beforeMergeReadmit ∧
-      (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧
-      NoHolds beforeMergeReadmit ∧ Ledger [] beforeMergeReadmit ∧ Readmitted beforeMergeReadmit mergeReadmitted ∧
-      ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted :=
-  ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel⟩
+/-- **Stall: a re-admission ends a merge's wait for its merger's agent** (`Writes.ReadmitStalls`; p-guarantee-reach
+PR-9, the re-admission as a workflow-core event). `beforeMergeReadmit`, where `a` waits for its merger's agent at its
+merge on the held start of its generation, its start owed, meets the contract, no hold and every task's history. The
+re-admission into generation 4 leaves `a` idle at its merge (`record/plan.go:1579-1583`), its start still owed
+(`IdleCarried`), but its own pull request merged to main with no link holding the close: a merge made that no hold
+keeps, so `a` does not carry what it must (`Carried`), the write's result is in `ReadmitStalls`, and the ledger fails
+after it. -/
+theorem readmit_merge_stalls :
+    Contract beforeMergeReadmit ∧ NoHolds beforeMergeReadmit ∧ Ledger [] beforeMergeReadmit ∧
+      Readmitted beforeMergeReadmit mergeReadmitted ∧ Writes.ReadmitStalls mergeReadmitted ∧
+      IdleCarried mergeReadmitted (mergeReadmitted.tasks.getD 0 default) ∧ ¬ Ledger [] mergeReadmitted :=
+  ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by dsimp only [Readmitted]; decide +kernel,
+    by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
@@ -967,9 +967,9 @@ info: 'Workflow.Progress.Stalls.readmit_agent_stalls' depends on axioms: [propex
 -/
 #guard_msgs in #print axioms readmit_agent_stalls
 /--
-info: 'Workflow.Progress.Stalls.readmit_needs_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Stalls.readmit_merge_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms readmit_needs_noMergeWaits
+#guard_msgs in #print axioms readmit_merge_stalls
 
 end Stalls
 end Progress

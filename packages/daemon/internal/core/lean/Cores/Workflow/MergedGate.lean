@@ -25,9 +25,12 @@ made (`takeMerge`) where the issue's pull request merged to main.
   held there: its wait is left and the move on is the entry of its next place (`MovesFrom`, `Entry`).
 - `merged_gate_takes_merge`: under the loader's contract on a `Settle`'s state (`GatePullLoaded`, LEGION's decision of
   2026-12-17 05:01Z: a task at its merge's gate has its own pull request loaded), the move of such a task (`MergedAtGate`:
-  its merge next, no link holding the close, no hold of the owner's retro) takes the merge already made: the task is
-  verifying, `take_merge` is emitted, and no start is owed. Since LEGION's decision of 2026-12-18 01:51Z the move reads
-  the moving task's own pull request (`takesMergeAtMove s t`), so the take holds with the contract broken too:
+  its merge next, no link holding the close, no hold of the owner's retro, its merger's agent free as the move reads it)
+  takes the merge already made: the task is verifying, `take_merge` is emitted, and no start is owed. A merge waits for
+  its merger's agent as any step waits for its own (LEGION's rule of 2026-12-18, agreed 03:02Z), so where that agent is
+  busy the move holds the entry in a wait instead, and the hand-off that follows takes the merge
+  (`owes_merging`, `AwaitAgentRepeat.lean`). Since LEGION's decision of 2026-12-18 01:51Z the move reads the moving task's own
+  pull request (`takesMergeAtMove s t`), so the take holds with the contract broken too:
   `Witnesses/MergedGateUnloaded.lean` (`unloaded_takes_merge`), which before that rule was the planted fault showing
   the contract was needed.
 - `revoke_skips_merged`: the second question of the review (its B5): a task that stands as on main, which holds no task
@@ -150,17 +153,29 @@ def GatePullLoaded (s : State) : Prop :=
 
 instance (s : State) : Decidable (GatePullLoaded s) := by unfold GatePullLoaded; infer_instance
 
+/-- The merger's agent is free at the move of the task at `j` of `x` into its merge, as the move's entry reads it
+(`Entry`'s `busy` over the stepping the gate leaves, `passAttested`, once the task has left its place, `Leaves`). -/
+def MergerFree (x : Stepping) (j : Nat) : Prop :=
+  let T := x.s.tasks.getD j default
+  let B := Leaves (passAttested x j).2 T.id T.«at»
+  let T' := { { T with wait := "" } with «at» := T.«at» + 1 }
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  let working := { B.s with tasks := B.s.tasks.set j waiting }
+  ¬ AgentBusy working T' (stepAt T' T'.«at»).1 (claimOf working T' T'.«at»)
+
+instance (x : Stepping) (j : Nat) : Decidable (MergerFree x j) := by unfold MergerFree; infer_instance
+
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose own pull request merged to
 main, each other task done or standing as on main: distinct task ids on a plan that attests; the place after its last
-step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies at the merge
-(`retroHoldOf`, which an entry reads before it takes a merge). -/
+step is its merge; no link holds the issue's close (`closeHeld`); no hold of the owner's retro applies at the merge
+(`retroHoldOf`, which an entry reads before it takes a merge); and the merger's agent is free (`MergerFree`). -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMainByOwnPullRequest T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
     (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false ∧ MergerFree x j
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
 
@@ -180,8 +195,10 @@ already made (LEGION's decision of 2026-12-17 05:01Z). Since the take reads the 
 2026-12-18 01:51Z) the contract is no longer needed: `Witnesses/MergedGateUnloaded.lean`. -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) (hL : GatePullLoaded x.s) : TakesMerge x j c n w := by
-  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold⟩ := h
-  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold
+  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold, hfree⟩ := h
+  unfold MergerFree at hfree
+  dsimp only at hfree
+  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold hfree
   have hTmem : T ∈ x.s.tasks := hT ▸ getD_mem hj
   obtain ⟨-, hpst, hpib⟩ := hL T hTmem hr hw
   have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
@@ -232,7 +249,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       unfold childrenHold
       simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
     (by rw [hph]; decide)
-    (fun hb => hb.2.2.1 hph)
+    (by exact hfree)
     (by
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest

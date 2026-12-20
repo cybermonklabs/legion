@@ -216,32 +216,35 @@ namespace StartAgentStep
 
 /-- A change that adds no occupant and starts nothing: the agents known, the architect and the running agents are the
 input's, the tasks keep their ids, and every task that is a live start reserving an agent after it was one before,
-with the line, place and owner's retro its agent is read from. -/
+with the line, place and owner's retro its agent is read from, and the own pull request `Reserves` reads (a merge whose
+pull request went into another issue's branch reserves nothing). -/
 structure Calm (X Y : State) : Prop where
   known : Y.runningAgentsKnown = X.runningAgentsKnown
   arch : Y.ownArchitect = X.ownArchitect
   agents : Y.runningAgents = X.runningAgents
   ids : Y.tasks.map (·.id) = X.tasks.map (·.id)
   live : ∀ u ∈ Y.tasks, LiveTask Y u → Reserves Y u → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧
-    u0.«at» = u.«at» ∧ u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0
+    u0.«at» = u.«at» ∧ u0.ownersRetro = u.ownersRetro ∧ u0.pullState = u.pullState ∧
+    u0.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase ∧ LiveTask X u0
 
 theorem Calm.refl (X : State) : Calm X X :=
-  ⟨rfl, rfl, rfl, rfl, fun u hu hl _ => ⟨u, hu, rfl, rfl, rfl, rfl, hl⟩⟩
+  ⟨rfl, rfl, rfl, rfl, fun u hu hl _ => ⟨u, hu, rfl, rfl, rfl, rfl, rfl, rfl, hl⟩⟩
 
 /-- The facts a task carries to its earlier self under a calm change. -/
 theorem Calm.reserves {X Y : State} (h : Calm X Y) {u u0 : Task} (i0 : u0.id = u.id) (l0 : u0.line = u.line)
-    (a0 : u0.«at» = u.«at») (o0 : u0.ownersRetro = u.ownersRetro) : Reserves Y u ↔ Reserves X u0 := by
+    (a0 : u0.«at» = u.«at») (o0 : u0.ownersRetro = u.ownersRetro) (p0 : u0.pullState = u.pullState)
+    (b0 : u0.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase) : Reserves Y u ↔ Reserves X u0 := by
   have hs : stepAt u0 u0.«at» = stepAt u u.«at» := by unfold stepAt; rw [l0, a0]
   have hc : claimOf X u0 u0.«at» = claimOf Y u u.«at» := by unfold claimOf; rw [hs, o0, h.arch]
   unfold Reserves
-  rw [hs, hc, i0]
+  rw [hs, hc, i0, p0, b0]
 
 theorem Calm.trans {X Y Z : State} (h1 : Calm X Y) (h2 : Calm Y Z) : Calm X Z := by
   refine ⟨h2.known.trans h1.known, h2.arch.trans h1.arch, h2.agents.trans h1.agents, h2.ids.trans h1.ids, ?_⟩
   intro u hu hl hr
-  obtain ⟨u1, hu1, i1, l1, a1, o1, hl1⟩ := h2.live u hu hl hr
-  obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := h1.live u1 hu1 hl1 ((h2.reserves i1 l1 a1 o1).1 hr)
-  exact ⟨u0, hu0, i0.trans i1, l0.trans l1, a0.trans a1, o0.trans o1, hl0⟩
+  obtain ⟨u1, hu1, i1, l1, a1, o1, p1, b1, hl1⟩ := h2.live u hu hl hr
+  obtain ⟨u0, hu0, i0, l0, a0, o0, p0, b0, hl0⟩ := h1.live u1 hu1 hl1 ((h2.reserves i1 l1 a1 o1 p1 b1).1 hr)
+  exact ⟨u0, hu0, i0.trans i1, l0.trans l1, a0.trans a1, o0.trans o1, p0.trans p1, b0.trans b1, hl0⟩
 
 theorem Calm.agent {X Y : State} (h : Calm X Y) {u u0 : Task} (i0 : u0.id = u.id) (l0 : u0.line = u.line)
     (a0 : u0.«at» = u.«at») (o0 : u0.ownersRetro = u.ownersRetro) : agentOf Y u = agentOf X u0 := by
@@ -257,14 +260,15 @@ theorem calm_keeps_but {X Y : State} {xs : List String} (hc : Calm X Y) (hsnap :
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
   refine ⟨⟨by rw [hc.known]; exact hk, by rw [hc.agents]; exact hsorted, ?_⟩, ?_, ?_⟩
   · intro u hu hux hl hr
-    obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu hl hr
-    obtain ⟨a, ha, hat, hac, hao⟩ := hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((hc.reserves i0 l0 a0 o0).1 hr)
+    obtain ⟨u0, hu0, i0, l0, a0, o0, p0, b0, hl0⟩ := hc.live u hu hl hr
+    obtain ⟨a, ha, hat, hac, hao⟩ :=
+      hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((hc.reserves i0 l0 a0 o0 p0 b0).1 hr)
     exact ⟨a, by rw [hc.agents]; exact ha, hat.trans i0, hac, by rw [hc.agent i0 l0 a0 o0]; exact hao⟩
   · intro a ha b hb hab hax hbx hac hbc hla hlb
     have back : ∀ z, LiveId Y z → LiveId X z := by
       rintro z ⟨u, hu, huz, hl, hr⟩
-      obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu hl hr
-      exact ⟨u0, hu0, i0.trans huz, hl0, (hc.reserves i0 l0 a0 o0).1 hr⟩
+      obtain ⟨u0, hu0, i0, l0, a0, o0, p0, b0, hl0⟩ := hc.live u hu hl hr
+      exact ⟨u0, hu0, i0.trans huz, hl0, (hc.reserves i0 l0 a0 o0 p0 b0).1 hr⟩
     rw [hc.agents] at ha hb
     exact hap a ha b hb hab hax hbx hac hbc (back _ hla) (back _ hlb)
   · unfold C5Frames.DistinctTasks
@@ -283,7 +287,8 @@ owed, is calm. -/
 theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed) : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
+  refine ⟨hk, ha, hr, by rw [ht],
+    fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩⟩
   obtain ⟨h1, h2, h3⟩ := hl
   refine ⟨h1, h2, ?_⟩
   rcases h3 with h3 | ⟨o, hoY, h4⟩
@@ -446,7 +451,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   · obtain ⟨hs, -⟩ := hAcc hh' hc' ha
     subst hs
     exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) (Or.inl (by simp only; rw [hleft])) hsnap
-      hap (fun h => h.2.2.2.2.2.2 ha)
+      hap (fun h => h.2.2.2.2.2.1 ha)
   -- the agent is busy: the task waits for it
   let waiting : Task := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
   have hwid : waiting.id = T'.id := by simp only [waiting]; split <;> rfl
@@ -491,9 +496,9 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     subst hs
     refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap ?_
-    rintro ⟨-, -, -, -, -, hm, -⟩
+    rintro ⟨-, -, -, -, -, -, hm⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hm (by rw [hwstep]; exact hmb.1.1)
+    exact hm ⟨by rw [hwstep]; exact hmb.1.1, hmb.1.2, hmb.2⟩
   have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
       waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start owed at once
@@ -512,8 +517,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     ⟨_, by rw [hs], by simp⟩
   have hF := frame waiting (by exact hwid) hSt hSk hSarch (owedFilter _ mOwed extra hx hSo)
   by_cases hcond : B.s.runningAgentsKnown = true ∧ T'.id ≠ "" ∧ claimOf working T' T'.«at» ≠ "" ∧
-      (stepAt T' T'.«at»).fst.owner = false ∧ (stepAt T' T'.«at»).fst.phase ≠ Merging
-  · obtain ⟨-, hidne, hcne, howner, hmerge⟩ := hcond
+      (stepAt T' T'.«at»).fst.owner = false
+  · obtain ⟨-, hidne, hcne, howner⟩ := hcond
     have hnoneL : ∀ y ∈ ({ B.s with runningAgents := leftAgents B.s T'.id } : State).runningAgents,
         y.task ≠ T'.id := by
       intro y hy
@@ -525,7 +530,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     have hra : S.runningAgents = put (forgotten B.s.runningAgents T'.id) vOcc byTask := by
       rw [hRS]
       unfold startedAgents
-      rw [if_pos ⟨hk, hidne, hcne, howner, hmerge⟩, hI, hleft]
+      rw [if_pos ⟨hk, hidne, hcne, howner⟩, hI, hleft]
     have hsorted' : (put (forgotten B.s.runningAgents T'.id) vOcc byTask).Pairwise (fun a b => a.task < b.task) :=
       put_pairwise_task (hsnap.2.1.sublist (forgotten_sublist _ _)) _
     have hcl : I.claim ≠ "" := by
@@ -550,7 +555,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       · rfl
       · exfalso
         apply hb
-        refine ⟨hidne, hcne, hmerge, howner, Or.inl ?_⟩
+        refine ⟨hidne, hcne, howner, Or.inl ?_⟩
         unfold RunsUnder
         rw [if_pos hk]
         exact ⟨b, hb', hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
@@ -559,20 +564,19 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     · rw [hRS]
       unfold startedAgents
       rw [if_neg (fun h => hcond h), hleft]
-    · rintro ⟨-, hid, -, hcl, how, hm, -⟩
+    · rintro ⟨-, hid, -, hcl, how, -, -⟩
       apply hcond
-      refine ⟨hk, hwid ▸ hid, ?_, ?_, ?_⟩
+      refine ⟨hk, hwid ▸ hid, ?_, ?_⟩
       · rw [← hclaimS]; exact hcl
       · rw [← hwstep]; exact how
-      · rw [← hwstep]; exact hm
 
 end StartAgentStep
 
 /-! ## The per-agent statement over a step function -/
 
 /-- At most one live start per agent at any time: every event the step takes, from a state that meets the invariant,
-leaves at most one live start per agent. The merger's hand-off is one of those events; a merge reserves no agent on
-this core, so this says nothing of a merger's agent (`MergerHandOff`, `StartAgentExclusive.lean`). -/
+leaves at most one live start per agent. The merger's hand-off is one of those events, and a merge reserves its
+merger's agent as any step reserves its own (LEGION's rule of 2026-12-18, agreed 03:02Z). -/
 def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), AgentInv s → OneLiveStartPerAgent (stepFn s e).1
 

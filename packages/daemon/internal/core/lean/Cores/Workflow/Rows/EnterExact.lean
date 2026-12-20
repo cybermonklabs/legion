@@ -79,7 +79,8 @@ def runAt (u : Task) : Int64 :=
 
 /-- doc.go 602-603 and 112-116: a task other than `except` runs under the agent `a`: one of RunningAgents, where `s`
 knows them, its start not held by children; else, derived from Tasks, a task running, held or held for its
-children, waiting for nothing and not held by its children, at a step that is neither the owner's nor the merge. -/
+children, waiting for nothing and not held by its children, at a step that is not the owner's. A merge is a step as
+any other (doc.go 105-108, 670-674: a merge place waits for its own agent; LEGION's rule of 2026-12-18, 03:02Z). -/
 def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
     ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ OneAgent a ⟨o.agent, o.claimAgent⟩
@@ -87,7 +88,6 @@ def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
     ∃ u ∈ s.tasks, (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
       OneAgent a (agentOn (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
 
 /-- doc.go 604 and 106-111, 385-386: a task other than `except` already waits for the agent `a`: where `s` knows
@@ -101,12 +101,13 @@ def WaitsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
     ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
       u.agentHeldByChildren = false ∧ OneAgent a (agentOn (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
-/-- doc.go 602-604: the agent of the claim of `t`'s step is busy: the step, a step place (602, 90), is not the owner's
-(602) and not the merge (602), of a task of a plan (602; 91: its ID is not ""), and names a claim (no doc.go words);
-and another task runs under either the same logical agent or the same claim agent (602-603, `RunsAs`), or already
-waits for one (604, `WaitsAs`). -/
+/-- doc.go 602-604: the agent of the claim of `t`'s step is busy: the step, a step, retro or merge place (602, 90;
+doc.go 105-108 and 670-674: "a step place, a retro place and a merge place each wait for their own agent", a merge's
+agent its merger, LEGION's rule of 2026-12-18, agreed 03:02Z), is not the owner's (602), of a task of a plan (602; 91:
+its ID is not ""), and names a claim (no doc.go words); and another task runs under either the same logical agent or
+the same claim agent (602-603, `RunsAs`), or already waits for one (604, `WaitsAs`). -/
 def Busy (s : State) (t : Task) : Prop :=
-  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧ (stepAt t t.«at»).1.phase ≠ Merging ∧
+  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧
     (stepAt t t.«at»).1.owner = false ∧
     (RunsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim) ∨
       WaitsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim))
@@ -395,7 +396,6 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
     let P := fun u : Task => (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
       OneAgent a (agentOfStep (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
@@ -434,20 +434,20 @@ theorem busy_iff (s : State) (t : Task) :
   rw [hstep]
   simp only [agentOn_eq]
   generalize step.claim = claim
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
+  by_cases hg : (t.id == "" || claim == "" || step.owner) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
+    rintro ⟨h1, h2, h3, -⟩
+    simp [h1, h2, h3] at hg
   · have hg' := hg
     simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
+    obtain ⟨⟨h1, h2⟩, h3⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     by_cases hr : agentRunning s t.id (agentOfStep step claim) = true
     · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
+      exact iff_of_true ⟨h1, h2, h3, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
     · have hnr : ¬ RunsAs s t.id (agentOfStep step claim) := fun h => hr ((runsAs_iff _ _ _).1 h)
-      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
+      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsAs
       simp only [agentOn_eq]

@@ -87,7 +87,8 @@ runs) is calm. -/
 theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "") : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
+  refine ⟨hk, ha, hr, by rw [ht],
+    fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩⟩
   obtain ⟨h1, h2, h3⟩ := hl
   refine ⟨h1, h2, ?_⟩
   rcases h3 with h3 | ⟨o, hoY, h4⟩
@@ -121,25 +122,28 @@ theorem runsFree_wait {tasks : List Task} {id : String} {place : Int64} (hd : (t
 /-! ## Tasks alike -/
 
 /-- `v` is `u` as far as the invariant reads it: the same id, line, place and owner's retro, and where `v` runs, it
-runs as `u` did, with the same hold by its children and the same wait. -/
+runs as `u` did, with the same hold by its children, the same wait and the same own pull request (`Reserves` reads it:
+a merge whose pull request went into another issue's branch reserves nothing). -/
 def Alike (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧
-    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait)
+    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧
+      v.wait = u.wait ∧ v.pullState = u.pullState ∧ v.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase)
 
-theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
 
 theorem Alike.trans {u v w : Task} (h1 : Alike u v) (h2 : Alike v w) : Alike u w := by
   obtain ⟨i1, l1, a1, o1, r1⟩ := h1
   obtain ⟨i2, l2, a2, o2, r2⟩ := h2
   refine ⟨i2.trans i1, l2.trans l1, a2.trans a1, o2.trans o1, fun hw => ?_⟩
-  obtain ⟨s2, c2, w2⟩ := r2 hw
-  obtain ⟨s1, c1, w1⟩ := r1 (by rw [← s2]; exact hw)
-  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1⟩
+  obtain ⟨s2, c2, w2, p2, b2⟩ := r2 hw
+  obtain ⟨s1, c1, w1, p1, b1⟩ := r1 (by rw [← s2]; exact hw)
+  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1, p2.trans p1, b2.trans b1⟩
 
 /-- `v` is `u` in every field the invariant reads. -/
 def Like (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧ v.state = u.state ∧
-    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait
+    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait ∧ v.pullState = u.pullState ∧
+    v.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase
 
 theorem Like.alike {u v : Task} (h : Like u v) : Alike u v :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun _ => h.2.2.2.2⟩
@@ -210,12 +214,13 @@ theorem alikeAll_whole {a b : Stepping} (h : SettleFrame.Whole a b) : AlikeAll a
 /-! ## Calm changes, but for some tasks -/
 
 theorem reserves_of {X Y : State} (ha : Y.ownArchitect = X.ownArchitect) {u u0 : Task} (i0 : u0.id = u.id)
-    (l0 : u0.line = u.line) (a0 : u0.«at» = u.«at») (o0 : u0.ownersRetro = u.ownersRetro) :
+    (l0 : u0.line = u.line) (a0 : u0.«at» = u.«at») (o0 : u0.ownersRetro = u.ownersRetro)
+    (p0 : u0.pullState = u.pullState) (b0 : u0.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase) :
     Reserves Y u ↔ Reserves X u0 := by
   have hs : stepAt u0 u0.«at» = stepAt u u.«at» := by unfold stepAt; rw [l0, a0]
   have hc : claimOf X u0 u0.«at» = claimOf Y u u.«at» := by unfold claimOf; rw [hs, o0, ha]
   unfold Reserves
-  rw [hs, hc, i0]
+  rw [hs, hc, i0, p0, b0]
 
 theorem agentOf_of {X Y : State} (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents) {u u0 : Task}
@@ -233,7 +238,8 @@ structure CalmBut (X Y : State) (xs : List String) : Prop where
   agents : Y.runningAgents = X.runningAgents
   ids : Y.tasks.map (·.id) = X.tasks.map (·.id)
   live : ∀ u ∈ Y.tasks, u.id ∉ xs → LiveTask Y u → Reserves Y u → ∃ u0 ∈ X.tasks, u0.id = u.id ∧
-    u0.line = u.line ∧ u0.«at» = u.«at» ∧ u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0
+    u0.line = u.line ∧ u0.«at» = u.«at» ∧ u0.ownersRetro = u.ownersRetro ∧ u0.pullState = u.pullState ∧
+    u0.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase ∧ LiveTask X u0
 
 theorem calmBut_keeps_but {X Y : State} {xs : List String} (hc : CalmBut X Y xs) (hsnap : SnapshotBut X xs)
     (hap : ApartBut X xs) (hd : C5Frames.DistinctTasks X) :
@@ -241,16 +247,16 @@ theorem calmBut_keeps_but {X Y : State} {xs : List String} (hc : CalmBut X Y xs)
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
   refine ⟨⟨by rw [hc.known]; exact hk, by rw [hc.agents]; exact hsorted, ?_⟩, ?_, ?_⟩
   · intro u hu hux hl hr
-    obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu hux hl hr
+    obtain ⟨u0, hu0, i0, l0, a0, o0, p0, b0, hl0⟩ := hc.live u hu hux hl hr
     obtain ⟨a, ha, hat, hac, hao⟩ :=
-      hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((reserves_of hc.arch i0 l0 a0 o0).1 hr)
+      hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((reserves_of hc.arch i0 l0 a0 o0 p0 b0).1 hr)
     exact ⟨a, by rw [hc.agents]; exact ha, hat.trans i0, hac,
       by rw [agentOf_of hc.known hc.arch hc.agents i0 l0 a0 o0]; exact hao⟩
   · intro a ha b hb hab hax hbx hac hbc hla hlb
     have back : ∀ z, z ∉ xs → LiveId Y z → LiveId X z := by
       rintro z hz ⟨u, hu, huz, hl, hr⟩
-      obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu (by rw [huz]; exact hz) hl hr
-      exact ⟨u0, hu0, i0.trans huz, hl0, (reserves_of hc.arch i0 l0 a0 o0).1 hr⟩
+      obtain ⟨u0, hu0, i0, l0, a0, o0, p0, b0, hl0⟩ := hc.live u hu (by rw [huz]; exact hz) hl hr
+      exact ⟨u0, hu0, i0.trans huz, hl0, (reserves_of hc.arch i0 l0 a0 o0 p0 b0).1 hr⟩
     rw [hc.agents] at ha hb
     exact hap a ha b hb hab hax hbx hac hbc (back _ hax hla) (back _ hbx hlb)
   · unfold C5Frames.DistinctTasks
@@ -291,9 +297,9 @@ theorem calmBut_of {X Y : State} {xs : List String} (hk : Y.runningAgentsKnown =
     obtain ⟨i0, l0, a0, o0, run⟩ := hal i hxid
     rw [hY] at i0 l0 a0 o0 run
     obtain ⟨hl1, hl2, hl3⟩ := hl
-    obtain ⟨s0, c0, w0⟩ := run hl1
+    obtain ⟨s0, c0, w0, p0, b0⟩ := run hl1
     refine ⟨X.tasks.getD i default, by rw [hX]; exact List.getElem_mem hiX, i0.symm, l0.symm, a0.symm, o0.symm,
-      ?_, ?_, ?_⟩
+      p0.symm, b0.symm, ?_, ?_, ?_⟩
     · rw [← s0]; exact hl1
     · rw [← c0]; exact hl2
     · rcases hl3 with hw | ⟨o, hoY, hot, hop, hor⟩
@@ -495,8 +501,8 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
 passed task, and the tasks alike to the input's but at its index, where its id stands. -/
@@ -762,7 +768,7 @@ theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (flag : Bool)
     rfl rfl rfl (fun _ ho => ho) ?_ h
   exact alikeAll_set M.s.tasks ti
     (x := { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag })
-    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
 (`applyOnMain`). -/

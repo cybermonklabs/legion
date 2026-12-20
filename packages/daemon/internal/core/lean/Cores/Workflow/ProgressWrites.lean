@@ -28,9 +28,9 @@ finds for each, whether the set holds the issue's close), or the write gives wha
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
 - a re-admission that carries the plan owes nothing on #10082 (Main 2026-12-18). Each task it carries keeps its fields
   but its own pull request, which it merges nowhere new, so a task's merge carries, and its wait for its agent, which
-  it ends (`record/plan.go:1579-1583`), so the task stands idle at its step, which is no merge (`heldStart_phase`, from
-  the contract's `NoMergeWaits`). A running task idle at a step that carries nothing in the new generation is
-  p-guarantee-reach PR-9's stall (`ReadmitStalls`); every other re-admission keeps the ledger (`ledger_readmit`);
+  it ends (`record/plan.go:1579-1583`), so the task stands idle at its step, its merge among them. A running task idle
+  at a step that does not carry what it must in the new generation is p-guarantee-reach PR-9's stall
+  (`ReadmitStalls`); every other re-admission keeps the ledger (`ledger_readmit`);
 - a re-admission that does not carry the plan leaves its generation's one task unstarted, and the first step's write
   of the plan and the run's row its first start writes leave every task unstarted, at place 0 waiting for nothing,
   which carries what it must in any state (`carried_unstarted`, `ledger_unstarted`);
@@ -674,33 +674,6 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
   · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
 
-/-- A task waiting for its agent on a held start stands at no merge, where no held start is a merge's
-(`NoMergeWaits`): the held start's validity reads its start's phase as the phase of the step at the task's place
-(`invalidAgentWait`, `WantsWait`). -/
-theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
-    (hM : NoMergeWaits s) (h : HeldStart s t i) : phaseAt t ≠ Merging := by
-  obtain ⟨hi, hid, hpl, hg, hep, hv, -⟩ := h
-  obtain ⟨k, hk, rfl⟩ := mem_getD ht
-  have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
-    rw [hid]; exact C5Frames.taskIndex_nodup hN hk
-  have hwm : s.agentWaiters.getD i default ∈ s.agentWaiters := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
-    exact List.getElem_mem hi
-  rw [← staleWait_eq] at hv
-  unfold staleWait at hv
-  rw [ite_eq_right (show ¬ ((s.agentWaiters.getD i default).generation ≠ s.generation) from fun hne => hne hg),
-    taskWithId_eq, hidx] at hv
-  simp only [↓reduceIte] at hv
-  by_cases hk2 : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place
-  · rw [ite_eq_right (not_not_intro hk2)] at hv
-    by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
-    · have hph := (hw.2.2.2 hep).2.2.2.2.2.2
-      unfold phaseAt
-      rw [← hpl, ← hph]
-      exact hM _ hwm
-    · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
-  · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
-
 /-! ## A re-admission that carries the plan -/
 
 /-- A carried wait is no wait for an agent (`carriedWait`). -/
@@ -717,23 +690,25 @@ theorem carriedWait_agent : carriedWait WaitAgent = "" := by
   unfold carriedWait; exact ite_eq_left rfl
 
 /-- p-guarantee-reach PR-9's configuration after a re-admission that carries the plan (the stall list's row "A carried
-running task idle at a step with nothing owed after a re-admission"): a running task idle at a step that carries nothing
-in the new generation (no start owed, no open run of the generation, no acceptance or merge it carries,
-`IdleCarried`). On #10082 the re-admission owes nothing (Main 2026-12-18) and ends every wait for an agent
-(`Readmitted`, `record/plan.go:1579-1583`), so such a task waits for admission's next promotion pass, which the copy
-does not model. -/
+running task idle at a step with nothing owed after a re-admission"): a running task idle at a step that does not
+carry what it must (`Carried`): nothing it carries in the new generation (no start owed, no open run of the
+generation, no acceptance or merge it carries, `IdleCarried`), or, at its merge, a merge already made that no link's
+hold keeps (`MergeHeld`). On #10082 the re-admission owes nothing (Main 2026-12-18) and ends every wait for an agent
+(`Readmitted`, `record/plan.go:1579-1583`), so no task waits for its agent after it, and such a task waits for
+admission's next promotion pass, which the copy does not model. A task idle before the re-admission keeps its merge;
+one that waited for its agent may stand at its merge, since a merge waits for its merger's agent as any step waits for
+its own (LEGION's rule of 2026-12-18, agreed 03:02Z), and is now idle there (`Stalls.readmit_merge_stalls`). -/
 def ReadmitStalls (s' : State) : Prop :=
-  ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ IdleCarried s' t
+  ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ Carried s' t
 
 /-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
 request, which the re-admission merges nowhere new, so a merge it carried stays held, and its wait for its agent, which
-the re-admission ends. A running task idle at a step carries its history in the new generation (`ReadmitStalls`
-false). A task that waited for its agent held a held start before the re-admission, so it stands at a step
-(`heldStart_step`) that is no merge (`heldStart_phase`: no held start is a merge's, `NoMergeWaits`), and is now idle
-there, with nothing of its merge to carry. Every other task keeps what it carried, one that has not started that. No
+the re-admission ends. A running task idle at a step carries what it must in the new generation (`ReadmitStalls`
+false); a task that waited for its agent held a held start before the re-admission, so it stands at a step
+(`heldStart_step`) and is now such a task; every other task keeps what it carried, one that has not started that. No
 task waits for its agent after the re-admission, so none needs a held start. -/
 theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
-    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
+    (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
   obtain ⟨-, -, hlen, ht, -, hs'⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
@@ -758,8 +733,8 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     exact ⟨h1, h2, h3, h4, h5, h6, he.2⟩
   have hat : s'.attests = s.attests := by rw [hs']
   have hcl : s'.closeHeld = s.closeHeld := by rw [hs']
-  -- an idle task at a step of `s'` carries its history there
-  have hidleC : ∀ u ∈ s'.tasks, Idle u → (stepAt u u.«at»).2 = true → IdleCarried s' u := fun u hu hi hs =>
+  -- an idle task at a step of `s'` carries what it must there
+  have hidleC : ∀ u ∈ s'.tasks, Idle u → (stepAt u u.«at»).2 = true → Carried s' u := fun u hu hi hs =>
     Classical.byContradiction fun hn => hst ⟨u, hu, hi, hs, hn⟩
   refine ledger_intro (fun u hu => ?_) (fun u hu => heldOwn_of_ne ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
@@ -778,7 +753,7 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
   rw [hid, hpl] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
   by_cases hwa : (s.tasks.getD k default).wait = WaitAgent
-  · -- it waited for its agent: now idle at that step, which is no merge
+  · -- it waited for its agent: now idle at that step
     have hr : (s.tasks.getD k default).state = TaskRunning := by
       rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩
       · rw [hwa] at h0; exact absurd h0 (by decide)
@@ -788,15 +763,7 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     have hw' : (s'.tasks.getD k default).wait = "" := by rw [hw, hwa, carriedWait_agent]
     have hs' : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
       rw [stepAt_line hl, hpl]; exact heldStart_step hN (getD_mem hkl) hi
-    have hph : phaseAt (s'.tasks.getD k default) ≠ Merging := by
-      unfold phaseAt; rw [stepAt_line hl, hpl]; exact heldStart_phase hN (getD_mem hkl) hM hi
-    refine (carried_iff s' _).2 ⟨⟨Or.inl hr', Or.inl hw', fun _ => Or.inl hs', fun h => ?_, fun h => ?_, fun h => ?_⟩,
-      fun _ hm' => absurd hm' hph, fun hi' => hidleC _ hu hi' hs', fun _ ha => absurd ha (by rw [hw']; decide)⟩
-    · rcases h with h | h
-      · rw [hr'] at h; exact absurd h (by decide)
-      · rw [hw'] at h; exact absurd h (by decide)
-    · rw [hr'] at h; exact absurd h (by decide)
-    · rw [hw'] at h; exact absurd h (by decide)
+    exact hidleC _ hu ⟨hr', hw'⟩ hs'
   have hS : Same (s'.tasks.getD k default) (s.tasks.getD k default) :=
     ⟨hid, hl, hpl, hstt, hw.trans (carriedWait_of_ne hwa), hor⟩
   have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
@@ -806,7 +773,7 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     rw [hb, hcl]; exact hmh htm
   · have hi' := hS.idle.2 hi
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
-    · exact hidleC _ hu hi' hs
+    · exact ((carried_iff s' _).1 (hidleC _ hu hi' hs)).2.2.1 hi'
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
 
 /-! ## A re-admission that does not carry the plan, and the first step's plan -/
@@ -856,12 +823,6 @@ theorem runStarted_unstarted {s s' : State} (h : RunStarted s s') : ∀ u ∈ s'
 
 theorem ledger_runStarted {E : List (String × Int64)} {s s' : State} (h : RunStarted s s') : Ledger E s' :=
   ledger_unstarted (runStarted_unstarted h)
-
-/-- Every write among the close's engine acts (`CloseAct`, `Fact.lean`) keeps the held starts, so no held start becomes
-a merge's (`NoMergeWaits`); the close's events are core events, which keep it (`ProgressEntry.waitAgent_keeps`). -/
-theorem closeAct_noMergeWaits {s s' : State} (h : CloseAct s (.write s')) (hm : NoMergeWaits s) :
-    NoMergeWaits s' := by
-  cases h <;> exact hm
 
 /-! ## The writes of a ready task's start (the close's `startReady`) -/
 
@@ -937,9 +898,9 @@ theorem writeKeeps : WriteKeeps := by
   | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
   | readmit s' hre =>
     by_cases hst : Writes.ReadmitStalls s'
-    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` and, for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls` (ProgressStalls.lean)
+    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls`; for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls`; and for one whose wait stood at its merge, `Workflow.Progress.Stalls.readmit_merge_stalls` (ProgressStalls.lean)
       sorry
-    · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hL
+    · exact Writes.ledger_readmit hN hre hst hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
   | firstPlan s' hfp => exact Writes.ledger_firstPlan hfp
   | runStarted s' hrs => exact Writes.ledger_runStarted hrs
@@ -967,10 +928,6 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_readmit
 /-- info: 'Workflow.Progress.Writes.ledger_gitHub' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_gitHub
-/-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Writes.closeAct_noMergeWaits
 
 end Progress
 end Workflow

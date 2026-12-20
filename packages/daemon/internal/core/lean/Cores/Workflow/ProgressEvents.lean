@@ -10,9 +10,10 @@ INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event,
 - `EventDelivered` (`Step.lean:973-975`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
   it covered keeps its open run (`eventKeeps_delivered`).
 - `EventAwaitAgent` (`awaitAgent`, `Step.lean`): the hand-off names a task that stands at its place running, waiting
-  for nothing or for its agent, at a step that is no merge (`StartMatches`). Where the loop meets a valid held start of
-  the task at its place in the generation, nothing changes, and that held start is the task's own: its validity reads
-  the task waiting for its agent there, and no children hold it (`NoHolds`). Otherwise the task waits for nothing: a
+  for nothing or for its agent, at a step that is no merge already made off the close hold (`StartMatches`). Where the
+  loop meets a valid held start of the task at its place in the generation, nothing changes, and that held start is
+  the task's own: its validity reads the task waiting for its agent there, and no children hold it (`NoHolds`).
+  Otherwise the task waits for nothing: a
   task waiting for its agent keeps its held start whether its start is exempt or not (`Ledger`; the classification's
   row "Hand-off ends the wait": #10082 reaches no hand-off of a task waiting with no held start of the generation), so
   #10082's free branch, which leaves the task's wait as it is, needs no hand-off rule: an owe of the start stands (it
@@ -90,16 +91,30 @@ theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
 
-/-- A running task at a step that is no merge, waiting for nothing and owed its start, carries what it must. -/
+/-- A running task at a step, waiting for nothing and owed its start, carries what it must, where at its merge the
+merge is not made off the close hold. -/
 theorem carried_owed {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = "")
-    (hs : (stepAt t t.«at»).2 = true) (hm : phaseAt t ≠ Merging) (ho : StartOwed s t) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_⟩
+    (hs : (stepAt t t.«at»).2 = true)
+    (hm : phaseAt t = Merging → t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)
+    (ho : StartOwed s t) : Carried s t := by
+  refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ => hm, fun _ => Or.inl ho, ?_⟩
   · rintro (hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) empty_ne_attestation
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
   · intro hp; exact absurd (hw.symm.trans hp) empty_ne_attestation
   · intro _ hwa; exact absurd (hw.symm.trans hwa) (Ne.symm agent_ne_empty)
+
+/-- Where a merge is not made off the close hold, the entry takes no merge (`takesMergeAtMove`). -/
+theorem untaken_of_held {s : State} {t : Task} {step : LineStep}
+    (h : step.phase = Merging → t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) :
+    (step.phase == Merging && takesMergeAtMove s t) = false := by
+  cases hm : (step.phase == Merging)
+  · rfl
+  · simp only [beq_iff_eq] at hm
+    unfold takesMergeAtMove onMainByOwnPullRequest
+    cases hp : (t.pullState == PullRequestMerged) <;> cases hb : t.pullMergedIntoIssueBase <;>
+      cases hc : s.closeHeld <;> simp_all
 
 /-- A loop with an early return none of whose passes over the list returns hands back nothing. -/
 theorem forIn_none {α β γ : Type} (l : List α) (b0 : β) (f : α → Option γ × β → Id (ForInStep (Option γ × β)))
@@ -162,7 +177,9 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
       (s.tasks.getD ti default).«at» = start.place → (s.tasks.getD ti default).state = TaskRunning →
       (s.tasks.getD ti default).wait = "" → stepAt (s.tasks.getD ti default) start.place = (step, true) →
-      claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
+      claimOf s (s.tasks.getD ti default) start.place = start.claim →
+      (step.phase = Merging → (s.tasks.getD ti default).pullState = PullRequestMerged →
+        (s.tasks.getD ti default).pullMergedIntoIssueBase = true ∨ s.closeHeld = true) →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
           start.report start.reason default true start.failed))
@@ -170,7 +187,9 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
       (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →
       stepAt (s.tasks.getD ti default) start.place = (step, true) →
-      claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
+      claimOf s (s.tasks.getD ti default) start.place = start.claim →
+      (step.phase = Merging → (s.tasks.getD ti default).pullState = PullRequestMerged →
+        (s.tasks.getD ti default).pullMergedIntoIssueBase = true ∨ s.closeHeld = true) →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
@@ -231,7 +250,9 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
   obtain ⟨-, hwait, -, -, -, -⟩ := hSMt hat
   have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
     rw [hat, hst, hok2]
-  have hnm : step.phase ≠ Merging := by rw [hph]; exact hSM.1
+  have hnm : step.phase = Merging → (s.tasks.getD ti default).pullState = PullRequestMerged →
+      (s.tasks.getD ti default).pullMergedIntoIssueBase = true ∨ s.closeHeld = true :=
+    fun hm => hSM.1 _ hmem hid hat (hph.symm.trans hm)
   split
   · -- the loop met a valid held start of the task at its place in the generation: nothing changes, and that held
     -- start is the task's own (its validity reads the task waiting for its agent there; no children hold it, `NoHolds`)
@@ -316,8 +337,8 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
         simp only [Bool.and_eq_true, beq_iff_eq] at hm
         refine hstill fun u hu hu' _ => ?_
         obtain rfl := hsame u hu hu'
-        refine carried_owed hrun hw (by rw [hstep]) ?_ ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
-        unfold phaseAt; rw [hstep]; exact hnm
+        refine carried_owed hrun hw (by rw [hstep]) (fun hpm => ?_) ⟨o, ho, hm.1.1.1, hm.1.1.2⟩
+        unfold phaseAt at hpm; rw [hstep] at hpm; exact hnm hpm
       · exact ⟨_, rfl, hfree ti step hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
     · exact ⟨_, rfl, hbusy ti step _ hlt hid hat hrun hw (by rw [hst, hok2]) hcl hnm⟩
 

@@ -461,30 +461,8 @@ def AwaitAgentAgainChangesNothing (stepFn : State → Event → State × List Ef
     (∃ f ∈ (stepFn s e).2, f.kind = EffectAwaitAgent) →
     stepFn (stepFn s e).1 e = ((stepFn s e).1, [])
 
-/-- The entry a free agent's start makes leaves the start owed, and leaves the tasks and the held starts as they
-were, so the same hand-off again finds it owed. -/
-theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (hm : step.phase ≠ Merging) :
-    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧
-    (AwaitAgentRepeat.owes s at_ start ti step).s.agentWaiters = s.agentWaiters ∧
-    ((AwaitAgentRepeat.owes s at_ start ti step).s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
-      o.place == (s.tasks.getD ti default).«at» && o.role == step.role &&
-      o.claim == start.claim) = true := by
-  have hm' : (step.phase == Merging) = false := by simpa using hm
-  have hte : ∀ x : Stepping, (tellEnded x default).s.owed = x.s.owed := by
-    intro x; unfold tellEnded; split <;> rfl
-  have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
-      (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
-    intro x u st' c; unfold rememberRunningAgent; split <;> rfl
-  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
-  unfold AwaitAgentRepeat.owes
-  rw [enterReady_agent_owe { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
-  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hte, hre]
-  simp [List.any_append]
-
-/-- The entry a free agent's start makes writes no `await_agent`: it owes the start, it does not hold it. -/
+/-- The entry a free agent's start makes writes no `await_agent`: it owes the start (or, at a merge, takes it or finds
+it in the issue's base), it does not hold it. -/
 theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) :
     ∀ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind ≠ EffectAwaitAgent := by
   have h := Rows.awaits_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
@@ -498,37 +476,46 @@ theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
   rw [List.countP_eq_zero] at hz
   exact absurd (hz g hg) (by simp [hk])
 
-/-- A busy agent is a step that reserves one: never a merge. -/
-theorem not_free_not_merging {s : State} {start : Owe} {ti : Nat} {step : LineStep}
-    (hb : ¬ Free s start ti step) : step.phase ≠ Merging := by
-  intro hM
-  refine hb ?_
-  unfold Free startBusy agentBusyUnder
-  simp [hM]
-
-/-- The entry a free agent's start makes owes the start: one `owe_task` among its effects. -/
-theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (hm : step.phase ≠ Merging) :
-    ∃ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind = EffectOweTask := by
-  have h := Rows.owes_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed hm
-  simp only [Rows.count] at h
-  have hpos : 0 < (AwaitAgentRepeat.owes s at_ start ti step).effects.countP
-      (fun e => e.kind == EffectOweTask) := by
-    unfold AwaitAgentRepeat.owes
-    rw [h]
-    simp
-  rcases hd : (AwaitAgentRepeat.owes s at_ start ti step).effects.find? (fun e => e.kind == EffectOweTask) with
-    _ | g
-  · exfalso
-    have hz : (AwaitAgentRepeat.owes s at_ start ti step).effects.countP (fun e => e.kind == EffectOweTask) = 0 := by
-      rw [List.countP_eq_zero]
-      exact fun g hg => by
-        have := List.find?_eq_none.1 hd g hg
-        simpa using this
-    omega
-  · exact ⟨g, List.mem_of_find?_eq_some hd, by simpa using List.find?_some hd⟩
-
+/-- The entry of a start whose agent is free owes it (`owe_task`), or, at a merge already made, takes that merge
+(`take_merge`): either way the hand-off leaves an effect of its own. The one entry that leaves none is a merge whose
+own pull request merged into another issue's branch, which is no merge of the task's work (R24): the entry tells the
+phase finished and nothing else (`enterReady`'s merged-base branch). The rule names that case as its input, `hmb`. A
+busy agent may be a merge's: a merge waits for its merger's agent as any step waits for its own (LEGION's rule of
+2026-12-18, agreed 03:02Z). -/
+theorem owes_merging (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+    (hmb : (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
+      (s.tasks.getD ti default).pullMergedIntoIssueBase) = false) :
+    ∃ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects,
+      g.kind = EffectOweTask ∨ (step.phase = Merging ∧ g.kind = EffectTakeMerge) := by
+  unfold AwaitAgentRepeat.owes
+  by_cases ht : (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = true
+  · have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at ht; exact ht.1
+    rw [enterReady_agent_take { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
+      start.movedBack start.report start.reason default start.failed ht, takeMerge_eq, emit_eq]
+    exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), Or.inr ⟨hm, rfl⟩⟩
+  · have htf : (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false := by
+      simpa using ht
+    have hcount := owes_enterReady_owing { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step
+      start.claim start.movedBack start.report start.reason default true start.failed htf hmb
+    simp only [Rows.count] at hcount
+    have hpos : 0 < (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
+        start.movedBack start.report start.reason default true start.failed).effects.countP
+        (fun e => e.kind == EffectOweTask) := by
+      rw [hcount]
+      simp
+    rcases hd : (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
+        start.movedBack start.report start.reason default true start.failed).effects.find?
+        (fun e => e.kind == EffectOweTask) with _ | g
+    · exfalso
+      have hz : (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
+          start.movedBack start.report start.reason default true start.failed).effects.countP
+          (fun e => e.kind == EffectOweTask) = 0 := by
+        rw [List.countP_eq_zero]
+        exact fun g hg => by
+          have := List.find?_eq_none.1 hd g hg
+          simpa using this
+      omega
+    · exact ⟨g, List.mem_of_find?_eq_some hd, Or.inl (by simpa using List.find?_some hd)⟩
 
 theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step := by
   intro s e he hId hw0
@@ -566,13 +553,39 @@ theorem held_owed (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step :
       o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id
   rw [hra, mootOwed_eq]
 
+/-- A taken start writes only the task's wait: the task at its index is the input's, waiting for its agent. -/
+theorem held_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time)
+    (hT : AwaitAgentRepeat.Takes s start ti step) :
+    (held s at_ start ti step since).s.tasks.getD ti default = { s.tasks.getD ti default with wait := WaitAgent } := by
+  have hf := taskIndex_found_proof (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+  rw [hT.1] at hf
+  obtain ⟨ra, hra⟩ := forgetRunningAgent_eq (mootOwed { s, effects := [], «at» := at_ }
+    (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+      o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id
+  have htasks : (held s at_ start ti step since).s.tasks =
+      s.tasks.set ti { s.tasks.getD ti default with wait := WaitAgent } := by
+    unfold held
+    rw [waitAgent_eq, hra, mootOwed_eq]
+    dsimp only
+    rw [hf.2, hT.1]
+    rfl
+  rw [htasks, List.getD_eq_getElem?_getD, List.getElem?_set_self hf.1, Option.getD_some]
+
 /-- The rule's other case: where the first `AwaitAgent` gave its `await_agent` id 0, the wait it left has no
 episode, so it is not the core's own and does not stop the next hand-off: the same `AwaitAgent` again judges the
 start again, holding it in another wait where its agent is busy, or owing it where the agent is free (S2's rule;
-the first hand-off held it, and the wait it left reserves the agent for its own task alone). -/
+the first hand-off held it, and the wait it left reserves the agent for its own task alone). A merge waits for its
+merger's agent as any step does (LEGION's rule of 2026-12-18, agreed 03:02Z), so the start may be a merger's: where
+the merge was made already, the free hand-off takes it (`take_merge`) instead of owing its merger, the step's next move
+under LEGION's take rule of 2026-12-18 01:51Z; and where the task's own pull request merged into another issue's
+branch, which is no merge of its work (R24), the entry tells the phase finished and nothing else, the case the
+conclusion's second half names. -/
 theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (h0 : ∃ f ∈ (step s e).2, f.kind = EffectAwaitAgent ∧ f.id = 0) :
-    ∃ f ∈ (step (step s e).1 e).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask := by
+    (∃ f ∈ (step (step s e).1 e).2,
+      f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask ∨ f.kind = EffectTakeMerge) ∨
+    ∃ t ∈ s.tasks, t.id = e.agentStart.task ∧ e.agentStart.phase = Merging ∧ t.pullState = PullRequestMerged ∧
+      t.pullMergedIntoIssueBase = true := by
   rw [step_awaitAgent_eq (s := s) he] at h0 ⊢
   rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, hO, h⟩ | ⟨ti, stp, since, hT, hb, h⟩
   · rw [h] at h0
@@ -617,10 +630,21 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       simp
     by_cases hbb : Free (held s e.«at» e.agentStart ti stp since).s e.agentStart ti stp
     · rw [awaitAgent_owes _ e.«at» e.agentStart ti stp hT2 hbb hoo hno]
-      obtain ⟨g, hgm, hgk⟩ := owes_owe_task (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
-        (not_free_not_merging hb)
-      exact ⟨g, hgm, Or.inr hgk⟩
-    · obtain ⟨since2, h2⟩ := awaitAgent_takes (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
+      by_cases hmb : (stp.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
+          (s.tasks.getD ti default).pullMergedIntoIssueBase) = true
+      · right
+        have hf := taskIndex_found_proof (show (taskIndex s.tasks e.agentStart.task).2 = true by rw [hT.1])
+        rw [hT.1] at hf
+        simp only [Bool.and_eq_true, beq_iff_eq] at hmb
+        refine ⟨s.tasks.getD ti default, ?_, hf.2, hT.2.2.2.2.2.1.symm.trans hmb.1.1, hmb.1.2, hmb.2⟩
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hf.1, Option.getD_some]
+        exact List.getElem_mem hf.1
+      · left
+        obtain ⟨g, hgm, hgk⟩ := owes_merging (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
+          (by rw [held_task s e.«at» e.agentStart ti stp since hT]; exact Bool.eq_false_iff.2 hmb)
+        exact ⟨g, hgm, Or.inr (hgk.imp id fun h => h.2)⟩
+    · left
+      obtain ⟨since2, h2⟩ := awaitAgent_takes (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
         hT2 hbb hno
       obtain ⟨-, -, -, -, -, -, -, ⟨g, hgm, hgk⟩, -⟩ := held_holds (held s e.«at» e.agentStart ti stp since).s e.«at»
         e.agentStart ti stp since2 hT2

@@ -62,7 +62,8 @@ def runPlace (u : Task) : Int64 :=
 
 /-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them, not
 held by children; else a task running, held or held for its children, waiting for nothing and not held by its
-children, at a step that is neither the owner's nor the merge. -/
+children, at a step that is not the owner's. A merge is a step as any other (LEGION's rule of 2026-12-18, agreed
+03:02Z). -/
 def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
     ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
@@ -70,7 +71,6 @@ def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
     ∃ u ∈ s.tasks, (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
 
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
@@ -91,12 +91,12 @@ instance (s : State) (except : String) (a : AgentIdentity) : Decidable (WaitsFor
   unfold WaitsFor; infer_instance
 
 /-- The agent `a` is busy for `t`'s step `step` under `claim` (doc.go 597-603, 86-89): a step or retro place, not
-the owner's and not the merge, of a task with an id and a claim, waits for its agent where another task runs under
-the same logical or claim agent, or already waits for one; never for another agent of the issue. A retro's agent is
-the implementer (R13), who does one step at a time, so a retro waits like a step
-(`retro_place_waits_for_its_own_busy_agent`). -/
+the owner's, of a task with an id and a claim, waits for its agent where another task runs under the same logical or
+claim agent, or already waits for one; never for another agent of the issue. A retro's agent is the implementer
+(R13), who does one step at a time, so a retro waits like a step (`retro_place_waits_for_its_own_busy_agent`), and a
+merge waits for its merger's agent as any step does (LEGION's rule of 2026-12-18 03:02Z). -/
 def AgentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) : Prop :=
-  t.id ≠ "" ∧ claim ≠ "" ∧ step.phase ≠ Merging ∧ step.owner = false ∧
+  t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧
     (RunsUnder s t.id a ∨ WaitsFor s t.id a)
 
 instance (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
@@ -308,7 +308,6 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
     let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
       u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
@@ -343,20 +342,20 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
     AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by
   unfold AgentBusyUnder agentBusyUnder
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
+  by_cases hg : (t.id == "" || claim == "" || step.owner) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
+    rintro ⟨h1, h2, h3, -⟩
+    simp [h1, h2, h3] at hg
   · have hg' := hg
     simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
+    obtain ⟨⟨h1, h2⟩, h3⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     by_cases hr : agentRunning s t.id a = true
     · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
+      exact iff_of_true ⟨h1, h2, h3, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
     · have hnr : ¬ RunsUnder s t.id a := fun h => hr ((runsUnder_iff _ _ _).1 h)
-      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
+      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsFor
       by_cases hk : s.runningAgentsKnown = true

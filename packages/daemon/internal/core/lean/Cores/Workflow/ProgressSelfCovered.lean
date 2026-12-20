@@ -371,30 +371,6 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
       selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
     refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
 
-/-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
-keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit
-any state; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
-theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
-  have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
-    rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
-    · rw [← he]; exact h v hv
-    · rw [he]; decide
-  cases hw
-  case readmit hr =>
-    obtain ⟨-, -, -, -, hw', -⟩ := hr
-    exact hread hw'
-  case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
-    exact hread hw'
-  case firstPlan hr =>
-    obtain ⟨-, -, he⟩ := hr
-    rw [he]; exact h
-  case runStarted hr =>
-    obtain ⟨-, -, -, he⟩ := hr
-    rw [he]; exact h
-  all_goals exact h
-
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
 /-- **Loader contract (the plan's lines), kept by the Go.** A step that attests implements nothing and is a tester's
@@ -797,8 +773,6 @@ end Workflow
 
 /-- info: 'Workflow.Progress.write_selfCovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.write_selfCovered
-/-- info: 'Workflow.Progress.write_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_noMergeWaits
 /-- info: 'Workflow.Progress.selfStale_selfFail_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.selfStale_selfFail_fail
 /-- info: 'Workflow.Progress.selfCovered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

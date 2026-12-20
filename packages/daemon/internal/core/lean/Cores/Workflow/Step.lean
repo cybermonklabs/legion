@@ -36,6 +36,9 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
     | some o => { a with claim := o.claimAgent }
     | none => a
 
+/-- Go's `agentRunning` (`agent_wait.go`): a task other than `except` runs a step under the agent `identity`. A merge
+is a step as any other: its merger runs under its agent and is busy while it runs (LEGION's rule of 2026-12-18, agreed
+03:02Z as one rule, with no special case for a merge). -/
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
@@ -53,18 +56,19 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
       step := next.1
       ok := next.2
     if !ok || task.id == except || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren ||
-        step.owner || step.phase == Merging then
+        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren || step.owner then
       continue
     if agentsMatch identity (agentOfStep step (claimOf s task place)) then
       return true
   return false
 
-/-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
-claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
-keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
+/-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place, the
+merge's merger as any other (LEGION's rule of 2026-12-18 03:02Z). The claim agent it records is the one the start runs
+as (`startIdentity`), so a run stored under an agent-named claim keeps that name in the snapshot the step leaves, as
+the record's own next read gives it. The task with no id, the one task of a run with no plan rows, occupies nothing:
+the record lists that run's steps as task "default". -/
 def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) : Stepping :=
-  if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
+  if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner then st
   else
     let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
@@ -180,10 +184,17 @@ It reads the one step at the task's place, which is the whole rule under the inp
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
 `plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
-`Task` a `JoinReported` for this read first. -/
+`Task` a `JoinReported` for this read first.
+
+A merge waits for its merger's agent as any step waits for its agent, also where the merge was made already: the
+entry asks the agent before it takes the merge (`enterReady`; LEGION's rule of 2026-12-18, agreed 03:02Z). A step its
+owner works reserves no agent. The guard on a task with no id is a task-identity guard, not a merge rule: on a run
+with no plan rows the loader gives the core one task whose id is "", while the record lists that run's merger among
+the running agents as task "default" (`record.RunningOf`), so `agentRunning`, which skips only the task's own id,
+would find the task's own merger and the task would wait for itself. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
     Bool := Id.run do
-  if t.id == "" || claim == "" || step.phase == Merging || step.owner then
+  if t.id == "" || claim == "" || step.owner then
     return false
   if agentRunning s t.id identity then return true
   if s.runningAgentsKnown then

@@ -317,18 +317,6 @@ def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
 
-/-- No held start is a merge's: every wait for an agent stands at a step that is no merge. The core waits for an agent
-only where `agentBusy` holds (`enter`, `awaitAgent`), and that read is false at a merge (`agentBusyUnder`,
-`Step.lean:186-187`; Go's `agentBusyUnder`, `core/workflow/step.go:464-466` at #10082's head 0d2156a2); the start it keeps names
-the phase of that step (`waitAgent`, `Step.lean:129-139`). The loader reads a held start's phase from the step at the
-place of a plan row that waits for its agent (`corerun/workflowcore/settle_inputs.go:105-129`), a row only the core's
-wait writes, or, for an open start obligation, from the step at the obligation's place where the obligation's role
-works it (`openedAs`, `settle_inputs.go:173-201`), a place the core's wait opened. With `HeldStart` it gives that no
-task waiting for its agent stands at its merge (`Writes.heldStart_phase`, `ProgressWrites.lean`). -/
-def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase ≠ Merging
-
-instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
-
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -336,12 +324,12 @@ running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not belo
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
-contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). -/
+`corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
+word that names no task, `plan/validate.go:179, 240`). A held start may be a merge's: a merge waits for its merger's
+agent as any step waits for its own (LEGION's rule of 2026-12-18, agreed 03:02Z). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
@@ -439,14 +427,21 @@ shared module `Fact.lean`. -/
 /-- A start the engine hands the core is the start of the step at its place, as the core reads it, where its task runs
 there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
 engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
-(`adoptWaits`, `events.go:120-160`). It hands no merge's start: a merge never waits for an agent (`agentBusyUnder`,
-`Step.lean:186-187`), so no busy start and no wait of a merge reaches the core. -/
+(`adoptWaits`, `events.go:120-160`). A merge's start among them: a merge waits for its merger's agent as any step waits
+for its own (LEGION's rule of 2026-12-18, agreed 03:02Z). The engine starts no merger for a merge already made into no
+other issue's branch while no link holds the close: the move into the merge takes it (`mergeClosesAtMove`,
+`workflow/engine_phase_start.go:153-201`), and the merged handler takes it in the fact its pull request merges
+(`workflow/pullrequest.go:986-1131`), as `EngineWrite.startRun` reads of every start the engine makes. -/
 def StartMatches (s : State) (start : Owe) : Prop :=
-  start.phase ≠ Merging ∧
+  (∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place → start.phase = Merging →
+    t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
   ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
     t.state = TaskRunning ∧ (t.wait = "" ∨ t.wait = WaitAgent) ∧
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
+
+instance (s : State) (start : Owe) : Decidable (StartMatches s start) := by
+  unfold StartMatches; exact instDecidableAnd
 
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
 of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
