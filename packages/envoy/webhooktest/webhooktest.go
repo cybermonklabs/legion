@@ -10,6 +10,7 @@ package webhooktest
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -22,7 +23,7 @@ type Publisher = webhook.Publisher
 type CIRecorder = webhook.CIRecorder
 
 // GitHubHandler forwards to internal/webhook.GitHubHandler with a body budget of the size a
-// listener holds when its deployment sets none (webhook.DefaultBodyBudget).
+// listener holds when its deployment sets none (bodybudget.DefaultBodyBudget).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder) http.HandlerFunc {
-	return webhook.GitHubHandler(secret, mentionTrigger, verdictAppID, publisher, ci, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	return webhook.GitHubHandler(secret, mentionTrigger, verdictAppID, publisher, ci, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }

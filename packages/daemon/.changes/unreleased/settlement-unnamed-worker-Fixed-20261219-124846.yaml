@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A CI settlement of a pull request that no one task holds, such as a pull request an issue links
+  in Dispatch on a branch of the agent's own naming, is recorded again while two tasks of the issue
+  run steps of one role on claims of their own. It is told to the architect and to the worker of
+  each running step at the phase the issue stands in, by that step's task. The one recipient the
+  daemon cannot name, the implementation agent of no task, is left out with the line `workflow: a
+  CI settlement left out a recipient whose claim the daemon cannot name`, which names the role, the
+  pull request, the head and why; where each worker of that role runs a step at that phase, each is
+  still told through its step. Before, the settlement's whole transaction failed with `the
+  implementer of <KEY> works open runs on 2 claims (...), so name the task whose worker is meant`,
+  so the intake delivered it again at each nak delay and gave it up about an hour later, the head's
+  CI never recorded. A settlement of a task's own pull request is told to that task's workers, as
+  before.
+time: 2026-12-19T12:48:46Z
+custom:
+    Issue: settlement-unnamed-worker
