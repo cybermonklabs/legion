@@ -43,16 +43,19 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own. wholeRead is the commit its row's request for a whole
-// read names (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), ""
-// where none stands or the commit is a former head.
+// checkStatePullRequest is one pull request at a subject's commit: its number, isFormer, which
+// says the commit is a former head of it, where false says the commit is its current open head,
+// and rowRepo, the repository its pull_request_heads row is keyed under, which is the subject's
+// own but for a pull request of a fork's parent, whose row is the parent's while its commit is the
+// fork's (delivery.AttributedHead.PullRepo). At a commit two pull requests share, the commit can be
+// a former head of one and the current head of the other, so each carries its own. wholeRead is
+// the commit its row's request for a whole read names (pull_request_heads.ci_read_whole_sha,
+// delivery.AttributedHead.CIReadWholeSHA), "" where none stands or the commit is a former head.
 type checkStatePullRequest struct {
 	number    int
 	isFormer  bool
 	wholeRead string
+	rowRepo   string
 }
 
 // checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
@@ -76,11 +79,13 @@ type ciExpiry struct {
 // prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
 // when the first of its keys does, and latest, when the last does, both zero where the bucket has
 // no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey, whether it holds more than one key there; and isFormer, the pull request's own
-// checkStatePullRequest.isFormer.
+// multiKey, whether it holds more than one key there; and isFormer and rowRepo, the pull request's
+// own checkStatePullRequest.isFormer and rowRepo, the repository its row is keyed under, on which
+// recordCIExpiry stores the expiry.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
+	rowRepo            string
 }
 
 // ciWholeReads is what a read of a subject asks of the CI reconcile, by pull request number: ask,
@@ -155,7 +160,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
 	numbers := make([]int, 0, len(head.pullRequests))
-	isFormer := make(map[int]bool, len(head.pullRequests))
+	byNumber := make(map[int]checkStatePullRequest, len(head.pullRequests))
 	current := false
 	for index, pr := range head.pullRequests {
 		if index == 0 || pr.number < at.Number {
@@ -163,7 +168,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		}
 		labels = append(labels, "#"+strconv.Itoa(pr.number))
 		numbers = append(numbers, pr.number)
-		isFormer[pr.number] = pr.isFormer
+		byNumber[pr.number] = pr
 		current = current || !pr.isFormer
 	}
 	subject := head.repo
@@ -197,13 +202,13 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		switch {
 		case read.overflow != nil:
 			expiry.byPR[read.number] = prExpiry{earliest: read.overflow.ExpiresAt, latest: read.overflow.LastExpiresAt,
-				multiKey: read.overflow.MultiKey, isFormer: isFormer[read.number]}
+				multiKey: read.overflow.MultiKey, isFormer: byNumber[read.number].isFormer, rowRepo: byNumber[read.number].rowRepo}
 			if overflowed == nil {
 				overflowed = read.overflow
 			}
 		case read.held:
 			expiry.byPR[read.number] = prExpiry{earliest: read.state.ExpiresAt, latest: read.state.LastExpiresAt,
-				multiKey: read.state.MultiKey, isFormer: isFormer[read.number]}
+				multiKey: read.state.MultiKey, isFormer: byNumber[read.number].isFormer, rowRepo: byNumber[read.number].rowRepo}
 			held[read.number] = read.state
 		}
 	}

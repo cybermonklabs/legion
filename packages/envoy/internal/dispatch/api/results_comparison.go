@@ -1126,7 +1126,9 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 // one, nor a linked result at a head of the issue's own, whatever commit the two heads share. A
 // commit no basis names reads nothing, and a basis a read names (`?at=`) is of every repository.
 // Where the issue resolves to no repository, or its resolve did not answer, no basis can be told
-// for the issue's own from a linked one, and the commit alone decides (basisAt).
+// for the issue's own from a linked one, and the commit alone decides (basisAt). The basis of a
+// pull request of a fork's parent is of the fork its head's commit is of (model.CheckBasis.HeadRepo),
+// not of the parent it names, so a result recorded at the fork's commit stands at it.
 func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
 	found := basisAt(bases, result.CommitSHA)
 	if found == nil || found.Kind == model.CheckBasisNamed {
@@ -1137,7 +1139,11 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
 	for _, basis := range bases {
-		if basis.Commit == result.CommitSHA && strings.EqualFold(basis.Repo, repo) {
+		against := basis.Repo
+		if basis.HeadRepo != "" {
+			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
+		}
+		if basis.Commit == result.CommitSHA && strings.EqualFold(against, repo) {
 			return &basis
 		}
 	}
