@@ -128,9 +128,10 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 }
 
 // IndexRetired answers true for embeddings_cosine, schema-qualified as the catalog spells it, and
-// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, and
-// not for the graph's name without its schema. RetiredIndexes lists it alone, and a caller that
-// changes the list it gets back changes no later answer.
+// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, not
+// for the graph's name without its schema, and not for an index of that name in another schema.
+// RetiredIndexes lists it alone, and a caller that changes the list it gets back changes no later
+// answer.
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	if !IndexRetired(retiredGraph) {
@@ -139,6 +140,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"other.embeddings_cosine",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
