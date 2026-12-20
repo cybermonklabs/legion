@@ -1359,6 +1359,14 @@ type ClaimView struct {
 	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
 	// any working copy of the claim's issue (MayWorkIn). It is memory only.
 	AgentCopy string
+	// WorkedCopies is each working copy whose phase task's prompt the claim's agent took in the
+	// process it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
+	// job a turn started goes on in the copy it started in after the agent moves to another, so a
+	// reader of where the claim's background work may run takes each of them, beside AgentCopy
+	// (JobsMayRunIn). A daemon start knows only the copy of the acknowledged task the row holds,
+	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
+	// the machine, which never writes to a slice it has published.
+	WorkedCopies []string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1665,10 +1673,10 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
-	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
-	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn) and that
-	// still works the issue's current run (internal/daemon's claimBackgroundWork), or the adopting
-	// claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
+	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
+	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
+	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
+	// adopting claim itself (Machine.AdoptionClaim). nil holds no delivery. A hold that awaits
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
@@ -2870,6 +2878,17 @@ type Machine struct {
 	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
 	// send was still in flight. It is memory only.
 	agentCopy string
+	// workedCopies is each copy agentCopy has named in the process the claim runs now, which
+	// ClaimView.WorkedCopies publishes: the acknowledgement of a phase task's prompt adds its copy
+	// (takeAck, workIn), and so does the build, from the acknowledged task the row holds (build). A
+	// daemon start's machine begins with none, so it knows that copy alone. A rebuild after a
+	// refused claim write keeps the rest where the row records the process memory holds, whose jobs
+	// go on in them, and otherwise begins again as a daemon start does (rebuild). A let-go clears it
+	// with the process (letGo), whose jobs end with it. A send to another copy, a busy answer and a
+	// lost prompt clear agentCopy and leave this, since the jobs of a copy the agent took stay
+	// there. Each addition makes a new slice, so a published view never sees one change. It is
+	// memory only.
+	workedCopies []string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -3116,10 +3135,14 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
-	// Only delivery acknowledges adoption of this task's working copy.
+	// Only delivery acknowledges adoption of this task's working copy. The copies the agent took a
+	// phase task in stay: a daemon start's machine holds none, and a rebuild keeps those of the
+	// process the row records (rebuild).
 	m.agentCopy = ""
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
-		m.agentCopy, _ = p.phaseCopy(c.Issue)
+		if at, phase := p.phaseCopy(c.Issue); phase {
+			m.workIn(at)
+		}
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -4346,7 +4369,8 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy,
+		WorkedCopies: m.workedCopies},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if m.send != nil {
 		view.SendCopy = m.send.copy
@@ -7302,8 +7326,9 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its prompt
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a prompt to
-// it carried (carried): the next process has been sent nothing yet. So does the working copy the
-// agent works in (agentCopy): the next process has taken no phase task. So does the copy of the news
+// it carried (carried): the next process has been sent nothing yet. So do the working copy the
+// agent works in and every copy it took a phase task in (agentCopy, workedCopies): the next
+// process has taken no phase task, and the jobs of this one end with it. So does the copy of the news
 // of the approved design that a prompt to it carried, on a task no turn confirmed
 // (Delivery.Carried, copyTurnNews, which writes none once no prompt is outstanding): no turn of
 // that prompt can start any more, so a turn of the next process's own, after a restart, is never
@@ -7371,7 +7396,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
-	m.agentCopy = ""
+	m.agentCopy, m.workedCopies = "", nil
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
