@@ -473,7 +473,8 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, num
 	_, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d
 		where d.repo = $1 and d.number = any($2) and d.owed_at <= $3
-			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $3
+			-- PLANTED FAULT: an event's write ends the debt
+			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.updated_at >= $3
 				and (d.reason <> $4 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
 		repo, numbers, started, windowRepairMergeable)
 	return err
