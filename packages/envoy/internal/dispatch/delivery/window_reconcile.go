@@ -1,12 +1,13 @@
 package delivery
 
-// The merge window's reconcile: every WindowReconcileInterval it reads from GitHub the facts the
-// intake records from events (window_facts.go), so a lost event is repaired at the next pass. A
-// pass reads each repository's merge queue, its branch rules and GitHub's list of open pull
+// The merge window's reconcile. GitHub's events keep the window's state (window_apply.go), and Run
+// runs a repair pass every WindowReconcileInterval (Repair, window_repair.go), which reads what the
+// events leave owed. A repository's complete read (Pass, repository) is now its cold start, read
+// only where no complete read of it is recorded or a gap of the window's events was recorded since:
+// it reads each repository's merge queue, its branch rules and GitHub's list of open pull
 // requests, records each that holds an approval at any commit, and reads directly each retained
 // pull request the list did not record. In a repository whose merge bot is on
 // (WithEveryPullRequest), it records every pull request the list answers, and also reads directly
-// each open head row the list did not answer. The list is GitHub's own record of open pull
 // requests and their reviews: its search index can trail an approval, omitting a pull request
 // whose reviewDecision reads APPROVED. Every read of a pull request's current opinions asks
 // GitHub for the reviews of accounts that can write to the repository alone (writersOnly), the

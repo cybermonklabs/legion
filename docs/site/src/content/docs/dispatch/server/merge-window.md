@@ -105,11 +105,27 @@ A sparse record preserves failed checks it omits.
 A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
-The merge window reconcile reads its repositories at start and every five minutes, with a four-minute deadline for the whole pass.
+GitHub's events keep the window's state ([`window_apply.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_apply.go)).
+The window reads GitHub's body where an envelope carries one (`githubbody.PullRequestOf`, `ReviewOf`, `PushOf`) and the capped payload where it carries none.
+Each event's write is one transaction with its delivery's `merge_window` row of `applied_deliveries` and its repository's stream position (`merge_window_event_positions`), and the delivery intake acknowledges the event only after it commits, so a boot resumes at the first event the stored state does not hold.
+A write that fails is handed back, under the head write's cap, and past it parked: its pull request owes one read (`merge_window_repairs`).
+A marker (a body too large for one message), GitHub's Event Streams `merge_conflict`, and a review or checks settlement at a head the window does not hold each owe one read of the pull request they name.
+
+The merge window reconcile runs a repair pass at start and every five minutes, with a four-minute deadline for the whole pass (`WindowReconcile.Repair`).
 It starts with the repository whose last first turn was longest ago, or one never first, in configuration order.
 It records each attempt and the first turn in `merge_window_reconcile_attempts` before starting its read.
 Replicas share the rotation across lease handoffs; a repository started near the deadline still gets a first turn on a later pass, and one the deadline leaves unstarted is a failure of the pass, logged as not started.
-It reads the merge queue, the default branch's rules and GitHub's list of open pull requests, 100 a page.
+For each repository the repair pass reads the merge queue, which also answers the default branch and its head, so a push to the base whose event was lost is repaired there, and the default branch's rules, since no event the listener's App receives says a ruleset changed.
+It then reads directly, at most 40 a pass and the longest owed first, each open pull request that owes a read: each `merge_window_repairs` row, each whose head row holds another head than its facts, each with its state, reviews, stack or approval check unread, in a repository whose merge bot mode is not `off` each open head row with no facts, and in check mode each whose head's checks name a run of the check the last read does not hold.
+It reads the CODEOWNERS file only where a push to the base touched a path GitHub reads it at or says too little to tell (forced, created, deleted, no commits or as many as GitHub lists, a commit naming no paths), and a pull request's changed files only where none are recorded at its head, its base and the counts (`changed_files`, `additions`, `deletions`) of its last pull_request body.
+A repair pass stamps `read_at` only where the delivery durable had every message delivered to a bound holder at the pass's start and every read the repository owed was made; otherwise the window gives way after `GitHubReadBound`.
+
+A repository is read whole only at its cold start: when no complete read of it is recorded (`merge_window_repositories.complete_read_at`), or when a gap of the window's events was recorded after its last complete read began (`merge_window_event_gaps`).
+A gap is recorded where events may have been lost before the window applied them: the delivery durable created at the stream's next message with no start of its own while the window holds positions, the stream created again, the durable not caught up for the stream's MaxAge less an hour, and a malformed or undecodable envelope of the repository.
+A failed HTTP delivery never reaches the stream; Dispatch's webhook redelivery sweep has GitHub send it again, and the window applies it then.
+Only a gap catches a lost event that leaves no other evidence: a dismissal or request for changes, a draft flip, a retarget or stack change, a close, and an `opened` of a pull request no other event names.
+A purge of the stream records no gap: the server moves the durable's floor past what it purged, and no read of the durable or the stream shows it.
+The complete read reads the list of open pull requests, 100 a page.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page; in a repository whose merge bot mode is not `off` it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`), which asks GitHub nothing beyond the list's pages for a pull request whose reviews end on the list's page.
 `readPull` reads further review pages, subject to the ten-page bound and failure rules below.
 It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.

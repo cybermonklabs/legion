@@ -16,8 +16,8 @@ body: |-
   recorded at its head, its base and the body's `changed_files`, `additions` and `deletions`. A
   repository is read whole only at its cold start: never read whole, or a gap of the window's
   events recorded since (the delivery durable created at the stream's next message with no start of
-  its own, the stream created again, an outstanding message gone from the stream, an outage past
-  the stream's MaxAge, or a malformed or undecodable envelope of the repository). A repair pass
+  its own, the stream created again, an outage past the stream's MaxAge, or a malformed or
+  undecodable envelope of the repository). A repair pass
   stamps a repository's `read_at` only where the delivery durable had every message delivered to a
   bound holder at the pass's start and every owed read was made, so the window gives way after 15
   minutes while its events stall.

@@ -12,11 +12,10 @@
 --
 -- merge_window_event_gaps: each time events of the window's stream may have been lost before the
 -- window applied them: a durable created again at the stream's next message with no start of its
--- own, a stream created again, a stream whose first message lies past a message the durable has
--- outstanding, or an outage past the stream's MaxAge (repo null: every repository); and an event of
--- one repository that no delivery can apply, malformed or undecodable (repo that repository). Each
--- repository whose last complete read began before a gap of it owes a cold start, a complete read
--- (merge_window_repositories.complete_read_at).
+-- own, a stream created again, or an outage past the stream's MaxAge (repo null: every repository);
+-- and an event of one repository that no delivery can apply, malformed or undecodable (repo that
+-- repository). Each repository whose last complete read began before a gap of it owes a cold
+-- start, a complete read (merge_window_repositories.complete_read_at).
 --
 -- merge_window_event_stream: the stream the window's events come on as the repair pass last read
 -- it: its creation time, by which a stream created again is a gap, and when the durable was last

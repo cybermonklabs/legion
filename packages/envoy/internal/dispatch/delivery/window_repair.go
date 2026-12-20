@@ -13,9 +13,10 @@ package delivery
 // read began before a gap of the window's stream was recorded (merge_window_event_gaps). A gap is
 // recorded where events may have been lost before the window applied them: the delivery durable
 // created again at the stream's next message with no start of its own (Intake.recordTipCreateGap),
-// the stream created again, a message the durable has outstanding gone from the stream, an outage
-// past the stream's MaxAge, and an event no delivery can apply that names no pull request
-// (parkWindowEvent).
+// the stream created again, an outage past the stream's MaxAge, and a malformed or undecodable
+// envelope of the repository (parkWindowEvent, Intake.windowUndecodable). A purge of the stream is
+// none of them: the server moves the durable's floor past what it purged and leaves no trace a
+// read of the durable or the stream can see.
 
 import (
 	"context"
@@ -46,16 +47,11 @@ const windowGapAgeMargin = time.Hour
 
 // WindowEventState is the delivery durable, which carries the window's events, as one read of it
 // and of its stream answers (WindowEventFeed): whether its holder is bound and every message the
-// stream holds for it has been delivered (CaughtUp); its acknowledgement floor and how many
-// messages it has delivered and not had acknowledged; the stream's first sequence, its creation
-// time and its MaxAge.
+// stream holds for it has been delivered (CaughtUp), and the stream's creation time and MaxAge.
 type WindowEventState struct {
-	CaughtUp   bool
-	AckFloor   uint64
-	AckPending int
-	FirstSeq   uint64
-	Created    time.Time
-	MaxAge     time.Duration
+	CaughtUp bool
+	Created  time.Time
+	MaxAge   time.Duration
 }
 
 // WindowEventFeed reads the delivery durable's state (WindowEventState).
@@ -82,10 +78,7 @@ func (f natsWindowFeed) State(ctx context.Context) (WindowEventState, error) {
 	if err != nil {
 		return WindowEventState{}, fmt.Errorf("read the stream: %w", err)
 	}
-	return WindowEventState{
-		CaughtUp: info.PushBound && info.NumPending == 0, AckFloor: bus.AckFloor(consumerPosition(info)), AckPending: info.NumAckPending,
-		FirstSeq: stream.State.FirstSeq, Created: stream.Created, MaxAge: stream.Config.MaxAge,
-	}, nil
+	return WindowEventState{CaughtUp: info.PushBound && info.NumPending == 0, Created: stream.Created, MaxAge: stream.Config.MaxAge}, nil
 }
 
 // WithEventFeed has the repair pass read feed, the delivery durable's state, at its start: it
@@ -175,10 +168,10 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 // checkWindowEvents reads the delivery durable's state (WindowEventFeed) and answers whether every
 // message the stream held for it had been delivered to a bound holder, recording a gap where the
 // state shows events may have been lost before the window applied them: the stream created again
-// since the last read of it; a stream whose first message lies past the durable's acknowledgement
-// floor while the durable has a message outstanding, which is then gone; and the last time the
-// durable was found caught up lying further back than the stream's MaxAge less windowGapAgeMargin.
-// With no feed it reads nothing and answers false.
+// since the last read of it, and the last time the durable was found caught up lying further back
+// than the stream's MaxAge less windowGapAgeMargin. An outage's gap is recorded once: it forgets
+// that time, so the next is recorded only after the durable is caught up again and falls behind
+// again. With no feed it reads nothing and answers false.
 func (r *WindowReconcile) checkWindowEvents(ctx context.Context) (bool, error) {
 	if r.events == nil {
 		return false, nil
@@ -206,10 +199,8 @@ func (r *WindowReconcile) checkWindowEvents(ctx context.Context) (bool, error) {
 	if created != nil && !created.Equal(state.Created.UTC().Truncate(time.Microsecond)) {
 		gaps = append(gaps, fmt.Sprintf("the stream %s was created again (%s, before %s)", bus.Stream, state.Created.UTC().Format(time.RFC3339Nano), created.UTC().Format(time.RFC3339Nano)))
 	}
-	if state.AckPending > 0 && state.FirstSeq > state.AckFloor+1 {
-		gaps = append(gaps, fmt.Sprintf("the stream's first message %d lies past the delivery durable's acknowledgement floor %d while it has %d messages outstanding", state.FirstSeq, state.AckFloor, state.AckPending))
-	}
-	if !state.CaughtUp && caughtUpAt != nil && state.MaxAge > windowGapAgeMargin && now.Sub(*caughtUpAt) >= state.MaxAge-windowGapAgeMargin {
+	outage := !state.CaughtUp && caughtUpAt != nil && state.MaxAge > windowGapAgeMargin && now.Sub(*caughtUpAt) >= state.MaxAge-windowGapAgeMargin
+	if outage {
 		gaps = append(gaps, fmt.Sprintf("the delivery durable has not been caught up since %s, within %s of the stream's MaxAge %s", caughtUpAt.UTC().Format(time.RFC3339), windowGapAgeMargin, state.MaxAge))
 	}
 	for _, gap := range gaps {
@@ -221,8 +212,8 @@ func (r *WindowReconcile) checkWindowEvents(ctx context.Context) (bool, error) {
 	if _, err := tx.Exec(ctx, `
 		insert into merge_window_event_stream (stream, created_at, caught_up_at) values ($1, $2, case when $3 then $4::timestamptz end)
 		on conflict (stream) do update set created_at = excluded.created_at,
-			caught_up_at = case when $3 then $4::timestamptz else merge_window_event_stream.caught_up_at end`,
-		bus.Stream, state.Created.UTC(), state.CaughtUp, now); err != nil {
+			caught_up_at = case when $3 then $4::timestamptz when $5 then null else merge_window_event_stream.caught_up_at end`,
+		bus.Stream, state.Created.UTC(), state.CaughtUp, now, outage); err != nil {
 		return false, err
 	}
 	return state.CaughtUp, tx.Commit(ctx)

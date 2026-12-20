@@ -97,11 +97,11 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 
 // Each way events of the window's stream can be lost before the window applies them records a gap,
 // and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
-// stream created again; a message the durable has outstanding gone from the stream (its first
-// sequence past the durable's acknowledgement floor); the durable not caught up for the stream's
-// MaxAge less windowGapAgeMargin; and an envelope of the repository that does not decode. The pass
-// after the cold start, the loss over, makes no complete read. Negative control: the same passes
-// with nothing lost read no list.
+// stream created again; the delivery durable created again at the stream's next message with no
+// start of its own while the window holds events it applied (Intake.recordTipCreateGap); the
+// durable not caught up for the stream's MaxAge less windowGapAgeMargin; and an envelope of the
+// repository that does not decode. The pass after the cold start, the loss over, makes no complete
+// read. Negative control: the same passes with nothing lost read no list.
 func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	t.Parallel()
 	created := time.Unix(1_800_000_000, 0).UTC()
@@ -113,8 +113,14 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 		{"the stream created again", func(_ *testing.T, _ *WindowReconcile, feed *windowTestFeed) {
 			feed.state.Created = created.Add(time.Hour)
 		}},
-		{"an outstanding message gone from the stream", func(_ *testing.T, _ *WindowReconcile, feed *windowTestFeed) {
-			feed.state.AckFloor, feed.state.AckPending, feed.state.FirstSeq = 40, 1, 45
+		{"the durable created at the stream's next message", func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_positions (repo, stream_seq, applied_at) values ('acme/widgets', 41, clock_timestamp())`); err != nil {
+				t.Fatal(err)
+			}
+			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if err := in.recordTipCreateGap(t.Context()); err != nil {
+				t.Fatalf("record the gap of a durable created at the tip: %v", err)
+			}
 		}},
 		{"an outage past the stream's MaxAge", func(t *testing.T, r *WindowReconcile, feed *windowTestFeed) {
 			feed.state.CaughtUp = false
@@ -133,7 +139,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			feed := &windowTestFeed{state: WindowEventState{CaughtUp: true, Created: created, MaxAge: 72 * time.Hour, FirstSeq: 1}}
+			feed := &windowTestFeed{state: WindowEventState{CaughtUp: true, Created: created, MaxAge: 72 * time.Hour}}
 			r.WithEventFeed(feed)
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the cold start: %v", err)
