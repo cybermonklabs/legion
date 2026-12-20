@@ -16,7 +16,13 @@ import (
 // reader role, on the servers the environment names (telemetrytest.EnvOptions).
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	return migratedStoreWith(t, telemetrytest.EnvOptions())
+}
+
+// migratedStoreWith is migratedStore on options' servers.
+func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store
