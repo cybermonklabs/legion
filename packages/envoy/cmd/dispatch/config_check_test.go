@@ -107,6 +107,8 @@ const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{
 	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
+	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
 	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},
 	"DISPATCH_IDENTITY":                          {"invalid-secret", nil},
@@ -289,7 +291,7 @@ DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_S
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
-DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR
+DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS
 `)
 

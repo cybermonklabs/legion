@@ -141,6 +141,9 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.Place == embed.PlaceAzure) {
 			continue // The Azure parser already read its key when that place is selected.
 		}
+		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
+			continue // clickHouseConfig already read the password beside a URL.
+		}
 		if _, set := env.lookup(row.fileVariable()); set {
 			if _, err := fileSetting(env, row.Name); err != nil {
 				problems.file(err)

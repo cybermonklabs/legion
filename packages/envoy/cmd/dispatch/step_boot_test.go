@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +66,58 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	requireServedAsset(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
 		t.Fatalf("processes registered after readiness: %d, want 1", n)
+	}
+}
+
+// The lines a step-on server writes, on its boot goroutine, when its readiness gate opens and when
+// it starts the event store's ClickHouse migrations.
+const (
+	gateOpenedLine      = `msg="dispatch: readiness gate opened"`
+	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
+)
+
+// With ClickHouse configured and refusing every request, migrate applies this build's Postgres
+// migrations and sends ClickHouse nothing, and a step-on server becomes ready and stays ready: no
+// ClickHouse fact is a readiness prerequisite. The server starts the event store's migrations
+// (telemetry.Run) once, and only after its readiness gate has opened: while a release pass is
+// undone ClickHouse receives no request, and the start line follows the gate's in the log.
+func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int64
+	clickHouse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "the ClickHouse stand-in refuses every request", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(clickHouse.Close)
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_CLICKHOUSE_URL"] = clickHouse.URL
+	env["DISPATCH_CLICKHOUSE_SCHEMA_USER"] = "legion_schema"
+	releaseResult(t, env, 0, "", "migrate")
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
+	}
+	row := undoneReleasePass[readiness.PassDecisionsPhase1]
+	migrateSQL(t, db, row.change)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, row.missing)
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("ClickHouse received %d requests from a server whose gate is shut, want none", n)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	p.WaitForOutput(t, eventStoreStartLine)
+	testwait.Until(t, "ClickHouse to receive the event store's first request", func() (int64, bool) {
+		n := requests.Load()
+		return n, n > 0
+	})
+	requireReadyz(t, p.url(""), time.Second)
+	out := p.Output.String()
+	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, eventStoreStartLine); gate < 0 || start < gate {
+		t.Errorf("the event store migrations started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	}
+	if n := strings.Count(out, eventStoreStartLine); n != 1 {
+		t.Errorf("the event store migrations started %d times, want once", n)
 	}
 }
 

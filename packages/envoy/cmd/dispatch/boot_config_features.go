@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -240,7 +241,38 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
+	boot.ClickHouse = clickHouseConfig(env, problems)
 	return boot
+}
+
+// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
+// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
+// user beside it. Each setting that is missing or malformed is a problem of its own. The password
+// is read once, here (fileSetting). A refusal names settings, never their values.
+func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
+	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
+	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+	if raw == "" {
+		if user != "" {
+			problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
+		}
+		return telemetry.Config{}
+	}
+	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
+	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
+	var userErr error
+	if user == "" {
+		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+		problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", userErr)
+	}
+	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	if passwordErr != nil {
+		problems.file(passwordErr)
+	}
+	if urlErr != nil || userErr != nil || passwordErr != nil {
+		return telemetry.Config{}
+	}
+	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
 }
 
 func strictOnOffSetting(env settingValues, name string) (bool, error) {

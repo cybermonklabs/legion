@@ -338,6 +338,8 @@ func (state *startupState) serve() {
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			exitAfterIntakes()
 		}
+		slog.Info("dispatch: readiness gate opened")
+		state.startEventStoreMigrations()
 		// A step-on boot builds no search index before it is ready (openDatabase): where one is
 		// missing, the background build starts now.
 		state.startSearchIndexBuildOnceReady()

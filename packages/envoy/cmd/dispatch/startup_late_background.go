@@ -1,8 +1,12 @@
 package main
 
 import (
+	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -58,6 +62,28 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	// A step-on process starts them in serve, once its readiness gate has opened.
+	if !boot.MigrateStep {
+		state.startEventStoreMigrations()
+	}
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()
+}
+
+// startEventStoreMigrations starts the event store's ClickHouse migrations, where the deployment
+// configures ClickHouse: in the background and on a key of their own
+// (store.WithClickHouseMigrationKey), so a ClickHouse that is down or refuses a statement holds
+// neither the boot, nor the Postgres migrations, nor readiness, and a failed run is tried again
+// every telemetry.RetryInterval while everything else serves. Once they apply, each project's
+// visibility as of this boot (projectVisibilities) is stored beside them, so the store's views read
+// every project, not only those a change has named since the store began reading the bus.
+// `envoy-dispatch migrate` does not run them, so a ClickHouse outage never fails the migrate Job.
+func (state *startupState) startEventStoreMigrations() {
+	if !state.boot.ClickHouse.Enabled() {
+		return
+	}
+	database := state.database
+	slog.Info("dispatch: starting the event store migrations")
+	// Boot pass with retries.
+	go telemetry.Run(state.ctx, state.boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
 }
