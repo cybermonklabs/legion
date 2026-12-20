@@ -300,14 +300,15 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
         by_cases hw : WantsWait s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
           simp only [hg, hm, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
-            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
+            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, Bool.false_eq_true,
+            true_or, false_or, or_false]
           by_cases he : w.episode = 0
           · simp [he, hm]
           · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
             simp [he, hm, a1, a2, a3, a4, a5, a6, a7]
         · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
           simp only [hg, hm, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-            Bool.true_eq_false, not_true, or_self, false_or, or_false]
+            Bool.true_eq_false, Bool.false_eq_true, not_true, true_or, or_self, false_or, or_false]
           unfold WantsWait at hw
           by_cases hA : (stepAt t w.place).snd = true
           · by_cases hB : (stepAt t w.place).fst.role = w.role

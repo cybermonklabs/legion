@@ -1132,6 +1132,7 @@ MODULES = {
         "Cores.Workflow.StartAgentRelease",
     ],
     "Cores.Workflow.JoinRules": [
+        "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.LackingRules": [

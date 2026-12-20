@@ -1,3 +1,4 @@
+import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.ProofsBase
 
 /-!
@@ -1011,7 +1012,7 @@ once `a` waits for its attestation, the member no longer stands and the wait is 
 theorem staleWait_member :
     staleWait memberWaiting reviewerWait = "" ∧
     ¬ KeepsWaitAt (memberWaiting.tasks.getD 0 default) reviewerWait.place ∧
-    staleWait { memberWaiting with tasks := memberWaiting.tasks.map ({ · with wait := WaitAttestation }) }
+    staleWait { memberWaiting with tasks := memberWaiting.tasks.map (fun t => { t with wait := WaitAttestation }) }
       reviewerWait = Core.EntrySuperseded := by
   decide +kernel
 
@@ -1026,16 +1027,18 @@ def twoStale : State :=
   { waitState with
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", number := 12, task := "a" },
     tasks := [twoStaleTask],
-    rows := [{ (default : Row) with task := "a", place := 2, role := Tester, claim := "t", commit := "h1",
-                 verdict := VerdictPass, summary := "passes", completed := 200 },
-             { (default : Row) with task := "a", place := 3, role := Reviewer, claim := "v", commit := "h1",
-                 completed := 210, decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }],
+    rows := [{ (default : Row) with
+               task := "a", place := 2, role := Tester, claim := "t", commit := "h1", verdict := VerdictPass,
+               summary := "passes", completed := 200 },
+             { (default : Row) with
+               task := "a", place := 3, role := Reviewer, claim := "v", commit := "h1", completed := 210,
+               decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }],
     runs := [{ (default : Run) with task := "a", place := 2, role := Tester, claim := "t", entry := 1, given := true },
              { (default : Run) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 1, given := true }],
-    openRuns := [{ (default : OpenRun) with task := "a", place := 2, role := Tester, claim := "t", entry := 1,
-                   generation := 1 },
-                 { (default : OpenRun) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 1,
-                   generation := 1 }] }
+    openRuns := [{ (default : OpenRun) with
+                   task := "a", place := 2, role := Tester, claim := "t", entry := 1, generation := 1 },
+                 { (default : OpenRun) with
+                   task := "a", place := 3, role := Reviewer, claim := "v", entry := 1, generation := 1 }] }
 
 /-- The settle of the pull request's move to `h2`: both reports are of another head, so both members run again. -/
 def twoStaleSettled : Stepping := settleGroup { s := twoStale, effects := [], «at» := 400 } 0
