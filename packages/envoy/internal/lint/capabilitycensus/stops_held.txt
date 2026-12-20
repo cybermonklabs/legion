@@ -45,6 +45,7 @@ atcall docs.Service.AcceptSuggestion	docs.askRefusalInstead 400 INVALID_ASK_BLOC
 atcall docs.Service.AcceptSuggestion	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.AcceptSuggestion	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.AcceptSuggestion	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.AcceptSuggestion	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.AcceptSuggestion	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.AcceptSuggestion	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.deleteOperation 400 INVALID_OP	1
@@ -97,7 +98,6 @@ atcall docs.Service.AcceptSuggestion	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.AcceptSuggestion	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.AcceptSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.AcceptSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
-atcall docs.Service.AcceptSuggestion	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.AcceptSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.AcceptSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.AcceptSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -157,6 +157,7 @@ atcall docs.Service.ApplyOps	docs.askRefusalInstead 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.ApplyOps	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.ApplyOps	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.ApplyOps	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.ApplyOps	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ApplyOps	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.ApplyOps	docs.checkTableAnchorRows 400 INVALID_OP	2
 atcall docs.Service.ApplyOps	docs.deleteHeldBlock 400 INVALID_OP	1
@@ -205,7 +206,6 @@ atcall docs.Service.ApplyOps	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.ApplyOps	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.ApplyOps	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.ApplyOps	docs.settleBatchTree 400 INVALID_ASK_BLOCK	1
-atcall docs.Service.ApplyOps	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ApplyOps	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.ApplyOps	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.ApplyOps	docs.verifyTableAnchorSnapshots 400 INVALID_OP	1
@@ -264,6 +264,7 @@ atcall docs.Service.KeepAskBlockInStep	docs.askRefusalInstead 400 INVALID_ASK_BL
 atcall docs.Service.KeepAskBlockInStep	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.KeepAskBlockInStep	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.KeepAskBlockInStep	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.KeepAskBlockInStep	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.KeepAskBlockInStep	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.KeepAskBlockInStep	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.deleteOperation 400 INVALID_OP	1
@@ -310,7 +311,6 @@ atcall docs.Service.KeepAskBlockInStep	docs.renderTreeError 409 DOC_SCHEMA	1
 atcall docs.Service.KeepAskBlockInStep	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.KeepAskBlockInStep	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.KeepAskBlockInStep	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
-atcall docs.Service.KeepAskBlockInStep	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.KeepAskBlockInStep	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.KeepAskBlockInStep	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.KeepAskBlockInStep	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -370,6 +370,7 @@ atcall docs.Service.MarkQuote	docs.askRefusalInstead 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.MarkQuote	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.MarkQuote	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.MarkQuote	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.MarkQuote	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.MarkQuote	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.MarkQuote	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.deleteOperation 400 INVALID_OP	1
@@ -416,7 +417,6 @@ atcall docs.Service.MarkQuote	docs.removedBlockError 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
-atcall docs.Service.MarkQuote	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.MarkQuote	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.MarkQuote	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.MarkQuote	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -462,6 +462,7 @@ atcall docs.Service.ProjectMark	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.ProjectMark	docs.Service.flushThrough 409 ISSUE_CLOSED	1
 atcall docs.Service.ProjectMark	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.ProjectMark	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.ProjectMark	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ProjectMark	docs.documentSchemaError 409 DOC_SCHEMA	1
 atcall docs.Service.ProjectMark	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.ProjectMark	docs.gateAppend 409 ISSUE_CLOSED	1
@@ -470,7 +471,6 @@ atcall docs.Service.ProjectMark	docs.liveOperation.rebuildRefused 413 REQUEST_TO
 atcall docs.Service.ProjectMark	docs.marginWatch.refusal 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.ProjectMark	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.ProjectMark	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
-atcall docs.Service.ProjectMark	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ProjectMark	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 atcall docs.Service.ProjectMark	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 atcall docs.Service.ProjectMark	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -505,6 +505,7 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.askRefusalInstead 400 IN
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.deleteOperation 400 INVALID_OP	1
@@ -557,7 +558,6 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.replacementMarkdown 400 
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
-atcall docs.Service.RejectDeletedCommentSuggestion	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -621,6 +621,7 @@ atcall docs.Service.RejectSuggestion	docs.askRefusalInstead 400 INVALID_ASK_BLOC
 atcall docs.Service.RejectSuggestion	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.RejectSuggestion	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.RejectSuggestion	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.RejectSuggestion	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectSuggestion	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.RejectSuggestion	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.deleteOperation 400 INVALID_OP	1
@@ -673,7 +674,6 @@ atcall docs.Service.RejectSuggestion	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.RejectSuggestion	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.RejectSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.RejectSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
-atcall docs.Service.RejectSuggestion	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -752,6 +752,7 @@ atcall docs.Service.SetAskBlockText	docs.askRefusalInstead 400 INVALID_ASK_BLOCK
 atcall docs.Service.SetAskBlockText	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.SetAskBlockText	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.SetAskBlockText	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SetAskBlockText	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.SetAskBlockText	docs.collectedAskBlock 404 TARGET_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	docs.compareAskBlockText 400 ASK_BLOCK_TEXT	4
@@ -810,7 +811,6 @@ atcall docs.Service.SetAskBlockText	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.SetAskBlockText	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.SetAskBlockText	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.SetAskBlockText	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
-atcall docs.Service.SetAskBlockText	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SetAskBlockText	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.SetAskBlockText	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.SetAskBlockText	docs.verifyAskBlockRoundTrip 400 ASK_BLOCK_TEXT	3
@@ -880,6 +880,7 @@ atcall docs.Service.WriteIssueAskStates	docs.askRefusalInstead 400 INVALID_ASK_B
 atcall docs.Service.WriteIssueAskStates	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.Service.WriteIssueAskStates	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.Service.WriteIssueAskStates	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.Service.WriteIssueAskStates	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.WriteIssueAskStates	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.Service.WriteIssueAskStates	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.deleteOperation 400 INVALID_OP	1
@@ -925,7 +926,6 @@ atcall docs.Service.WriteIssueAskStates	docs.removedBlockError 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.WriteIssueAskStates	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.WriteIssueAskStates	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
-atcall docs.Service.WriteIssueAskStates	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.WriteIssueAskStates	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.Service.WriteIssueAskStates	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.WriteIssueAskStates	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -985,6 +985,7 @@ atcall docs.WriteDocumentText	docs.askRefusalInstead 400 INVALID_ASK_BLOCK	1
 atcall docs.WriteDocumentText	docs.blockNotFound 404 TARGET_NOT_FOUND	1
 atcall docs.WriteDocumentText	docs.blockReplacement 400 INVALID_OP	3
 atcall docs.WriteDocumentText	docs.blockSpliceRefusal 400 INVALID_OP	3
+atcall docs.WriteDocumentText	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.WriteDocumentText	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
 atcall docs.WriteDocumentText	docs.deleteHeldBlock 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.deleteOperation 400 INVALID_OP	1
@@ -1034,7 +1035,6 @@ atcall docs.WriteDocumentText	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.WriteDocumentText	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.WriteDocumentText	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.WriteDocumentText	docs.seedRendering 400 INVALID_ASK_BLOCK	1
-atcall docs.WriteDocumentText	docs.uploadRebuildRefused 413 REQUEST_TOO_LARGE	1
 atcall docs.WriteDocumentText	docs.uploadedInput 400 INVALID_MARKDOWN	1
 atcall docs.WriteDocumentText	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.WriteDocumentText	docs.weigh 413 REQUEST_TOO_LARGE	2
@@ -2379,6 +2379,7 @@ writer api.server.writeBrokerLookupError	api.relayBrokerRefusalV2 a code it cann
 writer api.server.writeHandlerError	api.decisionsAreNodes 409 DECISIONS_ARE_NODES	1
 writer api.server.writeHandlerError	api.preconditionBody 409 PRECONDITION_FAILED	1
 writer api.server.writeHandlerError	api.retiredDocumentRefusal 409 DOCUMENT_RETIRED	1
+writer api.server.writeHandlerError	api.server.uploadRefusal 413 REQUEST_TOO_LARGE	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 ASK_BLOCK_TEXT	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 FIND_CROSSES_SPAN	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 INSERT_DOES_NOT_FIT	1

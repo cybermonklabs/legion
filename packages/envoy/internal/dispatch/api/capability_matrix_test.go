@@ -40,8 +40,10 @@ package api
 //     wantRuleAtCall(code), wantTargetNotReadable() (the call answers its not-found, or 2xx for a
 //     target the class may write but not read), or wantGap(reason) (no step, and no call is
 //     made). A class a layer refuses before the route's handler expects that layer's denial; the
-//     classes are capabilityMatrixClasses. The cases of one tool and class run in order on one
-//     pair of servers, so a case targets rows no other case of its tool writes.
+//     classes are capabilityMatrixClasses. The person-pod class wants person-broker's verdict but
+//     where the case gives pod, its want of a person's pod's token (matrixWantOf). The cases of one
+//     tool and class run in order on one pair of servers, so a case targets rows no other case of
+//     its tool writes.
 //
 //   - The family's top-level test is TestCapabilityMatrix<Family>, whose body is
 //     runCapabilityMatrix(t, "<family>"), listed in BUILD.bazel's CAPABILITY. Its subtests are
@@ -148,12 +150,13 @@ func capabilityMatrixFixture(t *testing.T) storetest.Filled {
 // capabilityMatrixClasses are the names of the credential classes the matrix asks as, in the
 // order credentialClasses gives them.
 var capabilityMatrixClasses = []string{
-	"browser", "person-broker", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
+	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
 	"read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
-// check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement.
+// check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement. pod is
+// the person-pod class's want where it is not person-broker's (matrixWantOf).
 type capabilityMatrixCase struct {
 	tool     string
 	state    string
@@ -164,6 +167,24 @@ type capabilityMatrixCase struct {
 	lookup   map[string]string
 	traced   bool
 	want     func(class credentialClass) matrixWant
+	pod      *matrixWant
+}
+
+// matrixWantOf is each's want of class. A person's pod's token acts for its person as the
+// person's broker token does, so the person-pod class wants what person-broker wants, but where
+// the case makes its person's own decision (personPodDecisionRefusal, approvalCloseRefusal) and
+// names the pod's own want. Both twins still run as the pod, so a route that answers the pod
+// otherwise than the person's broker token, where the case names no pod want, fails the case.
+func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
+	if class.name != "person-pod" {
+		return each.want(class)
+	}
+	if each.pod != nil {
+		return *each.pod
+	}
+	person := class
+	person.name = "person-broker"
+	return each.want(person)
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
@@ -268,7 +289,7 @@ func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabili
 func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	t.Helper()
 	what := each.tool + " on " + each.state + " as " + rig.class.name
-	want := each.want(rig.class)
+	want := matrixWantOf(each, rig.class)
 	targets := maps.Clone(each.targets)
 	for name, statement := range each.lookup {
 		if targets == nil {

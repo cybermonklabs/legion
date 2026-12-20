@@ -41,6 +41,12 @@ type ruleCaller struct {
 	viewer     model.Viewer
 }
 
+// personPod reports whether the caller's credential is a token the secrets broker minted for a
+// person's pod (model.Credential.PersonPod), as personPodRequest reads it for a route's handler.
+func (caller ruleCaller) personPod() bool {
+	return caller.credential != nil && caller.credential.PersonPod
+}
+
 // callerOf resolves r's caller once, carrying it on the request each helper below reads, so a
 // broker-issued token's proof is presented once however many of them ask (withResolvedCaller).
 // A caller that does not resolve is its error, which the route answers as every route does.

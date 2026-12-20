@@ -33,6 +33,7 @@ type capabilityLiveWant struct{ verdict, code string }
 var capabilityLiveWants = map[string]capabilityLiveWant{
 	"browser":            {"allowed", ""},
 	"person-broker":      {"allowed", ""},
+	"person-pod":         {"allowed", ""},
 	"project-scoped":     {"allowed", ""},
 	"box-sign-in":        {},
 	"service-broker":     {"denied", "SIGN_IN_REQUIRED"},
@@ -106,7 +107,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 		health := openAPILiveJSON[healthBody](t, answer)
 		return health, answer.status == http.StatusOK && health.ServiceTokens != nil && *health.ServiceTokens
 	})
-	credentials := append(openAPILiveCredentials(t, rig, server, client, signIn.cookie), capabilityLiveProjectScoped(rig))
+	credentials := append(openAPILiveCredentials(t, rig, server, client, signIn.cookie), capabilityLiveProjectScoped(rig), capabilityLivePersonPod(rig))
 
 	t.Run("verdicts", func(t *testing.T) {
 		for _, credential := range credentials {
@@ -184,6 +185,21 @@ func capabilityLiveProjectScoped(rig *e2eRig) openAPILiveCredential {
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	})
 	return openAPILiveCredential{name: "project-scoped", headers: func(t *testing.T, method, path string) http.Header {
+		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
+	}}
+}
+
+// capabilityLivePersonPod is a token the broker minted for a person's pod: the person's broker
+// token, marked as its pod's, which acts for its person but is refused the person's own decisions.
+// A title change is none of them, so it answers as the person's broker token does.
+func capabilityLivePersonPod(rig *e2eRig) openAPILiveCredential {
+	const token = "capability-person-pod"
+	rig.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: "capability-checks-pod-session", Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
+		Thumbprint: rig.agent.JKT(), PersonPod: true,
+	})
+	return openAPILiveCredential{name: "person-pod", headers: func(t *testing.T, method, path string) http.Header {
 		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
 	}}
 }

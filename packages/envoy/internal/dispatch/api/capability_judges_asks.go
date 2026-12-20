@@ -143,10 +143,14 @@ func (s *server) judgeAskEdit(ctx context.Context, q queryer, caller ruleCaller,
 }
 
 // judgeAskHandOn judges a hand-on of the ask id to named as editAskV2 and handAskOn make it: the
-// person the credential acts for, the name and the login it names, then the ask read as the write
-// reads it under its owner's lock, here with none.
+// person the credential acts for, a person's pod's token (personPodDecisionRefusal), the name and
+// the login it names, then the ask read as the write reads it under its owner's lock, here with
+// none.
 func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id, named string) error {
 	if _, err := askActingPerson(caller, step); err != nil {
+		return err
+	}
+	if err := personPodDecisionRefusal(caller.personPod(), "handing the ask to another person"); err != nil {
 		return err
 	}
 	if err := askedOfRefusal(named); err != nil {
@@ -315,7 +319,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if err := approvalCloseRefusal(locked, writer.actor, caller.credential.Holds(model.ScopePerson)); err != nil {
+	if err := approvalCloseRefusal(locked, writer.actor, caller.credential.Holds(model.ScopePerson), caller.personPod()); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(locked), nil
@@ -371,12 +375,16 @@ func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 }
 
 // judgeAskDecline judges the declined arm as putAskStateV2 and recordDecline make it: the person,
-// the no-op of the decliner's repeat (declineChangesNothing), the acting session the body names,
-// the note's bound, then the transition, its Apply's refusal of an approval request and the write
-// of a block ask's state into its block (writeClosedBlockState, blockStateAtCall).
+// a person's pod's token (personPodDecisionRefusal), the no-op of the decliner's repeat
+// (declineChangesNothing), the acting session the body names, the note's bound, then the
+// transition, its Apply's refusal of an approval request and the write of a block ask's state into
+// its block (writeClosedBlockState, blockStateAtCall).
 func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) (*ruleAtCall, error) {
 	person, err := askActingPerson(caller, step)
 	if err != nil {
+		return nil, err
+	}
+	if err := personPodDecisionRefusal(caller.personPod(), "a decline"); err != nil {
 		return nil, err
 	}
 	if declineChangesNothing(ask, body, person) {
@@ -400,15 +408,19 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	return blockStateAtCall(locked), nil
 }
 
-// judgeAskAnswer judges the answered arm as putAskStateV2 and recordAnswer make it: the person, the
-// approve-only and approve-scope rules and the no-op of the answerer's repeat on an answered ask,
-// the acting session the body names, the text's bound and the preconditions, then the transition
-// and its Apply's rules. An approval request's answer is a review of the documents it names,
-// judged for the form of The Spec as the write judges it (approvalDocuments), with no lock. Last
-// is the write of a block ask's state into its block (recordAnswer's WriteBlock, blockStateAtCall).
+// judgeAskAnswer judges the answered arm as putAskStateV2 and recordAnswer make it: the person, a
+// person's pod's token (personPodDecisionRefusal), the approve-only and approve-scope rules and the
+// no-op of the answerer's repeat on an answered ask, the acting session the body names, the text's
+// bound and the preconditions, then the transition and its Apply's rules. An approval request's
+// answer is a review of the documents it names, judged for the form of The Spec as the write judges
+// it (approvalDocuments), with no lock. Last is the write of a block ask's state into its block
+// (recordAnswer's WriteBlock, blockStateAtCall).
 func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) (*ruleAtCall, error) {
 	person, err := askActingPerson(caller, step)
 	if err != nil {
+		return nil, err
+	}
+	if err := personPodDecisionRefusal(caller.personPod(), "an answer"); err != nil {
 		return nil, err
 	}
 	approveOnly := caller.credential != nil && caller.credential.ApproveOnly

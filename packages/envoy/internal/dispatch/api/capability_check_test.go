@@ -247,9 +247,14 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 		return request
 	}
 	serviceToken := issuer.mint(t, serviceTokenAudience)
+	// A token the broker minted for a person's pod: the person's broker token, which acts for its
+	// person but is refused that person's own decisions (personPodDecisionRefusal).
+	pod := personScopedTokenAnswer(caller.jkt)
+	pod.PersonPod = true
 	return []credentialClass{
 		{name: "browser", request: browser},
 		{name: "person-broker", session: brokerTestSession, request: broker("person", personScopedTokenAnswer(caller.jkt))},
+		{name: "person-pod", session: brokerTestSession, request: broker("pod", pod)},
 		{name: "project-scoped", session: brokerTestSession, request: broker("project", liveNamedToken(caller.jkt))},
 		{name: "service-broker", session: brokerTestSession, request: broker("service", serviceOnlyToken(caller.jkt))},
 		{name: "box-sign-in", session: brokerTestSession, request: broker("box", signInApproveAnswer(caller.jkt))},

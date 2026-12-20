@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -172,7 +171,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	requireTaken(t, "write the block ask", fill.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+holderSpec+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#" + matrixAskBlockID + "}\nWhich block ask does the matrix resolve?\n\n- Yes: Settled\n- No: Open\n:::\n"}},
 	}), http.StatusOK)
-	testwait.UntilPolling(t, 20*time.Millisecond, "the settlement to index the matrix's block ask", func() (int, bool) {
+	testwait.Until(t, "the settlement to index the matrix's block ask", func() (int, bool) {
 		var indexed int
 		err := fill.database.Pool.QueryRow(fill.ctx, `select count(*) from asks where block_id = $1`, matrixAskBlockID).Scan(&indexed)
 		return indexed, err == nil && indexed == 1
@@ -223,6 +222,10 @@ func matrixAskFollowWant(writer matrixWant, byClass map[string]matrixWant) func(
 var matrixAskNotAuthor = map[string]matrixWant{
 	"project-scoped": wantDenied("NOT_AUTHOR"), "shared-agent": wantDenied("NOT_AUTHOR"), "service-token": wantDenied("NOT_AUTHOR"),
 }
+
+// matrixAskPodDecision is the refusal of a person's pod's token closing an approval request
+// another session opened, which is its person's own decision (approvalCloseRefusal).
+var matrixAskPodDecision = wantDenied("PERSON_POD_TOKEN")
 
 // matrixAskOtherSession is the refusal of an edit whose body names another session: the
 // mismatch of each class whose credential proves one (matrixProvingSession), and the author rule
@@ -333,7 +336,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want:     matrixIssuesWant(wantDenied("ASK_RESOLVED"), map[string]matrixWant{"browser": wantRuleAtCall("ASK_RESOLVED")})},
 	{tool: "dispatch_resolve_ask", state: "approval-request-of-another-session",
 		lookup: matrixAskApproval, policy: map[string]any{"kind": "retracted", "reason": "Asked for in error."},
-		want: matrixIssuesWant(wantAllowed(), matrixAskNotAuthor)},
+		want: matrixIssuesWant(wantAllowed(), matrixAskNotAuthor), pod: &matrixAskPodDecision},
 	{tool: "dispatch_resolve_ask", state: "on-a-closed-issue",
 		lookup: matrixAskBy(matrixAskOnClosed), policy: map[string]any{"kind": "resolved", "reason": "The issue closed."},
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
@@ -404,6 +407,8 @@ var _ = capabilityMatrixStates{
 	"api.declineKindRefusal":                                     {noInput: "dispatch_resolve_ask sends state resolved or retracted, never declined"},
 	"api.answerRefusal":                                          {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered"},
 	"PUT /api/v2/asks/{id}/state api.approvalAnswerRefusal":      {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered"},
+	"PUT /api/v2/asks/{id}/state api.personPodDecisionRefusal":   {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered or declined, the decisions a person's pod is refused there"},
+	"PATCH /api/v2/asks/{id} api.personPodDecisionRefusal":       {noInput: "dispatch_edit_ask declares no asked_of, so its binding of PATCH /api/v2/asks/{id} never hands an ask on, the decision a person's pod is refused there"},
 	"PUT /api/v2/asks/{id}/state api.approveOnlyAnswerRefusal":   {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered"},
 	"PUT /api/v2/asks/{id}/state api.SpecForm.approvedSpecTexts": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormMarkdown":           {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},

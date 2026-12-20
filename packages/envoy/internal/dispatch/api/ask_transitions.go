@@ -252,6 +252,14 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 // in their own shape, the /api/v2 route reading its own on the write's transaction (readBack). It
 // writes a refusal itself and answers false.
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
+	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
+	// own decision, so it is refused here on both routes that answer (personPodDecisionRefusal), as
+	// recordDecline refuses a decline and recordResolution the close of another session's approval
+	// request. Everything else such a token writes stands.
+	if err := personPodDecisionRefusal(personPodRequest(r), "an answer"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	// The acting session the body names, where the caller's credential proved none: both routes
 	// decode an actor, and a personal token names its session nowhere else.
 	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
@@ -474,11 +482,11 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if err := approvalCloseRefusal(ask, actor, person); err != nil {
+			if err := approvalCloseRefusal(ask, actor, person, pod); err != nil {
 				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
@@ -525,14 +533,21 @@ func resolutionInputRefusal(kind, reason string) error {
 }
 
 // approvalCloseRefusal is the refusal of a resolve or a retraction of ask, read under its owner's
-// lock, by actor, person saying whether the credential holds the person scope. An approval request
-// waits on its person's review, so closing it without an answer is the asking session's act or the
-// person's, by editAsk's rule for a reword: another session, on a credential without the person
-// scope, is refused. recordResolution's Apply decides it after the locked read's state checks, so
-// a closed request answers its state's refusal first, and the rolled-back transaction writes
-// nothing. Unlike a reword, a permitted close is recorded as the actor that made it, a person's
-// credential naming a session as that session.
-func approvalCloseRefusal(ask model.Ask, actor model.Actor, person bool) error {
+// lock, by actor, person saying whether the credential holds the person scope and pod whether it
+// is a person's pod's token (personPodRequest). An approval request waits on its person's review,
+// so closing it without an answer is the asking session's act or the person's, by editAsk's rule
+// for a reword: another session, on a credential without the person scope, is refused. A person's
+// pod's token holds the person scope but is an agent acting for the person, so it may close only
+// an approval request its own session asked for: closing another session's is the person's
+// decision, refused as recordAnswer refuses the pod an approval. recordResolution's Apply decides
+// it after the locked read's state checks, so a closed request answers its state's refusal first,
+// and the rolled-back transaction writes nothing. Unlike a reword, a permitted close is recorded
+// as the actor that made it, a person's credential naming a session as that session.
+func approvalCloseRefusal(ask model.Ask, actor model.Actor, person, pod bool) error {
+	if ask.Kind == "approval" && pod && !ask.Author.SameAs(actor) {
+		return errorf(apicode.PersonPodToken,
+			"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+	}
 	if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
 		return errorf(apicode.NotAuthor,
 			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
@@ -600,6 +615,13 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 // the /api/v2 route reading its own on the write's transaction (readBack). It writes a refusal
 // itself and answers false.
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
+	// A decline is the person's own word that they will not answer, as an answer is their own
+	// decision, so an agent in the person's pod is refused it on both routes that decline, as
+	// recordAnswer refuses it an answer (personPodDecisionRefusal).
+	if err := personPodDecisionRefusal(personPodRequest(r), "a decline"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	// The acting session the body names, where the caller's credential proved none, as the
 	// answer route reads it: a personal token names its session nowhere else.
 	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
