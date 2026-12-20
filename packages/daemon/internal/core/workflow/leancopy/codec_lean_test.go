@@ -259,7 +259,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
 		Defect: workflow.Defect{Task: g.text(), Role: g.text(), Head: g.text(), Why: g.text(),
 			SourceTask: g.text(), SourcePlace: g.num(), SourceEntry: g.num(), SourceAttempt: g.num(),
-			ReportKey: g.text(), AllOnMain: g.flag(), NoRun: g.flag()}}
+			ReportKey: g.text(), AllOnMain: g.flag(), NoRun: g.flag(), FailureKey: g.text()}}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

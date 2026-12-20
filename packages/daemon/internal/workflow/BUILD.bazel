@@ -578,6 +578,7 @@ go_test(
         "wake_task_test.go",
         "wake_test.go",
         "who_approved_test.go",
+        "work_on_main_defect_key_test.go",
         "worker_claim_test.go",
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",

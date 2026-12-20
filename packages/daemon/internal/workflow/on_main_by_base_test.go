@@ -30,7 +30,7 @@ func seedPassedHeadOnBase(t *testing.T, f *attestationFixture, task, head string
 // C reviews A alone. A passed at head-a, its own pull request is open, and the base of its branch
 // holds head-a, so A's work is already on main. A maintainer requests changes on C's review, naming
 // A: no return can take A's work back, so nothing is returned, A keeps its place and its pass, C
-// does not wait for an attestation, and C's reviewer is told once that the failure is main's.
+// does not wait for an attestation, and C's reviewer is told once that the work is on main.
 //
 // The control has no answer of the read of the base: A's work is not on main, so A returns to its
 // implementer once and C waits for its attestation.
@@ -62,8 +62,8 @@ func TestARejectedReviewOfWorkWhosePassedHeadTheBaseHoldsReturnsNothing(t *testi
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			told := 0
 			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") &&
-					strings.Contains(message.Body, "Complete this step with its failure, naming those tasks") {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "is already on main") &&
+					strings.Contains(message.Body, "Complete this step with your verdict, naming those tasks if it fails them") {
 					told++
 				}
 			}
@@ -81,7 +81,7 @@ func TestARejectedReviewOfWorkWhosePassedHeadTheBaseHoldsReturnsNothing(t *testi
 				t.Fatalf("C after the rejection of work on main = %+v, want no wait for an attestation no return will bring", c)
 			}
 			if told != 1 {
-				t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
+				t.Fatalf("C's reviewer was told %d times that the work is on main, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
 			}
 		})
 	}

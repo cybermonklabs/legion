@@ -102,19 +102,8 @@ const defectColumns = `id, issue, generation, kind, text, role, head, check_bloc
 const openDefect = `withdrawn_at is null and merged_at is null`
 
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
-	switch {
-	case defect.Issue == "":
-		return 0, errors.New("record a defect: it names the issue it is of")
-	case strings.TrimSpace(defect.Text) == "":
-		return 0, fmt.Errorf("record a defect of %s: it says what is wrong", defect.Issue)
-	case defect.ReportedAt.IsZero():
-		return 0, fmt.Errorf("record a defect of %s: it says when it was reported", defect.Issue)
-	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
-		return 0, fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
-	case defect.Person != "" && (defect.Kind != DefectKindRequest || defect.Role != RequesterPerson):
-		return 0, fmt.Errorf("record a %s defect of %s: only a request of a person names the person who asked", defect.Kind, defect.Issue)
-	case defect.CarriedTask != "" && (defect.Kind != DefectKindDefect || defect.CarriedBy == 0):
-		return 0, fmt.Errorf("record a %s defect of %s: only a reported defect a change carries names the task that carries it", defect.Kind, defect.Issue)
+	if err := validDefect(defect); err != nil {
+		return 0, err
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
@@ -125,6 +114,54 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
+}
+
+// PutKeyedDefect records defect under failureKey, the key of the failure of a task's work on main
+// it was found from (workflow's failureKey, defects.failure_key), unless a defect of the issue, in
+// any state, already holds that key: it answers the id of the defect it recorded and true, or the
+// id of the one that holds the key and false, having written nothing.
+func (s *Postgres) PutKeyedDefect(ctx context.Context, tx pgx.Tx, defect Defect, failureKey string) (int64, bool, error) {
+	if err := validDefect(defect); err != nil {
+		return 0, false, err
+	}
+	if failureKey == "" {
+		return 0, false, fmt.Errorf("record a %s defect of %s under its failure's key: it names no key", defect.Kind, defect.Issue)
+	}
+	var id int64
+	var recorded bool
+	if err := tx.QueryRow(ctx, `with put as (
+			insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
+				carried_task, failure_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, $13)
+			on conflict (issue, failure_key) where failure_key is not null do nothing
+			returning id)
+		select id, true from put
+		union all
+		select id, false from defects where issue = $1 and failure_key = $13 and not exists (select from put)`,
+		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
+		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, failureKey).Scan(&id, &recorded); err != nil {
+		return 0, false, fmt.Errorf("record a %s defect of %s under the failure key %s: %w", defect.Kind, defect.Issue, failureKey, err)
+	}
+	return id, recorded, nil
+}
+
+// validDefect is the refusal of a defect no row of defects may hold, nil for none.
+func validDefect(defect Defect) error {
+	switch {
+	case defect.Issue == "":
+		return errors.New("record a defect: it names the issue it is of")
+	case strings.TrimSpace(defect.Text) == "":
+		return fmt.Errorf("record a defect of %s: it says what is wrong", defect.Issue)
+	case defect.ReportedAt.IsZero():
+		return fmt.Errorf("record a defect of %s: it says when it was reported", defect.Issue)
+	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
+		return fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
+	case defect.Person != "" && (defect.Kind != DefectKindRequest || defect.Role != RequesterPerson):
+		return fmt.Errorf("record a %s defect of %s: only a request of a person names the person who asked", defect.Kind, defect.Issue)
+	case defect.CarriedTask != "" && (defect.Kind != DefectKindDefect || defect.CarriedBy == 0):
+		return fmt.Errorf("record a %s defect of %s: only a reported defect a change carries names the task that carries it", defect.Kind, defect.Issue)
+	}
+	return nil
 }
 
 // queryDefects is every defect query answers, in its order, an empty read as []Defect{}; describe

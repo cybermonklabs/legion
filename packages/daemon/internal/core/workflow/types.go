@@ -475,8 +475,10 @@ const EffectTakeMerge EffectKind = "take_merge"
 const EffectRecordDefect EffectKind = "record_defect"
 
 // Defect is a defect of the issue a failed step found: Task, the task the failure names whose work
-// is on main; Role and Head, the role of the failed step and the commit its report names; and Why,
-// the defect's text, which names Task and holds the step's report.
+// is on main; Role and Head, the role of the failed step and the commit its report names; Why, the
+// defect's text, which names Task and holds the step's report; and FailureKey, the key of the
+// failure of Task's work on main (failureKey), by which every fail of that work at its head on main
+// is one defect: the runner records none where one of that key is recorded.
 type Defect struct {
 	Task          string
 	Role          string
@@ -489,6 +491,7 @@ type Defect struct {
 	ReportKey     string
 	AllOnMain     bool
 	NoRun         bool
+	FailureKey    string
 }
 
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does

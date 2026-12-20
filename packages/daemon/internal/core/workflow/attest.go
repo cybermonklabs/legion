@@ -236,13 +236,42 @@ func onMainFailure(s State, failed []string) bool {
 	})
 }
 
-// rowSendsBack says whether row, the completion of t's step at its place, would send t back: a test
-// or step that failed, or, where t stands at its review, the reviewer's row requests changes on t's
-// own pull request, which rejects the round (pullRound).
-func rowSendsBack(t Task, row Row) bool {
+// githubDecides says whether a request for changes on GitHub, or an approval there, counts in the
+// step t stands at as a verdict on the work of tasks: not where t's own work is already on main, nor
+// where every one of tasks is. The report of the step's agent alone decides a step of work on main
+// (INFRA-3570 spec v135, "A review round": "No review on GitHub decides a round or passes the step").
+func githubDecides(s State, t Task, tasks []string) bool {
+	return !onMain(t) && !onMainFailure(s, tasks)
+}
+
+// verdictOf is the verdict a completion of role in t's step gives that step: a reviewer's only where
+// t's own work is already on main, where its report alone decides the round; elsewhere the round
+// stays GitHub's for now, so a reviewer's verdict there gives none (INFRA-3570 plan task
+// p-mc-review-pass widens this read). Every other role's verdict is as it reported it.
+func verdictOf(t Task, role, verdict string) string {
+	if role == Reviewer && !onMain(t) {
+		return ""
+	}
+	return verdict
+}
+
+// rowSendsBack says whether row, the completion of t's step at its place, would send t back: a
+// test, step or review whose verdict is a fail (verdictOf), or, where t stands at its review and
+// GitHub decides it (githubDecides), the reviewer's row requests changes on t's own pull request,
+// which rejects the round (pullRound).
+func rowSendsBack(s State, t Task, row Row) bool {
 	at := standing(t)
-	return (at == Testing || at == StepPhase) && row.Verdict == VerdictFail ||
-		at == Reviewing && row.Decision.State == DecisionChangesRequested
+	return (at == Testing || at == StepPhase || at == Reviewing) && verdictOf(t, row.Role, row.Verdict) == VerdictFail ||
+		at == Reviewing && row.Decision.State == DecisionChangesRequested && githubDecides(s, t, []string{t.ID})
+}
+
+// reportFails says whether a completion of role in t's step whose verdict is verdict and that names
+// failed is a failure of the inputs the step attests: its verdict is a fail (verdictOf), or it is a
+// reviewer's that names a task, or one beside a request for changes on GitHub where GitHub decides
+// the step (githubDecides).
+func reportFails(s State, t Task, inputs []string, role, verdict string, failed []string, decision ReviewDecision) bool {
+	return verdictOf(t, role, verdict) == VerdictFail || role == Reviewer && (len(failed) > 0 ||
+		decision.State == DecisionChangesRequested && githubDecides(s, t, inputs))
 }
 
 // namedFailed is each task the completion row of t's step at its place fails (R24: "its report names
@@ -253,12 +282,12 @@ func rowSendsBack(t Task, row Row) bool {
 func namedFailed(s State, t Task, row Row) []string {
 	inputs := attestedInputs(s, t, t.At)
 	if !isStepPlace(t, t.At) || len(inputs) == 0 {
-		if rowSendsBack(t, row) {
+		if rowSendsBack(s, t, row) {
 			return []string{t.ID}
 		}
 		return nil
 	}
-	fails := row.Verdict == VerdictFail || row.Role == Reviewer && (len(row.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
+	fails := reportFails(s, t, inputs, row.Role, row.Verdict, row.FailedTasks, row.Decision)
 	failed, code, _ := attestationReport(t.ID, inputs, row.FailedTasks, fails)
 	if code != "" {
 		return nil
@@ -307,7 +336,8 @@ func stepRole(t Task) string {
 
 // recordMergedDefects records each named task on main, and marks this run's failure only where all
 // named tasks are on main: the marked row keeps the report's key, by which the runner ties the mark
-// to the defect it recorded for that report. No other row keeps a key.
+// to the defect it recorded for that report, and the step's agent is told once that its fail stands
+// (tellFailStands). No other row keeps a key.
 func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 	named := namedFailed(st.s, t, row)
 	merged := onMainFailure(st.s, named)
@@ -317,7 +347,7 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 	}
 	for _, id := range named {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, id, r.Role, r.Commit, row.Summary, row.Record, key, merged)
+			st.recordDefect(t, input, r.Role, r.Commit, row.Summary, row.Record, key, merged)
 		}
 	}
 	if merged {
@@ -327,19 +357,44 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 		row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = key, true, !ok
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)
+		st.tellFailStands(t, r, named)
 	}
 	return merged
 }
 
+// tellFailStands tells the agent of t's step once that its fail at r's commit stands, every task it
+// fails, failed, being already on main: the told record is tellOnce's, on t's own pull request at
+// the head of the fail, so a request for changes on GitHub at that head and the fail tell once
+// between them (spec v135, "Work on main": "it tells the step's agent once that the work is on
+// main").
+func (st *stepping) tellFailStands(t Task, r Report, failed []string) {
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, r.Role)
+	st.tellOnce(t, ToldFailureOnMain, entry.Entry, ownPullName(t.ID), r.Commit, r.Claim, r.Role,
+		failStandsOnMainWords(t.ID, r.Commit, failed))
+}
+
 // recordDefect records the failed task and report with the source run of the finding: entry 0 and
 // NoRun where the step has no run, which the defect's words say. key is the report's key where the
-// failure names only work on main (allOnMain), else empty.
-func (st *stepping) recordDefect(t Task, failed, role, head, summary, record, key string, allOnMain bool) {
+// failure names only work on main (allOnMain), else empty. The defect's failure key is failed's
+// (failureKey).
+func (st *stepping) recordDefect(t, failed Task, role, head, summary, record, key string, allOnMain bool) {
 	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
-	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
-		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
+	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed.ID, Role: role, Head: head,
+		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed.ID, summary, record, !ok),
 		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
-		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok}})
+		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok, FailureKey: failureKey(st.s, failed)}})
+}
+
+// failureKey is the key of a failure of x's work on main: the issue, its generation, x, x's own pull
+// request (repo#number, empty where it has none) and x's head on main (mainHead). Every fail of that
+// work at that head in that generation, from any step, run or attester, is one defect of the issue
+// (R7: "the defect names the task"); a later head of x on main is new work.
+func failureKey(s State, x Task) string {
+	pull := ""
+	if x.PullNumber != 0 {
+		pull = prName(x.PullRepo, x.PullNumber)
+	}
+	return fmt.Sprintf("%s:%d:%s:%s:%s", s.Issue, s.Generation, x.ID, pull, mainHead(x, PullRequest{}))
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -673,7 +728,9 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
 // current completion of an implementation whose own pull request is closed without merging, or
 // merged at another head, is refused (implementsOnSettledPullRequest). A failure that names work
-// already on main is taken as any other: it stands (recordMergedDefects).
+// already on main is taken as any other: it stands (recordMergedDefects). Where GitHub does not
+// decide the step (githubDecides), its decision neither fails nor holds the report, and a reviewer's
+// pass of t whose own work is on main attests as a pass: the report alone decides.
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
 	if current && implementsOnSettledPullRequest(s, t, r) {
 		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
@@ -685,12 +742,12 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, "", ""
 	}
 	inputs := attestedInputs(s, t, t.At)
-	fails := r.Verdict == VerdictFail || r.Role == Reviewer && (len(r.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
+	fails := reportFails(s, t, inputs, r.Role, r.Verdict, r.FailedTasks, row.Decision)
 	failed, code, words := attestationReport(t.ID, inputs, r.FailedTasks, fails)
 	switch {
 	case code != "":
 		return nil, code, words
-	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
+	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved && githubDecides(s, t, failed):
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
 		return nil, "", ""
@@ -715,7 +772,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	var kept []Attestation
 	for _, id := range inputs {
 		verdict := VerdictPass
-		if r.Role == Reviewer && !fails {
+		if r.Role == Reviewer && !fails && !onMain(t) {
 			verdict = VerdictRead
 		}
 		if slices.Contains(failed, id) {
@@ -1116,7 +1173,7 @@ func (st *stepping) settleAttestations() {
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
 		// after a pass, so it is neither a rejection nor a review the wait is held for.
 		merged := mergedFailure(st.s, t, row)
-		rejected := (row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested) && !merged
+		rejected := (verdictOf(t, row.Role, row.Verdict) == VerdictFail || row.Decision.State == DecisionChangesRequested) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's

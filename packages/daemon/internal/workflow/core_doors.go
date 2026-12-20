@@ -212,37 +212,30 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
 // a failed step of role named, at head, a task whose work is already on main, which no return can
 // take back (R7). It is the write a role's report_defect makes (defectReport) past that report's
-// gates, which judge a role's call and not the core's finding: a defect whose text, trimmed with its
-// white space folded, is an open reported defect's of the issue is that defect, and nothing is
-// written; otherwise the defect is recorded at the issue's generation for role at head, the stored
-// wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
-// (defect-reported). The next change of the issue carries it (R22), starting as every change does:
-// in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
-// starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
-func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string, source *record.MainFailureSource) error {
-	link := func(id int64) error {
-		if source == nil {
-			return nil
-		}
-		return e.store.LinkMainFailureDefect(ctx, tx, issue, role, *source, id)
-	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+// gates, which judge a role's call and not the core's finding. The defect is recorded under
+// failureKey, the key of the failure of that task's work at its head on main (workflow's
+// failureKey): where a defect of the issue already holds that key, every fail of the same work is
+// that defect, and nothing is written but the link of source to it; otherwise the defect is recorded
+// at the issue's generation for role at head, the stored wait that close-wait.md renders names it
+// (waitNamesDefects), and the owning architect is told (defect-reported). The next change of the
+// issue carries it (R22), starting as every change does: in verifying, once no run of the issue is
+// open (startChangeIfDue, changeAfterRunEnds); no change starts outside verifying (changeDue), so a
+// defect recorded earlier waits for that change.
+func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text, failureKey string,
+	source *record.MainFailureSource,
+) error {
+	id, recorded, err := e.store.PutKeyedDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation,
+		Kind: record.DefectKindDefect, Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()}, failureKey)
 	if err != nil {
 		return err
 	}
-	for _, defect := range open {
-		if defect.Kind == record.DefectKindDefect && defect.Role == role && defect.Head == head &&
-			foldedDefectText(defect.Text) == foldedDefectText(text) {
-			return link(defect.ID)
+	if source != nil {
+		if err := e.store.LinkMainFailureDefect(ctx, tx, issue, role, *source, id); err != nil {
+			return err
 		}
 	}
-	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
-		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()})
-	if err != nil {
-		return err
-	}
-	if err := link(id); err != nil {
-		return err
+	if !recorded {
+		return nil
 	}
 	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
 		return err

@@ -903,12 +903,13 @@ func PutDefect(w *leancodec.Writer, d workflow.Defect) {
 	w.String(d.ReportKey)
 	w.Bool(d.AllOnMain)
 	w.Bool(d.NoRun)
+	w.String(d.FailureKey)
 }
 
 func GetDefect(r *leancodec.Reader) workflow.Defect {
 	return workflow.Defect{Task: r.String(), Role: r.String(), Head: r.String(), Why: r.String(),
 		SourceTask: r.String(), SourcePlace: r.Int64(), SourceEntry: r.Int64(), SourceAttempt: r.Int64(),
-		ReportKey: r.String(), AllOnMain: r.Bool(), NoRun: r.Bool()}
+		ReportKey: r.String(), AllOnMain: r.Bool(), NoRun: r.Bool(), FailureKey: r.String()}
 }
 
 func MarkDefect(at int64, d workflow.Defect) workflow.Defect {
@@ -917,7 +918,7 @@ func MarkDefect(at int64, d workflow.Defect) workflow.Defect {
 		SourceTask: leancodec.MarkString(at+5, d.SourceTask), SourcePlace: leancodec.MarkInt64(at+6, d.SourcePlace),
 		SourceEntry: leancodec.MarkInt64(at+7, d.SourceEntry), SourceAttempt: leancodec.MarkInt64(at+8, d.SourceAttempt),
 		ReportKey: leancodec.MarkString(at+9, d.ReportKey), AllOnMain: leancodec.MarkBool(at+10, d.AllOnMain),
-		NoRun: leancodec.MarkBool(at+11, d.NoRun)}
+		NoRun: leancodec.MarkBool(at+11, d.NoRun), FailureKey: leancodec.MarkString(at+12, d.FailureKey)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
