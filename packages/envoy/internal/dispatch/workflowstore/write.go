@@ -93,11 +93,17 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // person-scoped token, recording that it accepted a pull request. The route has held actor to that
 // writer. A write of an id whose node another actor made, the daemon's run among them, is refused
 // ErrStepOtherWriter and writes nothing, so such a writer never sets a field of another writer's
-// run; actors are the same where their kind and id are (a person by the login, whatever session
-// it acted through). A write that names another role than RoleAcceptance or another kind than
-// StepKindStep, or reaches a node that holds one, is refused ErrStepOtherWriter too: such a run is
-// the daemon's record alone.
+// run; actors are the same where model.Actor.SameAs says so (a person by the canonical login,
+// whatever session it acted through). A write that names another role than RoleAcceptance or
+// another kind than StepKindStep is refused ErrStepOtherWriter too: such a run is the daemon's
+// record alone. Its id must be a random (version 4) uuid, or it is refused ErrStepInput and writes
+// nothing: the daemon derives each run's id as a version 5 uuid of public values, so a person who
+// made a node at that id first would be the maker of the daemon's later run, which keeps the
+// attributes its node holds.
 func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, error) {
+	if parsed, err := uuid.Parse(write.ID); err == nil && parsed.Version() != 4 {
+		return Step{}, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, and version 5 ids are the daemon's derived run ids", parsed, parsed.Version())
+	}
 	if write.Role != nil && *write.Role != "" && *write.Role != RoleAcceptance {
 		return Step{}, fmt.Errorf("%w: role %q is not %s: this writer records an acceptance alone, and a run of any other role is the daemon's record", ErrStepOtherWriter, *write.Role, RoleAcceptance)
 	}
@@ -107,8 +113,7 @@ func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor mod
 	return putStep(ctx, tx, write, actor, at, true)
 }
 
-// putStep is the write PutStep and PutOwnAcceptance make: own holds the write to a node actor made,
-// of role RoleAcceptance and kind StepKindStep.
+// putStep is the write PutStep and PutOwnAcceptance make: own holds the write to a node actor made.
 func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time, own bool) (Step, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -119,11 +124,6 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		kind: KindStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
 		actor: actor, at: at, ownOnly: own,
 		check: func(held map[string]json.RawMessage) error {
-			if own {
-				if err := heldAcceptance(id, held); err != nil {
-					return err
-				}
-			}
 			fixes := write.FixCheck != nil && *write.FixCheck != ""
 			if write.Type == nil && write.Rating == nil && !fixes {
 				return nil
@@ -186,24 +186,6 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	return stepFrom(id, written.attributes, written.madeBy)
 }
 
-// heldAcceptance refuses an own write (PutOwnAcceptance) to step id whose node holds another role
-// than RoleAcceptance or another kind than StepKindStep. The node a write makes holds neither yet,
-// and that write names both, which PutOwnAcceptance has held to the two.
-func heldAcceptance(id string, held map[string]json.RawMessage) error {
-	role, err := heldString(held, AttributeRole)
-	if err != nil {
-		return fmt.Errorf("decode the role of step %s: %w", id, err)
-	}
-	kind, err := heldString(held, AttributeKind)
-	if err != nil {
-		return fmt.Errorf("decode the kind of step %s: %w", id, err)
-	}
-	if role != "" && role != RoleAcceptance || kind != "" && kind != StepKindStep {
-		return fmt.Errorf("%w: step %s is a run of role %q and kind %q: this writer writes only a run of role %s and kind %s", ErrStepOtherWriter, id, role, kind, RoleAcceptance, StepKindStep)
-	}
-	return nil
-}
-
 // nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,
 // the attributes it states, whether it names the node's whole identity and so may make it, who
 // writes it when, and whether it may touch only a node its own writer made.
@@ -213,8 +195,8 @@ type nodeWrite struct {
 	makes           bool
 	actor           model.Actor
 	at              time.Time
-	// ownOnly refuses the write, errOtherMaker, where the node holds a maker of another kind or
-	// id than actor (sameMaker).
+	// ownOnly refuses the write, errOtherMaker, where the node holds a maker that is not actor
+	// (sameMaker).
 	ownOnly bool
 	// check judges the write against the attributes the node holds before it ({} for the node
 	// this write makes); a refusal is answered as it is. Nil takes every write.
@@ -371,14 +353,14 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool
 	return node, true, nil
 }
 
-// sameMaker reports whether the maker a node row holds, madeBy, is actor: the same kind and the
-// same id. A person who acted through another session is the same person.
+// sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a
+// person who acted through another session is the same person.
 func sameMaker(madeBy []byte, actor model.Actor) (bool, error) {
 	var maker model.Actor
 	if err := json.Unmarshal(madeBy, &maker); err != nil {
 		return false, err
 	}
-	return maker.Kind == actor.Kind && maker.ID == actor.ID, nil
+	return maker.SameAs(actor), nil
 }
 
 // attribute is one field a write states: its name, the value the node row holds, and the text its

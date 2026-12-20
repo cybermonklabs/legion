@@ -34,12 +34,12 @@ import (
 // left out, null or "" for none.
 type attestationInput struct {
 	Actor      *model.Actor `json:"actor"`
-	Step       *string      `json:"step"`
-	Entry      *int64       `json:"entry"`
-	Attempt    *int64       `json:"attempt"`
-	SourceHead *string      `json:"source_head"`
-	ReadHead   *string      `json:"read_head"`
-	Verdict    *string      `json:"verdict"`
+	Step       *string      `json:"step" required:"true"`
+	Entry      *int64       `json:"entry" required:"true"`
+	Attempt    *int64       `json:"attempt" required:"true"`
+	SourceHead *string      `json:"source_head" required:"true"`
+	ReadHead   *string      `json:"read_head" required:"true"`
+	Verdict    *string      `json:"verdict" enum:"pass,fail,read" required:"true"`
 	Report     *string      `json:"report"`
 }
 

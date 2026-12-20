@@ -211,15 +211,11 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 // writer held to the issue's daemon's session or, for an acceptance, to its assignee
 // (requireStepWriter), then the write (writeIssueStep), answering the record. unmade and unchanged
 // are writeIssueStep's: /api/v1 passes 400 STEP_INPUT and nil, and /api/v2 404 STEP_NOT_FOUND and
-// its no-op rule (putIssueStepV2), which an assignee's write does not take: it reaches the
-// transaction that holds it to the assignee, and a write that sets nothing appends nothing there.
+// its no-op rule (putIssueStepV2).
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepRecordInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
 		return
-	}
-	if assignee {
-		unchanged = nil
 	}
 	s.writeIssueStep(w, r, input.write(), actor, key, assignee, unmade, unchanged)
 }
@@ -311,7 +307,7 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 // held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon or, for an
 // acceptance, to its assignee (requireStepWriter), and a write that names no identity to an id no
 // record has is 404 STEP_NOT_FOUND; a body every member of which the record holds as sent answers
-// the record and writes nothing (commitsHeld), but an assignee's, as putIssueStepFrom says.
+// the record and writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -326,11 +322,8 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
-	var unchanged func(workflowstore.StepRead) bool
-	if !assignee {
-		unchanged = func(stored workflowstore.StepRead) bool {
-			return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
-		}
+	unchanged := func(stored workflowstore.StepRead) bool {
+		return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
 	}
 	s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged)
 }
@@ -346,9 +339,12 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 // STEP_NOT_FOUND on /api/v2 and on both paths of the commits row. unchanged is /api/v2's no-op
 // rule, asked of the record the issue already holds under the id, read on the pool before the
 // write: where it answers true, the record is answered as it stands and nothing is written. The
-// routes of the /api/v1 table pass nil, and write.
+// routes of the /api/v1 table pass nil, and write. An assignee's write never takes the no-op rule:
+// it reaches the transaction that holds it to the assignee and to a run it made, so another
+// person's or the daemon's run is refused even where the body changes nothing, and a write that
+// sets nothing appends nothing there.
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	if unchanged != nil {
+	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 			if err != nil {
@@ -453,9 +449,10 @@ func issueDaemonText(record, key string) string {
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
 	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
 	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
-	"acted through, and the person writes only a run it made, under an id of its own; the issue's claim confers " +
-	"nothing. Another person, an issue with no assignee, a run another writer made, a run of another role or " +
-	"kind and any other route of the run are 403 STEP_WRITER. "
+	"acted through, and the person writes only a run it made, under an id of its own, a random (version 4) uuid, " +
+	"a version 5 id being 400 STEP_INPUT; the issue's claim confers nothing, and the merge bot's gate counts no " +
+	"such run. Another person, an issue with no assignee, a run another writer made, a run of another role or " +
+	"kind and any other route of the run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
 // requireStepWriter is the prelude of the step write and the commits write. A credential that
 // holds the person scope writes as the person it acts for (actingPerson), the session it acted

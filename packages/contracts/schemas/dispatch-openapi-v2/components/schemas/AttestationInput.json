@@ -47,11 +47,25 @@
       ]
     },
     "verdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "read",
+        null
+      ],
       "type": [
         "null",
         "string"
       ]
     }
   },
+  "required": [
+    "step",
+    "entry",
+    "attempt",
+    "source_head",
+    "read_head",
+    "verdict"
+  ],
   "type": "object"
 }
