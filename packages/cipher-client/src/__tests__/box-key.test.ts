@@ -4,9 +4,10 @@
 // key under the box's session name. The broker admits a machine's trade under that name only
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { calculateJwkThumbprint, type JWK } from "jose";
@@ -109,29 +110,50 @@ describe("an agent box's machine trade", () => {
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    // The factory looks at the directory, then waits for its next look on a timer. On the fake
+    // clock a timer armed while the factory is still unsettled is the fact that it looked and is
+    // waiting, and moving the clock to that timer is its next look. Without its wait it would have
+    // made its own key at once, and with a wait for the key alone it would have resolved once the
+    // key came.
+    jest.useFakeTimers();
     try {
+      let outcome = "waiting";
       const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
-      // Real delays on purpose: the factory polls the real file system and compares the marker's
-      // real mtime with the clock, and exposes no signal that it has looked, so only waits show
-      // it was still waiting when each file arrived. Without its wait it would have made its own
-      // key at once, and with a wait for the key alone it would have resolved once the key came.
-      await Bun.sleep(300);
+      making.then(
+        () => {
+          outcome = "made";
+        },
+        () => {
+          outcome = "refused";
+        }
+      );
+      const looked = (what: string) =>
+        turnsUntil(what, () => outcome !== "waiting" || jest.getTimerCount() > 0, {
+          state: () => outcome,
+        });
+      await looked("the factory to look at the directory and wait for its next look");
+      expect(outcome).toBe("waiting");
       const enrolled = await writeRoleKey(keyDir);
-      const early = await Promise.race([
-        making.then(() => "made"),
-        Bun.sleep(300).then(() => "waiting"),
-      ]);
-      expect(early).toBe("waiting");
+      jest.advanceTimersToNextTimer();
+      await looked("the factory to look again with key.pem there");
+      expect(outcome).toBe("waiting");
       // The client reads only that the file is there; its id is random, as every fixture value is.
       await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enroll")}\n`, {
         mode: 0o600,
       });
+      jest.advanceTimersToNextTimer();
+      await turnsUntil(
+        "the factory to make its client once both files are there",
+        () => outcome !== "waiting"
+      );
+      jest.useRealTimers();
       const made = await making;
       if (made === undefined) throw new Error("the factory made no client for a box");
       await made.client.token();
       made.client.close();
       expect(await provedKeys(broker.trades)).toEqual([enrolled]);
     } finally {
+      jest.useRealTimers();
       broker.stop();
     }
   });
