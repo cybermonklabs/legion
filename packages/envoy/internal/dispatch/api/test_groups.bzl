@@ -1560,7 +1560,7 @@ GROUPS = [
         "TestANestedReplyIsReferencedByTheCommentItAnswers",
         "TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec",
         "TestANewArtifactNamePastTheBoundIsRefused",
-        "TestANewAskBlocksEventNamesTheAskOfTheSameEdit",
+        "TestANewAskBlocksOpenedEventNamesNoReferenceItsBlockHolds",
         "TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument",
         "TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec",
         "TestANewCommentsQuestionReferenceResolvesAgainstItsIssuesSpec",
