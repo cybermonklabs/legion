@@ -234,9 +234,9 @@ type profileEntry struct {
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
 // declares a kind; a file that declares none reads it as the broker before the kinds did
-// (readsBlocks, checkBlock). A serves list (checkServes) is held to a profile behind a proxy, of no
-// github value but the installations form, and to at least one entry, each OWNER/* or OWNER/REPO
-// of an account the profile's github block names.
+// (readsBlocks, checkBlock). A serves list (checkServes) is held to a profile of no github value but
+// the installations form, and to at least one entry, each OWNER/* or OWNER/REPO of an account the
+// profile's github block names.
 // Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
 // field it refuses. Then it holds the routed profiles, those with serves, to one another
@@ -798,24 +798,22 @@ func checkRepositories(repositories, accounts []string, refuse func(field, why s
 
 // checkServes holds a profile's serves, the GitHub repositories the airlock proxy chooses it for
 // (Profile.Serves), to what a routed profile is. A present empty list is refused, since it would
-// route the profile to no repository where leaving it out leaves the profile unrouted. The profile
-// must be behind a proxy, a proxy string naming a kind or, in a file of no kinds, a proxy block of
-// its own (checkMinted has refused a dpop block's), since only the proxy chooses a secret by the
-// repository a request names. A github block's value must be the installations form: a value
-// token is one account's token and the App's JSON Web Token is no installation's, where a routed
-// App's airlock holds a slot for each account, which the proxy chooses among. Each entry is
-// OWNER/* or OWNER/REPO, OWNER a GitHub login and REPO a name GitHub can hold, and, for a profile
-// with a github block, OWNER one of its accounts, since no token of the App reaches a repository
-// of another. Each refusal names the entry by its index and as written.
+// route the profile to no repository where leaving it out leaves the profile unrouted. A github
+// block's value must be the installations form: a value token is one account's token and the App's
+// JSON Web Token is no installation's, where a routed App's airlock holds a slot for each account,
+// which the proxy chooses among. Each entry is OWNER/* or OWNER/REPO, OWNER a GitHub login and
+// REPO a name GitHub can hold, and, for a profile with a github block, OWNER one of its accounts,
+// since no token of the App reaches a repository of another. Each refusal names the entry by its
+// index and as written. Whether the profile is behind a kind, which only a routed profile behind
+// the proxy can be chosen by, is the policy load's to refuse (ProxyFaults), since the kind is
+// often its source's proxy tag, which no file holds; checkMinted has refused serves on a dpop
+// block.
 func (e profileEntry) checkServes(refuse func(field, why string) error) error {
 	if e.Serves == nil {
 		return nil
 	}
 	if len(e.Serves) == 0 {
 		return refuse("serves", "is empty, which routes the profile to no repository; leave it out for a profile the airlock proxy does not choose per request")
-	}
-	if e.Proxy == nil {
-		return refuse("serves", "is set on a profile behind no proxy: only the airlock proxy chooses a secret by the repository a request names, so a routed profile names a kind as its proxy string, or holds a proxy block in a file of no kinds")
 	}
 	var accounts []string
 	if e.GitHub != nil {

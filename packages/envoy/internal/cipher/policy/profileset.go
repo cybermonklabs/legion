@@ -523,9 +523,9 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
 //     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
-//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
-//     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
-//     follows;
+//     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, it
+//     has an allow, which narrows only at the proxy, or it has serves, by which only the proxy
+//     chooses it (ReasonProfileSourceNotProxied); no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
@@ -572,6 +572,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("only Cipher's proxy puts the App's JSON Web Token into a call, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		case profile.Allow != nil:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
+		case profile.Serves != nil:
+			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its serves names the repositories Cipher's proxy chooses it for, and only the proxy chooses a secret per request, but neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		}
 		return faults
 	}
