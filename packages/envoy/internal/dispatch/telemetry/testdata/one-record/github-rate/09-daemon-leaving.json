@@ -16,12 +16,18 @@
     "previous_read_at": "2026-12-18T11:00:30Z",
     "leaving": true,
     "windows": [
-      {"resource": "core", "limit": 15000, "remaining": 14800, "used": 200, "reset": "2026-12-18T11:41:56Z"}
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 14800,
+        "used": 200,
+        "reset": "2026-12-18T11:41:56Z"
+      }
     ],
     "callers": [
-      {"caller": "token_mint", "calls": []},
-      {"caller": "tree_wait_rules", "calls": []},
-      {"caller": "workflow_reads", "calls": []}
+      { "caller": "token_mint", "calls": [] },
+      { "caller": "tree_wait_rules", "calls": [] },
+      { "caller": "workflow_reads", "calls": [] }
     ],
     "holds_set": []
   }

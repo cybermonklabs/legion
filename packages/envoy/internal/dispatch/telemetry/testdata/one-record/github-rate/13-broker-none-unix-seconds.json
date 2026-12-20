@@ -17,10 +17,10 @@
     "leaving": false,
     "windows": [],
     "callers": [
-      {"caller": "airlock:default", "calls": []},
-      {"caller": "broker_app_ops", "calls": []},
-      {"caller": "broker_installations", "calls": []},
-      {"caller": "broker_mint", "calls": []}
+      { "caller": "airlock:default", "calls": [] },
+      { "caller": "broker_app_ops", "calls": [] },
+      { "caller": "broker_installations", "calls": [] },
+      { "caller": "broker_mint", "calls": [] }
     ],
     "holds_set": []
   }

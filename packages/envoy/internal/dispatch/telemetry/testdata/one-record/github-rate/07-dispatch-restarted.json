@@ -16,13 +16,22 @@
     "previous_read_at": null,
     "leaving": false,
     "windows": [
-      {"resource": "core", "limit": 15000, "remaining": 14850, "used": 150, "reset": "2026-12-18T12:41:56Z"}
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 14850,
+        "used": 150,
+        "reset": "2026-12-18T12:41:56Z"
+      }
     ],
     "callers": [
-      {"caller": "api", "calls": []},
-      {"caller": "ci_reconcile", "calls": [{"resource": "graphql", "status_class": "2xx", "count": 2}]},
-      {"caller": "token_mint", "calls": []},
-      {"caller": "webhook_redelivery", "calls": []}
+      { "caller": "api", "calls": [] },
+      {
+        "caller": "ci_reconcile",
+        "calls": [{ "resource": "graphql", "status_class": "2xx", "count": 2 }]
+      },
+      { "caller": "token_mint", "calls": [] },
+      { "caller": "webhook_redelivery", "calls": [] }
     ],
     "holds_set": []
   }
