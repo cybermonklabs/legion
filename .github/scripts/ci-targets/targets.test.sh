@@ -1894,6 +1894,18 @@ class Image(unittest.TestCase):
         self.assertEqual(group.selection()["legs"]["test-x86_64"][group.image_leg()]["labels"], IMAGE)
         self.assertEqual(group.pr_left_out(), {})
 
+    def test_a_pull_request_keeps_a_test_of_a_readers_package_that_reads_no_image(self):
+        # The left-out set holds the readers alone: a test in a reader's own package whose
+        # env_inherit names neither image variable reads no image, so a pull request runs it.
+        smoke_unit, host_unit = "//packages/envoy/internal/smoke:smoke_unit_test", "//packages/envoy/infra/host:host_unit_test"
+        fixture = {**GRAPH, smoke_unit: {"kind": "go_test", "tags": ["x86_64"]},
+                   host_unit: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["PULUMI_HOME"]}}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=[*IMAGE, smoke_unit, host_unit]).returncode, 0,
+                         graph.stderr)
+        self.assertEqual(sorted(graph.labels("test-x86_64")), sorted([smoke_unit, host_unit]))
+        self.assertEqual(graph.pr_left_out(), {label: "listener image" for label in IMAGE})
+
     def test_the_held_port_image_target_is_built_by_its_readers_leg_and_never_selected(self):
         # The held-port image's target inherits both image variables, so it reads the listener
         # image; tagged ci-shared-image, as the listener image's own target is, no route selects

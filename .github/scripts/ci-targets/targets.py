@@ -458,9 +458,12 @@ def pull_request_left_out(rule):
     """Why a pull request's legs may not run this reached test, or None where they may: its
     timeout (TIMEOUT_OF_SIZE) is long or eternal, it is tagged external, or it reads the listener
     image. ci-leg.sh holds those legs to the first two (--test_timeout_filters=short,moderate
-    --test_tag_filters=-external), so a part that held such a test would leave it unrun; a reader
-    of the image would start the image leg, whose image job keeps its merge-group and daily
-    placement. The merge group or the train runs each such test once."""
+    --test_tag_filters=-external), so a part that held such a test would leave it unrun. A reader of
+    the image is a test whose own env_inherit names one of IMAGE_VARIABLES, the listener image or
+    the held-port image built on it; another test of its package is no reader. A reader falls under
+    the image exception of R8 (dispatch://INFRA-6469/spec, v93): "a suite whose tests need an image
+    built at the head ... runs in a merge group that the build graph shows it reaches, and in the
+    daily run". The merge group or the train runs each such test once."""
     timeout = rule["timeout"] or TIMEOUT_OF_SIZE[rule["size"] or "medium"]
     if timeout not in PULL_REQUEST_TIMEOUTS:
         return f"timeout {timeout}"
