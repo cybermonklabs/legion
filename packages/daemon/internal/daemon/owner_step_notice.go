@@ -59,10 +59,6 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 
 // ownerStepOfRow is the run that row tells where row is an owner-step (record.Notice.OwnerStep),
 // and nil for every other row: what the finish of a row reads to end the notice (finishOwnerStep).
-// Every notice row is decoded, whatever keys its payload holds, so a notice this build cannot read
-// answers an error, never a run (R6): its finish then writes nothing. It reads only a row the
-// runner claimed, and the claim leases only a row that decodes (record.Store.ClaimRow), so no
-// finish meets that error.
 func ownerStepOfRow(row record.OutboxRow) (*record.NoticeStep, error) {
 	if row.Kind != record.OutboxKindNotice {
 		return nil, nil

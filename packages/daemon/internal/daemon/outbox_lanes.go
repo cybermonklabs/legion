@@ -742,9 +742,7 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 // check (record.IssueWorkspaceCheck.LeftPodClose: CloseRoles, or the launcher's check with Close
 // where no role runs in the pod), which finishes its row in the transaction that records what it
 // decided (checkLeftPodWorkspace). The idle release's check, and the launcher's check of a pod no
-// claim owns, are the same kind and never do. It reads only a row the runner claimed, and the claim
-// leases only a row that decodes (record.Store.ClaimRow), so a check this build cannot read answers
-// an error, never a verdict.
+// claim owns, are the same kind and never do.
 func finishesItsOwnRow(row record.OutboxRow) (bool, error) {
 	if row.Kind != record.OutboxKindIssueBundle {
 		return false, nil

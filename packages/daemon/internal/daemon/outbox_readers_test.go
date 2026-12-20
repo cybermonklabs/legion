@@ -544,19 +544,9 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	t.Run("statements", everyOutboxChangeHasReadableGuard)
 }
 
-// readerRowWith is row with its payload's top-level key set to the JSON value raw.
 func readerRowWith(t *testing.T, row record.OutboxRow, key, raw string) record.OutboxRow {
 	t.Helper()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(row.Payload, &fields); err != nil {
-		t.Fatal(err)
-	}
-	fields[key] = json.RawMessage(raw)
-	var err error
-	row.Payload, err = json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
+	row.Payload = setKey(key, raw).apply(t, row.Payload)
 	return row
 }
 
