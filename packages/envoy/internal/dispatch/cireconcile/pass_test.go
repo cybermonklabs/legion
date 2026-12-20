@@ -725,6 +725,14 @@ func TestAReadOfAHeadWhoseRunStillRunsIsStampedOnlyWhereItLandsInAMarkedRecord(t
 // githubActionsApp is GitHub Actions' own App id, which its check suites carry.
 const githubActionsApp = 15368
 
+// actionsRunIn is run, a GitHub Actions run, in its workflow's suite: an Actions suite's run count
+// (latest_check_runs_count) counts the Actions runs that name it, which the listener settles no head
+// short of.
+func actionsRunIn(suite int64, run object) object {
+	run["check_suite"] = object{"id": suite, "head_branch": "feature/x"}
+	return run
+}
+
 // GitHub's answer for a fork's pull request whose workflow waits for a person to approve it:
 // GitHub Actions' suite completed with the conclusion action_required, no run
 // (latest_check_runs_count 0) and no pull request listed, beside a workflow that needed no approval
@@ -746,7 +754,7 @@ func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := actionsRunIn(901, checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 
@@ -762,7 +770,7 @@ func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.
 	approved := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-30T06:10:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
-	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", otherApp, "2026-11-30T06:09:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, lint, actionsRunIn(900, checkRun(2, "test", "completed", "failure", githubActionsApp, "2026-11-30T06:09:00Z")))
 	h.github.setCheckSuites(gitHubRepository, headSHA, approved, ran)
 	advance(UnrecordedRetry)
 	h.pass()
@@ -792,10 +800,12 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{object{"number": float64(7)}}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := actionsRunIn(901, checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 	h.post("check_run", webhookBody("check_run", lint), "d1")
+	// GitHub sends the passed workflow's suite completion to every App after its run's.
+	h.post("check_suite", webhookBody("check_suite", ran), "d2")
 
 	settled := h.settleThroughVerify(settlements)
 
