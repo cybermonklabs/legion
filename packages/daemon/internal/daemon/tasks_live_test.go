@@ -109,10 +109,10 @@ var tasksControls = map[string]string{
 	// its step as another agent's (workflow's started), which a live claim leaves its session
 	// behind for (the outbox's prepareClaimForStep, supervise's revive).
 	"joined-tester-new-session": "joined-tester-session",
-	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
-	// on to its next step as a pass would, with no test again (the workflow core's attestation settle), so
-	// c's reviewer starts before a corrected test passed.
-	"joined-review-early": "joined-review-sequence",
+	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them is not
+	// rejoined and moves on to its next step as a pass would, with no test again (the workflow core's
+	// settle pass), so the daemon refuses a's fixed completion and c's tester never runs again.
+	"joined-review-early": "joined-fix-ancestry",
 	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
 	// that delivery, as a daemon that took it would hold it.
 	"joined-stale-evidence": "joined-stale-rejected",
@@ -123,8 +123,8 @@ var tasksControls = map[string]string{
 	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
 	// implementation commit, the commit its read head was proved to hold, every other rule kept.
 	"joined-old-pass-attests": "joined-post-fix-unattested",
-	// tasks.sh: the merge gate (workflow's mergeAttested) asks every task of the plan to be done,
-	// the task that merges too, which is not done before it merges, so the gate stays closed.
+	// tasks.sh: the merge gate (the workflow core's mergeAttested) asks every task of the plan to be
+	// done, the task that merges too, which is not done before it merges, so the gate stays closed.
 	"joined-merge-never": "joined-merge-ready",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.

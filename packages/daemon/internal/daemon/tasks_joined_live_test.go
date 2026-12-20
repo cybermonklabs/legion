@@ -27,12 +27,11 @@
 // four issues' daemon has stopped, or before it boots (TestTasksLive), so the broker serves one
 // daemon at a time: both rigs answer GitHub's envelopes of one repository by pull request number.
 //
-// The checks of attestation ask production's own functions, exported for this proof alone
-// (workflow/attestation_gate.go): the attestation-validity predicate merge readiness uses,
-// workflow.TaskAttested, which is workflow's taskAttested, and the merge-readiness gate of the
-// move into merging, workflow.Engine.MergeAttested, which is workflow's mergeAttested. The driver
-// asks the gate in a transaction it rolls back (askGate), since the gate writes what the daemon's
-// own call of it writes.
+// The checks of attestation ask the attestation-validity predicate merge readiness uses,
+// workflow.TaskAttested, which is workflow's taskAttested, exported for this proof alone
+// (workflow/attestation_gate.go). They read the merge-readiness gate of the move into c's retro and
+// merge, the workflow core's mergeAttested, with which the daemon decides that move, from the record
+// the daemon writes: c's recorded place past its gate (gateOpened).
 package daemon
 
 import (
@@ -53,7 +52,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // joinedTitle is the title of the joined case's issue, which shares no word that counts with the old
@@ -74,12 +72,10 @@ const joinedFailure = "a.txt holds no fix for the joined test"
 const joinedReport = "task a fails: " + joinedFailure + "; task b passes: b.txt holds its work"
 
 // joinedRun is the joined case's run: the tasks rig over the old issue the release before left
-// (left) and the joined issue, the workflow engine over the run's store that the driver asks the
-// merge gate through (engine), and what its walk saw that a later check judges.
+// (left) and the joined issue, and what its walk saw that a later check judges.
 type joinedRun struct {
 	*liveTasksRun
-	left   *leftIssueRig
-	engine *workflow.Engine
+	left *leftIssueRig
 	// joined and old are the keys of the joined issue and of the issue the release before left.
 	joined, old string
 	// root is the checkout the run builds from, whose commit the old issue's check names.
@@ -168,10 +164,8 @@ func (l *tasksLive) joinedCase() {
 // Dispatch and seeded at admitted (seedAdmitted); the daemon booted over the rig's pod (boot); the
 // old issue's reviewer and architect met in the sessions the release before recorded (meet), and
 // the joined issue's architect, its owner, registered as the four issues' run registers each
-// issue's; and a workflow engine over the run's store, built from the daemon's own configuration
-// (engineConfig), which the driver asks the merge gate through (askGate). For the control
-// joined-first-need-only the fake GitHub leaves b out of c's join while it answers as though b
-// were in it (joinOmission).
+// issue's. For the control joined-first-need-only the fake GitHub leaves b out of c's join while it
+// answers as though b were in it (joinOmission).
 func (l *tasksLive) newJoinedRun() *joinedRun {
 	t := l.test
 	t.Helper()
@@ -213,7 +207,6 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	architect.turnsAtArrival.Store(true)
 	r.keepSessionFile(issue.Key, architect.session)
 	j := &joinedRun{left: left, joined: issue.Key, old: old, root: l.root, boots: 1,
-		engine: workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core),
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: tasksControlEnv, controls: tasksControls, control: l.runsControl,
 			played: map[string]map[claim.Token]bool{}}}
 	if l.runsControl == "joined-first-need-only" {
@@ -427,7 +420,7 @@ func (j *joinedRun) fixAncestry() {
 	j.stale = append(j.stale, fmt.Sprintf("c's tester's first-attempt delivery sent again while a's fix was pending, answered %d %s", status, strings.TrimSpace(body)))
 	j.waitProcessed(j.personReviews(j.pull, "APPROVED", j.firstJoined))
 	j.stale = append(j.stale, fmt.Sprintf("a person's approval of #%d at the first joined head %s while a's fix was pending, taken", j.pull, j.firstJoined))
-	started, ready := j.reviewOrMergeStarted(), j.askGate()
+	started, ready := j.reviewOrMergeStarted(), j.gateOpened()
 	if started != "" || ready {
 		j.failAs("joined-stale-rejected", "%s; then the starts %q, and the merge gate of c admitting the merge %t; want no reviewer start, no merge start and no merge readiness",
 			strings.Join(j.stale, "; "), started, ready)
@@ -618,19 +611,19 @@ func (j *joinedRun) postFixUnattested() {
 
 // mergeReady is the check joined-merge-ready: once c's reviewer approved the corrected joined head
 // (reviewSequence) and the earlier evidence was sent again (staleRejected), the production merge
-// gate of c (askGate, workflow's mergeAttested) admits the merge, asked until it does or until the
-// daemon has had no work of the issue on its way for liveSettle (gateOnceDrained), at that exact
-// head: c's recorded joined head and the head of its pull request are the approved head; a's fixed
-// commit is attested by c's tester and by its reviewer there; b's tester pass is kept at a head
-// that holds b's unchanged final commit, and b's reviewer pass is recorded at the approved head;
-// and c's own tester and reviewer steps passed there.
+// gate of c (gateOpened, the workflow core's mergeAttested) has let c past it, read until it has or
+// until the daemon has had no work of the issue on its way for liveSettle (gateOnceDrained), at
+// that exact head: c's recorded joined head and the head of its pull request are the approved
+// head; a's fixed commit is attested by c's tester and by its reviewer there; b's tester pass is
+// kept at a head that holds b's unchanged final commit, and b's reviewer pass is recorded at the
+// approved head; and c's own tester and reviewer steps passed there.
 func (j *joinedRun) mergeReady() {
 	j.t.Helper()
 	ready := j.gateOnceDrained()
 	now := j.recordNow(j.joined)
 	var wrong []string
 	if !ready {
-		wrong = append(wrong, "the merge gate of c (workflow.Engine.MergeAttested, workflow's mergeAttested) refused the merge once the daemon had no more work of the issue")
+		wrong = append(wrong, "the merge gate of c (the workflow core's mergeAttested, read as c's recorded place) had not let c past it once the daemon had no more work of the issue")
 	}
 	c, _ := now.plan.TaskOf("c")
 	b, _ := now.plan.TaskOf("b")
@@ -668,7 +661,7 @@ func (j *joinedRun) mergeReady() {
 	if len(wrong) > 0 {
 		j.t.Fatalf("once c's reviewer approved the corrected joined head %s of %s: %s", j.reviewed, j.key, strings.Join(wrong, "; "))
 	}
-	j.note("the merge gate of c (workflow.Engine.MergeAttested, workflow's mergeAttested) admits the merge at the approved head %s, c's joined head and its pull request's; the certificates of c's steps: %s",
+	j.note("the merge gate of c (the workflow core's mergeAttested, read as c's recorded place) let c past it at the approved head %s, c's joined head and its pull request's; the certificates of c's steps: %s",
 		j.reviewed, describeCerts(now.evidence))
 }
 
@@ -1130,8 +1123,8 @@ func (j *joinedRun) passTest(c *stepClaimant, step taskStep, head string) string
 // (failAs): the production attestation-validity predicate merge readiness uses
 // (workflow.TaskAttested, workflow's taskAttested), called directly for a at its current
 // implementation commit, finalA, with its own-step pass and no certificate of it in the store, must
-// answer false, and the merge gate of c (askGate) must refuse too. The plan it reads is the plan
-// of joined-post-fix-unattested's fixture (ownPass).
+// answer false, and the merge gate of c (gateOpened) must not have let c past it either. The plan
+// it reads is the plan of joined-post-fix-unattested's fixture (ownPass).
 func (j *joinedRun) ownPassGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
@@ -1142,8 +1135,8 @@ func (j *joinedRun) ownPassGated() {
 		return
 	}
 	j.ownPass = now.plan
-	attested, ready := workflow.TaskAttested(now.plan, "a", now.evidence), j.askGate()
-	line := fmt.Sprintf("once a's and b's own steps passed: workflow.TaskAttested (workflow's taskAttested), called for a at its implementation commit %s with its own-step pass (a stands %s) and none of the %d certificates of the run of it, answered %t; the merge gate of c (workflow.Engine.MergeAttested, workflow's mergeAttested) answered %t",
+	attested, ready := workflow.TaskAttested(now.plan, "a", now.evidence), j.gateOpened()
+	line := fmt.Sprintf("once a's and b's own steps passed: workflow.TaskAttested (workflow's taskAttested), called for a at its implementation commit %s with its own-step pass (a stands %s) and none of the %d certificates of the run of it, answered %t; the merge gate of c (the workflow core's mergeAttested, read as c's recorded place) had let c past it: %t",
 		j.finalA, a.State, len(now.evidence), attested, ready)
 	j.gated = append(j.gated, line)
 	if attested {
@@ -1155,14 +1148,15 @@ func (j *joinedRun) ownPassGated() {
 }
 
 // fixGated is joined-merge-gated's judgment once a's fix passed and before c's corrected test
-// passed, made there (failAs): the merge gate of c (askGate) must refuse, and the refusal must stand
-// on the earlier join, which lacks a's fix: a's recorded implementation commit is its fixed commit
-// fixA, and no certificate in the store passes a at fixA read at a head that holds fixA.
+// passed, made there (failAs): the merge gate of c (gateOpened) must not have let c past it, and
+// the refusal must stand on the earlier join, which lacks a's fix: a's recorded implementation
+// commit is its fixed commit fixA, and no certificate in the store passes a at fixA read at a head
+// that holds fixA.
 func (j *joinedRun) fixGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
 	a, _ := now.plan.TaskOf("a")
-	ready, attested := j.askGate(), workflow.TaskAttested(now.plan, "a", now.evidence)
+	ready, attested := j.gateOpened(), workflow.TaskAttested(now.plan, "a", now.evidence)
 	var held []string
 	covered := false
 	for _, cert := range certsOf(now.evidence, "a") {
@@ -1212,29 +1206,27 @@ func (j *joinedRun) recordNow(key string) joinedRecord {
 	return held
 }
 
-// askGate is the answer of the production merge-readiness gate (workflow.Engine.MergeAttested,
-// workflow's mergeAttested) for c, the joined issue's task that merges, asked in a transaction the
-// driver rolls back, so nothing the gate writes reaches the store.
-func (j *joinedRun) askGate() bool {
+// gateOpened is whether the workflow core's merge gate of c (core/workflow's mergeAttested), with
+// which the daemon decides the move of c, the joined issue's task that merges, into its retro and
+// merge, has let c past it, as the record the daemon writes holds it (record.PlanTask's State and
+// Place, plan_tasks): c stands at its retro or its merge, or is done.
+func (j *joinedRun) gateOpened() bool {
 	j.t.Helper()
-	var ready bool
-	j.rolledBack("ask the merge gate of task c of "+j.joined, func(ctx context.Context, tx pgx.Tx) (err error) {
-		ready, err = j.engine.MergeAttested(ctx, tx, j.joined, "c")
-		return err
-	})
-	return ready
+	c, ok := j.recordNow(j.joined).plan.TaskOf("c")
+	return ok && (c.State == record.TaskDone || c.Place.Kind == string(record.PlaceRetro) ||
+		c.Place.Kind == string(record.PlaceMerge))
 }
 
-// gateOnceDrained asks the merge gate of c (askGate) until it admits the merge, with true; or, with
-// false, until the daemon has held no work of the issue on its way to an agent (queuedWork) for
+// gateOnceDrained reads the merge gate of c (gateOpened) until it has let c past it, with true; or,
+// with false, until the daemon has held no work of the issue on its way to an agent (queuedWork) for
 // liveSettle, or stepRecordsWait has passed. The gate's own read of the heads its task's
-// certificates need (workflow's queueAttestationRead) is work of the issue on the daemon's outbox.
+// certificates need (the core's queueAttestationRead) is work of the issue on the daemon's outbox.
 func (j *joinedRun) gateOnceDrained() bool {
 	j.t.Helper()
 	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
 	for {
-		if j.askGate() {
+		if j.gateOpened() {
 			return true
 		}
 		queued := j.queuedWork()

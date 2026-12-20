@@ -120,9 +120,8 @@ That pass lets a task that needs it start (`joined-start-after-own-pass`).
 That pass does not let the merge start.
 The merge gate admits the merge only when `c`'s tester and reviewer certified each input's recorded commit at a head that holds it.
 `joined-merge-gated`, `joined-post-fix-unattested` and `joined-merge-ready` check this rule.
-The driver asks the production predicate `workflow.TaskAttested` and the production gate `workflow.Engine.MergeAttested`.
-`packages/daemon/internal/workflow/attestation_gate.go` exports both for this proof alone.
-The driver asks the gate in a transaction that it rolls back.
+The driver asks the production predicate `workflow.TaskAttested`, which `packages/daemon/internal/workflow/attestation_gate.go` exports for this proof alone.
+It reads the merge gate, the workflow core's `mergeAttested`, with which the daemon decides the move into the retro and merge, from the record the daemon writes: the gate has let `c` past it once `c`'s recorded place is its retro or its merge, or `c` is done.
 The old issue keeps the rules before task attestations, and records no certificate.
 
 ## Controls
@@ -152,7 +151,7 @@ A control is one of two kinds:
 | `joined-return-both` | source edit | `joined-only-a-returned` |
 | `joined-old-rejoin` | the driver's | `joined-fix-ancestry` |
 | `joined-tester-new-session` | source edit | `joined-tester-session` |
-| `joined-review-early` | source edit | `joined-review-sequence` |
+| `joined-review-early` | source edit | `joined-fix-ancestry` |
 | `joined-stale-evidence` | the driver's | `joined-stale-rejected` |
 | `joined-own-pass-is-attested` | source edit | `joined-merge-gated` |
 | `joined-old-pass-attests` | source edit | `joined-post-fix-unattested` |

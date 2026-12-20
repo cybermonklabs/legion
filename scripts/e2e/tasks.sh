@@ -82,17 +82,18 @@
 #     record holds;
 #   - joined-merge-gated: once a's and b's own steps passed, the production attestation predicate
 #     (workflow.TaskAttested) answers false for a, whose own-step pass no certificate attests, and
-#     the production merge gate of c (workflow.Engine.MergeAttested, asked in a transaction the
-#     driver rolls back) refuses; once a's fix passed, before c's corrected test passed, the gate
-#     refuses again, a's fixed commit recorded and no passing certificate of it read at a head that
-#     holds it;
+#     the merge gate of c, the workflow core's mergeAttested, read from the record the daemon
+#     writes (c's recorded place), has not let c past it; once a's fix passed, before c's
+#     corrected test passed, the gate still has not, a's fixed commit recorded and no passing
+#     certificate of it read at a head that holds it;
 #   - joined-post-fix-unattested: in a fixture of that predicate, the passing certificate of a read
 #     at the first joined head qualifies a's final commit and not a's fixed commit, every other
 #     certificate, task and step the same;
-#   - joined-merge-ready: once c's reviewer approved the corrected head, the merge gate of c admits
-#     the merge at that head, c's joined head and its pull request's: a's fixed commit attested by
-#     c's tester and reviewer there, b's final commit by c's tester at a head that holds it and by
-#     c's reviewer there, and c's tester's and reviewer's rows passed there;
+#   - joined-merge-ready: once c's reviewer approved the corrected head, the merge gate of c lets c
+#     past it to its retro and merge at that head, c's joined head and its pull request's: a's
+#     fixed commit attested by c's tester and reviewer there, b's final commit by c's tester at a
+#     head that holds it and by c's reviewer there, and c's tester's and reviewer's rows passed
+#     there;
 #   - joined-retro-start: c's retro, which its owner, the issue's architect, does (c has no
 #     implementation step), is given to the architect's pane on c's branch at the approved head,
 #     and its completion is taken;
@@ -144,9 +145,9 @@
 #                              live claim leaves its session behind for: joined-tester-session
 #                              fails on the session;
 #   joined-review-early        (source edit) once the input a failed test returned passes again,
-#                              the task that attests it moves on as a pass would, with no test
-#                              again: joined-review-sequence fails on c's reviewer, started before
-#                              a corrected test passed;
+#                              the task that attests it is not rejoined and moves on as a pass
+#                              would, with no test again: joined-fix-ancestry fails, the daemon
+#                              refusing a's fixed completion, and c's tester never runs again;
 #   joined-stale-evidence      the driver writes the first attempt's verdict on c's tester's row
 #                              once it re-sends it: joined-stale-rejected fails on that verdict;
 #   joined-own-pass-is-attested
@@ -251,12 +252,13 @@ control_edit() {
       edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && s.plan != nil && len(s.plan.Tasks) > 1 {\n\t\tstart.Agent += "#fresh-session"\n\t}'
       ;;
     joined-review-early)
-      # workflow's settleAttestations, which rejoins a task that attests its inputs once the inputs
-      # its failed step returned pass again, so that step reads them anew: a failed tester is not
-      # rejoined, and its task moves on as a pass would, so c's reviewer starts.
-      edit_file=packages/daemon/internal/workflow/attestation.go edit_function=settleAttestations
-      edit_old=$'\t\t\tif !stored.Implements(task.Task) && (rejected || !joinedCurrent(stored, task)) {'
-      edit_new=$'\t\t\tif !stored.Implements(task.Task) && row.Verdict != "fail" && (rejected || !joinedCurrent(stored, task)) {'
+      # the workflow core's settlePass (settleAttestations repeats it), which rejoins a task that
+      # attests its inputs once the inputs its failed step returned pass again, so that step reads
+      # them anew: a failed tester is not rejoined, and its task moves on as a pass would, so the
+      # daemon refuses a's fixed completion and c's tester never runs again.
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=settlePass
+      edit_old=$'\t\tif !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {'
+      edit_new=$'\t\tif !implements(t) && row.Verdict != VerdictFail && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {'
       ;;
     joined-own-pass-is-attested)
       # workflow's attesterCovered, under taskAttested, the attestation predicate merge readiness
@@ -274,11 +276,12 @@ control_edit() {
       edit_new=$'\t\t\t\ta.Verdict != "pass" || a.ReadHead == "" {'
       ;;
     joined-merge-never)
-      # workflow's mergeAttested, the gate of the move of the task that merges into merging: it
-      # asks that task to be done too, which it is not before it merges, so the gate never opens.
-      edit_file=packages/daemon/internal/workflow/attestation.go edit_function=mergeAttested
-      edit_old=$'\t\tif task.Task != s.walk.Task && task.State != record.TaskDone {'
-      edit_new=$'\t\tif task.State != record.TaskDone {'
+      # the workflow core's mergeAttested, the gate of the move of the task that merges into its
+      # retro and merge, with which the daemon decides that move: it asks that task to be done too,
+      # which it is not before it merges, so the gate never opens.
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=mergeAttested
+      edit_old=$'\t\tif u.ID != t.ID && !inputDone(u) {'
+      edit_new=$'\t\tif !inputDone(u) {'
       ;;
     joined-retro-start-lost)
       # workflow's handRetroTask, which enqueues the start of a retro of no phase: the owner's
