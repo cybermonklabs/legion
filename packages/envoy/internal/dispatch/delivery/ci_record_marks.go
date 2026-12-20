@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -283,6 +284,10 @@ type watchOnlyRecords struct {
 	leases   DurableLeases
 	holder   uuid.UUID
 	throttle *bindThrottle
+	// unsettled tracks a take whose commit answer may have been lost and whose cleanup lapse
+	// failed (duty.ErrTakeUnsettled): run retries it before its next take and when the process
+	// stops, so a committed row that names this stopped watch does not stay live for its whole TTL.
+	unsettled duty.UnsettledTake
 }
 
 // run runs the watch while this process holds ciRecordWatchHoldName, and stands by for the hold
@@ -292,15 +297,31 @@ func (o *watchOnlyRecords) run(ctx context.Context) {
 	tries := time.NewTicker(durableBindInterval)
 	defer tries.Stop()
 	for {
+		o.settleUnsettledTake(ctx)
 		if hold := o.takeHold(ctx); hold != nil {
 			o.watchUnder(ctx, hold)
 		}
 		select {
 		case <-ctx.Done():
+			o.settleUnsettledTake(ctx)
 			return
 		case <-tries.C:
 		}
 	}
+}
+
+// settleUnsettledTake retries an unsettled take's cleanup lapse (duty.UnsettledTake), on a context
+// of its own bounded by intakeHoldRenew on the real clock, so it reaches the database even when the
+// watch's context has ended.
+func (o *watchOnlyRecords) settleUnsettledTake(ctx context.Context) {
+	log := o.watch.tuning.log
+	o.unsettled.Settle(ctx, o.leases, clock.Real(), intakeHoldRenew, ciRecordWatchHoldName, o.holder,
+		func() {
+			log.Warn("dispatch delivery: settled a possible CI record watch hold from an unanswered take", "hold", ciRecordWatchHoldName)
+		},
+		func(err error) {
+			log.Error("dispatch delivery: lapse the CI record watch hold a take with no answer may have taken", "hold", ciRecordWatchHoldName, "error", err)
+		})
 }
 
 // takeHold takes the watch's hold when no process holds it live, and answers it, or nil.
@@ -311,6 +332,7 @@ func (o *watchOnlyRecords) takeHold(ctx context.Context) *duty.Hold {
 	hold, err := duty.TryHold(bounded, o.leases, ciRecordWatchHoldName, o.holder, duty.HoldOptions{
 		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: log,
 	})
+	o.unsettled.Record(err)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

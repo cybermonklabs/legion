@@ -197,6 +197,11 @@ type runner struct {
 	cfg        Config
 	fill       *filler
 	caughtUpAt time.Time
+	// unsettled tracks a take whose commit answer may have been lost and whose cleanup lapse
+	// failed (duty.ErrTakeUnsettled): the standby retries it before its next take, and run retries
+	// it when the process stops, so a committed row that names this stopped fill does not stay live
+	// for its whole TTL. Only run's goroutine touches it.
+	unsettled duty.UnsettledTake
 }
 
 func newRunner(cfg Config) (*runner, error) {
@@ -255,6 +260,7 @@ func (r *runner) run(ctx context.Context) {
 	for {
 		hold := r.standBy(ctx)
 		if hold == nil {
+			r.settleUnsettledTake(ctx)
 			return
 		}
 		r.fill.logger.Info(tookHoldMessage, "holder", r.fill.holder)
@@ -283,6 +289,7 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 	defer ticker.Stop()
 	said, ticked := false, false
 	for {
+		r.settleUnsettledTake(ctx)
 		hold, err := r.tryHold(ctx)
 		switch {
 		case hold != nil:
@@ -318,7 +325,22 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	defer cancel()
 	opts := holdOptions
 	opts.Clock = r.fill.clock
-	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	hold, err := duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	r.unsettled.Record(err)
+	return hold, err
+}
+
+// settleUnsettledTake retries an unsettled take's cleanup lapse (duty.UnsettledTake), on a context
+// of its own bounded by holdOptions.Renew on the fill's clock, so it reaches the database even when
+// the fill's context has ended.
+func (r *runner) settleUnsettledTake(ctx context.Context) {
+	r.unsettled.Settle(ctx, r.cfg.Leases, r.fill.clock, holdOptions.Renew, fillHoldName, r.fill.holder,
+		func() {
+			r.fill.logger.Warn("dispatch: the keyword fill settled a possible hold from an unanswered take", "holder", r.fill.holder)
+		},
+		func(err error) {
+			r.fill.logger.Error("dispatch: the keyword fill could not lapse the hold a take with no answer may have taken", "holder", r.fill.holder, "error", err)
+		})
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,

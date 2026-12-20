@@ -366,6 +366,53 @@ func LapseHeldBy(ctx context.Context, db Holds, name string, holder uuid.UUID) (
 	return tag.RowsAffected() > 0, nil
 }
 
+// UnsettledTake tracks a take whose commit answer may have been lost and whose cleanup lapse has
+// not yet settled the row (ErrTakeUnsettled). TryHold attempts that lapse itself; when it fails,
+// the caller keeps the take pending here and retries the lapse before its next take and when it
+// stops, so a committed row that names a stopped holder does not stay live for its whole TTL.
+// Only the caller's own hold goroutine reads and writes it.
+type UnsettledTake struct {
+	pending bool
+}
+
+// Record notes a take's outcome: a take whose cleanup could not settle its row stays pending; any
+// other outcome, including a clean take, clears it.
+func (u *UnsettledTake) Record(err error) {
+	if errors.Is(err, ErrTakeUnsettled) {
+		u.pending = true
+		return
+	}
+	u.pending = false
+}
+
+// Settle retries the pending lapse, on a context of its own bounded by renew on clk, so it reaches
+// the database even when the caller's own context has ended. It reports whether nothing is left
+// pending: true when there was nothing to settle or the lapse succeeded, false when the lapse
+// failed and the caller should keep the take pending for its next try or stop. onLapsed, when the
+// lapse frees a row, and onError are the caller's log lines.
+func (u *UnsettledTake) Settle(ctx context.Context, db Holds, clk clock.Clock, renew time.Duration, name string, holder uuid.UUID, onLapsed func(), onError func(error)) bool {
+	if !u.pending {
+		return true
+	}
+	bounded, cancel := clk.WithTimeout(context.WithoutCancel(ctx), renew)
+	defer cancel()
+	lapsed, err := LapseHeldBy(bounded, db, name, holder)
+	if err != nil {
+		if onError != nil {
+			onError(err)
+		}
+		return false
+	}
+	u.pending = false
+	if lapsed && onLapsed != nil {
+		onLapsed()
+	}
+	return true
+}
+
+// Pending reports whether a take is still unsettled, for a test that drives the retry.
+func (u *UnsettledTake) Pending() bool { return u.pending }
+
 // Expiry reads how long name's hold has left, as expires_at - now() on the database's clock, so a
 // standby can arm one timer to the lapse instead of polling. held is false when no row exists. A
 // lapsed row that nobody has taken over or released is still reported held, with remaining zero

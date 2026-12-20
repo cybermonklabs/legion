@@ -269,7 +269,7 @@ func TestAnIntakeRetriesAnUnansweredTakesFailedLapseBeforeStandingBy(t *testing.
 		t.Fatalf("control: the take did not commit: %v", err)
 	}
 	testwait.Receive(t, "the unanswered take to return", done)
-	if !leases.failed.Load() || !durable.unsettledTake {
+	if !leases.failed.Load() || !durable.unsettled.Pending() {
 		t.Fatal("control: the first cleanup did not fail and leave the take unanswered")
 	}
 	held.loseAnswer = false
@@ -310,7 +310,7 @@ func TestAnIntakeStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 		t.Fatalf("control: the take did not commit: %v", err)
 	}
 	testwait.Receive(t, "the failed first take to return", attempted)
-	if !leases.failed.Load() || !durable.unsettledTake {
+	if !leases.failed.Load() || !durable.unsettled.Pending() {
 		t.Fatal("control: the first cleanup did not fail and leave the take unanswered")
 	}
 	cancel()

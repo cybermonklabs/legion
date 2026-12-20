@@ -238,10 +238,10 @@ type heldDurable struct {
 	// settled is hold's settlement, made with it (takeHold) and shared by every delivery made under
 	// it (intakeDelivery.markSettled).
 	settled *atomic.Bool
-	// unsettledTake is whether the last take may have landed and its cleanup failed
-	// (duty.ErrTakeUnsettled). The run retries that cleanup before its next hold read and at
-	// stop. Only the run goroutine reads and writes this flag.
-	unsettledTake bool
+	// unsettled tracks a take whose commit answer may have been lost and whose cleanup lapse
+	// failed (duty.ErrTakeUnsettled). The run retries it before its next hold read and at stop.
+	// Only the run goroutine touches it.
+	unsettled duty.UnsettledTake
 	// recorded is the token the hold's row records (intakeHoldToken): the deliver subject the last
 	// holder made the durable deliver to, which may be this intake's own, and the start a take-over
 	// that deleted the durable and did not create it again recorded.
@@ -477,29 +477,20 @@ func (d *heldDurable) run(ctx context.Context) {
 	}
 }
 
-// lapseUnansweredTake frees what an unsettled take may have left (duty.ErrTakeUnsettled). A
-// concurrent take must settle before the lapse checks its holder
-// (duty.LapseHeldBy). The lapse runs on a context of its own, bounded by intakeHoldRenew on the
-// hold's clock. A failed lapse remains pending for the next try or the stop.
+// lapseUnansweredTake retries an unsettled take's cleanup lapse (duty.UnsettledTake), on a context
+// of its own bounded by intakeHoldRenew on the hold's clock. It reports whether nothing is left
+// pending.
 func (d *heldDurable) lapseUnansweredTake() bool {
-	if !d.unsettledTake {
-		return true
-	}
 	holdName := intakeHoldName(d.name)
-	ctx, cancel := d.holdClock.WithTimeout(context.Background(), intakeHoldRenew)
-	defer cancel()
-	lapsed, err := duty.LapseHeldBy(ctx, d.leases, holdName, d.holder)
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
-			"name", d.name, "hold", holdName, "error", err)
-		return false
-	}
-	d.unsettledTake = false
-	if lapsed {
-		d.tuning.log.Warn("dispatch delivery: settled a possible hold from an unanswered take",
-			"name", d.name, "hold", holdName)
-	}
-	return true
+	return d.unsettled.Settle(context.Background(), d.leases, d.holdClock, intakeHoldRenew, holdName, d.holder,
+		func() {
+			d.tuning.log.Warn("dispatch delivery: settled a possible hold from an unanswered take",
+				"name", d.name, "hold", holdName)
+		},
+		func(err error) {
+			d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
+				"name", d.name, "hold", holdName, "error", err)
+		})
 }
 
 // stopDeliveringWithin stops this intake's subscription, giving the handlers still running budget
@@ -592,15 +583,13 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		Clock: d.holdClock, TakeIdle: d.takeIdle,
 	})
 	if err != nil {
-		if errors.Is(err, duty.ErrTakeUnsettled) {
-			d.unsettledTake = true
-		}
+		d.unsettled.Record(err)
 		if ctx.Err() == nil {
 			d.tuning.log.Log(ctx, duty.TakeErrorLevel(err), "dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
 		}
 		return 0
 	}
-	d.unsettledTake = false
+	d.unsettled.Record(nil)
 	if hold == nil {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return 0

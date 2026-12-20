@@ -114,6 +114,11 @@ type Outbox struct {
 	// batches; token is the hold's token, the host and process id.
 	instance uuid.UUID
 	token    string
+	// unsettled tracks a take whose commit answer may have been lost and whose cleanup lapse
+	// failed (duty.ErrTakeUnsettled): the standby retries it before its next take, and Run retries
+	// it when the process stops, so a committed row that names this stopped publisher does not stay
+	// live for its whole TTL. Only Run's goroutine touches it.
+	unsettled duty.UnsettledTake
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake chan struct{}
@@ -254,10 +259,24 @@ func (o *Outbox) Run(ctx context.Context) {
 	for {
 		hold := o.standby(publishing)
 		if hold == nil {
+			o.settleUnsettledTake(publishing)
 			return
 		}
 		o.probeBeforeHold = o.publish(publishing, hold) == natsLost
 	}
+}
+
+// settleUnsettledTake retries an unsettled take's cleanup lapse (duty.UnsettledTake), on a context
+// of its own bounded by holdRetry on the hold's clock, so it reaches the database even when Run's
+// context has ended.
+func (o *Outbox) settleUnsettledTake(ctx context.Context) {
+	o.unsettled.Settle(ctx, o.deps.Store.Pool, o.holdTime(), holdRetry, publisherHold, o.instance,
+		func() {
+			slog.Warn("dispatch outbox: settled a possible hold from an unanswered take", "instance", o.instance)
+		},
+		func(err error) {
+			slog.Error("dispatch outbox: lapse the hold a take with no answer may have taken", "instance", o.instance, "error", err)
+		})
 }
 
 func (o *Outbox) signal() {
@@ -352,6 +371,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		if o.deps.Publisher.Connected() {
 			wait := holdRetry
 			if o.answering() {
+				o.settleUnsettledTake(ctx)
 				var hold *duty.Hold
 				hold, wait = o.tryHold(ctx)
 				if hold != nil {
@@ -400,6 +420,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	options.Token = o.token
 	options.Clock = o.holdClock
 	hold, err := duty.TryHold(ctx, pool, publisherHold, o.instance, options)
+	o.unsettled.Record(err)
 	if err == nil && hold != nil {
 		return hold, 0
 	}
