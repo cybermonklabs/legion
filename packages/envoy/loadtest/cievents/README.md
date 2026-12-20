@@ -147,12 +147,17 @@ the run.
 is UNKNOWN, never a pass and never a zero. `repair.sh` exits 1 on a failed reading and 2 on an
 UNKNOWN.
 
-The full run (`--class build-nosandbox`, about 6.5 hours) is:
+The full run is below. Its phases take 6 hours, but a head's runs finish up to about 2.4 hours
+after the head arrives (the busiest hour's longest), re-runs later still, and the run then waits
+up to 90 minutes for the owed objects, so with the 12-minute seed it takes 9 to 11 hours.
+`--artifacts` keeps the run's own files, which the pod loses at its end: a report that fails can be
+made again from them with `sim report -dir`.
 
 ```
 legion-remote-test.sh --ref <head> --second-ref <listener build> --class build-nosandbox \
   --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi --postgres-data-disk 96Gi \
-  --work-disk 160Gi --deadline 43200 --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
+  --work-disk 160Gi --deadline 43200 --artifacts /work/out/ci-repair \
+  --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
 ```
 
 A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m --tail 20m` and `--deadline 14400`. Its
