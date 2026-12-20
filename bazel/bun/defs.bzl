@@ -31,13 +31,14 @@ A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
 the inner. A test whose copy leaves a path out (a BUN_RUNNER_RUNFILE_ONLY_ file, git_index, an
 overlay) holds the tar tool too, since the runner makes that copy with tar.
-A test with `services` (bazel/go/services.bzl) is built by
-bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
-service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
-the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
-runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
-(//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
+A test with `services` (bazel/go/services.bzl) uses bazel/sh/defs.bzl's service_runner_test.
+The manual `<name>_inner` sh_test holds the runner; the service_test carries its args and env,
+including the service variables. It is public unless a deadline puts it under the public
+timed_service_test as `<name>_service`. The owner normally runs under block-network;
+outside_sandbox preserves its sandbox exits and external and adds the job's PATH.
+A Bun target's Postgres is postgres_bun (//bazel/postgres:server_bun), whose verifier is stored
+at the 4,096 SCRAM iterations Bun's SQL client requires; postgres and postgres_pg_stat, at one
+iteration, are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
 files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
@@ -47,7 +48,7 @@ declares changes its key, and the run reads no checkout's own index.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:services.bzl", "SERVICES", "service_data")
-load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "deadline_test", "docker_images_check", "job_url_inherit", "service_runner_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 _PINS = [
@@ -197,7 +198,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
-        fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
+        fail("%s: checkout = True does not support tools or services; those attributes belong to the runfiles runner" % name)
     for service in ["postgres", "postgres_pg_stat"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
@@ -249,10 +250,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
     if services:
-        if images:
-            fail("%s: a target with services runs under block-network, where Docker does not answer, so it starts no images" % name)
+        caller = "bun_test //%s:%s" % (native.package_name(), name)
+        docker_images_check(caller, tags, images, services, outside_sandbox = kwargs.get("outside_sandbox", False))
         if kwargs.get("env_inherit"):
-            fail("%s: a target with services inherits no variable of the job; give it in env" % name)
+            fail("%s: bun_test with services does not accept env_inherit; give explicit values in env" % name)
         runner = _RUNNER
         if tools:
             # The inner runs with-tools.sh, as with_tools_test's public test does: it resolves each
@@ -274,7 +275,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             tags = [tag for tag in tags if tag != "bun-runner"],
             deadline = deadline,
             services = services,
-            caller = "bun_test //%s:%s" % (native.package_name(), name),
+            caller = caller,
             inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
             **kwargs
         )

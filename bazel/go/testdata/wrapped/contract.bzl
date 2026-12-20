@@ -348,11 +348,11 @@ _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
 
 def docker_contract():
-    """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
-    runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
-    its base's images, or none with images = []; and docker_refusal refuses each declaration the
-    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
-    wrong; CI's selection keeps manual tests, so a test leg runs them."""
+    """The requires-docker fixtures use with-tools.sh to load their declared images, stay in
+    the sandbox and omit external. A part starts its base's images, or none with images = [].
+    The rows below check docker_refusal with outside_sandbox = False.
+    manual keeps a developer's wildcard from starting Docker; CI selects the fixtures explicitly.
+    """
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -383,7 +383,7 @@ def docker_contract():
         tags = public["tags"]
         _require(public["kind"] == "sh_test" and str(public["srcs"][0]).endswith("//bazel/tools:with-tools.sh"), name + " does not run under with-tools.sh, which loads its images")
         _require(REQUIRES_DOCKER in tags and "requires-network" in tags, "%s lost requires-docker or the requires-network it brings, got %r" % (name, tags))
-        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s is external or leaves the sandbox, but its images are its inputs, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s carries external, block-network or a sandbox exit, incompatible with this cached Docker fixture, got %r" % (name, tags))
         # The base names the loader as written; a part, by the canonical label its image= tag holds.
         _require(public["env"].get("LEGION_TEST_IMAGES") in ["$(rlocationpath %s)" % label for label in [_DOCKER_IMAGE, str(Label(_DOCKER_IMAGE))]], "%s does not load its image, got %r" % (name, public["env"]))
         _require(public["env"].get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")

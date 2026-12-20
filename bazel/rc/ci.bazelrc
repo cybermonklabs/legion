@@ -31,8 +31,8 @@ build:ci --local_resources=memory=8000
 # adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
 # that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
 # takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
-# Reuse Bazel's test results when their action inputs match. The test macros add external to
-# no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
+# Test macros keep external for undeclared inputs. See docs/testing/running-tests-with-bazel.md
+# for requires-network, no-sandbox, local, requires-docker and cacheable tagging.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
 # cap of 1 MiB prints none of a log past it.

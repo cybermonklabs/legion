@@ -1,9 +1,8 @@
 """The servers a test target may start before its tests, the variables each gives the test, and
 the files it adds to the test's data for them.
 
-Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
-bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
-their test in a rules_itest service_test.
+The test macros that take `services` use this table through go_test, deadline_test or
+service_runner_test, which wrap their test in a rules_itest service_test.
 """
 
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
@@ -105,14 +104,11 @@ SERVICES = {
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A target with services
-# runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# and its servers answer on its own loopback. An owner outside_sandbox keeps its exits
-# (service_owner): dispatch_build_test's that prepares a build from git history, and a Go test
-# whose subject is a container image it runs on the host's Docker, which no sandbox reaches. Where
-# no linux-sandbox runs (processwrapper-sandbox, or such an owner), svcinit on Linux still holds
-# each port it assigned until the server binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
+# A service owner normally drops these exits so linux-sandbox gives its servers a loopback of
+# their own. outside_sandbox preserves them for tests that need the job's PATH or network, or
+# CI's host Docker socket, which sandbox.bazelrc blocks. On Linux, svcinit keeps its port
+# reservations until it exits (bazel/patches/rules_itest-hold-service-ports.patch), including
+# outside the sandbox, so another test's bind of port 0 cannot take an assigned port.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
 
 def without(tags, dropped):
@@ -123,9 +119,9 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. Only the tests that docs/testing/running-tests-with-bazel.md
-# ("The servers a test reads") names receive them (EXTERNAL_INHERIT, job_url_inherit), and the
-# macros it names refuse one in a Go test target's env_inherit (job_url_refusal).
+# The macros automatically add job server URLs only to the non-Go targets described in
+# docs/testing/running-tests-with-bazel.md ("The servers a test reads"). Non-Go shell owners
+# retain explicit env_inherit entries; Go targets reject job URLs and Bun owners reject env_inherit.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -136,10 +132,10 @@ JOB_URLS = [
 ]
 
 # What an external test that names no services inherits from the job besides the variables it
-# names: the job's PATH, which holds every tool the job's steps installed, and, for a test that runs
+# names: the job's PATH, including tools its steps install there, and, for a test that runs
 # no Go test program, the job's server URLs (job_url_inherit). A test whose result may be reused
-# takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a declared tool's
-# program only as that declared tool (bazel/tools/defs.bzl).
+# takes neither: under --config=ci its PATH is one constant (bazel/rc/ci-test-env.bazelrc), so it
+# runs a declared tool's program only as that declared tool (bazel/tools/defs.bzl).
 EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
 
 def with_job_urls(env_inherit, urls):
@@ -156,8 +152,8 @@ def job_url_refusal(target, env_inherit):
     return "%s: env_inherit names %s, the URL of a server a CI job runs, which no Go test target reads (docs/testing/running-tests-with-bazel.md, \"The servers a test reads\")" % (target, ", ".join(named))
 
 def service_env(target, services, env):
-    """The variables services give the test of target, a label for a refusal's text: each URL of
-    each service, refusing a service SERVICES does not hold and a key of env a service gives."""
+    """The environment each service gives target, refusing an unknown service or a key of env
+    reserved by one of those services."""
     given = {}
     for service in services:
         if service not in SERVICES:
@@ -168,7 +164,7 @@ def service_env(target, services, env):
             ))
         for key, value in SERVICES[service].env.items():
             if key in env:
-                fail("%s: env gives %s, which its service %s gives the test as the URL of the server it starts" % (
+                fail("%s: env gives %s, which is reserved by its service %s" % (
                     target,
                     key,
                     service,
@@ -191,36 +187,27 @@ def service_data(services, data):
     return data
 
 def service_test_tags(tags):
-    """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
-    which the owner runs without, and block-network, so its tests reach nothing but the servers it
-    starts.
+    """The owner's tags without sandbox exits, with block-network added.
 
-    A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
-    host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
-    not stop such a read: the external test_tags gave the target for it stays."""
+    Keep the external that test_tags added for an exit: isolating the network does not declare
+    the checkout or host tools a test reads, and requires-network keeps external regardless."""
     return without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]
-
-# Why a service owner takes outside_sandbox or requires-docker, not both (service_owner, and
-# bazel/sh/defs.bzl's docker_refusal, which the Go macros and service_runner_test run first).
-OUTSIDE_SANDBOX_DOCKER = "outside_sandbox keeps a service owner outside the sandbox and external, and a requires-docker test runs in the sandbox on CI's closed test Docker, cached by its images, so a service owner takes outside_sandbox or requires-docker, not both"
 
 def service_owner(target, tags, env_inherit, outside_sandbox):
     """The public tags and env_inherit of the service owner `target` (its macro and label), from
     test_tags' tags of the target and its own env_inherit.
 
-    In the sandbox, the owner takes service_test_tags' tags and its own env_inherit. An owner
-    outside_sandbox, whose tests read what no sandbox holds, keeps its tags as they are, its sandbox
-    exits and external among them, and takes no block-network. As an external test does, it
-    inherits the job's PATH; it inherits none of the job's server URLs, since it starts its own. An
-    owner outside_sandbox that carries no sandbox exit is refused: it would run in the sandbox all
-    the same. So is one tagged requires-docker (OUTSIDE_SANDBOX_DOCKER), and one whose external
-    cacheable lifted: its result could be reused, though it inherits the job's PATH."""
+    In the sandbox, the owner takes service_test_tags' tags and its own env_inherit.
+    outside_sandbox preserves the caller's tags and adds the job's PATH to env_inherit, but adds
+    no job server URL and no block-network tag. The caller's own env_inherit entries are retained.
+    An owner with no sandbox exit is refused because outside_sandbox would leave it sandboxed.
+    One whose external cacheable lifted is refused because its inherited PATH is not a declared
+    tool. A requires-docker owner is refused first by each caller's docker_images_check.
+    """
     if not outside_sandbox:
         return struct(tags = service_test_tags(tags), env_inherit = env_inherit)
     if not [tag for tag in tags if tag in SANDBOX_EXITS]:
         fail("%s: outside_sandbox keeps a service owner's sandbox exits, and it carries none of %s" % (target, ", ".join(SANDBOX_EXITS)))
-    if "requires-docker" in tags:
-        fail("%s: %s" % (target, OUTSIDE_SANDBOX_DOCKER))
     if "external" not in tags:
         fail("%s: outside_sandbox keeps a service owner's external, which cacheable lifted: such an owner inherits the job's PATH, so no result of it may be reused" % target)
     return struct(tags = tags, env_inherit = with_job_urls(env_inherit, ["PATH"]))

@@ -24,26 +24,24 @@ bun_test builds its service owners with it too.
 docs/testing/running-tests-with-bazel.md ("The servers a test reads") says which tests inherit the
 job's PATH and the URLs of its servers (job_url_inherit, go_program_inherit).
 
-step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
-image build, the Lean build): its command, from its working directory of the checkout
-(checkout.sh), on the runner with the services and tools the job's earlier steps set up. It is
-tagged no-sandbox, and its data names every file the command reads, which is what
-the tool hashes.
+step_test: a command run from its working directory in the checkout (checkout.sh), tagged
+no-sandbox. Its data names every file the command reads. External steps receive the job's PATH;
+non-Go external steps also receive its server URLs (job_url_inherit and go_program_inherit).
 
-A shell harness that starts containers is a tool_harness_test (bazel/tools/defs.bzl) with its
-images, not a harness_test: with-tools.sh loads them before the harness runs.
+A shell harness using the closed test Docker is a tool_harness_test (bazel/tools/defs.bzl) with
+its images, not a harness_test: with-tools.sh loads them before the harness runs.
 
 deadline: each macro here, and those of bazel/go/defs.bzl and bazel/bun/defs.bzl, takes a hard
 outer deadline in whole seconds. deadline.sh bounds setup, execution and cleanup, and the public
 test carries deadline:<seconds> and the shortest Bazel timeout category that covers it.
 
-requires-docker: the tag of a test that starts containers. It runs in the sandbox, with Bazel's
-requires-network, so it shares the runner's network namespace, where Docker answers and publishes
-the ports of the containers it starts (a network namespace of the test's own, block-network's,
-reaches neither). It names the images it starts in `images` (bazel/images: oci_load targets of
-images MODULE.bazel pulls by digest), which with-tools.sh loads into Docker before the test, and
-it is cached, since those images are inputs of its key. It starts each by the tag
-bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
+requires-docker: the tag for the closed test Docker route. The test runs in the sandbox with
+requires-network, so it reaches the containers' published ports in the runner's network
+namespace; a block-network test's own namespace does not reach those ports. It names its images
+in `images` (bazel/images: oci_load targets of images MODULE.bazel pulls by digest), which
+with-tools.sh loads before the test. Unless explicitly tagged external, its result is cached.
+It starts each image by the tag bazel/images/tags.bzl gives its loader, passed in the target's env.
+CI's runner gives it
 the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
 cannot pull and whose containers reach no address outside its own networks, and, for the test and
 every process it starts, no route but to that Docker's networks, where every container of the
@@ -57,7 +55,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "OUTSIDE_SANDBOX_DOCKER", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_owner", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_owner", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -86,22 +84,22 @@ def _docker_tags_refusal(tags):
 def docker_refusal(tags, images = [], services = [], env = {}, outside_sandbox = False):
     """Why a test with these tags, images, services and env may not be declared, or "" where it may.
 
-    A test that starts containers is tagged requires-docker and names each image it starts in
-    images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; it is no service owner, which in the sandbox runs under block-network, in a network
-    namespace of its own, where Docker and the ports it publishes do not answer, and with
-    outside_sandbox keeps external (OUTSIDE_SANDBOX_DOCKER); each of its images is a loader
-    of bazel/images/tags.bzl, which ties the loader to an oci.pull and the tag of its
-    .github/ci-images.yaml row; and no value of its env is the tag of a loader its images do not
-    name, since the requires-docker tests of a job share one image store. images are absolute
-    labels. The macros fail with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
-    refusal to it."""
+    A requires-docker test names each image it starts in images and runs in the sandbox, taking
+    none of block-network, local and no-sandbox. A service owner without outside_sandbox runs
+    under block-network, whose network namespace cannot reach the containers' published ports.
+    The macros do not combine services with requires-docker, including with outside_sandbox.
+    Each image is a loader of bazel/images/tags.bzl, which ties it to an oci.pull and its
+    .github/ci-images.yaml tag. No env value may name a loader's tag unless images holds that
+    loader: the requires-docker tests of a job share one image store.
+    images are absolute labels. bazel/go/testdata/wrapped/contract.bzl checks the refusals for
+    outside_sandbox = False.
+    """
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker and services:
         if outside_sandbox:
-            return OUTSIDE_SANDBOX_DOCKER
-        return "a service owner runs under block-network, in a network namespace of its own, where Docker and the ports it publishes do not answer, so it takes no %s" % REQUIRES_DOCKER
+            return "a service owner with outside_sandbox does not support %s. Run the container cases in a separate test target" % REQUIRES_DOCKER
+        return "a service owner runs under block-network, in a network namespace of its own that cannot reach the containers' published ports, so it takes no %s" % REQUIRES_DOCKER
     if docker != bool(images):
         return "requires-docker and images go together: a test that starts containers is tagged %s and names each image it starts in images (bazel/images)" % REQUIRES_DOCKER
     if not docker:
@@ -138,10 +136,10 @@ def without_docker(tags):
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
-    requires-docker becomes requires-network and is never made external: the images it starts are
-    inputs of its key, and CI's runner closes every other route (the module docstring). Any other
-    requires-network always remains external: the network is not a keyed input. cacheable lifts
-    only the external added for no-sandbox or local, not an explicitly supplied external tag.
+    requires-docker adds requires-network without adding external; an explicitly supplied
+    external stays. Its images are keyed inputs, and CI closes its network (the module docstring).
+    Other requires-network tests always remain external: the network is not a keyed input.
+    cacheable lifts only the external added for no-sandbox or local, never an explicit external.
     """
     tags = list(tags or [])
     if REQUIRES_DOCKER in tags:
@@ -221,10 +219,10 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       tags: the test's tags, passed through test_tags on this public test.
       timeout: the test's timeout, if it gives one.
       size: the test's size, if it gives one.
-      cacheable: opt out of automatic external tagging for this target only.
+      cacheable: suppress external added for no-sandbox or local on this target only.
       services: the servers the target starts for src (bazel/go/services.bzl); none by default.
-      outside_sandbox: keep a service owner's sandbox exits, for tests that read what no sandbox
-        holds (bazel/go/services.bzl's service_owner); it takes services.
+      outside_sandbox: preserve a service owner's sandbox or network exits and inherit the job's
+        PATH (bazel/go/services.bzl's service_owner); requires services.
       **kwargs: passed to sh_test.
     """
     if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
@@ -258,6 +256,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
     named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
     target = "deadline_test //%s:%s" % (native.package_name(), name)
+    docker_images_check(target, tags, [], services, outside_sandbox = outside_sandbox)
     env = kwargs.pop("env", {})
     given = service_env(target, services, env)
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
@@ -270,8 +269,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
-    # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
-    # and service_owner then drops only the exits, unless it stays outside_sandbox.
+    # test_tags first preserves external for requires-network, and for no-sandbox or local unless
+    # cacheable lifts it. service_owner then removes exits unless outside_sandbox preserves them.
     owner = service_owner(target, test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), env_inherit, outside_sandbox)
     public_tags = owner.tags
     service_name = name + "_service" if deadline != None else name
@@ -302,17 +301,15 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """An external test that runs no Go test program inherits the job's server URLs and its PATH
-    (EXTERNAL_INHERIT); any other test inherits neither. A test whose program is a Go test takes
-    go_program_inherit's env_inherit instead."""
+    """Add EXTERNAL_INHERIT only where tags contains external; otherwise keep env_inherit.
+    Callers use this for non-Go tests without services. Go programs use go_program_inherit, and
+    service owners receive only their own env_inherit, plus PATH with outside_sandbox."""
     return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
 
 def go_program_inherit(target, env_inherit, external):
-    """The env_inherit of target (its macro and label), a test whose program is a Go test: its own,
-    with the job's PATH, which holds the job's tools, where the test is external. It takes none of
-    JOB_URLS, so env_inherit that names one is refused (job_url_refusal). A service owner passes
-    external = False: one in the sandbox inherits no PATH, and service_runner_test gives one outside
-    it the PATH itself."""
+    """The Go program's env_inherit, refusing job server URLs and adding PATH when external.
+    Service-owner callers pass external = False; service_owner adds PATH with outside_sandbox.
+    """
     env_inherit = list(env_inherit or [])
     refusal = job_url_refusal(target, env_inherit)
     if refusal:
@@ -371,7 +368,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
       deadline: the hard outer deadline of the whole run, in seconds (deadline_test).
       args: the harness's arguments.
       tags: the target's tags.
-      cacheable: opt out of automatic external tagging for this target only.
+      cacheable: suppress external added for no-sandbox or local on this target only.
       services: the servers the target starts for the harness (bazel/go/services.bzl); none by
         default.
       env: the harness's environment.
@@ -390,7 +387,6 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
     if go_program:
         env_inherit = go_program_inherit(caller, kwargs.pop("env_inherit", None), not services and "external" in test_tags(tags, cacheable = cacheable))
     elif services:
-        # A service owner runs in the sandbox, and inherits only what it names.
         env_inherit = kwargs.pop("env_inherit", [])
     else:
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable))
@@ -453,21 +449,18 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
-    The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
-    reads off every test whose src is runner), holds the runner and data. The
-    service_test (with a deadline, the manual `<name>_service`, which the public timed_service_test
-    `<name>` bounds) carries args, env with each server's URL beside it (service_env, whose refusal
-    names caller), the run attributes and the public tags, service_owner's (bazel/go/services.bzl):
-    the owner runs in the sandbox under block-network, without the sandbox exits. test_tags comes
-    first, so a target tagged with an exit keeps its external (bazel/go/services.bzl's
-    service_test_tags says why). A requires-docker owner is refused (docker_images_check):
-    block-network's namespace of its own cannot reach Docker.
+    The manual `<name>_inner` sh_test holds the runner and data, tagged ci-service-inner and
+    inner_tags for graph readers. The service_test carries args, env plus the service variables,
+    and the run attributes. Without a deadline it is public and carries service_owner's tags.
+    With a deadline it is the manual `<name>_service`; the public timed_service_test bounds its
+    startup, execution and cleanup, forwards args, and carries those public tags instead.
 
-    An owner outside_sandbox, whose runner reads what no sandbox holds (dispatch_build_test's that
-    prepares a build from the checkout's git history with the host's go), keeps its sandbox exits
-    and external, takes no block-network, and inherits the job's PATH but none of its server URLs
-    (service_owner). svcinit starts its servers on the host's loopback and holds each port it
-    assigned until the server binds it (bazel/go/services.bzl's SANDBOX_EXITS).
+    test_tags runs before service_owner so an exit's external remains unless cacheable lifts it
+    for no-sandbox or local. The owner normally removes sandbox exits and adds block-network.
+    outside_sandbox preserves its exits and external and adds the job's PATH, allowing a runner
+    to prepare builds with the checkout's git history, network and host tools. No job server URL
+    is added, but the caller's env_inherit is retained. On Linux, svcinit keeps each assigned port
+    reserved until svcinit exits (bazel/go/services.bzl's SANDBOX_EXITS).
     """
     docker_images_check(caller, tags, [], services, outside_sandbox = outside_sandbox)
     given = service_env(caller, services, env)
@@ -521,7 +514,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
       deadline: the hard outer deadline of the step, in seconds (deadline_test).
-      cacheable: opt out of automatic external tagging for this target only.
+      cacheable: suppress external added for no-sandbox or local on this target only.
       go_program: whether the cases the step reports are a Go test's (the command builds or runs a
         Go test binary): its env_inherit then takes go_program_inherit's rule, not
         job_url_inherit's.
@@ -530,7 +523,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if kwargs.get("services"):
-        fail("%s: a step runs in the checkout outside the sandbox, so it takes no services" % name)
+        fail("%s: step_test does not support services; use a service-owning test target for servers started by the test" % name)
     public_tags = test_tags(tags, cacheable = cacheable)
     if go_program:
         env_inherit = go_program_inherit("step_test //%s:%s" % (native.package_name(), name), kwargs.pop("env_inherit", None), "external" in public_tags)

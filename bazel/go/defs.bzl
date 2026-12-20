@@ -43,9 +43,9 @@ ci-inner Go test; `<name>_run` runs it after service health checks. The public l
 service_test, or a timed_service_test around `<name>_service` when a deadline is set. The timed
 wrapper covers service startup and cleanup as well as the test. Both public forms name the inner
 Go target directly in data, alongside the files used by the test and its environment. The owner
-runs in the sandbox under block-network unless it sets outside_sandbox, which keeps its sandbox
-exits for tests that read what no sandbox holds, such as the host's Docker of a test whose subject
-is a container image (bazel/go/services.bzl's service_owner); go_test and go_test_part take it.
+runs in the sandbox under block-network unless it sets outside_sandbox, which preserves its exits
+and adds the job's PATH. This lets an image-subject test reach the host's Docker socket, which
+CI's sandbox.bazelrc blocks (bazel/go/services.bzl's service_owner).
 
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
 Tools, deadlines, checks and tags compose with services. A part inherits its base's services
@@ -275,9 +275,9 @@ _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 def _external_inherit(env, env_inherit):
-    """The env_inherit of an external Go test that starts no services: its own, less each variable
-    its env fixes, since an inherited value would win over the fixed one, and the job's PATH, which
-    holds the job's tools, unless its env fixes PATH. It takes none of JOB_URLS (job_url_refusal)."""
+    """Keep inherited entries except those fixed by env, since inherited values would win.
+    Add the job's PATH unless env fixes it. job_url_refusal rejects JOB_URLS entries for all
+    Go targets before this call."""
     kept = [key for key in env_inherit if key not in env]
     return kept + [key for key in ["PATH"] if key not in env and key not in kept]
 
@@ -289,9 +289,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
-        # A part's copy of its base's: not the PATH an external base inherits (EXTERNAL_INHERIT),
-        # which the part's own tags decide, and no test Docker's settings where it starts no image
-        # (bazel/tools/defs.bzl gives a requires-docker test DOCKER_ENV).
+        # Recompute PATH for the part's own tags and services, with outside_sandbox for an owner.
+        # Drop the base's Docker settings where this part starts no image.
         env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT and (images or key not in DOCKER_ENV)]
     refusal = job_url_refusal("go_test " + _label(name), env_inherit)
     if refusal:
@@ -477,10 +476,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     Tools and check are per target. A part starts `of`'s images, or those `images` names, and
     `images = []` with no requires-docker tag of its own starts none; a part with deadline = 0, the
     Go test binary itself, loads none, so it is refused images, its base's included. cacheable
-    drops an inherited external tag, never an explicitly supplied one, nor one a service owner's
-    public test gives, which keeps no sandbox exit to show what the external stands for
-    (service_test_tags). Explicit data replaces of's data plus test_files and pins. outside_sandbox
-    is the part's own, as go_test's is (bazel/go/services.bzl's service_owner).
+    drops an inherited external tag, never an explicitly supplied one or a service base's
+    external. test_tags still adds external for requires-network. Explicit data replaces of's
+    data plus test_files and pins. outside_sandbox is the part's own, as go_test's is
+    (bazel/go/services.bzl's service_owner).
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
     under a deadline wrapper of the part's own with the part's args (_shared_part), which runs the

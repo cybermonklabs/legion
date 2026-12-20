@@ -599,8 +599,8 @@ jobs:
         with:
           java: 'true'
       # A cacheable test's PATH (bazel/rc/ci-test-env.bazelrc's test:ci PATH) starts with
-      # /opt/legion-undeclared-tools, where each program a declared tool answers to (node, gh, yq,
-      # go, psql...) refuses, naming the tool to declare. So the runner image's own copy, whose
+      # /opt/legion-undeclared-tools, where declared-tool names except jq refuse (node, gh, yq,
+      # go, psql...), naming the tool to declare. So the runner image's own copy, whose
       # bytes no key holds, never stands in for a declared tool; an external test that names no
       # services, and a service owner that sets outside_sandbox, inherit this job's PATH, which does
       # not hold it.

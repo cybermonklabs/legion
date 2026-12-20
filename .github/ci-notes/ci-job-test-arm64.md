@@ -46,7 +46,8 @@ The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the 
 A test whose result may be reused runs with one constant `PATH`, `/opt/legion-undeclared-tools` and then the runner image's system directories: it runs a declared tool's program (node, gh, yq, go, jj, bun, psql...) only as that declared tool, keyed by its pin, and the job's `undeclared-tools` step fills that first directory with compiled programs that refuse every such name but jq, so the image's own copy never answers for one; the image's other programs, jq among them, key no test ([the cache notes](ci-caches.md#test-result-inputs-and-execution-evidence) list them).
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.
 Target data, tools, arguments and execution configuration remain Bazel inputs.
-Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
+Uncovered host, browser-payload and Docker/kernel dependencies remain `external`, as does a container a test starts from an image its data does not load; a declared subset is no proof that those dependencies are covered.
+A target's own servers (`services`) and the images a `requires-docker` test loads are declared inputs.
 
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
 `LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
@@ -64,7 +65,7 @@ It writes test-results.jsonl with executed, locally reused or remotely reused pr
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
-A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
+A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is one only where its data holds such an inner, as a `dispatch_build_test`'s does, whose runner runs that Go test.
 A leg that runs no `bazel test` writes no ledger, and the daily pair's run from nothing keeps its own under `fresh/go-test-events/`.
 The upload and `verdict` run under `!cancelled()` too ([the evidence upload](#the-evidence-upload)).
 All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).

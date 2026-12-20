@@ -242,12 +242,13 @@ Use the test result's `test.log` URI to locate its testlogs directory if the con
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
-Under `bazel test`, a Go test target reads no server a CI job starts: it starts each server it
-needs inside itself or, for an image-subject target, on the host's Docker, in one of the forms
-[docs/testing/running-tests-with-bazel.md](docs/testing/running-tests-with-bazel.md#the-servers-a-test-reads)
-lists. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
-with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that
-still read it; a plan test can fail on another major. A `go test`
+Under `bazel test`, a Go test target reads no server a CI job starts.
+It starts each needed server in its target, including the closed test Docker route, or uses
+the host's Docker for an image-subject target, as
+[Running tests with Bazel](docs/testing/running-tests-with-bazel.md#the-servers-a-test-reads) lists.
+CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with
+pgvector and `pg_textsearch` 1.5.1 preloaded), serves the external non-Go tests that still read it;
+a plan test can fail on another major. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares

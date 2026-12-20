@@ -59,10 +59,14 @@ It starts each server it needs inside itself, from declared, pinned inputs, in o
 
 - a container on the host's Docker, for a target whose subject is a container image or a tool that runs images, which runs outside the sandbox.
 
-The URLs of the servers a CI job starts (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target that runs no Go test program and names no `services`: `harness_test`, `tool_harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit` (`bazel/sh/defs.bzl#job_url_inherit`).
-No macro gives one to a target that names `services`, and neither `.bazelrc` nor a configuration's flags pass one to a test.
-A Go test target inherits no job server URL; an external one that names no `services`, and a service owner that sets `outside_sandbox`, also inherit the job's `PATH`.
+The macros automatically add the URLs of a CI job's servers (`bazel/go/services.bzl#JOB_URLS`) only to an `external` target that runs no Go test program and names no `services`: `harness_test`, `tool_harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to `env_inherit` (`bazel/sh/defs.bzl#job_url_inherit`).
+No macro automatically adds one to a target that names `services`, and neither `.bazelrc` nor a configuration's flags pass one to a test.
+A Go test target inherits no job server URL.
+Without `services`, external `go_test` targets and their parts add the job's `PATH` through `_external_inherit`, except when `env` fixes it or, for a non-shared target, `no-test-services` bypasses that helper.
+Go-program harnesses, steps and `dispatch_build_test` targets without `services` use `go_program_inherit`, which adds `PATH` whenever they are external, without checking `env`.
+`service_owner` adds `PATH` to an owner that sets `outside_sandbox`.
 The Go macros (`go_test`, `go_test_part`, `go_tagged_test`), `dispatch_build_test`, and a `harness_test`, `tool_harness_test` or `step_test` that sets `go_program` refuse a job server's URL named in `env_inherit` (`job_url_refusal`).
+A `harness_test`, `tool_harness_test` or `deadline_test` that names `services` and runs no Go test program keeps each variable its own `env_inherit` names, a job server's URL among them; `bun_test` refuses `env_inherit` on a target with `services`.
 
 ## Optional servers for a target
 
@@ -81,18 +85,22 @@ For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of
 Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres` and `postgres_pg_stat`, and `//bazel/bun:service_test` holds that.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide (`//bazel/bun:runner_test`).
 
-The wrapper drops the target's `no-sandbox`, `requires-network` and `local`, runs in the sandbox and is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
-An owner that sets `outside_sandbox` keeps its sandbox exits and its `external`, takes no `block-network`, and inherits the job's `PATH` and no server URL of the job ([The servers a test reads](#the-servers-a-test-reads), `bazel/go/services.bzl`'s `service_owner`): a `dispatch_build_test` that prepares a build from the checkout's git history with the host's go, and a `go_test` or `go_test_part` whose subject is a container image it runs on the host's Docker, which no sandbox reaches, such as `daemon_nats_grant_servers_test`; svcinit starts its servers on the host's loopback and holds each port it assigned until the server binds it.
+By default the wrapper drops the target's `no-sandbox`, `requires-network` and `local` and adds `block-network`, giving its servers their own loopback under linux-sandbox.
+An owner that sets `outside_sandbox` preserves its tags and inherits the job's `PATH`; the macro adds no `block-network` or job server URL.
+Prepared `dispatch_build_test` builds need the checkout's git history, network and host tools; image-subject tests such as `daemon_nats_grant_servers_test` need the host's Docker socket, which CI's sandbox configuration blocks.
+On Linux, svcinit keeps each assigned port reserved until svcinit exits, so another test's bind of port 0 cannot take it.
 `bazel/rc/common.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server (a non-Go test alone does) or another network input needs `requires-network`.
 This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `bazel/rc/common.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
-An action tagged `block-network`, which every target that names `services` is, still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
+An action tagged `block-network`, which every service owner in the sandbox is, still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
 Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
 `bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
-A service owner in the sandbox carries `block-network`, and reuses results like any other test unless it is tagged `external`, `no-sandbox`, `requires-network` or `local`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `no-sandbox` and `local`.
-Any target that uses `no-sandbox`, `requires-network` or `local` is also external by default.
+A service owner in the sandbox carries `block-network`; an `external` tag keeps its result out of the cache.
+`test_tags` adds `external` for a declared `requires-network`, `no-sandbox` or `local` tag, even when the owner later removes that sandbox exit.
+`cacheable` lifts only the `external` added for `no-sandbox` or `local`.
+For `requires-docker` it adds `requires-network` without adding `external`; an explicit `external`, such as the Docker canary's, stays ([Tests that start containers](#tests-that-start-containers)).
 `scripts/convert-uncached-tests.py` converts such tests a category at a time, from a census of what each one reached with the network blocked and no job server's URL set: a Go test that reached only the job's Postgres names `services = ["postgres"]`, and a test that reached nothing loses its sandbox exits.
 Its report names each call it converts, pins or refuses, and why; `//scripts:convert_uncached_tests_test` runs it on fixtures.
 
@@ -111,16 +119,21 @@ Its one-collection tests (`tests3_containers_test`) start each server from that 
 
 ## Tests that start containers
 
-A test that starts containers is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`, which loads the image `MODULE.bazel` pulls by digest (rules_oci's `oci.pull` of the copy `.github/ci-images.yaml` holds) under the tag `bazel/images/tags.bzl` gives it, that row's tag.
+A test using the closed test Docker is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`, which loads the image `MODULE.bazel` pulls by digest (rules_oci's `oci.pull` of the copy `.github/ci-images.yaml` holds) under the tag `bazel/images/tags.bzl` gives it, that row's tag.
 A loader and its pull are added with the first test that starts the image; `.github/scripts/check-ci-images.sh` holds each pull's digest and each loader's tag to their row.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
 A `go_test_part` with `deadline = 0` or `shared = True` loads none, so it is refused images, its base's included.
-The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
+The target runs `bazel/tools/with-tools.sh`, which runs each loader (`docker load`) before the test, so the image's bytes are inputs of its key.
+The test runs in the sandbox with `requires-network`; Bazel reuses its result unless it explicitly carries `external`, as the canary below does.
 The test starts each image by its tag, which its target passes in `env` from `IMAGE_TAGS` (`LEGION_TEST_PG_IMAGE` for `packages/envoy/internal/testpg`, `LEGION_TEST_NATS_IMAGE` for `packages/envoy-client/test/nats-server.ts`, which `packages/envoy-client` and `packages/claude-envoy` start, and `LEGION_TEST_TESTNATS_IMAGE`, `LEGION_TEST_TESTNATS_HUB_IMAGE` and `LEGION_TEST_TESTNATS_LEGACY_IMAGE` for `packages/envoy/internal/testnats`'s `Image`, `HubImage` and `LegacyImage`), never by its digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
 Testcontainers' reaper is off (`TESTCONTAINERS_RYUK_DISABLED=true`), since its own image would be one more pull.
 A file the test gives a container goes in by `docker cp` (Testcontainers' copy to a container), not by a bind mount: the daemon reads a mount's source on its own host, where the sandbox's `/tmp` is not.
-`requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a service owner (`services`) takes no images, since in the sandbox its network namespace reaches no Docker and with `outside_sandbox` it keeps `external`, which a requires-docker test never carries; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
-`docker_refusal` in `bazel/sh/defs.bzl` gives each refusal, and `bazel/go/testdata/wrapped/contract.bzl` holds the macros to them.
+`requires-docker` takes none of `block-network`, `local` and `no-sandbox`.
+A service owner (`services`) cannot take `requires-docker` or `images`, including with `outside_sandbox`.
+Use separate targets for the service and container cases.
+Each image must be a loader in `bazel/images/tags.bzl`.
+An `env` value may name a loader's tag only when `images` names that loader, because the tests share one image store where another target's image may already be loaded.
+`docker_refusal` in `bazel/sh/defs.bzl` supplies the shared Docker declaration checks; `bazel/go/testdata/wrapped/contract.bzl` checks its cases with `outside_sandbox = False`.
 
 In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).
 That Docker cannot pull; its containers reach no address outside its own networks, the runner included, also when one runs on the runner's own network (`NetworkMode: host`), since every container is in a cgroup the rules close as they close the test's; and the test, which joins a cgroup of that script's, reaches that Docker's networks, where every container of the job's requires-docker tests is, and, on loopback, TCP ports of the local port range alone: the range Docker publishes from, and also where any other loopback listener of that range answers (another requires-docker test's containers, a container the job's own Docker published on a port it picked, the Bazel server's command port, the rules_itest services of tests running at the same time).
@@ -220,7 +233,7 @@ Both ordinary and fresh test invocations read that file's `test:ci --test_env=NA
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds, except on a service owner that sets `outside_sandbox`, which keeps its `external` (`bazel/go/services.bzl`'s `service_owner` refuses the pair).
+The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds, except where it would lift the `external` of a service owner that sets `outside_sandbox`, which inherits the job's `PATH` (`bazel/go/services.bzl`'s `service_owner` refuses that owner).
 The full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
 The URLs of a CI job's servers reach only the targets that [The servers a test reads](#the-servers-a-test-reads) names.
