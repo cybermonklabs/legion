@@ -25,6 +25,5 @@
       }
     ]
   },
-  "dedupe_key": "legion-outbox:16",
-  "source": "legion"
+  "dedupe_key": "legion-outbox:16"
 }
