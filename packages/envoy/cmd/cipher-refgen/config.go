@@ -13,6 +13,9 @@ import (
 const (
 	configDir  = envoyDir + "/internal/cipher/config"
 	brokerMain = envoyDir + "/cmd/cipherd"
+	// podpersonDir holds the person pods' own package, which names the setting whose entries it
+	// parses (podperson.RosterSetting, ParseRosters), as a store's package names its own.
+	podpersonDir = envoyDir + "/internal/cipher/podperson"
 	// storeRegistryDir holds one file per secret store, <id>.go, and storeDir is that store's
 	// own package, which parses the store's own BROKER_* variables and documents them.
 	storeRegistryDir = envoyDir + "/internal/cipher/secretstore/backends"
@@ -111,9 +114,13 @@ func readConfig(root string) ([]variable, error) {
 	if err != nil {
 		return nil, err
 	}
-	// backends are the packages read beside config: cmd/cipherd, then the stores, then the
-	// identity providers.
-	backends := append(append([]*source{main}, stores...), providers...)
+	podpersons, err := parseDir(root, podpersonDir)
+	if err != nil {
+		return nil, err
+	}
+	// backends are the packages read beside config: cmd/cipherd, then the stores, the identity
+	// providers and the person pods' package.
+	backends := append(append(append([]*source{main}, stores...), providers...), podpersons)
 	vars := map[string]*variable{}
 	// doc is what the comment documenting a variable says, the variables it documents together, and
 	// where it is.
