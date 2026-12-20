@@ -161,6 +161,24 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 	})
 
+	t.Run("C lacks a lower file that indexes a table a higher file indexes too", func(t *testing.T) {
+		lower := crafted{"20261212000000_lower.up.sql": "create index a_t_lower on a_t (id desc);\n"}
+		higher := crafted{"20261213000000_higher.up.sql": "create index a_t_higher on a_t (v desc);\n"}
+		late := withBaseline.with(lower).with(higher)
+		released := migrated(t, server, set.with(higher))
+		releasedRows, err := readVersionRows(ctx, released.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lateMigrated := migrateWithTexts(t, released.url, late)
+		var log strings.Builder
+		findings := compareUpgrade(ctx, &log, released.url, releasedRows, lateMigrated, migrated(t, server, late).url, migrated(t, server, late).url, source, migration(t, late.load(t), name), late.load(t))
+		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
+		if len(findings) > 0 {
+			t.Errorf("the upgrade half refuses a database that built a_t_lower after a_t_higher:%s", findingsOf(findings))
+		}
+	})
+
 	t.Run("a later file that writes clock_timestamp()", func(t *testing.T) {
 		clocked := withBaseline.with(crafted{"20261211000000_clock.up.sql": "create table clock_t (id integer primary key, at timestamptz not null default clock_timestamp());\ninsert into clock_t (id) values (1);\n"})
 		over := copyDatabase(t, server, c0)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,7 +102,7 @@ type proof struct {
 	repo    string
 	head    headSet
 	scratch string
-	sources map[string]sourceBuild
+	sources *sourceBuilds
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -131,12 +132,28 @@ type sourceBuild struct {
 	applied map[int]string
 }
 
+// sourceBuilds holds the driver of each source commit and the texts its runner applied, built once
+// for every proof that holds it: both halves read the newest baseline's source commit, and a build
+// takes about a minute. Its lock holds a second reader of a commit until the first has built it. A
+// proof given none builds into a set of its own in its scratch directory.
+type sourceBuilds struct {
+	dir   string
+	mu    sync.Mutex
+	built map[string]sourceBuild
+}
+
 func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, error) {
-	if built, ok := p.sources[commit]; ok {
+	if p.sources == nil {
+		p.sources = &sourceBuilds{dir: p.scratch}
+	}
+	sources := p.sources
+	sources.mu.Lock()
+	defer sources.mu.Unlock()
+	if built, ok := sources.built[commit]; ok {
 		return built, nil
 	}
 	began := time.Now()
-	driver, err := buildSourceDriver(ctx, p.repo, commit, filepath.Join(p.scratch, "source-driver-"+commit))
+	driver, err := buildSourceDriver(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit))
 	if err != nil {
 		return sourceBuild{}, err
 	}
@@ -144,11 +161,11 @@ func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, er
 	if err != nil {
 		return sourceBuild{}, err
 	}
-	if p.sources == nil {
-		p.sources = map[string]sourceBuild{}
+	if sources.built == nil {
+		sources.built = map[string]sourceBuild{}
 	}
 	built := sourceBuild{driver: driver, applied: applied}
-	p.sources[commit] = built
+	sources.built[commit] = built
 	_, _ = fmt.Fprintf(p.log, "prove: built the source driver of %s and read %d applied texts in %s\n", commit, len(applied), time.Since(began).Round(time.Millisecond))
 	return built, nil
 }
@@ -165,23 +182,23 @@ func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
 	return pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
 }
 
-func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, error) {
+func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	files, err := archivedSet(ctx, p.repo, commit, dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sourceBuild{}, err
 	}
 	set, err := pgmigrate.Load(files, "migrations")
 	if err != nil {
-		return nil, nil, fmt.Errorf("the set of %s: %w", commit, err)
+		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
 	}
 	built, err := p.sourceBuild(ctx, commit)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sourceBuild{}, err
 	}
 	if err := applySourceTexts(set, built.applied); err != nil {
-		return nil, nil, fmt.Errorf("the set of %s: %w", commit, err)
+		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
 	}
-	return files, set, nil
+	return files, set, built, nil
 }
 
 func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
@@ -239,11 +256,10 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	from := baseline.Baseline.From
 	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)
 	dir := filepath.Join(p.scratch, "history-"+strconv.Itoa(baseline.Version))
-	files, source, err := p.sourceSet(ctx, from, filepath.Join(dir, "source"))
+	files, source, built, err := p.sourceSet(ctx, from, filepath.Join(dir, "source"))
 	if err != nil {
 		return nil, err
 	}
-	built := p.sources[from]
 	driver := built.driver
 	var urls [2]string
 	for i, label := range []string{"A1", "A2"} {
@@ -280,11 +296,11 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
 	dir := filepath.Join(p.scratch, "upgrade")
-	_, source, err := p.sourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
+	driver, err := p.build(ctx, release, filepath.Join(dir, "driver"))
 	if err != nil {
 		return nil, err
 	}
-	driver, err := p.build(ctx, release, filepath.Join(dir, "driver"))
+	_, source, _, err := p.sourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
 	if err != nil {
 		return nil, err
 	}

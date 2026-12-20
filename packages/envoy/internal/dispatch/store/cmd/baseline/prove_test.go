@@ -68,6 +68,10 @@ func checkoutRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
+// embeddedSources is the source builds the two proofs of the embedded set share, so the source
+// commit's driver is built once for both. TestMain makes its directory and removes it.
+var embeddedSources = &sourceBuilds{}
+
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
 	server := testServer(t)
@@ -75,7 +79,7 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	if err != nil {
 		t.Fatalf("the embedded set: %v", err)
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: checkoutRoot(t), head: head, scratch: t.TempDir()}
+	p := &proof{log: &testLog{t: t}, server: server, repo: checkoutRoot(t), head: head, scratch: t.TempDir(), sources: embeddedSources}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)

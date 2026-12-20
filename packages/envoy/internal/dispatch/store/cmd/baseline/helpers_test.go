@@ -24,7 +24,8 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // configuration file, so that neither a test's own git nor the command's reads the repository,
 // the settings or the credentials of the machine it runs on: a Legion pod hands every process
 // GIT_ variables of its own. It sets them here, before any test, so the tests can run beside each
-// other.
+// other. It also makes the directory of the source builds the embedded set's proofs share
+// (embeddedSources), which outlives each test, and removes it after the last.
 func TestMain(m *testing.M) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
@@ -33,7 +34,15 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "baseline-sources-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "make the shared source builds' directory: %v\n", err)
+		os.Exit(1)
+	}
+	embeddedSources.dir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func testServer(t *testing.T) string {

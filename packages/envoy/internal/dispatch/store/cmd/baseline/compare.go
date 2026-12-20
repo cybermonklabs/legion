@@ -776,8 +776,21 @@ type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
 	sequences  map[string]string
-	indexes    map[string]string
+	indexes    map[string][]string
 }
+
+// indexOrder is how compareCatalogs compares each table's indexes. Two databases a runner built
+// from empty build them in one order, so the history half compares that order (inOIDOrder). A
+// database a release migrated and this runner then moved forward builds a late lower-version
+// file's index after the indexes of higher files, and holds the right schema all the same, so the
+// upgrade half compares only which indexes each table has (asASet); the schema check compares
+// their definitions in both halves.
+type indexOrder bool
+
+const (
+	inOIDOrder indexOrder = true
+	asASet     indexOrder = false
+)
 
 func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) {
 	conn, err := connect(ctx, databaseURL)
@@ -785,7 +798,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, indexes: map[string]string{}}
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, indexes: map[string][]string{}}
 	pairs := func(query string, into map[string]string) error {
 		rows, err := conn.Query(ctx, query)
 		if err != nil {
@@ -811,11 +824,23 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	if facts.invalid, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes: %w", err)
 	}
-	if err := pairs(`select i.indrelid::regclass::text, string_agg(i.indexrelid::regclass::text, ', ' order by i.indexrelid)
+	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and i.indrelid <> 'public.schema_migrations'::regclass
-		group by i.indrelid`, facts.indexes); err != nil {
+		order by i.indrelid, i.indexrelid`)
+	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
+	}
+	indexes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		err := r.Scan(&pair[0], &pair[1])
+		return pair, err
+	})
+	if err != nil {
+		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
+	}
+	for _, pair := range indexes {
+		facts.indexes[pair[0]] = append(facts.indexes[pair[0]], pair[1])
 	}
 	sequences := map[string]string{}
 	if err := pairs(`select c.oid::regclass::text, quote_ident(n.nspname) || '.' || quote_ident(c.relname)
@@ -834,7 +859,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string) []finding {
+func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder) []finding {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
 		return []finding{{"extensions", fmt.Sprintf("read the catalog of %s: %v", aLabel, err)}}
@@ -862,7 +887,18 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string) []finding
 	}
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
-	differ("indexes", "the indexes, in the order of their OIDs, of", fa.indexes, fb.indexes)
+	indexesOf, what := func(names []string) string { return strings.Join(names, ", ") }, "the indexes, in the order of their OIDs, of"
+	if order == asASet {
+		indexesOf, what = func(names []string) string { return strings.Join(slices.Sorted(slices.Values(names)), ", ") }, "the indexes of"
+	}
+	aIndexes, bIndexes := map[string]string{}, map[string]string{}
+	for table, names := range fa.indexes {
+		aIndexes[table] = indexesOf(names)
+	}
+	for table, names := range fb.indexes {
+		bIndexes[table] = indexesOf(names)
+	}
+	differ("indexes", what, aIndexes, bIndexes)
 	for _, index := range fa.invalid {
 		findings = append(findings, finding{"indexes", fmt.Sprintf("the index %s of %s is not valid or not ready", index, aLabel)})
 	}
@@ -927,7 +963,7 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	findings = append(findings, checkKinds(ctx, [][2]string{{"A1", a1}, {"B", b}}, varying, found)...)
 	findings = append(findings, compareRows(ctx, "A1", a1, "B", b, varying)...)
 	findings = append(findings, compareSchemas(ctx, log, "A1", a1, "B", b)...)
-	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b)...)
+	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder)...)
 	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
 }
 
@@ -956,7 +992,7 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	findings = append(findings, checkKinds(ctx, [][2]string{{"C", c}, {"the fresh database", fresh1}}, varying, found)...)
 	findings = append(findings, compareRows(ctx, "the fresh database", fresh1, "C", c, varying)...)
 	findings = append(findings, compareSchemas(ctx, log, "the fresh database", fresh1, "C", c)...)
-	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c)...)
+	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet)...)
 	for _, database := range [][2]string{{"C", c}, {"the fresh database", fresh1}} {
 		findings = append(findings, checkNothingOwed(ctx, database[0], database[1], head)...)
 	}

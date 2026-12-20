@@ -80,29 +80,31 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		name, text string
 		code       int
 		want       []string
+		absent     []string
 	}{
 		{"every version recorded", recorded, exitDone, []string{
 			"inventory crafted: 4 rows\n",
 			"inventory crafted: baseline 0004_baseline.up.sql names 2 files\n",
 			"inventory crafted: every ordinary file qualifies, through version 3\n",
 			"inventory crafted: eligible\n",
-		}},
+		}, nil},
 		{"a covered version missing", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
 			"inventory crafted: the highest eligible cut is version 1; version 2 is the first ordinary file this table lacks or refuses\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}},
+		}, nil},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
 			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
+			"inventory crafted: the next boot refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}},
+		}, []string{"the next boot applies", "the next boot records", "the next boot runs"}},
 		{"an empty table", "", exitDone, []string{
 			"inventory crafted: 0 rows\n",
 			"inventory crafted: the next boot runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
 			"inventory crafted: no row bounds a cut\n",
 			"inventory crafted: eligible\n",
-		}},
-		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, nil},
+		}, nil},
+		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -113,6 +115,11 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			for _, line := range row.want {
 				if !strings.Contains(stdout, line) {
 					t.Errorf("the inventory prints no %q", line)
+				}
+			}
+			for _, words := range row.absent {
+				if strings.Contains(stdout, words) {
+					t.Errorf("the inventory prints %q, which this table's next boot does not do:\n%s", words, stdout)
 				}
 			}
 			if row.code == exitNoAnswer && !strings.Contains(stderr, `\t`) {

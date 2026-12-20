@@ -152,6 +152,23 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, version := range check.NoFile {
 		line("version %d has no file in this set; the next boot leaves its row as it is", version)
 	}
+	if len(check.Refusals) > 0 {
+		line("the next boot refuses this table, so it applies and records nothing")
+	} else {
+		writeNextBoot(line, set, versions, baselines)
+	}
+	writeHighestCut(line, ordinary, versions, refused, len(recorded) == 0)
+	if eligible {
+		line("eligible")
+	} else {
+		line("NOT ELIGIBLE")
+	}
+	return eligible
+}
+
+// writeNextBoot writes what the runner's next boot applies and records over versions, a table it
+// refuses no row of: pgmigrate.PlanRun's plan, the runner's own.
+func writeNextBoot(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
 	plan := pgmigrate.PlanRun(set, versions, math.MaxInt)
 	var applied []string
 	for _, step := range plan.Steps {
@@ -161,26 +178,19 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	}
 	if plan.Baseline != nil {
 		line("the next boot runs baseline %s, then applies %s", plan.Baseline.Name, countedFiles(applied))
-	} else {
-		line("the next boot applies %s", countedFiles(applied))
-		if len(baselines) == 0 {
-			line("the set holds no baseline")
-		}
-		for _, baseline := range baselines {
-			if versions[baseline.Version] {
-				line("baseline %s is recorded already", baseline.Name)
-			} else {
-				line("the next boot records baseline %s", baseline.Name)
-			}
+		return
+	}
+	line("the next boot applies %s", countedFiles(applied))
+	if len(baselines) == 0 {
+		line("the set holds no baseline")
+	}
+	for _, baseline := range baselines {
+		if versions[baseline.Version] {
+			line("baseline %s is recorded already", baseline.Name)
+		} else {
+			line("the next boot records baseline %s", baseline.Name)
 		}
 	}
-	writeHighestCut(line, ordinary, versions, refused, len(recorded) == 0)
-	if eligible {
-		line("eligible")
-	} else {
-		line("NOT ELIGIBLE")
-	}
-	return eligible
 }
 
 func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, versions, refused map[int]bool, empty bool) {
