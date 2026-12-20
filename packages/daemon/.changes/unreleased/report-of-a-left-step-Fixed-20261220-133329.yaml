@@ -7,7 +7,10 @@ body: >-
   stands at, and one entry behind that run at the pull request's head it was taken as that step's: a
   stale or repeated completion of the earlier step passed the later one without its work. Now it is
   refused `HANDOFF_NOT_CURRENT_PHASE`, spent, naming its step and the step the task stands at, or
-  taken late where its run ended unreported and its role works none of the task's phase.
+  taken late where its run ended unreported and its role works none of the task's phase. A
+  completion of the role's later step, sent after a fail returned its task to the role's earlier
+  step, was refused `HANDOFF_STALE_ENTRY` unspent, with the entry the task stands at sent again; it
+  is now refused `HANDOFF_NOT_CURRENT_PHASE`, spent, and nothing is sent again.
 time: 2026-12-20T13:33:29Z
 custom:
     Issue: report-of-a-left-step

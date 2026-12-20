@@ -800,24 +800,19 @@ func reportedPhase(s State, r Report, stands Phase) Phase {
 	return stands
 }
 
-// reportedRun is r's own run: the run of its claim and role at its entry, else its claim's run of
-// the highest entry; none for a report that names no claim.
+// reportedRun is r's own run: the run of its claim and role at its entry (runAtEntry), else its
+// claim's run of the highest entry; none for a report that names no claim.
 func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
+	if run, ok := runAtEntry(s.Runs, r); ok {
+		return run, true
+	}
 	var found *Run
 	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
+		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 			found = &s.Runs[i]
-			break
-		}
-	}
-	if found == nil {
-		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-				found = &s.Runs[i]
-			}
 		}
 	}
 	if found == nil {

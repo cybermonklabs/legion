@@ -9,9 +9,12 @@ package api
 // or repeated completion of the earlier step passed the later one without its work. Now such a
 // completion is of a step its task left: it is refused `409 HANDOFF_NOT_CURRENT_PHASE`, spent, with
 // words that name its step and the step the task stands at, or, where its run ended unreported and
-// its role works none of the task's phase, taken late as before. The code, its status and its spent
-// key are those of the other refusals of a completion that is not current. No request or answer
-// shape changes, and no value table widens.
+// its role works none of the task's phase, taken late as before. A completion of the role's later
+// step, sent after a fail returned its task to the role's earlier step, was refused
+// `409 HANDOFF_STALE_ENTRY` unspent, with the entry the task stands at sent again; it is now
+// refused `409 HANDOFF_NOT_CURRENT_PHASE`, spent, and nothing is sent again. The code, its status
+// and its spent key are those of the other refusals of a completion that is not current. No
+// request or answer shape changes, and no value table widens.
 const reportOfALeftStepContract = 20261220133029
 
 func init() {

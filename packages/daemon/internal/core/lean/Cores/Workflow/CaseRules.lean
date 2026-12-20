@@ -781,20 +781,33 @@ theorem reportedRun_rule (s : State) (r : Report) :
       topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
     rw [highest_eq]
     congr 1
-  have h1 := forIn_first c s.runs
   have h2 := forIn_top (q := fun run : Run => run.claim == r.claim) weak_entry s.runs none rfl
   simp only [Option.toList_none, List.nil_append] at h2
-  unfold reportedRun ownRun
+  unfold reportedRun ownRun runAtEntry
   by_cases hc : r.claim = ""
   · simp [hc]
   · have hc' : (r.claim == "") = false := by simpa using hc
-    rw [ite_f hc, hf, hh]
+    -- `runAtEntry`'s own reading of the entry at `r`'s claim and role is `c`, which `hf` is stated over.
+    have hg : (if r.claim == "" || r.entry ≤ 0 then none
+        else s.runs.find? fun run : Run => run.claim == r.claim && run.role == r.role && run.entry == r.entry) =
+        s.runs.find? c := by
+      by_cases he : 0 < r.entry
+      · have hif : (r.claim == "" || r.entry ≤ 0) = false := by simp [hc', Int64.not_le.mpr he]
+        rw [if_neg (by simp [hif])]
+        apply find?_congr
+        intro run _
+        rw [Bool.eq_iff_iff]
+        simp [c, he, and_assoc]
+      · have hif : (r.claim == "" || r.entry ≤ 0) = true := by simp [Int64.not_lt.mp he]
+        rw [if_pos (by simp [hif]), eq_comm, List.find?_eq_none]
+        intro run _
+        simp [c, he]
+    rw [ite_f hc, hf, hh, ← hg]
     simp only [hc', Bool.false_eq_true, ↓reduceIte]
-    rw [h1]
-    cases s.runs.find? c with
-    | some run => rfl
+    cases hfind : s.runs.find? c with
+    | some run => simp [hfind, hc', Int64.not_le, hg]
     | none =>
-      simp only [Id.run_bind, id_run, id_bind, Option.isNone_none, ↓reduceIte]
+      simp only [hfind, Id.run_bind, id_run, id_bind, Option.isNone_none, ↓reduceIte]
       rw [h2]
       cases topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
 

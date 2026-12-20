@@ -3,8 +3,8 @@ import Cores.Workflow.CaseRules
 /-!
 # ReportReadAtStanding: every report read at the place its task stands at
 
-`atStanding` is the place main read every report at: `rolePlace`, the step the task stands at where the report's role
-works it. Entry numbers count per issue and role, so the entry a tester's claim still serves can be its run of another
+`atStanding` reads every report at `rolePlace`, the step the task stands at where the report's role works it, whatever
+step its own run is of. Entry numbers count per issue and role, so the entry a tester's claim serves can be its run of another
 testing step of the same task. On `twoTesterSteps` (Go's fixture of that name, `core/workflow/step_report_place_test.go`)
 the tester's pass of entry 1 is of its run of step 3, and the task stands at step 4: doc.go's place is 3 and
 `atStanding`'s is 4, so `reportPlace_rule` stated over `atStanding` is false (`refutes`). Read at 4, the pass of entry 1 is
@@ -18,7 +18,7 @@ namespace Workflow.Faults.ReportReadAtStanding
 
 open Workflow Workflow.CaseRules
 
-/-- The place main read every report at. -/
+/-- Every report read at `rolePlace`, whatever step its own run is of. -/
 def atStanding (_ : State) (t : Task) (r : Report) : Int64 := rolePlace t r.role
 
 /-- Task `a`'s line: the tester works two testing steps, 3 and 4. -/

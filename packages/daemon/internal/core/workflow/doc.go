@@ -442,13 +442,13 @@
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. place, where r is judged on T, is the place of r's own run, the first run in Runs'
-// order of r.Claim and r.Role at r.Entry where r.Entry is above 0, where that run is of T at another
-// place whose role is r.Role: entries count per issue and role, so the entry a claim still serves
-// can be its run of another step of T. Otherwise place is rolePlace(T, role). row is role's row at
-// place, the zero row where none is kept, and entry the run there of role with the highest Entry,
-// the zero run where none is; where place is 0, T giving role no place, entry is role's run of its
-// highest entry on the issue, of the later task and then the later place where entries are equal,
-// and row is role's row at entry's task and place, the step that run ran.
+// order of r.Claim and r.Role at r.Entry where r.Claim is named and r.Entry is above 0, where that
+// run is of T at another place whose role is r.Role: entries count per issue and role, so the entry
+// a claim still serves can be its run of another step of T. Otherwise place is rolePlace(T, role).
+// row is role's row at place, the zero row where none is kept, and entry the run there of role with
+// the highest Entry, the zero run where none is; where place is 0, T giving role no place, entry is
+// role's run of its highest entry on the issue, of the later task and then the later place where
+// entries are equal, and row is role's row at entry's task and place, the step that run ran.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route

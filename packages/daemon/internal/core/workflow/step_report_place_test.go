@@ -21,8 +21,7 @@ func twoTesterSteps() State {
 
 // returnedToStepThree is twoTesterSteps once the tester's fail of step 4, its run of entry 2, was
 // taken at 200 and returned the work to step 3, which the tester's claim was given again at entry 3.
-// A return enters its step with the move back marked (step.go's returned entry), so on main the
-// report of step 4 is refused HANDOFF_STALE_ENTRY and owed again, rather than taken.
+// The returned run carries MovedBack, as returnWork's entry writes it (step.go's enterReady).
 func returnedToStepThree() State {
 	return with(twoTesterSteps(), func(s *State) {
 		s.Tasks[0].At = 3

@@ -269,15 +269,13 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
 def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
   if r.claim == "" then
     return (default, false)
+  let (run, ok) := runAtEntry s.runs r
+  if ok then
+    return (run, true)
   let mut found : Option Run := none
   for run in s.runs do
-    if run.claim == r.claim && run.role == r.role && run.entry == r.entry && r.entry > 0 then
+    if run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
       found := some run
-      break
-  if found.isNone then
-    for run in s.runs do
-      if run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
-        found := some run
   match found with
   | none => return (default, false)
   | some run => return (run, true)
