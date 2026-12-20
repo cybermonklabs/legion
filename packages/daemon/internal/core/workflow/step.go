@@ -93,7 +93,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
 	stands := standing(t)
-	place := rolePlace(t, r.Role)
+	place := reportPlace(s, t, r)
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	if place == 0 {
@@ -137,9 +137,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
+	// A report judged at another step than rolePlace (reportPlace) is of a step its task left, so it is
+	// not current whatever its phase: the task's two steps of one role can share one.
+	ofStanding := place == rolePlace(t, r.Role)
+	current := ofStanding && reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
 	if !current && !leftItsPhase(s, t, row, entry, r) {
-		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+		words := notCurrentPhaseWords(r.Role, stands, s.Issue)
+		if !ofStanding {
+			words = leftStepWords(r.Role, place, t.ID, s.Issue, t.At)
+		}
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", words)
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
@@ -670,6 +677,34 @@ func rolePlace(t Task, role string) int64 {
 		}
 	}
 	return 0
+}
+
+// reportPlace is the place r is judged at on t: the place of r's run at its entry (runAtEntry) where
+// that run is of t at another place whose role is r.Role, else rolePlace(t, r.Role). Entry numbers
+// count per issue and role, so the entry a claim still serves can be its run of another step of the
+// same task, whose task of the step t stands at has not reached it; such a report is that step's.
+func reportPlace(s State, t Task, r Report) int64 {
+	place := rolePlace(t, r.Role)
+	if own, ok := runAtEntry(s.Runs, r); ok && own.Task == t.ID && own.Place != place {
+		if step, ok := stepAt(t, own.Place); ok && step.Role == r.Role {
+			return own.Place
+		}
+	}
+	return place
+}
+
+// runAtEntry is the first run, in runs' order, of r.Claim and r.Role at r.Entry, where r names a
+// claim and an entry above 0 (reportedRun's first reading); false where none is.
+func runAtEntry(runs []Run, r Report) (Run, bool) {
+	if r.Claim == "" || r.Entry <= 0 {
+		return Run{}, false
+	}
+	for _, run := range runs {
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry {
+			return run, true
+		}
+	}
+	return Run{}, false
 }
 
 func stepOfRole(t Task, role string) int64 {

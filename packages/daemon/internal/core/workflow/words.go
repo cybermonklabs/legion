@@ -40,6 +40,13 @@ func notCurrentPhaseWords(role string, p Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
 }
 
+// leftStepWords refuses a report of the role's step at place of task, which stands at step at: the
+// report is judged at the step of its own run (reportPlace), a step its task left.
+func leftStepWords(role string, place int64, task, issue string, at int64) string {
+	return fmt.Sprintf("the %s's completion is of step %d of task %s of %s, and the task stands at step %d; this completion changed nothing",
+		role, place, task, issue, at)
+}
+
 func unraisedEntryWords(issue, role string, p Phase, current, serving int64) string {
 	return fmt.Sprintf("this completion is of entry %d of phase %s of %s, and the %s's phases row is on entry %d: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect",
 		serving, p, issue, role, current)

@@ -441,11 +441,14 @@
 // a task whose owed start has no run makes no role current.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
-// role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
-// the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// role, else 0. place, where r is judged on T, is the place of r's own run, the first run in Runs'
+// order of r.Claim and r.Role at r.Entry where r.Entry is above 0, where that run is of T at another
+// place whose role is r.Role: entries count per issue and role, so the entry a claim still serves
+// can be its run of another step of T. Otherwise place is rolePlace(T, role). row is role's row at
+// place, the zero row where none is kept, and entry the run there of role with the highest Entry,
+// the zero run where none is; where place is 0, T giving role no place, entry is role's run of its
+// highest entry on the issue, of the later task and then the later place where entries are equal,
+// and row is role's row at entry's task and place, the step that run ran.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -470,11 +473,11 @@
 //     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
 //  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
-//     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
-//     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409
+//     claim of the step at place (OwnArchitect at the retro of a task whose owner does it), or none
+//     at place 0. A worker that is not r.Claim, both named: refuse 409
 //     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
 //     each role, so the engine holds none of its claims to a worker.
-//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
+//     7a. Owed holds a start of T at place and r.Role whose Entry is above entry's:
 //     entry's run is superseded by a start whose run the record does not hold (its role or model
 //     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
@@ -491,12 +494,14 @@
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
-//     says reported is phase(T), and at step, runsAt(step, r.Role).
+//     says place is rolePlace(T, role), so r is no report of a step T left, reported is phase(T),
+//     and at step, runsAt(step, r.Role).
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
 //     both cases r ran unreported: r.Claim named, row not completed, entry given and not
-//     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
+//     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE, its words naming the step at place
+//     and T's place where place is not rolePlace(T, role); spent. So a late report of a run
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
