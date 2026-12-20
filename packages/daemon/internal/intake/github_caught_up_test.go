@@ -25,7 +25,11 @@ import (
 // handlers - with nothing else waiting, and while two of them are acknowledged; it is caught up once
 // the third is, though a fourth published since waits. Against a later position past which the
 // stream holds only a Dispatch event, which the GitHub consumer does not take, it is caught up once
-// it has acknowledged the fourth, though its ack floor never reaches that position.
+// it has acknowledged the fourth, though its ack floor never reaches that position, and stays
+// caught up while a sixth GitHub message, published after that position, is delivered and naked
+// for a retry: that message holds the ack floor below the position, but nothing at or before it
+// waits. Against the position after the sixth, the same naked message is one the start read waits
+// for, so the consumer is behind.
 func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testing.T) {
 	t.Parallel()
 	ctx := requestContext(t)
@@ -110,4 +114,26 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 		}
 	}
 	caughtUp(later, true, "with every GitHub message acknowledged and a Dispatch event last")
+
+	publish(github(6))
+	batch, err = consumer.Fetch(1, jetstream.FetchMaxWait(10*time.Second))
+	if err != nil {
+		t.Fatalf("fetch the sixth message: %v", err)
+	}
+	naked := 0
+	for message := range batch.Messages() {
+		if err := message.NakWithDelay(time.Hour); err != nil {
+			t.Fatalf("nak the sixth message: %v", err)
+		}
+		naked++
+	}
+	if naked != 1 {
+		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the sixth: the case's premise", naked)
+	}
+	caughtUp(later, true, "with a GitHub message after the position naked for a retry")
+	latest, err := consumers.DispatchTarget(ctx)
+	if err != nil || latest != 6 {
+		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest, err)
+	}
+	caughtUp(latest, false, "with the GitHub message at the position naked for a retry")
 }
