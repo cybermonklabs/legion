@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch's server applies Legion's event store schema to ClickHouse at boot when
+  `DISPATCH_CLICKHOUSE_URL` is set, with `DISPATCH_CLICKHOUSE_SCHEMA_USER` and
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` (or its `_FILE` form). The reader, Redpanda Connect on the
+  configuration the image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`, reads
+  `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS` through the durables `clickhouse-notifications` and
+  `clickhouse-ci` and inserts each message into `events.bus_in`, whose view writes it into the raw
+  table `events.bus`; tables keep one row for each event under its owner's id: Dispatch's events
+  and records, each daemon's state and worker events, GitHub's deliveries, CI jobs and runs, and
+  the listener's `refused_message_end`. The schema creates the roles `legion_reader`,
+  `legion_dispatch_reader` and `legion_bus_writer` (the reader's); `legion_reader` reads every lane
+  whose rows name a project only through views that keep a row of a project only where the project
+  is marked public. `project.access_changed` and `project.created` carry the project's visibility
+  after the write, and at each boot Dispatch stores every project's visibility in the store. A run
+  that fails is logged, Dispatch serves on, and the run is tried again every 5 minutes.
+  `internal/dispatch/telemetry/REFERENCE.md` describes each table, view and column, and what a
+  deployment must provide.
+time: 2026-12-17T08:39:23Z
+custom:
+  Issue: clickhouse-event-store

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // CheckRunName is the name of the check run the window posts: delivery never names it. It is the
@@ -18,7 +19,12 @@ const CheckRunName = contracts.MergeWindowCheck
 
 // BotCheckRunName is excluded from required-check readiness in the window and bot.
 // Requiring this check would make readiness circular.
-const BotCheckRunName = "merge-bot"
+const BotCheckRunName = contracts.MergeBotCheck
+
+// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
+// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
+// circular.
+const OrderCheckRunName = "Legion merge order"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).
@@ -44,13 +50,18 @@ const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
-// change whether the evaluator takes the pull request's rank as read.
+// change whether the evaluator takes the pull request's rank as read. Run's other wake is the
+// commit of any event (api.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
+// passes both): every write that can move an issue's delivery rank, a move of its board rank, a
+// status change to or from done, or a blocked_by link added or removed, appends its event in its
+// own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
+// fingerprint (fingerprintOf).
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Approval.Proof holds the evaluator's derived proof separately. Which
-// approval fact holds readiness depends on the repository's mode (Ready): an unread reviews fact
-// in review mode alone, an unread approval check in check mode alone.
+// an event carries it again. Which approval fact holds readiness depends on the repository's mode
+// (Ready): an unread reviews fact in review mode alone, an unread approval check in check mode
+// alone.
 const (
 	UnreadState         = "state"          // the head the facts were read at and its draft flag
 	UnreadReviews       = "reviews"        // the reviewers' opinions
@@ -60,36 +71,87 @@ const (
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
 
-// UnreadCarry identifies a derived approval proof that the evaluator could not read.
-// It is a Readiness.Fact, never a stored PullRequest.Unread entry.
-const UnreadCarry = "approval_carry"
+// UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
+// require a code owner's review and the code owners of the pull request's change were not read:
+// the base's CODEOWNERS file or the pull request's changed files at its head and base. No facts
+// row stores it.
+const UnreadCodeOwners = "code_owners"
 
-// DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
-// then the issue's board rank. Known is false while the issue could not be read, and Unread then
-// says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
-// ranks lowest.
+// UnreadReviewRules is a PullRequest.Unread entry the snapshot derives while no complete read of
+// this release has recorded what the base's pull_request rules require of reviews: a repository
+// row an older release wrote holds the review columns' defaults, which are no read. No facts row
+// stores it.
+const UnreadReviewRules = "review_rules"
+
+// The parameters of a pull_request rule that Ready names as an unread Readiness.Fact where the
+// base's rules turn one on that Ready does not enforce in the repository's mode (unenforcedRule):
+// the last three in either mode, the first two in check mode, where Ready reads no review.
+const (
+	RuleApprovals         = "required_approving_review_count"
+	RuleCodeOwners        = "require_code_owner_review"
+	RuleLastPushApproval  = "require_last_push_approval"
+	RuleThreadResolution  = "required_review_thread_resolution"
+	RuleRequiredReviewers = "required_reviewers"
+)
+
+// DeliveryRank is a pull request's place in the delivery order: its issue's rank in the one order
+// across every project (Ranked, deliveryrank's), its own board place and the effective rank it
+// inherits from each unfinished issue that waits on it. Known is false while the issue or its rank
+// could not be read, and Unread then says what was not read; HasIssue is false for a pull request
+// with no Dispatch issue, which ranks lowest.
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
 	HasIssue          bool
 	IssueKey, Project string
-	Priority          *int
-	BoardRank         string
+	Ranked            deliveryrank.Ranked
+	// Priority is the priority the issue resolves to (its own, else its nearest ancestor's; nil
+	// for none) and BoardRank its own board rank, as the snapshot read them for a known rank. No
+	// rule of the window reads either: CompareRank, the verdicts, the cap's order and the check
+	// run's text read Ranked alone. They are carried for readers that show or compare the issue's
+	// facts.
+	Priority  *int
+	BoardRank string
 }
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
-// reviewer approves the same commit again, making that a new input to the evaluator.
-// Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
-// means this approval stands at Head, or carries to Head because every commit since it merges the
-// base, a merge that resolved a conflict included (carry). Unread and Reason distinguish missing
-// evidence from a settled refusal. Basis and Since are unused.
+// reviewer approves the same commit again, making that a new input to the evaluator. It counts at
+// that commit and at every later head of its pull request, whatever commits follow it, as GitHub
+// counts it, until GitHub dismisses it.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
 	At               time.Time
-	Proof            Readiness `json:"-"`
 }
+
+// ReviewRules is what the pull_request rules of a pull request's base require of its reviews, as
+// the reconcile's last complete read of the base's rules found them: the most approvals any rule
+// requires (required_approving_review_count), each of the next three parameters that any rule
+// turns on, and RequiredReviewers where a rule's required_reviewers asks an approval of a team or
+// a person (an entry with minimum_approvals above 0). The zero value requires nothing beyond the
+// one approval Ready always requires.
+type ReviewRules struct {
+	Approvals                                      int
+	CodeOwners, LastPushApproval, ThreadResolution bool
+	RequiredReviewers                              bool
+}
+
+// CodeOwnerSet is one set of owners that the base's CODEOWNERS file gives a changed file of a pull
+// request (CodeOwners.Sets): Path is the first such file in path order, Owners the owners its line
+// names as written (@login, @org/team or an email), Members the logins of the users it names,
+// lower-cased and sorted, whose approval counts for the set, and Team whether it names a team.
+// The window reads no team's members, which needs an organization permission: GitHub's review
+// decision (PullRequest.ReviewDecision) answers for a set that names a team.
+type CodeOwnerSet struct {
+	Path            string
+	Owners, Members []string
+	Team            bool
+}
+
+// ReviewDecisionApproved is GitHub's review decision of a pull request whose base's required
+// reviews, a code owner's review among them, are met at its head (PullRequest.ReviewDecision).
+const ReviewDecisionApproved = "APPROVED"
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
 type StackPlace struct {
@@ -109,8 +171,12 @@ type StackPlace struct {
 // status there still running and none failed: delivery derives the three from one view of the
 // head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StackKnown says the stack was read at Head and BaseRef, and Stack nil then
-// means no stack. Unread holds the facts' unread entries.
+// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
+// whose results the four lists merge with the check runs' of the same name, so a reader of check
+// runs alone can tell a name a status shares. StackKnown says the stack was read at Head and
+// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
+// read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
 // delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
 // QueueHead that is not "" and differs from Head makes the queue place unread on its own.
@@ -128,6 +194,14 @@ type StackPlace struct {
 // at another head or base, or because no read has answered yet. The window refuses a conflicting
 // pull request and asks nothing of the other two; the merge bot takes MergeableYes alone
 // (mergebot.Ready).
+//
+// ReviewRules is what the base's pull_request rules require of its reviews, and CodeOwners, where
+// they require a code owner's review, each set of owners of its change, which Ready requires an
+// approval of; UnreadCodeOwners in Unread marks those owners not read. ChangesRequested is each
+// writer, lower-cased, whose latest opinion asks for changes, which GitHub's rules hold until that
+// writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
+// Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
+// none), "" where no read at Head answered it.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -139,33 +213,39 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
+	StatusContexts                    []string `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
 	Rank                              DeliveryRank
 	Unread                            []string
+	UnreadCauses                      map[string]string
 	QueueStay                         bool
 	Mergeable                         string
+	ReviewRules                       ReviewRules
+	CodeOwners                        []CodeOwnerSet
+	ChangesRequested                  []string
+	ReviewDecision                    string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
-// review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
-// an approval of an earlier head that Head carries; in check mode "approval check <name> passed
-// at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a settled
-// refusal: a conflict with the base; in review mode an approval of an earlier head whose base
-// branch's head is not known when no approval makes the pull request ready; in check mode no run
-// of the approval check by its App at the head, or one still running or concluded otherwise than
-// success; or a required check that failed, still runs or has no run at the head. Basis is for
-// ready only. Since is when a
-// pull request ready on its approval became ready: in review mode the time of the earliest
-// standing approval whose proof makes it ready, in check mode the time the approval check's run
-// completed; zero on the queued basis or where no such time is recorded.
+// review mode "approved at <sha7>", the approved commit, Head's or an earlier head's; in check mode
+// "approval check <name> passed at <sha7>"), or, when a fact Ready needs was not read, which one,
+// and Cause, the answer of the read that left that fact unread where one is recorded. Reason
+// explains a settled refusal: a conflict with the base; in review mode a writer's request for
+// changes that stands, or too few standing approvals, or none by an owner of a changed file; in
+// check mode no run of the approval check by its App at the head, or one still running or
+// concluded otherwise than success; or a required check that failed, still runs or has no run at
+// the head. Basis is for ready only. Since is when a pull request ready on its approval became
+// ready: in review mode the time of the earliest standing approval that makes it ready, in check
+// mode the time the approval check's run completed; zero on the queued basis or where no such time
+// is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
 type Readiness struct {
-	Ready                       bool
-	Basis, Unread, Fact, Reason string
-	Failed                      string
-	Since                       time.Time
+	Ready                              bool
+	Basis, Unread, Fact, Cause, Reason string
+	Failed                             string
+	Since                              time.Time
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the

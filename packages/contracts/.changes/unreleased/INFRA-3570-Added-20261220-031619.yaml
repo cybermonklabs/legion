@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's schemas add a step record's `repo` and `pull_request`, the pull request its run worked
+  on, each null where the record holds none, and the two members of the step write's body,
+  `PUT /api/v1/issues/{key}/steps/{id}` and `PUT /api/v2/issues/{key}/steps/{id}`, that write them.
+time: 2026-12-20T03:16:19Z
+custom:
+  Issue: INFRA-3570
