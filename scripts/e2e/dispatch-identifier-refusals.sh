@@ -46,7 +46,10 @@
 #     union. A shard needs the evidence directory and the recovery image R (RECOVERY_IMAGE and
 #     RECOVERY_INDEX_DIGEST, which the manifest records), and in complete mode EXPECTED_TESTED_MAIN.
 #   - EXPECTED_TESTED_MAIN=<40-hex>: complete mode only; fails before any build unless the tested
-#     main (BASE_COMMIT, or the first parent of a --pr-base merge) is that commit.
+#     main (BASE_COMMIT) is that commit.
+#   - BASE_COMMIT: in a complete-mode proof run (no development selector), the main the pushed head
+#     contains, which B is built from. The wrapper refuses a run without it, a BASE_COMMIT the head's
+#     history does not hold, and a checkout that a run-time merge of the head onto it made (--pr-base).
 #   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
 #     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
 #     head, tested main and input set, every manifest field equal but what each Job stamps itself,
@@ -557,25 +560,36 @@ incorporated_main=""
 if [ "$mode" = "complete" ]; then
   if [ -z "$base_commit" ]; then
     [ -z "$base_bin" ] || fail "BASE_COMMIT is required when BASE_BIN is supplied"
+    [ -n "$dev_selector" ] ||
+      fail "BASE_COMMIT (the main the pushed head contains, which B is built from) is required in a complete-mode proof run"
     if git -C "$root" rev-parse --verify "HEAD^2" >/dev/null 2>&1; then
       base_commit=$(git -C "$root" rev-parse "HEAD^1")
       incorporated_main=$base_commit
     elif mb=$(git -C "$root" merge-base origin/main HEAD 2>/dev/null) && [ "$mb" != "$checkout_head" ]; then
       base_commit=$mb
       incorporated_main=$mb
-    elif [ -n "$dev_selector" ]; then
+    else
       base_commit=$checkout_head
       base_equals_head_dev_mode=true
       note "development selector mode with shallow single-parent checkout: setting BASE_COMMIT=HEAD ($base_commit)"
-    else
-      fail "BASE_COMMIT (H's exact incorporated main) or BASE_BIN+BASE_COMMIT is required in complete before-merge mode"
     fi
   else
     incorporated_main=$base_commit
   fi
   is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
   if [ -n "$expected_tested_main" ] && [ "$base_commit" != "$expected_tested_main" ]; then
-    fail "the tested main is $base_commit, not EXPECTED_TESTED_MAIN $expected_tested_main: main moved after the proof chose its main, or BASE_COMMIT names another"
+    fail "the tested main is $base_commit, not EXPECTED_TESTED_MAIN $expected_tested_main: BASE_COMMIT names another main than the proof chose"
+  fi
+  if [ -z "$dev_selector" ]; then
+    [ "$(git -C "$root" rev-parse -q --verify "HEAD^1" 2>/dev/null)" != "$base_commit" ] ||
+      fail "the checkout's HEAD is a merge onto BASE_COMMIT $base_commit, as a run-time --pr-base merge makes; a proof runs at the pushed head itself"
+    # The runner's checkout is shallow; the head's own merges of main lie within a few commits.
+    if [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+      git -C "$root" fetch -q --no-tags --deepen=200 origin HEAD 2>/dev/null ||
+        note "could not deepen the shallow checkout to find BASE_COMMIT in the head's history"
+    fi
+    git -C "$root" merge-base --is-ancestor "$base_commit" HEAD ||
+      fail "BASE_COMMIT $base_commit is not in the pushed head's history: B is built from the main the head contains"
   fi
 fi
 

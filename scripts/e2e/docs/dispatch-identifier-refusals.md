@@ -143,15 +143,15 @@ Each R4 part that drives code `W` predates compares `P` with nothing at `P`, log
 
 - in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
 
-Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
+Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `BASE_COMMIT`, the main the head contains, and `--artifacts` storing the evidence directory, which holds the copied records.
 This collect mode records the refusal-build `W`-to-`B` and `W`-to-`H` differences in place of failing on them ([Difference inventory records](#difference-inventory-records)); a run without the inventory asserts both.
 Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
 
 ```sh
 bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --namespace builds-linux --project linux --one-shot --deadline 36000 \
   --artifacts /work/evidence \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=/work/difference-inventory bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=/work/difference-inventory BASE_COMMIT=<tested main> bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/difference-inventory.log"
 ```
 
@@ -304,23 +304,24 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`: the family of the same name each, the part of `main-control`'s entries named above.
 
-Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
-The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
+Before the first shard starts, take the tested main from the pushed head: the main the head contains, which its last merge of `main` brought in, and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
+The proof command for one shard (complete mode with no development selector; `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` both name that main; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the tested main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
 
 ```sh
 bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
+  --namespace builds-linux --project linux --one-shot --deadline 36000 \
   --artifacts /work/evidence \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence EXPECTED_TESTED_MAIN=<chosen main> RECOVERY_IMAGE=<repository>@sha256:<platform digest> RECOVERY_INDEX_DIGEST=sha256:<index digest> bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence BASE_COMMIT=<tested main> EXPECTED_TESTED_MAIN=<tested main> RECOVERY_IMAGE=<repository>@sha256:<platform digest> RECOVERY_INDEX_DIGEST=sha256:<index digest> bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/shard-<shard>.log"
 ```
 
-`--pr-base main` merges the head into `main`'s tip when each Job starts, and the wrapper fails before any build when that tip, the merge's first parent, is not `EXPECTED_TESTED_MAIN`: a shard started after `main` moved builds and runs nothing, and the proof then needs every shard again, at a main chosen anew.
-A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, which the wrapper checks for form and records in the manifest; in complete mode it needs `EXPECTED_TESTED_MAIN` too.
+No run merges anything: `B` is built from `BASE_COMMIT`, the main the pushed head contains, so a later move of `main`'s tip changes no shard's `B`.
+The wrapper fails before any build when `BASE_COMMIT` is missing, when it is not `EXPECTED_TESTED_MAIN`, when the head's history does not hold it, and when the checkout is a merge of the head onto it made at run time, as `--pr-base` makes.
+A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, which the wrapper checks for form and records in the manifest; in complete mode it needs `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` too.
 
 Each run, with a shard or without, writes `identifier-refusals-shard-record.json` to its evidence directory:
 
-- `shard`, `mode`, `head_commit` (the pushed head: the second parent of a `--pr-base` merge whose first parent is the tested main, otherwise `HEAD`), `tested_main` (`B`'s commit) and `warning_commit`.
+- `shard`, `mode`, `head_commit` (the pushed head, `HEAD`; a development run's `--pr-base` merge stands for its second parent), `tested_main` (`B`'s commit, the main the head contains) and `warning_commit`.
 
 - `inventory_sha256`: the SHA-256 of `packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json` as the run read it; `required_sha256`: the SHA-256 of the sorted `required` list.
 
@@ -460,7 +461,7 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
   Optional outside a shard; the wrapper refuses any other form and records both in `manifest.json` as `recovery.image` and `recovery.index_digest`.
 
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
-  The wrapper fails before any build unless the tested main (`BASE_COMMIT`, or the first parent of a `--pr-base` merge) is that commit, and records it in `manifest.json` as `expected_tested_main`.
+  The wrapper fails before any build unless the tested main (`BASE_COMMIT`) is that commit, and records it in `manifest.json` as `expected_tested_main`.
 
 - `IDENTIFIER_REFUSALS_EVIDENCE_DIR` — the directory that keeps the run's record: `manifest.json`, `go-test.log`, `run-summary.json`, the shard record, the copied difference inventory, the private answers ([Private answers](#private-answers)), the private `private-protected-tokens.json` the union's evidence scan reads ([Synthetic evidence output format](#synthetic-evidence-output-format)) and, where the watchdog ended the run, its `goroutines-<unix seconds>.txt` ([Storage a case compares](#storage-a-case-compares)).
   Complete mode and a shard require it; the wrapper sets `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` to `<evidence>/private-answers` whenever it is set, and refuses that directory where it already holds files.
