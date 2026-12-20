@@ -12,6 +12,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  mkdirSync,
   openSync,
   readFileSync,
   rmSync,
@@ -22,7 +23,11 @@ import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { processRunning } from "@legion/test-fixtures/process-end"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import {
   AFTER_READS_MS,
@@ -40,6 +45,7 @@ import { processStarted, processStartedLater, psReads } from "../src/codex/codex
 import {
   codexEndedFile,
   codexSessionRecordFile,
+  markSessionEnded,
   sharedAppServer,
   sharedAppServerLater,
   sharedCodexEndedFile,
@@ -71,6 +77,11 @@ const PS_ARGS: {
 const root = temporaryDirectory("codex-no-proc")
 /** Where the hook's preload goes: Bun loads it as a module. */
 const moduleRoot = temporaryDirectory("codex-no-proc-preload", { root: bunModuleRoot() })
+const socketDirectory = temporaryDirectories("codex-stop-sock", {
+  root: socketRoot("codex-no-proc.test.ts's shared-owner socket", (parent) =>
+    socketPathRefusal(join(parent, "codex-stop-sock-XXXXXX", "codex-envoy-XXXXXX", "tools.sock")),
+  ),
+})
 const saved = { ...processReads }
 const savedPs = { ...psReads }
 
@@ -486,6 +497,31 @@ describe("the SessionEnd hook with no /proc", () => {
     expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(false)
     expect(stderr).toBe("")
   })
+
+  test("marks no end when the live codex process's start cannot be read", async () => {
+    const data = join(root, "end-unread-start")
+    const session = "s-end-unread-start"
+    const file = sharedCodexRecordFile(data, process.pid, session)
+    const ps = standInPs("ps-end-unread-start", "exec sleep 60")
+    await writeSharedCodexRecord(file, {
+      codex_executable: null,
+      codex_home: join(data, "home", ".codex"),
+      codex_started: "ps:Sat Nov 21 22:00:00 2026",
+      cwd: root,
+      generation: "load-1",
+      session_id: session,
+      source: "startup",
+      transcript_path: null,
+    })
+    const result = await runCodexHook("session-end", { session_id: session }, ps, data)
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr).toContain("was not marked")
+    expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(false)
+    expect(readFileSync(`${ps}.calls`, "utf8")).toContain(`-o lstart= -p ${process.pid}`)
+    const valid = await runCodexHook("session-end", { session_id: session }, answering, data)
+    expect(valid.exitCode).toBe(0)
+    expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(true)
+  })
 })
 
 describe("the SessionStart hook with no /proc in a shared app server", () => {
@@ -671,17 +707,13 @@ function codexModule(name: string): string {
 /** Runs `body` as a module in a Bun process of its own whose reads see no /proc and run the
  *  stand-in `ps` at `ps`: the stop of the `ps` reads holds for the rest of a process's life, so no
  *  row stops this one's. */
-function runModule(
-  name: string,
-  body: string,
-  ps: string,
-): Bun.Subprocess<"ignore", "pipe", "pipe"> {
+function runModule(name: string, body: string, ps: string): Bun.Subprocess<"pipe", "pipe", "pipe"> {
   const file = join(moduleRoot, `${name}.ts`)
   writeFileSync(file, body)
   return Bun.spawn([process.execPath, "--preload", noProcPreload(ps), file], {
     env: { HOME: join(root, "home"), PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE },
     stderr: "pipe",
-    stdin: "ignore",
+    stdin: "pipe",
     stdout: "pipe",
   })
 }
@@ -725,7 +757,7 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
     }
   })
 
-  test("says the process is stopping, which a scan takes for no process gone: it takes no owner, starts no standby and marks no end of a thread", async () => {
+  test("keeps the owner and standby and rejects a record without a verified start", async () => {
     const data = join(root, "scan-after-stop")
     const servers = codexServersDirectory(data, process.pid)
     const session = "s-scan-after-stop"
@@ -746,7 +778,7 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
     const owner = Bun.spawn(["sleep", "300"])
     const standby = Bun.spawn(["sleep", "300"])
     const ps = standInPs("ps-scan-after-stop", ANSWERS)
-    let scan: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined
+    let scan: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     try {
       await registerServer(servers, owner.pid, "ps:Fri Nov 20 21:00:00 2026")
       await registerServer(
@@ -792,11 +824,106 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
         recordTaken: false,
       })
       expect(existsSync(`${ps}.calls`)).toBe(false)
-      expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(false)
     } finally {
       scan?.kill("SIGKILL")
       owner.kill("SIGKILL")
       standby.kill("SIGKILL")
+    }
+  })
+
+  test("lets the shutdown handoff use a live standby without starting another", async () => {
+    const data = join(root, "standby-after-stop")
+    const proc = join(data, "proc", String(process.pid))
+    const sockets = socketDirectory()
+    const marker = join(data, "spawned")
+    const file = sharedCodexRecordFile(data, process.pid, "s-standby-after-stop")
+    mkdirSync(proc, { recursive: true })
+    writeFileSync(join(proc, "stat"), `${process.pid} (codex) ${"0 ".repeat(19)}app-start`)
+    writeFileSync(join(proc, "cmdline"), "codex\0app-server\0")
+    await writeSharedCodexRecord(file, {
+      codex_executable: null,
+      codex_home: join(data, "home", ".codex"),
+      codex_started: "app-start",
+      cwd: root,
+      generation: "load-1",
+      session_id: "s-standby-after-stop",
+      source: "startup",
+      transcript_path: null,
+    })
+    const standby = Bun.spawn(["sleep", "300"])
+    const ps = standInPs("ps-standby-after-stop", ANSWERS)
+    let server: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
+    try {
+      server = runModule(
+        "standby-after-stop",
+        `import { spyOn } from "bun:test"
+import { appendFileSync, existsSync } from "node:fs"
+import * as owners from ${codexModule("codex-owner")}
+import * as records from ${codexModule("codex-session-record")}
+import * as standbys from ${codexModule("codex-standby")}
+import { beginStop, processStartedLater, stopPsReads } from ${codexModule("codex-process-reads")}
+import { runCodexEnvoyServer } from ${codexModule("codex-server")}
+import { processReads } from ${JSON.stringify(join(packageRoot, "src", "session-identity.ts"))}
+import { exitProcess } from ${JSON.stringify(join(packageRoot, "src", "process-exit.ts"))}
+if (process.argv[2] === "--codex-standby") {
+  appendFileSync(${JSON.stringify(marker)}, String(process.pid) + "\\n")
+  process.exit(0)
+}
+process.env.PLUGIN_DATA = ${JSON.stringify(data)}
+processReads.proc = ${JSON.stringify(join(data, "proc"))}
+process.env.TMPDIR = ${JSON.stringify(sockets)}
+const elect = owners.waitForOwnership
+spyOn(owners, "waitForOwnership").mockImplementation(async (...args) => {
+  const owner = await elect(...args)
+  await owners.registerServer(args[0], ${standby.pid}, "ps:another start", undefined, undefined, true)
+  await stopPsReads()
+  await owners.hasSeparateStandby(args[0], owner)
+  await processStartedLater(${standby.pid})
+  return owner
+})
+const read = records.readSharedCodexState
+spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
+  const state = await read(...args)
+  queueMicrotask(() => void beginStop())
+  return state
+})
+const children = []
+const spawn = standbys.spawnCodexEnvoyStandby
+spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
+  const child = spawn(...args)
+  appendFileSync(${JSON.stringify(marker)}, String(child.pid) + "\\n")
+  const exited = Promise.withResolvers()
+  child.once("exit", exited.resolve)
+  children.push(exited.promise)
+  return child
+})
+await runCodexEnvoyServer()
+await Promise.all(children)
+process.stdout.write(JSON.stringify({ spawned: existsSync(${JSON.stringify(marker)}), record: existsSync(${JSON.stringify(file)}) }))
+await exitProcess(0)
+`,
+        ps,
+      )
+      const [code, stdout, stderr] = await settled(
+        "the shutdown handoff's exit and output",
+        Promise.all([
+          server.exited,
+          new Response(server.stdout).text(),
+          new Response(server.stderr).text(),
+        ]),
+      )
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+      expect(JSON.parse(stdout)).toEqual({ spawned: false, record: true })
+      expect(existsSync(`${ps}.calls`)).toBe(true)
+    } finally {
+      server?.kill("SIGKILL")
+      standby.kill("SIGKILL")
+      if (existsSync(marker)) {
+        for (const pid of readFileSync(marker, "utf8").trim().split("\n").map(Number)) {
+          if (processRunning(pid)) process.kill(pid, "SIGKILL")
+        }
+      }
+      await standby.exited
     }
   })
 })
@@ -863,6 +990,229 @@ function release(held: HeldServer): void {
   held.server.kill("SIGKILL")
   killUnanswered(held.pids)
 }
+
+/** What the generated Codex MCP server entry of `dispatchDuringHeldTeardown` reports over IPC. */
+interface HeldTeardownState {
+  owned: boolean
+  argsSettled: boolean
+  /** The legacy runtime's record watch took the process-wide record as this process's. */
+  recordTaken: boolean
+  teardown: boolean
+}
+
+/** The process-wide record and `thread`'s shared record under `data`, both naming the start the
+ *  stand-in `ps` gives. The process-wide one names a home of its own, so a command run with it
+ *  shows which record the server used. */
+async function writeTeardownRecords(data: string, thread: string): Promise<void> {
+  const record = {
+    codex_executable: null,
+    codex_home: join(data, "home", ".codex"),
+    codex_started: "ps:Sat Nov 21 22:00:00 2026",
+    cwd: root,
+    session_id: thread,
+    source: "startup",
+    transcript_path: null,
+  }
+  await writeCodexSessionRecord(codexSessionRecordFile(data, process.pid), {
+    ...record,
+    codex_home: join(data, "process-wide-home"),
+  })
+  await writeSharedCodexRecord(sharedCodexRecordFile(data, process.pid, thread), {
+    ...record,
+    generation: "load-1",
+  })
+}
+
+/**
+ * Starts the Codex MCP server as Codex does, with no /proc, the stand-in `ps` at `ps`, `data` as
+ * its PLUGIN_DATA and a `dispatch` command that records the `CODEX_HOME` and thread it runs with.
+ * Once `ready` holds of what the server reported, sends it SIGTERM and holds its teardown in
+ * `unregisterServer`; once its arguments read has settled as well, makes one `dispatch` tool call
+ * as `thread`. Answers the call's answer, the session records the server read for that call, and
+ * what the command recorded.
+ */
+async function dispatchDuringHeldTeardown(
+  data: string,
+  ps: string,
+  thread: string,
+  ready: (state: HeldTeardownState) => boolean,
+): Promise<{ answer: unknown; records: string; ran: unknown }> {
+  const plugin = join(data, "plugin")
+  const runs = join(data, "dispatch-runs")
+  const recordsRead = join(data, "records-read")
+  const watched = [
+    codexSessionRecordFile(data, process.pid),
+    sharedCodexRecordFile(data, process.pid, thread),
+  ]
+  mkdirSync(join(plugin, "dist"), { recursive: true })
+  writeFileSync(
+    join(plugin, "dist", "dispatch.js"),
+    `import { appendFileSync } from "node:fs"\nappendFileSync(${JSON.stringify(runs)}, JSON.stringify({ home: process.env.CODEX_HOME, thread: process.env.CODEX_THREAD_ID }) + "\\n")\nconsole.log("dispatch completed")\n`,
+  )
+  const entry = join(moduleRoot, `${basename(data)}.ts`)
+  writeFileSync(
+    entry,
+    `import { spyOn } from "bun:test"
+import { appendFileSync } from "node:fs"
+import * as fs from "node:fs/promises"
+import * as owners from ${codexModule("codex-owner")}
+import * as records from ${codexModule("codex-session-record")}
+import { stopOnSignals } from ${codexModule("codex-process-reads")}
+import { runCodexEnvoyServer } from ${codexModule("codex-server")}
+const sharedness = records.sharedAppServerLater
+spyOn(records, "sharedAppServerLater").mockImplementation(async (...args) => {
+  const value = await sharedness(...args)
+  process.send({ argsSettled: true })
+  return value
+})
+const ended = records.sessionEnded
+spyOn(records, "sessionEnded").mockImplementation(async (...args) => {
+  process.send({ recordTaken: true })
+  return ended(...args)
+})
+const elect = owners.waitForOwnership
+spyOn(owners, "waitForOwnership").mockImplementation(async (...args) => {
+  const owner = await elect(...args)
+  process.send({ owned: owner !== undefined })
+  return owner
+})
+const watched = new Set(${JSON.stringify(watched)})
+const readFile = fs.readFile
+spyOn(fs, "readFile").mockImplementation(async (file, ...args) => {
+  if (watched.has(String(file))) appendFileSync(${JSON.stringify(recordsRead)}, String(file) + "\\n")
+  return readFile(file, ...args)
+})
+spyOn(owners, "unregisterServer").mockImplementation(async () => {
+  process.send({ teardown: true })
+  await Promise.withResolvers().promise
+})
+stopOnSignals()
+await runCodexEnvoyServer()
+`,
+  )
+  const state: HeldTeardownState = {
+    owned: false,
+    argsSettled: false,
+    recordTaken: false,
+    teardown: false,
+  }
+  const server = Bun.spawn([process.execPath, "--preload", noProcPreload(ps), entry], {
+    cwd: plugin,
+    env: {
+      HOME: join(data, "home"),
+      PATH: process.env["PATH"] ?? "",
+      PLUGIN_DATA: data,
+      ...NO_TRANSPILER_CACHE,
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    ipc: (message) => Object.assign(state, message),
+  })
+  const replies = new Map<number, unknown>()
+  let outputFailed = false
+  let outputFailure: unknown
+  const output = (async () => {
+    let pending = ""
+    for await (const chunk of server.stdout.pipeThrough(new TextDecoderStream())) {
+      pending += chunk
+      let end = pending.indexOf("\n")
+      while (end !== -1) {
+        const reply = JSON.parse(pending.slice(0, end)) as { id?: number }
+        if (reply.id !== undefined) replies.set(reply.id, reply)
+        pending = pending.slice(end + 1)
+        end = pending.indexOf("\n")
+      }
+    }
+  })().catch((error: unknown) => {
+    outputFailed = true
+    outputFailure = error
+  })
+  let errors = ""
+  const stderr = (async () => {
+    for await (const chunk of server.stderr.pipeThrough(new TextDecoderStream())) errors += chunk
+  })()
+  const request = async (id: number, method: string, params: unknown) => {
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
+    await server.stdin.flush()
+    return until(`the MCP answer to ${method}`, () => {
+      if (outputFailed) throw outputFailure
+      if (server.exitCode !== null) {
+        throw new Error(`the MCP server exited ${server.exitCode}; its stderr: ${errors}`)
+      }
+      return replies.get(id)
+    })
+  }
+  try {
+    await request(1, "initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: basename(data), version: "1" },
+    })
+    server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    await until("the server's state before the stop", () => ready(state))
+    server.kill("SIGTERM")
+    await until("the held teardown, with the arguments read settled", () => {
+      return state.teardown && state.argsSettled
+    })
+    writeFileSync(recordsRead, "")
+    const answer = await request(2, "tools/call", {
+      name: "dispatch",
+      arguments: { args: ["whoami"] },
+      _meta: { threadId: thread },
+    })
+    return {
+      answer,
+      records: readFileSync(recordsRead, "utf8"),
+      ran: JSON.parse(readFileSync(runs, "utf8")),
+    }
+  } finally {
+    server.kill("SIGKILL")
+    await Promise.allSettled([server.exited, output, stderr])
+  }
+}
+
+describe("a Codex MCP request during held teardown", () => {
+  test("does not use arguments settled by shutdown as a process-wide record fact", async () => {
+    const data = join(root, "stopped-args-request")
+    const thread = "s-stopped-args"
+    const pids = `${data}.pids`
+    const ps = standInPs(
+      "ps-stopped-args",
+      `if [ "$2" = args= ] && [ "$4" = ${process.pid} ]; then ${recordsCall(pids)}; fi\n${ANSWERS}`,
+    )
+    await writeTeardownRecords(data, thread)
+    try {
+      const ready = (state: HeldTeardownState): boolean =>
+        state.owned && unanswered(pids).some((call) => call.asked === process.pid)
+      const { answer, records, ran } = await dispatchDuringHeldTeardown(data, ps, thread, ready)
+      expect(answer).toMatchObject({
+        result: { content: [{ type: "text", text: "dispatch completed\n[exit 0]" }] },
+      })
+      expect(records).toBe(`${sharedCodexRecordFile(data, process.pid, thread)}\n`)
+      expect(ran).toEqual({ home: join(data, "home", ".codex"), thread })
+    } finally {
+      killUnanswered(pids)
+    }
+  })
+
+  test("uses process facts known before the stop for the process-wide record", async () => {
+    const data = join(root, "known-facts-request")
+    const thread = "s-known-facts"
+    await writeTeardownRecords(data, thread)
+    // `waitForRecord` skips an ended session, so the legacy runtime never starts, while the
+    // dispatch tool still reads the record.
+    await markSessionEnded(data, process.pid, thread)
+    const ready = (state: HeldTeardownState): boolean =>
+      state.owned && state.argsSettled && state.recordTaken
+    const { answer, records, ran } = await dispatchDuringHeldTeardown(data, own, thread, ready)
+    expect(answer).toMatchObject({
+      result: { content: [{ type: "text", text: "dispatch completed\n[exit 0]" }] },
+    })
+    expect(ran).toEqual({ home: join(data, "process-wide-home"), thread })
+    expect(records).toBe(`${codexSessionRecordFile(data, process.pid)}\n`)
+  })
+})
 
 describe("with no /proc and a ps that never answers, a SIGTERM to the server during its teardown", () => {
   test("that the end of stdin began leaves no ps it started running", async () => {

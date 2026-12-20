@@ -711,10 +711,12 @@ interface Observed<T> {
 /** `fact` with the one reaction it ever gets: a `within` that ends on a stop, its caller's signal or
  *  its deadline takes its own waiter off, so repeated waits on a fact that never settles leave
  *  nothing behind on it. Neither fact observed here rejects: `psLater` answers every failure of
- *  `ps` as a value. */
-function observe<T>(fact: Promise<T>): Observed<T> {
+ *  `ps` as a value. A settlement once `stopped()` holds is not kept: the stop kills each `ps` it
+ *  started, so such a read says nothing of the process. */
+function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
   const observed: Observed<T> = { waiters: new Set() }
   void fact.then((value) => {
+    if (stopped()) return
     observed.known = { value }
     for (const waiter of observed.waiters) waiter(value)
     observed.waiters.clear()
@@ -736,12 +738,15 @@ async function serveCodex(): Promise<void> {
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
   const codexPid = process.ppid
+  const stopping = new AbortController()
+  onStop(() => stopping.abort())
+  const stopped = (): boolean => stopping.signal.aborted
   /** Whether the codex process is the shared app server, read once, without holding the event
    *  loop. */
-  const sharedness = observe(sharedAppServerLater(codexPid))
+  const sharedness = observe(sharedAppServerLater(codexPid), stopped)
   /** The codex process's start, read once: it never changes while this server, its child, runs. */
   const codexStarted = processStartedLater(codexPid)
-  const observedCodexStart = observe(codexStarted)
+  const observedCodexStart = observe(codexStarted, stopped)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   /** This server's entry, once `waitForOwnership` published it. */
@@ -755,8 +760,6 @@ async function serveCodex(): Promise<void> {
 
   let legacy: CodexThreadRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
-  const stopping = new AbortController()
-  onStop(() => stopping.abort())
   // The server's tell gate over its stop (`stop`, R24 of dispatch://INFRA-3589): once the stop
   // has begun, a warning of its own is written nowhere. The session reads the same stop from
   // `startSignal`, and the client's stop gate from `stopping.signal` too.
@@ -765,7 +768,8 @@ async function serveCodex(): Promise<void> {
   /** `fact` (one of the reads of a process above, observed once), or undefined once this server is
    *  asked to stop, the caller's `signal` aborts or the `performance.now()` reading `by` passes: a
    *  `ps` that hangs holds neither a stop nor a caller past its own end. A fact that has settled
-   *  answers as it settled, even once a stop was asked. */
+   *  answers as it settled, even once a stop was asked; a read that settled once the stop had
+   *  begun is no fact (`observe`). */
   const within = async <T>(
     fact: Observed<T>,
     signal?: AbortSignal,
@@ -905,7 +909,7 @@ async function serveCodex(): Promise<void> {
     const owning = await waitForOwnership(
       serversDirectory,
       process.pid,
-      (await within(observe(processStartedLater(process.pid)))) ?? null,
+      (await within(observe(processStartedLater(process.pid), stopped))) ?? null,
       stopping.signal,
       (entry) => {
         self = entry

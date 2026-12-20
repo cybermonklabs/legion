@@ -493,11 +493,10 @@ async function runCommand(
 }
 
 /**
- * The outcome of the run of `command` under `key` that a read awaits: the one under way, or else
- * one it starts, once it has made the command's output file (`unnamedFile`), unless a read that
- * began meanwhile started one. A function given as `commands` is asked only there, just before the
- * command would start, so a caller on a deadline answers with the time that work left; undefined
- * where it answers `kept`.
+ * The outcome of the run of `command` under `key` that a read awaits: one running or freshly
+ * retained after asynchronous setup, or one it starts. A function given as `commands` is asked
+ * only when a command would start, so a caller on a deadline answers with the time setup left;
+ * undefined where it answers `kept` with no retained outcome.
  */
 async function commandRun(
   key: string,
@@ -509,12 +508,20 @@ async function commandRun(
   const running = commandRuns.get(key);
   if (running !== undefined) return running;
   const file = await unnamedFile();
+  const completed = commandOutcomes.get(key);
+  if (
+    completed !== undefined &&
+    ("value" in completed || completed.timedOut || Date.now() - completed.at < FAILURE_KEPT_MS)
+  ) {
+    await file.close();
+    return completed;
+  }
   const started = commandRuns.get(key);
   if (started !== undefined || (commands !== "run" && commands() === "kept")) {
     await file.close();
-    return started;
+    return started ?? completed;
   }
-  // No await comes between the look above and this entry, so one run serves every read.
+  // No await separates this lookup and registration, so one run serves concurrent readers.
   const run = runCommand(command, env, cwd, file)
     .then((ran) => {
       const kept = { ...ran, at: Date.now() };
