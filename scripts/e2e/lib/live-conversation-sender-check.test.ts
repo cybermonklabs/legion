@@ -2467,6 +2467,29 @@ function drawnTwice(drawn: Row[], live: readonly Fields[], replayed: readonly Fi
   ]);
 }
 
+/**
+ * `drawnTwice` on a real `ConversationPage`, whose reload navigates its browser page, as the
+ * browser's does, before the new document's replay of `replayed`'s frames arrives: the page's own
+ * navigation handler and capture are the driver's.
+ */
+function navigatingView(drawn: Row[], live: readonly Fields[], replayed: readonly Fields[]) {
+  const events = new EventEmitter();
+  const mainFrame = {};
+  const page = Object.assign(events, { mainFrame: () => mainFrame });
+  const view = new ConversationPage(
+    page as unknown as Page,
+    "http://127.0.0.1:1",
+    new AbortController().signal
+  );
+  view.frames.push(...live.map((frame) => ({ frame, mode: "frame" as const })));
+  view.rows = async () => drawn;
+  view.reload = async () => {
+    events.emit("framenavigated", mainFrame);
+    view.frames.push(...replayed.map((frame) => ({ frame, mode: "replay" as const })));
+  };
+  return view;
+}
+
 /** An event case of a Claude Code row, by its line, which its baseline expects missing. */
 function claudeEvent(kind: string, source: string, line: number): Check {
   return {
@@ -3124,8 +3147,8 @@ test("Beside main's view, each observation reads main's page, then the head's, j
   const phase = "Claude Code native inputs";
   const later = eventDrawn("e:x2", "Legion", "a row the session wrote after main's read");
   // Where `mainDrawsLater`, main's page draws `later` once the head's page has been read, until
-  // main's page reloads.
-  const judged = async (head: Row[], mainDrawsLater = false) => {
+  // main's page reloads; where it is "in the gap", the head's page draws it too, before its reload.
+  const judged = async (head: Row[], mainDrawsLater: false | "after" | "in the gap" = false) => {
     const view = drawnTwice(head, sent, sent);
     const main = drawnTwice(drawn, sent, sent);
     main.olderDispatch = true;
@@ -3134,6 +3157,7 @@ test("Beside main's view, each observation reads main's page, then the head's, j
     const reads: string[] = [];
     let headRead = false;
     let mainReloaded = false;
+    let headReloaded = false;
     for (const [name, page] of [
       ["main", main],
       ["head", view],
@@ -3143,13 +3167,16 @@ test("Beside main's view, each observation reads main's page, then the head's, j
         if (reads.at(-1) !== `${name} reads`) reads.push(`${name} reads`);
         if (page === view) headRead = true;
         const shown = await rows.apply(page, args);
-        return page === main && mainDrawsLater && headRead && !mainReloaded
-          ? [...shown, later]
-          : shown;
+        const draws =
+          page === main
+            ? mainDrawsLater !== false && headRead && !mainReloaded
+            : mainDrawsLater === "in the gap" && !headReloaded;
+        return draws ? [...shown, later] : shown;
       };
       page.reload = async () => {
         reads.push(`${name} reloads`);
         if (page === main) mainReloaded = true;
+        else headReloaded = true;
         await reload.apply(page);
       };
     }
@@ -3162,12 +3189,18 @@ test("Beside main's view, each observation reads main's page, then the head's, j
       scope: (taken) => taken,
       view,
     });
-    return { reports: reports.map(({ kind, failures }) => [kind, failures]), main, reads };
+    return {
+      reports: reports.map(({ kind, failures }) => [kind, failures]),
+      main,
+      reads,
+      full: reports,
+    };
   };
-  const [same, extra, held] = await Promise.all([
+  const [same, extra, held, gap] = await Promise.all([
     judged(drawn),
     judged([...drawn, eventDrawn("e:x1", "Legion", "a row main's view never drew")]),
-    judged(drawn, true),
+    judged(drawn, "after"),
+    judged(drawn, "in the gap"),
   ]);
   expect(same.reports).toEqual([
     [dated.kind, []],
@@ -3196,15 +3229,20 @@ test("Beside main's view, each observation reads main's page, then the head's, j
     [`live: ${extraRow}`, `reload replay: ${extraRow}`],
   ]);
   // A row main's page draws after its read and before it is read again is no head failure.
+  const heldLine =
+    "live: main's view drew row 2 of the page, e:x2, otherwise after it was recorded, so the two views were not read as one";
   expect(held.reports).toEqual([
     [dated.kind, []],
     [PAGE_ROWS, []],
-    [
-      MAIN_HELD,
-      [
-        "live: main's view drew otherwise after it was recorded, so the two views were not read as one",
-      ],
-    ],
+    [MAIN_HELD, [heldLine]],
+  ]);
+  // Nor is one the session wrote between main's read and the head's, which the head draws: that
+  // observation's failures of the head's are kept as not judged.
+  expect(gap.full.filter(({ failures }) => failures.length > 0)).toEqual([
+    expect.objectContaining({ kind: MAIN_HELD, failures: [heldLine] }),
+  ]);
+  expect(gap.full.find(({ kind }) => kind === PAGE_ROWS)?.notJudged).toEqual([
+    "live: row 2 of the page, e:x2 \"Legion: a row the session wrote after main's read\", is drawn where main's web draws none",
   ]);
 }, 90_000);
 
@@ -3244,6 +3282,39 @@ test("Beside main's view, main's observation settles only once its page drew the
     [shown.kind, []],
     [PAGE_ROWS, []],
   ]);
+}, 90_000);
+
+test("Beside main's view, the head's page reloads after main's, and its navigation leaves main's capture, so main's replay is read from the frames main's own document took", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const shown: Check = {
+    ...claudeEvent("model-facing attachment (date)", date, 1),
+    baseline: "shown",
+  };
+  const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
+  const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20.")];
+  const main = navigatingView(drawn, sent, sent);
+  main.olderDispatch = true;
+  main.recordsReference = true;
+  const view = navigatingView(drawn, sent, sent);
+  view.beside = main;
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [shown],
+    journal: new Journal(file),
+    mode: "frame",
+    phase: "Claude Code native inputs",
+    scope: (taken) => taken,
+    view,
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([
+    [shown.kind, []],
+    [PAGE_ROWS, []],
+  ]);
+  expect(mainViewFailures(main, "")).toEqual([]);
+  // The phase's end still clears both views' capture.
+  expect([view.frames.length, main.frames.length]).toEqual([0, 0]);
 }, 90_000);
 
 test("main's view cannot stand as the drawing the head's is judged against where its page logged an error, its Dispatch refused what was asked of it, or its own reports say it saw nothing to draw", () => {
@@ -3379,7 +3450,7 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
     const drawn = [eventDrawn("e:p1", "Legion", prompt), eventDrawn("e:b1", heading, summary)];
     const journal = new Journal(file);
     const view = drawnTwice(drawn, sent, sent);
-    // main's own run records its drawing; the head's reads it.
+    // main's view records its drawing; the head's view reads it.
     view.recordsReference = reference === undefined;
     return checkPhase({
       baseline: true,
@@ -3392,7 +3463,7 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
       view,
     });
   };
-  // main's own run, which records its drawing: its summary quotes the prompt whole.
+  // main's view, which records its drawing: its summary quotes the prompt whole.
   const recorded = await judged(`The person asked: "${prompt}"`);
   const reference = new MainReference("main's view", recorded);
   const reports = await judged("The person asked for one Bash call.", reference);
@@ -3407,7 +3478,9 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
 // digests are main's own drawing of it, by main's plugins on main's Dispatch and web. Built by hand
 // from that run's trace: each observation's rows, with each row's place, frame time and drawn
 // words, the second row's digests, and both pages, cut to their first 11 rows, made with
-// `pageRecord` from the snapshot's rows and the frames of the two notices. `head` is old plugins'
+// `pageRecord` from the snapshot's rows and the frames of the two notices. Its `misses`, the own
+// check's conditions main's row fails, is added by hand too: `style`, as the case expects the
+// person's row and main's web draws an event row. `head` is old plugins'
 // drawing of the case on this branch's web, from the same kind of run: the journal rows of the two
 // notices, their live and replayed frames and the snapshot's rows. Both sides leave out the bodies
 // of the rows no case takes, and read the page after each reload as the live one.

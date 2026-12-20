@@ -317,7 +317,8 @@ export class ConversationPage {
       if (frame !== page.mainFrame()) return;
       this.document++;
       this.foldedBodies.clear();
-      this.clearCapture();
+      // Its own capture alone: `main`'s view beside it keeps the frames its own document took.
+      this.clearOwnCapture();
       this.probesInFlight.clear();
       this.documentProbes.historyProbeErrors.length = 0;
       this.documentProbes.historyProbeResponses.length = 0;
@@ -510,10 +511,14 @@ export class ConversationPage {
   }
 
   clearCapture(): void {
+    this.clearOwnCapture();
+    this.beside?.clearCapture();
+  }
+
+  private clearOwnCapture(): void {
     this.frames.length = 0;
     this.replies.length = 0;
     this.pages.length = 0;
-    this.beside?.clearCapture();
   }
 
   /**

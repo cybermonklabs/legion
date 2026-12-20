@@ -1199,6 +1199,9 @@ export type Report = {
   /** Against `main`'s drawing, each observation where the case's own check fails on `main`'s row
    *  and on the head's: the conditions each fails (`Result`'s `misses`). */
   mainFailsToo?: string[];
+  /** Beside `main`'s view, each failure of an observation that `main`'s view drew otherwise once
+   *  the head's had been read: not judged, as the phase's `main's view held still` report says. */
+  notJudged?: string[];
   /** For the report each phase adds of its page (`PAGE_ROWS`), every row it drew, live and after
    *  the reload. */
   page?: RecordedPage;
@@ -1955,13 +1958,19 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   });
   const through = options.pages === undefined ? "" : " and its pages";
   const held: string[] = [];
+  const heldWhen = new Set<string>();
   const stillDrawn = async (when: string, transport: "frame" | "replay", page: PageRecord) => {
     const again = await mainRun.pageNow(transport);
-    if (JSON.stringify(again) !== JSON.stringify(page)) {
-      held.push(
-        `${when}: main's view drew otherwise after it was recorded, so the two views were not read as one`
-      );
-    }
+    if (JSON.stringify(again) === JSON.stringify(page)) return;
+    const longer = again.rows.length > page.rows.length ? again.rows : page.rows;
+    const at = longer.findIndex(
+      (_, index) => JSON.stringify(again.rows[index]) !== JSON.stringify(page.rows[index])
+    );
+    const what = at < 0 ? "its Send rows" : `row ${at + 1} of the page, ${longer[at]?.id},`;
+    heldWhen.add(when);
+    held.push(
+      `${when}: main's view drew ${what} otherwise after it was recorded, so the two views were not read as one`
+    );
   };
   await mainRun.live();
   await headRun.live();
@@ -1979,7 +1988,7 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
     await stillDrawn(`reload replay${through}`, "replay", replayed);
   }
   main.recorded.push(...mainRun.report());
-  const reports = headRun.report();
+  const reports = headRun.report(heldWhen);
   if (held.length > 0) {
     reports.push({
       baseline: "shown",
@@ -2014,7 +2023,9 @@ type PhaseRun = {
   reload: () => Promise<void>;
   replay: () => Promise<Observation | undefined>;
   pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
-  report: () => Report[];
+  /** The reports; each failure of an observation in `held`, which `main`'s view drew otherwise
+   *  once this view had been read, is kept as not judged (`Report`'s `notJudged`). */
+  report: (held?: ReadonlySet<string>) => Report[];
 };
 
 async function preparePhase({
@@ -2557,7 +2568,7 @@ async function preparePhase({
         12000,
         view.signal
       ),
-    report: () => {
+    report: (held = new Set()) => {
       const live = liveObservation;
       if (live === undefined) throw new Error(`${phase}: the live observation was never made`);
       const liveEarlier = liveEarlierTurns;
@@ -2944,6 +2955,19 @@ async function preparePhase({
           ...(pageUnjudged.length > 0 && { wordsNotCompared: pageUnjudged }),
           phase,
         });
+      }
+      // The settle report names an observation by `unsettled`'s words.
+      const heldBy = (failure: string) =>
+        [...held].some(
+          (when) =>
+            failure.startsWith(`${when}:`) ||
+            failure.startsWith(`the ${when.startsWith("reload") ? "reload" : "live"} observation `)
+        );
+      for (const report of reports) {
+        const notJudged = report.failures.filter(heldBy);
+        if (notJudged.length === 0) continue;
+        report.failures = report.failures.filter((failure) => !heldBy(failure));
+        report.notJudged = notJudged;
       }
       for (const [index, report] of reports.entries()) {
         if (report.failures.length === 0) {

@@ -231,14 +231,16 @@ export function unjudgedLine(
 
 /**
  * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
- * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), and each
- * pair whose words the run did not compare (`unjudgedLine`).
+ * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), each
+ * failure of an observation `main`'s view drew otherwise meanwhile (`notJudged`), and each pair
+ * whose words the run did not compare (`unjudgedLine`).
  */
 export function reportLines(item: Report, expectation: string): string[] {
   return [
     `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
     ...item.failures.map((failure) => `  ${failure}`),
     ...(item.mainFailsToo ?? []).map((both) => `  main fails this check too: ${both}`),
+    ...(item.notJudged ?? []).map((failure) => `  not judged, main's view held still: ${failure}`),
     ...(item.wordsNotCompared ?? []).map((pair) => unjudgedLine(item, pair)),
   ];
 }
