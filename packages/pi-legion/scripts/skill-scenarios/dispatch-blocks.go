@@ -7,7 +7,8 @@
 // the docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
-// of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
+// of VersionBlocks chooses, dispatch-blocks-docs-with-artifact-version-blocks.go,
+// dispatch-blocks-docs-with-version-blocks.go or
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
@@ -97,12 +98,12 @@
 //	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
-//	version-blocks {schema, markdown}: GET /api/v1/artifacts/{id}/versions/{number}?blocks=true of
-//	         a version that stores markdown, read as that route reads the version's own text
-//	         (docs.SkillScenariosVersionBlocks, the version-blocks glue's form): `{version}`, the
-//	         rendering the answer carries and the version's typed blocks as the route lists them,
-//	         `[]` where it holds none; `{refusal}`; or `{}` where the checkout's route reads no
-//	         `blocks` parameter
+//	version-blocks {schema, id, markdown}: GET /api/v1/artifacts/{id}/versions/{number}?blocks=true
+//	         of a version of the artifact id that stores markdown, read as that route reads the
+//	         version's own text (docs.SkillScenariosVersionBlocks, the version-blocks glue's form):
+//	         `{version}`, the rendering the answer carries and the version's typed blocks as the
+//	         route lists them, `[]` where it holds none; `{refusal}`; or `{}` where the checkout's
+//	         route reads no `blocks` parameter
 //	event-query {schema, query}: GET /api/v1/issues/{key}/events' read of query, its raw query
 //	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
 //	ask-state {schema, query}: GET /api/v1/issues/{key}/asks' read of the state it lists by from
@@ -743,12 +744,13 @@ func roundTrip(req request) (answer, error) {
 	return answer{Response: &response{Status: status, Headers: named, Body: string(body)}}, nil
 }
 
-// versionBlocks is the version route's answer of ?blocks=true for a version that stores
-// req.Markdown, through the version-blocks glue's form: the rendering and the typed blocks, the
-// empty list where it lists none, as the route answers them; VersionBlocks' refusal, which the
-// route writes through writeHandlerError; or nothing where the checkout's route reads no blocks.
+// versionBlocks is the version route's answer of ?blocks=true for a version of the artifact
+// req.ID that stores req.Markdown, through the version-blocks glue's form: the rendering and the
+// typed blocks, the empty list where it lists none, as the route answers them; VersionBlocks'
+// refusal, which the route writes through writeHandlerError; or nothing where the checkout's
+// route reads no blocks.
 func versionBlocks(req request) (answer, error) {
-	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
+	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.ID, req.Markdown)
 	if err != nil {
 		return refused(err), nil
 	}

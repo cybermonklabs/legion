@@ -921,14 +921,19 @@ export class DispatchParser {
     return RoundTripped.parse(this.#call("round-trip", { route, body })).response;
   }
 
-  /** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version that
-   *  stores `markdown`, as the build's own route reads that text (dispatch-blocks.go
-   *  `version-blocks`): the rendering the answer carries and the version's typed blocks
-   *  (VersionBlocksRead), or Dispatch's refusal of the text; undefined where the build's route reads
-   *  no `blocks`, a commit whose docs package declares no VersionBlocks
-   *  (VERSION_BLOCKS_GLUE), which answers the version as it answers it without one. */
-  versionBlocks(markdown: string): VersionBlocksRead | ParserRefusal | undefined {
-    const answer = this.#call("version-blocks", { markdown });
+  /** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version of the
+   *  artifact `artifactId` that stores `markdown`, as the build's own route reads that text
+   *  (dispatch-blocks.go `version-blocks`): the rendering the answer carries and the version's
+   *  typed blocks (VersionBlocksRead), or Dispatch's refusal of the text; undefined where the
+   *  build's route reads no `blocks`, a commit whose docs package declares no VersionBlocks
+   *  (VERSION_BLOCKS_GLUE), which answers the version as it answers it without one. A build whose
+   *  VersionBlocks reads the artifact gives each typed block the markdown names no id for the id
+   *  the artifact and the block's content derive. */
+  versionBlocks(
+    artifactId: string,
+    markdown: string
+  ): VersionBlocksRead | ParserRefusal | undefined {
+    const answer = this.#call("version-blocks", { id: artifactId, markdown });
     const refused = Refused.safeParse(answer);
     if (refused.success) return refused.data.refusal;
     const read = VersionRead.safeParse(answer);

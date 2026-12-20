@@ -855,7 +855,7 @@ export class RunMemory {
       }
       if (sub === "versions" && name !== undefined && part === undefined) {
         const version = doc.versions.find((entry) => String(entry.number) === name);
-        return version === undefined ? undefined : this.#version(version, query);
+        return version === undefined ? undefined : this.#version(id, version, query);
       }
       return undefined;
     }
@@ -895,16 +895,20 @@ export class RunMemory {
     return this.#documentReads.capturedBlocks(pathname, query);
   }
 
-  /** One version of a document as GET /api/v1/artifacts/{id}/versions/{number} answers it with
-   *  `query`, of which that route reads `download` and `blocks`, each only as `true`
-   *  (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a text's
-   *  markdown with that markdown's sha256; for `blocks=true`, the version's own rendering, with its
-   *  sha256 and its size, and its typed blocks, as the case's parser's build of that route reads
-   *  them (dispatch-blocks.ts versionBlocks), or that read's refusal, and the text as without it
-   *  where the build's route reads no `blocks`. Undefined for a version whose text or bytes the
+  /** One version of the document `artifactId` as GET /api/v1/artifacts/{id}/versions/{number}
+   *  answers it with `query`, of which that route reads `download` and `blocks`, each only as
+   *  `true` (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a
+   *  text's markdown with that markdown's sha256; for `blocks=true`, the version's own rendering,
+   *  with its sha256 and its size, and its typed blocks, as the case's parser's build of that route
+   *  reads them (dispatch-blocks.ts versionBlocks), or that read's refusal, and the text as without
+   *  it where the build's route reads no `blocks`. Undefined for a version whose text or bytes the
    *  run's memory does not hold (a captured one), for `download=true`, whose answer carries headers
    *  a ServedRead does not, and for a query naming any other key. */
-  #version(version: HeldVersion, query: URLSearchParams): ServedRead | undefined {
+  #version(
+    artifactId: string,
+    version: HeldVersion,
+    query: URLSearchParams
+  ): ServedRead | undefined {
     if ([...query.keys()].some((key) => key !== "blocks" && key !== "download")) return undefined;
     if (query.get("download") === "true") return undefined;
     if (version.bytes !== undefined) {
@@ -916,7 +920,9 @@ export class RunMemory {
     }
     if (version.markdown === undefined) return undefined;
     const read =
-      query.get("blocks") === "true" ? this.#parser.versionBlocks(version.markdown) : undefined;
+      query.get("blocks") === "true"
+        ? this.#parser.versionBlocks(artifactId, version.markdown)
+        : undefined;
     if (read !== undefined && isRefusal(read)) return jsonRead(read.body, read.status);
     const markdown = read?.markdown ?? version.markdown;
     return jsonRead({

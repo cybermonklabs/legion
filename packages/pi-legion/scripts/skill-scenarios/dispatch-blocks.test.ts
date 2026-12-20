@@ -52,8 +52,10 @@ import {
   layoutGlue,
   parserDeclarations,
   READ_BACK_GLUE,
+  REPLACE_PARSE_GLUE,
   ROLE_NAME_GLUE_SOURCES,
   readBackGlue,
+  replaceParseGlue,
   roleNameGlue,
   SCHEMA_GLUE,
   schemaGlue,
@@ -245,12 +247,12 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The module declares what the ask-state, coverage and block-id glues read, which have no form for
-// a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests' parser is built from and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
-// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
-// (REPOSITORY_BUILD), which that build is stamped with.
+// The module declares what the ask-state, coverage, replace-parse and block-id glues read, which
+// have no form for a package that declares none of it, so the selector chooses a form of each and
+// Go runs. The control is this repository's envoy module, which the tests' parser is built from
+// and which declares writeHandlerError with the request and the four names DOCS_NAMES lists: built
+// by the test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null
+// id (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -259,7 +261,7 @@ test(
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) { return live, nil, pmdoc.WrittenReadBack{}, nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
@@ -378,9 +380,13 @@ test("the docs glue's form is the one whose names the module's docs package decl
   );
 });
 
-/** VersionBlocks as every docs package Dispatch served a case declares it. */
+/** VersionBlocks as each docs package Dispatch served a case declares it: of the stored text
+ *  alone, and of the artifact and the stored text, whose blocks without a written id take the id
+ *  the artifact and their content derive. */
 const VERSION_BLOCKS_DECLARED =
   "func VersionBlocks(stored string) (string, []model.ArtifactBlock, error)";
+const ARTIFACT_VERSION_BLOCKS_DECLARED =
+  "func VersionBlocks(artifactID, stored string) (string, []model.ArtifactBlock, error)";
 
 /** A module of Dispatch's name whose docs package holds `declaration`, where given, in one Go
  *  file, and a test file that declares VersionBlocks as the declaring form calls it. */
@@ -399,14 +405,18 @@ function versionBlocksModule(declaration?: string): string {
 // Catches: a version-blocks glue's form chosen by anything but how the module's docs package
 // declares VersionBlocks: a module that declares none given the form that calls it, which does
 // not build there; one that declares it given the form that reads no blocks, so a version read
-// with ?blocks=true is answered without them; a test file's or a comment's declaration taken for
-// the package's; or a module that declares it in another way given a form anyway rather than
-// refused naming what it declares. The control is this repository's envoy module, which declares
-// it.
+// with ?blocks=true is answered without them; one that declares it of the artifact and the text
+// given the form that calls it of the text alone, or the reverse, which does not build there; a
+// test file's or a comment's declaration taken for the package's; or a module that declares it in
+// another way given a form anyway rather than refused naming what it declares. The control is
+// this repository's envoy module, which declares it of the artifact and the text.
 test("the version-blocks glue's form is the one the docs package's VersionBlocks chooses, and another declaration is a rig error", () => {
   const commit = "e".repeat(40);
-  const { declared, undeclared } = VERSION_BLOCKS_GLUE.forms;
-  expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const { declared, artifact, undeclared } = VERSION_BLOCKS_GLUE.forms;
+  expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(artifact.source);
+  expect(
+    versionBlocksGlue(versionBlocksModule(`${ARTIFACT_VERSION_BLOCKS_DECLARED} {}`), commit)
+  ).toBe(artifact.source);
   expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
     declared.source
   );
@@ -1043,11 +1053,15 @@ test("the upload-precondition glue's selected forms build, and the declaring for
   expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
-/** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
- *  where `declares`, a VersionBlocks of Dispatch's signature that answers from what it is given,
- *  and holds the version-blocks glue's form `form`, else the one its declaration chooses
+/** A module of Dispatch's name, planted here and no served commit's, whose docs package declares
+ *  a VersionBlocks of Dispatch's signature that answers from what it is given, of the stored text
+ *  alone (`stored`) or of the artifact and the stored text (`artifact`), or none (`none`), and
+ *  holds the version-blocks glue's form `form`, else the one its declaration chooses
  *  (versionBlocksGlue), at the path a build places it, beside a probe that calls that form once. */
-function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): string {
+function versionBlocksProbeModule(
+  declares: "stored" | "artifact" | "none",
+  form?: VersionBlocksGlue
+): string {
   const module = fresh();
   const write = (file: string, lines: readonly string[]) => {
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
@@ -1061,18 +1075,23 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
     '\tID string `json:"id"`',
     "}",
   ]);
+  const declarations = {
+    stored: [
+      `${VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
+      "}",
+    ],
+    artifact: [
+      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + artifactID + " " + stored, []model.ArtifactBlock{{ID: artifactID}}, nil',
+      "}",
+    ],
+  } as const;
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares
-      ? [
-          "",
-          `import "${DISPATCH}/model"`,
-          "",
-          `${VERSION_BLOCKS_DECLARED} {`,
-          '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
-          "}",
-        ]
-      : []),
+    ...(declares === "none"
+      ? []
+      : ["", `import "${DISPATCH}/model"`, "", ...declarations[declares]]),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -1084,30 +1103,42 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
     `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
-    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
+    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("artifact-1", "stored")',
     "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
     "}",
   ]);
   return module;
 }
 
-// Each selected form builds; the declaring form cannot build without VersionBlocks, and the
+// Each selected form builds; the form of the artifact and the text gives VersionBlocks the
+// artifact it is given; each declaring form builds only beside its own declaration; and the
 // undeclared form reads no blocks.
-test("the version-blocks glue's selected forms build, and the declaring form requires VersionBlocks", () => {
-  const called = runProbe(versionBlocksProbeModule(true));
-  expect(called.exitCode, called.stderr).toBe(0);
-  expect(JSON.parse(called.stdout)[2]).toBe(true);
-  expect(JSON.parse(called.stdout)[0]).toStartWith("rendered ");
+test("the version-blocks glue's selected forms build, and each declaring form requires its VersionBlocks", () => {
+  const withArtifact = runProbe(versionBlocksProbeModule("artifact"));
+  expect(withArtifact.exitCode, withArtifact.stderr).toBe(0);
+  expect(JSON.parse(withArtifact.stdout)).toEqual([
+    "rendered artifact-1 stored",
+    [{ id: "artifact-1" }],
+    true,
+    null,
+  ]);
 
-  const none = runProbe(versionBlocksProbeModule(false));
+  const called = runProbe(versionBlocksProbeModule("stored"));
+  expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+
+  const none = runProbe(versionBlocksProbeModule("none"));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const mismatched = runProbe(
-    versionBlocksProbeModule(false, VERSION_BLOCKS_GLUE.forms.declared.source)
-  );
+  const { declared, artifact } = VERSION_BLOCKS_GLUE.forms;
+  const mismatched = runProbe(versionBlocksProbeModule("none", declared.source));
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: VersionBlocks");
+
+  const textAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
+  expect(textAlone.exitCode).not.toBe(0);
+  expect(textAlone.stderr).toContain("too many arguments in call to VersionBlocks");
 });
 
 /** The pmdoc and model packages a planted module holds for the declared glues' probes: the types
@@ -2325,4 +2356,105 @@ test("node-tree coverage is selected only for its exact declaration without an u
     )
   );
   expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
+});
+
+/** parseWrittenReplacing as a commit's docs package declares it, each answering a node that names
+ *  what it was given, or a refusal of the markdown "refused". */
+const REPLACE_PARSE_DECLARATIONS = {
+  standIns: [
+    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {",
+    '\tif markdown == "refused" {',
+    '\t\treturn nil, nil, pmdoc.WrittenReadBack{}, errors.New("parseWrittenReplacing refused")',
+    "\t}",
+    '\treturn &pmdoc.Node{Type: live.Type + " " + markdown}, &pmdoc.StandIns{}, pmdoc.WrittenReadBack{}, nil',
+    "}",
+  ],
+  readBack: [
+    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {",
+    '\tif markdown == "refused" {',
+    '\t\treturn nil, pmdoc.WrittenReadBack{}, errors.New("parseWrittenReplacing refused")',
+    "\t}",
+    '\treturn &pmdoc.Node{Type: live.Type + " " + markdown}, pmdoc.WrittenReadBack{}, nil',
+    "}",
+  ],
+  other: [
+    "func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {",
+    '\treturn nil, errors.New("parseWrittenReplacing refused")',
+    "}",
+  ],
+} as const;
+
+/** A planted module whose pmdoc package declares StandIns and WrittenReadBack and whose docs
+ *  package declares parseWrittenReplacing as `form` names (REPLACE_PARSE_DECLARATIONS), beside a
+ *  Probe that parses "markdown" and "refused" over a live node through the replace-parse glue's
+ *  form. */
+function replaceParseModule(form: keyof typeof REPLACE_PARSE_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/pmdoc/written.go": [
+      "package pmdoc",
+      "",
+      "type StandIns struct{}",
+      "type WrittenReadBack struct{}",
+    ],
+    "internal/dispatch/docs/tree.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      ...REPLACE_PARSE_DECLARATIONS[form],
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import "${DISPATCH}/pmdoc"`,
+      "",
+      "func Probe() []any {",
+      "\tanswers := []any{}",
+      '\tfor _, markdown := range []string{"markdown", "refused"} {',
+      '\t\ttree, err := skillScenariosParseReplacing(&pmdoc.Node{Type: "live"}, markdown)',
+      "\t\tanswers = append(answers, tree, text(err))",
+      "\t}",
+      "\treturn answers",
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// Catches: the replace-parse glue's form chosen by anything but how the docs package declares
+// parseWrittenReplacing, so the shared upload path does not build against this repository's
+// checkout, whose parse answers the stand-ins, or against a served commit's, whose parse answers
+// the tree and its read-back alone; a form that drops the parse's tree or its refusal; or a
+// declaration of another shape given a form rather than refused naming it. The control is this
+// repository's envoy module, which declares the parse with its stand-ins.
+test("the replace-parse glue's form is the one parseWrittenReplacing's declaration chooses, and another declaration is a rig error", () => {
+  const commit = "8".repeat(40);
+  const { standIns, readBack } = REPLACE_PARSE_GLUE.forms;
+  expect(replaceParseGlue(ENVOY_MODULE, commit)).toBe(standIns.source);
+  const answering = replaceParseModule("standIns");
+  const reading = replaceParseModule("readBack");
+  expect([answering, reading].map((module) => replaceParseGlue(module, commit))).toEqual([
+    standIns.source,
+    readBack.source,
+  ]);
+  const other = replaceParseModule("other");
+  expect(() => replaceParseGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its replace-parse glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of parseWrittenReplacing: ${REPLACE_PARSE_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[REPLACE_PARSE_GLUE.placed, source]], "docs"));
+  for (const module of [answering, reading]) {
+    const called = probe(module, replaceParseGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual([
+      { Type: "live markdown" },
+      "",
+      null,
+      "parseWrittenReplacing refused",
+    ]);
+  }
+  const mismatched = probe(replaceParseModule("readBack"), standIns.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("assignment mismatch");
 });

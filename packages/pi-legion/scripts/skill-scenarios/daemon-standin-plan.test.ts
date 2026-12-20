@@ -315,7 +315,7 @@ test("register_plan of a plan the run wrote through the replay's Dispatch is ans
     const stored = z
       .object({ markdown: z.string() })
       .parse(JSON.parse(String(version?.body))).markdown;
-    const listed = writes.memory.parser().versionBlocks(stored);
+    const listed = writes.memory.parser().versionBlocks(artifactId, stored);
     if (listed === undefined || isRefusal(listed))
       throw new Error("the tests' parser lists no blocks of the plan's version");
     expect(listed.blocks.map(({ id, type }) => [id, type])).toEqual([["build", "plan_task"]]);

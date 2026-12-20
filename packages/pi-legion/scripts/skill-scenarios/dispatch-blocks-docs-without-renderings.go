@@ -50,13 +50,14 @@ const SkillScenariosDocsGlue = "SeedText's and ReplaceText's steps"
 // SkillScenariosSeed is the markdown a new document's seed of markdown stores, or the refusal that
 // seed makes of the text before it reads the database: SeedText's steps of the text, in its order
 // (docs/mutation.go): its parse over no live document, as an upload is taken
-// (parseWrittenReplacing, docs/tree.go), its asks' content rule (the written-ask glue's
+// (parseWrittenReplacing, docs/tree.go, through the replace-parse glue's
+// skillScenariosParseReplacing), its asks' content rule (the written-ask glue's
 // skillScenariosSeedAsks), its render with each block's offsets (renderTreeWithOffsets,
 // docs/tree.go) and the weigh of that rendering against the limits one document holds, against no
 // rendering before it (weighRendering, docs/growth.go). Its steps after them read the database
 // (refuseBlockPointers, refuseCICheckBlocks).
 func SkillScenariosSeed(markdown string) (string, error) {
-	tree, _, err := parseWrittenReplacing(nil, markdown)
+	tree, err := skillScenariosParseReplacing(nil, markdown)
 	if err != nil {
 		return "", err
 	}
