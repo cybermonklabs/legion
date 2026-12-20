@@ -56,7 +56,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) ||
+	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}
@@ -109,6 +109,22 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	return registered, nil, nil
 }
 
+// resumesAnotherStream reports whether body's resume point names a stream other than the one the
+// kept registration's answer names (listenerwire.DeliveryAnswer.StreamID). The full path answers
+// such a point a gap whatever consumer it finds (sessionDelivery.resumeGap), and the kept answer
+// holds the stream's identity to compare it with, so the registration takes the full path at the
+// cost of no read. A point of the kept answer's stream past the stream's end is answered a gap by
+// the full path only after a read of the stream, which the unchanged path does not make, so the
+// unchanged path answers it gap false, as listenerwire.DeliveryAnswer.Gap says.
+func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeRequest) bool {
+	resume := subscribeDelivery(body).Resume
+	if resume == nil || resume.StreamID == "" {
+		return false
+	}
+	answer := k.registered.delivery.answer
+	return answer == nil || resume.StreamID != answer.StreamID
+}
+
 // heldUncaptured uses the response's private-topic and left-out rules, with only the deployed
 // subjects already held by this listener. It never asks the stream for another read.
 func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, plan store.InterestPlan) map[string]struct{} {
@@ -142,6 +158,10 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
 	}
+	// A delivery warning names the failure of the session's last consumer create, which this full
+	// registration made again (keptCreate.warning): it is said once, by the registration that made
+	// the create again, and an unchanged heartbeat makes no create to warn of.
+	registered.delivery.warnings = nil
 	for topic := range uncaptured {
 		if plannedOut(body.SessionID, topic, registered.plan) {
 			delete(uncaptured, topic)
@@ -164,7 +184,9 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 }
 
 // registrationLogLevel is the level of the lines a registration writes of its own: Info on the
-// full path, and Debug on the unchanged path, which writes no Info line.
+// full path, and Debug on the unchanged path, which writes no Info line naming its session. The
+// accepted line each 200 writes (listener registration accepted) names no session and is at Info
+// on both paths.
 func registrationLogLevel(unchanged bool) slog.Level {
 	if unchanged {
 		return slog.LevelDebug

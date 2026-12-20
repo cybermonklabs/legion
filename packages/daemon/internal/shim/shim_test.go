@@ -116,9 +116,19 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	}
 }
 
+// The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
+// completion, and a turn that ended in a provider error.
+const (
+	fakePromptNoTurn   = "fake: no turn"
+	fakePromptTurnRuns = "fake: the turn runs"
+	fakePromptTurnErrs = "fake: the turn errs"
+)
+
 // fakeOMP answers a prompt with OMP's own sequence — the ack, then the turn — records every line
 // it reads, and reports on its stdout what the tests need to see from inside the child: that it
-// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. With FAKE_OMP_SCRIPT it
+// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A prompt's message picks
+// its turn: "hold" leaves the turn running, and fakePromptNoTurn, fakePromptTurnRuns and
+// fakePromptTurnErrs end the prompt with the prompt_result each names. With FAKE_OMP_SCRIPT it
 // also runs a script of frames once it is ready (runScript).
 func fakeOMP() int {
 	var mu sync.Mutex
@@ -214,8 +224,18 @@ func fakeOMP() int {
 		switch frame.Type {
 		case "prompt":
 			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"prompt","success":true}`, frame.ID))
+			if frame.Message == fakePromptNoTurn {
+				emit(fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":false,"status":"error","error":{"message":"no model","retryable":false}}`, frame.ID))
+				break
+			}
 			emit(`{"type":"agent_start"}`)
-			if frame.Message != "hold" {
+			switch frame.Message {
+			case "hold":
+			case fakePromptTurnRuns:
+				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"completed"}`, frame.ID))
+			case fakePromptTurnErrs:
+				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"error","error":{"message":"overloaded","httpStatus":529,"retryable":true}}`, frame.ID))
+			default:
 				emit(`{"type":"agent_end"}`)
 			}
 		case "fake_end_turn":
@@ -1697,7 +1717,7 @@ func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) 
 					t.Fatalf("jj never ran: %v", err)
 				}
 				identity := []string{"JJ_USER=" + tc.request.JJUser, "JJ_EMAIL=" + tc.request.JJEmail}
-				read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
+				read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace}, identity...)
 				metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
 				want := read
 				if tc.ok {
@@ -1807,7 +1827,7 @@ func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
 				t.Fatalf("the PATH's jj never ran: %v", err)
 			}
 			identity := []string{"JJ_USER=" + request.JJUser, "JJ_EMAIL=" + request.JJEmail}
-			read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
+			read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace}, identity...)
 			metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
 			if want := strings.Join(append(read, metaedit...), "\n") + "\n"; string(invocation) != want {
 				t.Fatalf("the PATH's jj ran as\n%s\nwant the read, then the shared metaedit, under the requested identity\n%s", invocation, want)
@@ -1924,6 +1944,55 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 				t.Fatalf("the adopted working copy's parent is %q, want the described commit %s kept, authored by implementer", parent, pushed)
 			}
 		})
+	}
+}
+
+// Each jj command run without --ignore-working-copy first snapshots the working copy, which on the
+// checkout of a large repository under a slow filesystem takes about a minute. The adoption's read
+// of whether the working copy is described needs no snapshot, since a snapshot changes no
+// description, so the adoption of the issue's own working copy snapshots only in the change it
+// runs. Here the shim's jj writes a file into the working copy before each command, so each command
+// that snapshots records an operation.
+func TestAdoptWorkingCopySnapshotsTheWorkingCopyOnlyToChangeIt(t *testing.T) {
+	useCommandBudget(t)
+	jj := fixturegit.CompiledJJ(t)
+	home, workspace := t.TempDir(), t.TempDir()
+	fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
+		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
+	snapshots := func() int {
+		t.Helper()
+		command := exec.Command(jj, "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "-R", workspace)
+		command.Dir = workspace
+		command.Env = fixtureenv.Isolated(home)
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("jj op log: %v", err)
+		}
+		return strings.Count(string(output), "snapshot working copy\n")
+	}
+	bin := t.TempDir()
+	edit := "mktemp " + shellprefix.Literal(filepath.Join(workspace, "edit-XXXXXX")) + " >/dev/null\n"
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\n"+edit+"PATH=\"${PATH#*:}\" exec "+shellprefix.Literal(jj)+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	before := snapshots()
+
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	cfg := config(t, path, child)
+	cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
+	if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
+		t.Fatalf("the shim answered %#v, want a successful adoption", got)
+	}
+	if got := snapshots() - before; got != 1 {
+		t.Fatalf("the adoption took %d snapshots of the working copy, want 1, its change's", got)
 	}
 }
 
@@ -2332,6 +2401,69 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 	}
 	if !reflect.DeepEqual(prompts, []string{"r1", "r4"}) {
 		t.Fatalf("OMP was prompted with %v, want [r1 r4]: d1 once, d2 once", prompts)
+	}
+}
+
+// The daemon sends a task under one delivery id for as long as the task waits. So the shim
+// forgets a delivery once OMP's result says its prompt ran no turn, or that its turn ended in an
+// error: the daemon's next send of that id must reach OMP as a real prompt. A delivery whose turn
+// ran to its result stays, and a send of it again is answered from the record, the turn's start,
+// end and result replayed, so a daemon that missed that turn learns how it ended.
+func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	run(t, config(t, path, child), newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	ack := func(id string) shimwire.Response {
+		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
+	}
+	noTurn := func(id string) shimwire.PromptResult {
+		return shimwire.PromptResult{ID: id, Status: "error", Error: &shimwire.PromptError{Message: "no model"}}
+	}
+	erred := func(id string) shimwire.PromptResult {
+		return shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "error",
+			Error: &shimwire.PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}
+	}
+
+	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: fakePromptNoTurn})
+	p.expect(t, ack("r1"))
+	p.expect(t, noTurn("r1"))
+	// The next prompt goes behind the resend at once, so a resend the shim answers from its
+	// record shows as the next prompt's answer where the resend's own result should be.
+	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: fakePromptNoTurn})
+	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d2", Message: fakePromptTurnErrs})
+	p.expect(t, ack("r2"))
+	p.expect(t, noTurn("r2"))
+
+	p.expect(t, ack("r3"))
+	p.expect(t, shimwire.AgentStart{})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, erred("r3"))
+	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: fakePromptTurnRuns})
+	p.expect(t, ack("r4"))
+	p.expect(t, shimwire.AgentStart{})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.PromptResult{ID: "r4", AgentInvoked: true, Status: "completed"})
+
+	p.send(t, shimwire.Prompt{ID: "r5", DeliveryID: "d2", Message: fakePromptTurnRuns})
+	p.send(t, shimwire.Prompt{ID: "r6", DeliveryID: "d3", Message: fakePromptNoTurn})
+	p.expect(t, ack("r5"))
+	p.expect(t, shimwire.AgentStart{DeliveryID: "d2"})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.PromptResult{ID: "r5", AgentInvoked: true, Status: "completed"})
+	p.expect(t, ack("r6"))
+	p.expect(t, noTurn("r6"))
+
+	var prompts []string
+	for _, frame := range child.received(t) {
+		if prompt, ok := frame.(shimwire.Prompt); ok {
+			prompts = append(prompts, prompt.ID)
+		}
+	}
+	if !reflect.DeepEqual(prompts, []string{"r1", "r2", "r3", "r4", "r6"}) {
+		t.Fatalf("OMP was prompted with %v, want [r1 r2 r3 r4 r6]: d1 again after its result ran no turn, d2 again after its turn erred, and not after its turn ran", prompts)
 	}
 }
 

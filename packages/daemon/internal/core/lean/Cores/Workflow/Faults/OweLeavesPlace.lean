@@ -1,0 +1,383 @@
+import Cores.Workflow.Proofs
+
+/-!
+# OweLeavesPlace: a lost role's stale report taken, its owe left behind
+
+LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a step whose role or model is gone fails to start, and
+the start the core owes stays in `Owed` with no run. Two fixes keep that owe from being misread, and with them `runsAt`
+counts only a task that runs its step (`runsStep`):
+
+1. a task that leaves a place moots each start still owed to it there, no longer wanted (`moveOn`, `returnWork` and
+   `returnInput`, through `leftFrom`);
+2. a report read against a run whose entry is below a start owed at that task's place and role is refused
+   `HANDOFF_RUN_SUPERSEDED`, its key unspent (rule 7a).
+
+`reportWith` is the copy's `report` with three switches: whether rule 7a is read, the `runsAt` the rules read, and the
+move on the passing phases call. The plants:
+
+- `before`: as at #10082's 0d2156a2: no rule 7a, `runsAtBefore` (any running task at the phase and role counts) and
+  `moveOnBefore` (a move on leaves the owes of the place it leaves).
+- `countsRefused`: only `runsAt` as before.
+
+Path (a), `stale`: task `a` stands at its tester place 3 again; the start owed there at entry 2 (`owedT`) has no run,
+and the record still holds the tester's run of entry 1. The old tester claim reports entry 1 with a pass. The copy
+refuses it `HANDOFF_RUN_SUPERSEDED`, unspent, and `owedT` stays with `a` at place 3 (`control_owe_stays`). `before`
+takes it: `a` moves to place 4 and `owedT` stays open with `a` away from place 3 (`fires_a`). `refutes_a`: R9's rule 7a
+clause refuses `before`.
+
+Path (b), `twoTasks`: task `a`'s checker start at place 1 is owed at entry 2 with no run (`owedA`); task `b`'s checker
+step is behind it, and `b` stands at its step `x`. The checker claim of `b`'s run reports a pass. The copy finds no task
+that runs the checker's step: rule 10 refuses it `HANDOFF_NOT_CURRENT_PHASE`, spent, as main does (main stopped `a`).
+`countsRefused` counts `a`, takes the report as the current step's and moves `b` on from `x` (`fires_b`). `refutes_b`:
+R9's rule 10 clause refuses `countsRefused`.
+
+Controls: where the task's own run of the owed entry is in the record, a report of it is taken as before the decision,
+and both plants are the copy (`control_current_a`, `control_current_b`); and an owe at the place its task stands at
+stays where the step does not move that task (`control_owe_stays`).
+-/
+
+namespace Workflow.Faults.OweLeavesPlace
+
+open Workflow
+
+/-- `runsAt` before the decision: any running task standing at `p` with `role` on its place counts. -/
+def runsAtBefore (s : State) (p : Phase) (role : String) : Bool := Id.run do
+  for t in s.tasks do
+    let (step, ok) := stepAt t t.«at»
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role then
+      return true
+  return false
+
+/-- `moveOn` before the decision: it writes the task's next place and keeps the owes of the place it left. -/
+def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
+  Id.run do
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let (held, st) := passAttested st ti
+  if held then
+    if !waited then
+      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+    return st
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  if t.«at» + 1 > Int64.ofNat t.line.length then
+    t := { t with state := doneState st.s t }
+    st := forgetRunningAgent st t.id
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := tellEnded st ended
+  else
+    t := { t with «at» := t.«at» + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := enter st t false carried "" ended
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+  return st
+
+/-- The copy's `report` with rule 7a read or not (`rule7a`), the `runsAt` its rules read (`runs`) and the move on its
+passing phases call (`move`). -/
+def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
+    (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping)
+    (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
+  let mut st : Stepping := { s, effects := [], «at» }
+  if r.returnTo < 0 then
+    return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
+  if r.serving == 0 then
+    let (ti, found) := taskIndex s.tasks r.task
+    if found then
+      return servesNoRun st (s.tasks.getD ti default) r
+  else if r.serving != s.generation || r.generation != s.generation then
+    let mut reported := r.serving
+    if reported == s.generation then
+      reported := r.generation
+    return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
+  if r.role == Architect then
+    return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
+  let (ti, found) := taskIndex s.tasks (scopeTask s r)
+  if !found then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
+  let t := s.tasks.getD ti default
+  if t.state == TaskPassed then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
+  let stands := standing t
+  let place := rolePlace t r.role
+  let mut row := rowAt s.rows t.id place r.role
+  let (entry, ran) := entryRun s.runs t.id place r.role
+  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  if place == 0 && ran then
+    row := rowAt s.rows entry.task entry.place r.role
+  let mut worker := entry.claim
+  let (_, ok) := stepAt t place
+  if ok && !ran then
+    worker := claimOf s t place
+  if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
+    return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if rule7a && superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
+  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
+    if !runs s stands r.role then
+      return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    else if r.entry > entry.entry then
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
+    let (word, _) := handoffOf stands
+    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
+    if clause != "" then
+      let (step, _) := stepAt t entry.place
+      let owed : Owe := { (default : Owe) with
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
+        entry := entry.entry, movedBack := entry.movedBack }
+      if runsFreeAt s.tasks entry.task entry.place then
+        if owes s.owed r.claim entry then
+          st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
+        else
+          st := owe st EffectOweEntry owed
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
+  let reported := reportedPhase s r stands
+  let current := reported == stands && (stands != StepPhase || runs s StepPhase r.role)
+  if !current && !leftItsPhase s t row entry r then
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if s.lingers then
+    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
+  if r.returnTo > 0 then
+    let mut site := stepOfRole t r.role
+    if current then
+      site := t.«at»
+    let words := returnRefusal s.issue t site reported r.returnTo
+    if words != "" then
+      return refuseSpent st r "RETURN_REFUSED" words
+  let (words, fenced) := mergedForwardRefusal s t r reported current
+  if fenced then
+    return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
+  let lateReview := current && lateReviewReport s t row entry r
+  let (kept, code, words) := attestationOf s t row entry r current lateReview
+  if code != "" then
+    return refuse st 409 code words
+  let (word, writer) := handoffOf reported
+  let mut word := word
+  let takes := word != "" && writer == r.role
+  if takes && r.body == "" then
+    return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
+  if !takes && r.body != "" then
+    return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
+  let endsRetro := current && stands == Retro
+  if endsRetro && r.rating == 0 && r.mustRate then
+    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
+  if !endsRetro && r.rating != 0 then
+    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row r.role }
+  st := spend st r
+  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
+  row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
+  row := { row with completed := «at», failedTasks := r.failedTasks }
+  if endsRetro then
+    row := { row with rating := r.rating, reason := r.reason }
+  let deferred := current && technicalReadOwed s t row
+  if deferred then
+    row := { row with decision.deferred := deferredStuck s.pullRequest row }
+  st := { st with s.rows := putRow st.s.rows row }
+  st := { st with s.movedAt := «at» }
+  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+    o.entry == entry.entry) Core.Advanced
+  if current && s.attests then
+    st := keepAttestations st ti r kept
+  if !current then
+    if r.role == Merger && stands == Verifying && s.mergerOwed then
+      st := { st with s.mergerOwed := false }
+      st := mergerCompleted st r entry
+    if row.record != "" then
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
+    return settleStep st
+  if !takes then
+    word := ""
+  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+  if lateReview then
+    let (run, _) := reportedRun s r
+    st := tellLateReview st ti run.entry carried row
+    if row.record != "" then
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role,
+          claim := row.claim, entry := entry.entry, record := row.record } }).2
+    return settleStep st
+  let (ended, worked) := endingOf s t stands row entry
+  let pr := s.pullRequest
+  if stands == Planning || stands == Retro then
+    st := move st ti carried ended worked
+  else if stands == Implementing then
+    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t r.commit pr
+    else if appliesImplementation pr then
+      st := move st ti carried ended worked
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+    if r.verdict == VerdictPass then
+      st := move st ti carried ended worked
+    else if r.verdict == VerdictFail then
+      st := returnWork st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing then
+    st := settleRound st ti row before «at» carried ended worked
+  if stands == Retro && r.rating != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectRateRetro
+      step := { (default : StepRecord) with
+        task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
+        reason := r.reason } }).2
+  if deferred then
+    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
+  return settleStep st
+where
+  settleStep (st : Stepping) : State × List Effect :=
+    let st := settleAttestations st
+    (st.s, st.effects)
+
+/-- The copy as at #10082's 0d2156a2: no rule 7a, every running task counts for `runsAt`, and a move on keeps the owes
+of the place it leaves. -/
+def before (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then reportWith false runsAtBefore moveOnBefore s e.«at» e.report else Workflow.step s e
+
+/-- The copy, but `runsAt` counts a task whose owed start has no run. -/
+def countsRefused (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then reportWith true runsAtBefore moveOn s e.«at» e.report else Workflow.step s e
+
+/-! ## Path (a): a stale report at a place its task returned to -/
+
+/-- The tester's start owed to task `a` at place 3, entry 2: refused, its run not in the record. -/
+def owedT : Owed := { effect := 9, claim := "t", task := "a", place := 3, role := Tester, entry := 2 }
+
+/-- Task `a` at its tester place 3 again, `owedT` owed, the tester's run of entry 1 still in the record. -/
+def stale : State := { Witness.at_ 3 with owed := [owedT], lastEffect := 9 }
+
+/-- The old tester claim's report of entry 1, a pass. -/
+def staleReport : Report := Witness.tester VerdictPass
+
+/-- The copy refuses the stale report `HANDOFF_RUN_SUPERSEDED`, unspent, and changes nothing else; `before` takes it,
+moves `a` to place 4 and leaves `owedT` open with `a` away from place 3. -/
+theorem fires_a :
+    (Workflow.step stale (NewReport 200 staleReport)).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectRefuse, "HANDOFF_RUN_SUPERSEDED")] ∧
+    (Workflow.step stale (NewReport 200 staleReport)).1 = { stale with lastEffect := stale.lastEffect + 1 } ∧
+    (before stale (NewReport 200 staleReport)).2.any (·.kind == EffectEndStep) = true ∧
+    owedT ∈ (before stale (NewReport 200 staleReport)).1.owed ∧
+    ((before stale (NewReport 200 staleReport)).1.tasks.getD 0 default).«at» = 4 := by
+  decide +kernel
+
+/-- CLOSED: R9's rule 7a clause refuses `before`: `stale`'s report is read against a superseded run, and `before`'s
+answer is no lone refusal. -/
+theorem refutes_a : ¬ ValidReportAdvances before := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
+    -, h38⟩ := ValidReportAdvances.at h stale 200 staleReport
+  obtain ⟨-, f, hf, -⟩ := h38 (by decide +kernel)
+  have hl : (before stale (NewReport 200 staleReport)).2.length = 1 := by rw [hf]; rfl
+  exact absurd hl (by decide +kernel)
+
+/-- Control: the copy keeps an owe at the place its task stands at where the step does not move the task: after its
+refusal `owedT` is still owed and `a` still stands at place 3. -/
+theorem control_owe_stays :
+    owedT ∈ (Workflow.step stale (NewReport 200 staleReport)).1.owed ∧
+    ((Workflow.step stale (NewReport 200 staleReport)).1.tasks.getD 0 default).«at» = 3 := by
+  decide +kernel
+
+/-- Task `a` at place 3, the tester's run of entry 2 in the record and its start owed. -/
+def fresh : State :=
+  { Witness.at_ 3 with
+    runs := Witness.runs.take 2 ++ [Witness.run 3 Tester "t" 2],
+    owed := [{ owedT with claim := "t" }], lastEffect := 9 }
+
+/-- The tester's report of entry 2, a pass. -/
+def freshReport : Report := { Witness.tester VerdictPass with key := "Tester-2", entry := 2 }
+
+/-- Control: a report of the current run is taken as before the decision: the copy moves `a` on, and `before` gives
+the same answer. -/
+theorem control_current_a :
+    (Workflow.step fresh (NewReport 200 freshReport)).2.any (·.kind == EffectEndStep) = true ∧
+    ((Workflow.step fresh (NewReport 200 freshReport)).1.tasks.getD 0 default).«at» = 4 ∧
+    before fresh (NewReport 200 freshReport) = Workflow.step fresh (NewReport 200 freshReport) := by
+  decide +kernel
+
+/-! ## Path (b): a report of another task made current by a refused start -/
+
+def checkerA : LineStep := Witness.stepOf StepPhase "checker" "c"
+def checkerB : LineStep := Witness.stepOf StepPhase "checker" "c2"
+def xStep : LineStep := Witness.stepOf StepPhase "x" "xc"
+
+def runOf (task : String) (place : Int64) (role claim : String) (entry : Int64) : Run :=
+  { (default : Run) with task, place, role, claim, entry, given := true }
+
+/-- Task `a`'s checker start owed at place 1, entry 2: refused, its run not in the record. -/
+def owedA : Owed := { effect := 9, claim := "c", task := "a", place := 1, role := "checker", entry := 2 }
+
+/-- `runs` and `owed` on the plan: task `a` at its checker step, task `b` at its step `x` after its own checker step. -/
+def pair (runs : List Run) (owed : List Owed) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
+    tasks := [{ (default : Task) with id := "a", line := [checkerA], state := TaskRunning, «at» := 1 },
+              { (default : Task) with id := "b", line := [checkerB, xStep], state := TaskRunning, «at» := 2 }],
+    runs, owed, lastEffect := 9 }
+
+/-- `a`'s checker start refused at entry 2 (`owedA`), its run of entry 1 the record's last there. -/
+def twoTasks : State :=
+  pair [runOf "a" 1 "checker" "c" 1, runOf "b" 1 "checker" "c2" 1, runOf "b" 2 "x" "xc" 1] [owedA]
+
+/-- The checker claim of `b`'s run reports a pass. -/
+def bReport : Report :=
+  { (default : Report) with
+    key := "checker-b-1", claim := "c2", role := "checker", task := "b", generation := 3, serving := 3, entry := 1,
+    commit := "h2", verdict := VerdictPass, record := "rec", version := 1, session := "s" }
+
+/-- The copy refuses `b`'s report `HANDOFF_NOT_CURRENT_PHASE`, spent, and `owedA` stays with `a` at place 1;
+`countsRefused` takes it as the current step's and moves `b` on from its step `x`. -/
+theorem fires_b :
+    (Workflow.step twoTasks (NewReport 200 bReport)).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectRefuse, "HANDOFF_NOT_CURRENT_PHASE")] ∧
+    (appliedOf (Workflow.step twoTasks (NewReport 200 bReport)).1.applied bReport.key).2 = true ∧
+    owedA ∈ (Workflow.step twoTasks (NewReport 200 bReport)).1.owed ∧
+    (countsRefused twoTasks (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
+    ((countsRefused twoTasks (NewReport 200 bReport)).1.tasks.getD 1 default).state ≠ TaskRunning := by
+  decide +kernel
+
+/-- CLOSED: R9's rule 10 clause refuses `countsRefused`: `b`'s report is judged, neither current nor of a step it left,
+and `countsRefused`'s answer is no lone refusal. -/
+theorem refutes_b : ¬ ValidReportAdvances countsRefused := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, h10, -⟩ := ValidReportAdvances.at h twoTasks 200 bReport
+  obtain ⟨-, -, -, h4, -⟩ := h10 (by decide +kernel)
+  obtain ⟨-, f, hf, -⟩ := h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have hl : (countsRefused twoTasks (NewReport 200 bReport)).2.length = 1 := by rw [hf]; rfl
+  exact absurd hl (by decide +kernel)
+
+/-- `a` runs its checker step: its run of entry 2 is in the record beside its owe. -/
+def running : State :=
+  pair [runOf "a" 1 "checker" "c" 2, runOf "b" 1 "checker" "c2" 1, runOf "b" 2 "x" "xc" 1] [owedA]
+
+/-- Control: where `a` runs its step, `b`'s report is current as before the decision, and `countsRefused` is the copy. -/
+theorem control_current_b :
+    (Workflow.step running (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
+    countsRefused running (NewReport 200 bReport) = Workflow.step running (NewReport 200 bReport) := by
+  decide +kernel
+
+/-- info: 'Workflow.Faults.OweLeavesPlace.fires_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fires_a
+/-- info: 'Workflow.Faults.OweLeavesPlace.refutes_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_a
+/-- info: 'Workflow.Faults.OweLeavesPlace.control_owe_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_owe_stays
+/-- info: 'Workflow.Faults.OweLeavesPlace.control_current_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_current_a
+/-- info: 'Workflow.Faults.OweLeavesPlace.fires_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fires_b
+/-- info: 'Workflow.Faults.OweLeavesPlace.refutes_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_b
+/-- info: 'Workflow.Faults.OweLeavesPlace.control_current_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_current_b
+
+end Workflow.Faults.OweLeavesPlace

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuelist",
+    srcs = [
+        "keys.go",
+        "terms.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/issuelist",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "issuelist_test",
+    srcs = [
+        "issuelist_test.go",
+        "parallel_rule_test.go",
+    ],
+    embed = [":issuelist"],
+    # Its test orders rows on the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/testparallel",
+    ],
+)

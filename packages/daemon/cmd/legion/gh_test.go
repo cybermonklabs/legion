@@ -230,15 +230,15 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		{[]string{"pr", "view", "1", "-R", "acme/widgets", "--help=false"}, filepath.Join(root, "acme")},
 		{[]string{"api", "repos/sjawhar/legion-smoke", "--help=false", "-q", "."}, filepath.Join(root, "sjawhar")},
 		// A command naming one repository, by -R and by `gh api`'s endpoint, is its owner's
-		// directory's too: the owner's lease reaches every repository its installation holds,
-		// so the bundle holds no narrower token to run such a command with.
+		// directory's too: the bundle holds one directory per owner, whose lease names the
+		// claim's repositories of that owner, so it holds no other token to run such a command with.
 		{[]string{"pr", "view", "1", "-R", "sjawhar/legion"}, filepath.Join(root, "sjawhar")},
 		{[]string{"api", "repos/sjawhar/legion/pulls/1", "--jq", ".title"}, filepath.Join(root, "sjawhar")},
 		{[]string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/legion-smoke"}, filepath.Join(root, "sjawhar")},
 		{[]string{"repo", "list", "sjawhar"}, filepath.Join(root, "sjawhar")},
-		// A repository of an owner no record of the project names: the bundle holds that owner's
-		// directory because the role's App is installed on the account, and the token in it
-		// reaches every repository of that installation.
+		// A repository of an owner no issue record of the project names, as a pull request
+		// linked on the issue can be: the bundle holds that owner's directory, and the command
+		// is routed by its owner alone.
 		{[]string{"pr", "create", "-R", "example-org/deployment", "--fill"}, filepath.Join(root, "example-org")},
 	} {
 		code, stdout, stderr := legionGh(t, env, tc.args...)
@@ -2834,6 +2834,50 @@ func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 			}
 			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
 				t.Errorf("the shared check recorded %q, want its one run of the call, %q", got, want)
+			}
+		})
+	}
+}
+
+// A help call of `run watch`, by `--help` or by a `-h` no option of the leaf takes, reaches gh with
+// its arguments as given and prints no polling notice, an interval under the floor among them,
+// since gh only prints for it (ghroute.Target.PrintsOnly), although ghroute.TargetOf names its
+// command `run watch` as it names a call of that leaf: `legion gh run watch 42 --help`, `run watch
+// 42 -h` and `run watch 42 -i 3 --help` run gh with those words alone, print gh's help and leave
+// standard error empty. `legion gh run watch 42` still runs gh with `--interval 60` added and
+// prints the one notice line (ghRunWatchArgs, ghRunWatchNotice). Each call's guard reads the
+// caller's own argv. Every command is read from gh 2.98.0's saved walk (ghHelpStandIn).
+func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	stub := ghHelpStandIn(t)
+	for _, tc := range []struct {
+		name         string
+		args, ghArgs []string
+		stderr       string
+	}{
+		{"--help", []string{"run", "watch", "42", "--help"}, []string{"run", "watch", "42", "--help"}, ""},
+		{"-h", []string{"run", "watch", "42", "-h"}, []string{"run", "watch", "42", "-h"}, ""},
+		{"--help with an interval under the floor", []string{"run", "watch", "42", "-i", "3", "--help"}, []string{"run", "watch", "42", "-i", "3", "--help"}, ""},
+		{"no help", []string{"run", "watch", "42"}, []string{"run", "watch", "42", "--interval", "60"},
+			"legion gh: run watch polls at most once every 60 seconds, to spare the GitHub App's hourly API limit\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := t.TempDir()
+			ghRecord, checkRecord := filepath.Join(records, "gh"), filepath.Join(records, "check")
+			code, stdout, stderr := legionGh(t, map[string]string{
+				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+				"GH_STANDIN_RECORD": ghRecord, "LEAK_CHECK_RECORD": checkRecord, "XDG_STATE_HOME": filepath.Join(records, "state"),
+			}, tc.args...)
+			if code != 0 || stdout != "the help gh prints\n" || stderr != tc.stderr {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, the stand-in's line and stderr %q", tc.args, code, stdout, stderr, tc.stderr)
+			}
+			if got, want := readRecord(t, ghRecord), "gh "+strings.Join(tc.ghArgs, " ")+"\n"; got != want {
+				t.Errorf("gh recorded %q, want its one run of the call, %q", got, want)
+			}
+			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
+				t.Errorf("the shared check recorded %q, want its one run of the caller's argv, %q", got, want)
 			}
 		})
 	}

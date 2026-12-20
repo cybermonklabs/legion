@@ -5,7 +5,7 @@ package api
 // is where that decision is made on a request, how it is carried to every layer that resolves
 // the caller, what each refusal says, and what an open connection's heartbeat asks instead.
 //
-// A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
+// A DPoP proof is single use by its 'jti' and 'htu' (dpopreplay.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
 // times its handler resolves the caller, and callerStillResolves asks a connection's broker only
 // whether the token is still live, never checking the proof the upgrade already spent.

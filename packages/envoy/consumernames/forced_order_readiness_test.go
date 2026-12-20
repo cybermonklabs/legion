@@ -26,7 +26,7 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	}
 	r := &protocolRig{Servers: servers, live: newLiveStoreAt(t, servers.URL, &StoreState{Cutover: CutoverDone}, 1)}
 	cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
-	stream, err := r.live.js.Stream(context.Background(), testStream)
+	stream, err := r.live.js.Stream(testwait.Context(t), testStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	const name = "withheld-pull"
 	pull := "$JS.API.CONSUMER.MSG.NEXT.NAMES.withheld-pull"
 	withheld := testnats.WithholdRoutedSubscription(t, r.live.conn, pull)
-	if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+	if _, err := r.live.js.CreateConsumer(testwait.Context(t), testStream, jetstream.ConsumerConfig{
 		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.withheld",
 	}); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func (c *ledReadCounter) Consumer(ctx context.Context, stream, name string) (jet
 func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[0])
 	const name = "unanswered-read"
-	if _, err := r.live.js.CreateConsumer(context.Background(), testStream, jetstream.ConsumerConfig{
+	if _, err := r.live.js.CreateConsumer(testwait.Context(t), testStream, jetstream.ConsumerConfig{
 		Durable: name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "names.unanswered",
 	}); err != nil {
 		t.Fatal(err)

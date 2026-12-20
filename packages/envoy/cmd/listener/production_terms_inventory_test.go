@@ -91,6 +91,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.KnownSessions.AdmitRegistration", caller: "main.subscribeHandler", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "store.Registry.UpsertPlanned", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="interests"}`},
 	{member: "session.KnownSessions.RecordRegistrationWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
+	{member: "session.KnownSessions.RecordRegistrationAgainWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "session.SessionRegistry.Delete", caller: "main.deleteSessionHandler", term: termCleanStop},
 	{member: "session.SessionRegistry.DeleteIf", caller: "main.deleteSessionHandler", term: termCleanStop},
 	{member: "session.KnownSessions.TouchWithin", caller: "main.deleteSessionHandler", term: termRecordWrites, series: `RecordWrites{term="clean_stop"}`},

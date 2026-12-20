@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The workflow core finishes a task of an attesting plan only at a head whose own ancestry read
+  found every input: a pull request merged at that head no longer stands for the read, and a head
+  is read once. A passed task, or a merging task waiting at the merge's gate, whose read lacks an
+  input goes back to its last implementation step, its start carrying its own head as the one that
+  failed; the gate never opens on such a read. A task whose own pull request merged is not sent
+  back and counts as done for the tasks that need it and for the gate.
+time: 2026-12-16T23:52:12Z
+custom:
+  Issue: INFRA-3570

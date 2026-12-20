@@ -232,7 +232,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, key)
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer})
 	apply := applyFacts(t, pool, engine)
 	at := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
@@ -243,8 +244,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	mustSpend(t, "close #4585 unmerged", apply("closed-4585", intake.PullRequestClosed{
 		Repo: repo, Number: 4585, HeadSHA: head, UpdatedAt: at.Add(2 * time.Minute)}))
 
-	mustSpend(t, "implementer completes implementing at head-4582", apply("implement-done", intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim",
+	mustSpend(t, "implementer completes implementing at head-4582", complete(t, pool, engine, "implement-done", intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: implementer,
 		Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}))
 
 	if got := storedIssue(t, pool, key); got.Phase != phase.Testing {
