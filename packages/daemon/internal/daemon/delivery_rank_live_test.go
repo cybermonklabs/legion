@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -718,7 +719,7 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 func (p *deliveryRankProof) orderHolders() {
 	board := p.board()
 	r := board.project("A", 2)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
 	h := r.putHolder("H: prerequisite holding a slot")
