@@ -1288,13 +1288,46 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // which records the controller's Sandbox deleted once this answers nil: the controller's process
 // is already stopped, its claim stored suspended, so there is no locator to suspend, and the delete
 // refuses a Sandbox written since it was decided (deleteFencedOrRefuse) where Release keeps it for
-// the orphan sweep, which the release holds until the daemon's next boot.
+// the orphan sweep, which the release holds until the daemon's next boot. Under the pod's launch
+// turn it reads the Sandbox from the API server rather than the informer's store, as
+// DeleteProjectSandbox does, because the fence is the object's resourceVersion: a write that
+// ended before the release's delete, whose watch event the store has not applied yet, would
+// otherwise make the delete a conflict and leave the controller standing, and a controller the
+// store has not heard of yet would answer as gone while it stands.
+// A Sandbox already gone, being deleted, of another project or of another kind than the
+// controller's is left as it is and answers nil, as Release leaves it. The session-volume guard
+// runs on that copy too, inside the fenced delete, and not on the store's first: the controller's
+// process is already stopped, so no suspension waits on it.
 func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Token) error {
-	if err := r.guardControllerVolumeReap(ctx, token); err != nil {
-		return err
-	}
 	r.forget(token)
-	return r.releaseControllerSandbox(ctx, token, r.deleteFencedOrRefuse)
+	name := SandboxName(token)
+	release, err := r.lockPod(ctx, name)
+	if err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	defer release()
+	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("release %s: read its Sandbox: %w", token, err)
+	}
+	if u.GetLabels()[labelProject] != r.project || u.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	kind, err := podKindOf(u.GetLabels())
+	if _, controller := kind.(controllerPod); err != nil || !controller {
+		return nil
+	}
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	if err := r.deleteFencedOrRefuse(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
+		return fmt.Errorf("release %s: %w", token, err)
+	}
+	return nil
 }
 
 // releaseControllerSandbox deletes token's Sandbox with del when the store holds it as this

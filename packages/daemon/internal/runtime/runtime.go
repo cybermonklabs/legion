@@ -871,8 +871,9 @@ type ProjectPods interface {
 	// so is one written between the read and the delete.
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	// ReleaseProjectController is Runtime.Release of the controller's claim token, which deletes
-	// the controller's Sandbox behind that delete's own volume guard, except that a Sandbox
-	// written since the delete was decided is refused rather than kept.
+	// the controller's Sandbox behind that delete's own volume guard, except that it reads the
+	// Sandbox from the API server under the pod's launch turn and fences the delete to that copy,
+	// and a Sandbox written since the delete was decided is refused rather than kept.
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
 

@@ -293,8 +293,9 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 		"the controller's": {
 			sandbox: SandboxName(controllerToken),
 			objects: func(*testing.T) []k8sruntime.Object { return nil },
-			// The controller's delete is fenced to the store's copy, so the test waits for the store
-			// to hold the Sandbox as the API does before the delete is asked.
+			// The controller's delete reads the Sandbox from the API server under the pod's launch
+			// turn and is fenced to that copy; the test still waits for the store to hold the Sandbox
+			// as read, so the spawn's own writes have settled before the delete is asked.
 			start: func(t *testing.T, g *rig) {
 				g.spawn(controllerSpec(t))
 				setResourceVersion(g, SandboxName(controllerToken), "rv-read")
