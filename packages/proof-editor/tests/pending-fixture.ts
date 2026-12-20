@@ -162,6 +162,7 @@ export async function scripted(
     send: (update) => sent.push(update),
     store: Promise.resolve(store),
   });
+  startedSyncs.push(sync);
   return {
     artifact,
     doc,

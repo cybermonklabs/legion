@@ -130,6 +130,28 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
 });
 
+// Each row's `destroySyncs` ends the sync `scripted` started: one it missed would go on storing
+// the edits made to its document after the row.
+test("destroySyncs ends the sync scripted started, which stores no edit made after it", async () => {
+  const { artifact, doc, type } = await scripted();
+  type("Before the end.");
+  await eventually("the sync stores the edit made before the end", async () => {
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+  });
+  destroySyncs();
+  type(" After it.");
+  // IndexedDB writes a document's rows in the order their transactions began, so a row another
+  // client stores now lands after any row the edit began.
+  const later = await storedRow(
+    artifact,
+    7001,
+    changeOf(browserDoc(7001, doc), (each) => typeInto(each, " Another tab's."))
+  );
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(
+    sortedKeys([newFormKey(artifact, doc.clientID, 1), later])
+  );
+});
+
 // What the document's indicator times the room's acknowledgement from (Dispatch's
 // `ConnectionDot`): the oldest edit still held, so the acknowledgement of that edit moves the time
 // on to the next one, though a newer edit is still held, and a report that holds none names no

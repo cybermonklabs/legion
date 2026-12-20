@@ -21,6 +21,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { admittedAfterContent, isContentRule } from "./content-shape-entries.js";
 import { readContentShapeNode, uncreatableShape } from "./content-shapes.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
@@ -166,13 +167,6 @@ function knownNames(schema: BlockSchema): string {
     .join(", ");
 }
 
-/** Every content rule, which keys a content_versions entry. */
-const contentRules: Record<BlockContentRule, true> = {
-  "paragraph+": true,
-  "block+": true,
-  "paragraph+ bullet_list?": true,
-};
-
 /**
  * Refuses `entries`, the content_versions of `owner` in a schema of version `version`, unless each
  * is keyed by a content rule and holds a `since` from 1 to `version` and a `creatable_since` that
@@ -186,7 +180,7 @@ function validateContentVersions(
   version: number
 ): void {
   for (const [rule, entry] of Object.entries(entries)) {
-    if (!Object.hasOwn(contentRules, rule))
+    if (!isContentRule(rule))
       throw new Error(`${owner} content_versions key ${JSON.stringify(rule)} is no content rule`);
     const where = `${owner} content_versions ${JSON.stringify(rule)}`;
     if (!Object.hasOwn(entry, "creatable_since"))
@@ -283,17 +277,6 @@ export function validateBlockSchema(schema: BlockSchema): void {
         `mark ${JSON.stringify(mark.name)} carries content_versions, which no mark may`
       );
   }
-}
-
-/**
- * The typed blocks `schema` declares that a block of `parent` admits after its own content: each
- * type whose `parents` name it, in the schema's order (pmdoc's TypedContent). A type naming
- * parents is in no node group, so it stands only there.
- */
-export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
-  return schema.types
-    .filter((type) => type.parents?.includes(parent) === true)
-    .map((type) => type.name);
 }
 
 /**

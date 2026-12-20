@@ -18,15 +18,15 @@ import {
   type ContentShape,
   contentShapes,
   followsContentRule,
-  shapeCreatable,
+  heldContentShape,
 } from "./content-shape-entries";
 
-/** What `relaxContentChecks` keeps in `schema.cached`: the types it relaxed, and the content
- *  shapes the block schema declares with the version that schema creates at. */
+/** What `relaxContentChecks` keeps in `schema.cached`: the types it relaxed, the content shapes
+ *  the block schema declares, and that block schema. */
 interface Descriptor {
   readonly relaxed: ReadonlySet<string>;
   readonly shapes: ReadonlyMap<string, readonly ContentShape[]>;
-  readonly version: number;
+  readonly blockSchema: BlockSchema | undefined;
 }
 
 const DESCRIPTOR = "legionContentShapes";
@@ -78,9 +78,10 @@ function followsShape(type: NodeType, shape: ContentShape, content: Fragment): b
  *   that wider rule, with the types it admits after its content.
  *
  * Only `validContent` changes, which is what `createChecked`, a step's own check and `Node.check`
- * read. `contentMatch` keeps the type's own rule, so every command, input rule, paste, drop and
- * Markdown build (`createAndFill`) still refuses to make the wider content. The descriptor goes in
- * `schema.cached`, where the rest of this module reads it.
+ * read. `contentMatch` keeps the type's own rule, so every command, input rule, paste, drop from
+ * outside the view and Markdown build (`createAndFill`) still refuses to make the wider content;
+ * a drag that copies inside the view drops the view's own slice unparsed, which can copy a block
+ * that holds it. The descriptor goes in `schema.cached`, where the rest of this module reads it.
  */
 export function relaxContentChecks(schema: Schema, blockSchema?: BlockSchema): void {
   const relaxed = new Set(Object.values(schema.nodes).flatMap(parentsOf));
@@ -108,19 +109,8 @@ export function relaxContentChecks(schema: Schema, blockSchema?: BlockSchema): v
       base(content) || typeShapes.some((shape) => followsShape(type, shape, content));
     relaxed.add(name);
   }
-  const descriptor: Descriptor = {
-    relaxed,
-    shapes,
-    version: blockSchema?.version ?? 0,
-  };
+  const descriptor: Descriptor = { relaxed, shapes, blockSchema };
   schema.cached[DESCRIPTOR] = descriptor;
-}
-
-/** The content shape of `type` whose wider rule `content` follows, when `type` has one. */
-function shapeFollowed(type: NodeType, content: Fragment): ContentShape | undefined {
-  return descriptorOf(type.schema)
-    ?.shapes.get(type.name)
-    ?.find((shape) => followsShape(type, shape, content));
 }
 
 /**
@@ -131,7 +121,10 @@ function shapeFollowed(type: NodeType, content: Fragment): ContentShape | undefi
 export function readsContentShape(type: NodeType, content: Fragment): boolean {
   return (
     !type.contentMatch.matchFragment(content)?.validEnd &&
-    shapeFollowed(type, content) !== undefined
+    (descriptorOf(type.schema)
+      ?.shapes.get(type.name)
+      ?.some((shape) => followsShape(type, shape, content)) ??
+      false)
   );
 }
 
@@ -152,17 +145,22 @@ export function readContentShapeNode(
   return readsContentShape(type, node.content) ? node : undefined;
 }
 
-/**
- * The content shape `node` holds that its schema reads and does not create at its block
- * schema's version: its content breaks its type's own rule and follows the wider rule of a shape
- * whose `createFrom` is above that version or null. Undefined for every other node.
- */
+/** The names of `node`'s children, in order. */
+function childNames(node: ProseMirrorNode): string[] {
+  const names: string[] = [];
+  node.forEach((child) => {
+    names.push(child.type.name);
+  });
+  return names;
+}
+
+/** The content shape `node` holds that its schema reads and does not create at its block
+ *  schema's version (`heldContentShape`). Undefined for every other node. */
 export function heldShape(node: ProseMirrorNode): ContentShape | undefined {
-  const descriptor = descriptorOf(node.type.schema);
-  if (descriptor === undefined || !descriptor.shapes.has(node.type.name)) return undefined;
-  if (!breaksBaseRule(node)) return undefined;
-  const shape = shapeFollowed(node.type, node.content);
-  return shape !== undefined && !shapeCreatable(descriptor.version, shape) ? shape : undefined;
+  const blockSchema = descriptorOf(node.type.schema)?.blockSchema;
+  return blockSchema === undefined
+    ? undefined
+    : heldContentShape(blockSchema, node.type.name, () => childNames(node));
 }
 
 /**
@@ -181,18 +179,13 @@ export function offRuleAncestor($pos: ResolvedPos): ProseMirrorNode | undefined 
   return undefined;
 }
 
-/**
- * Why an editor of `blockSchema` may not create `node`: its type has a content shape the
- * manifest's version does not create, and its content breaks the type's own rule. Undefined
- * otherwise.
- */
+/** Why an editor of `blockSchema` may not create `node`: it holds a content shape the manifest's
+ *  version does not create (`heldContentShape`). Undefined otherwise. */
 export function uncreatableShape(
   blockSchema: BlockSchema,
   node: ProseMirrorNode
 ): string | undefined {
-  const shapes = contentShapes(blockSchema).get(node.type.name);
-  if (shapes === undefined || !breaksBaseRule(node)) return undefined;
-  const held = shapes.find((shape) => !shapeCreatable(blockSchema.version, shape));
+  const held = heldContentShape(blockSchema, node.type.name, () => childNames(node));
   if (held === undefined) return undefined;
   return `this editor cannot create ${JSON.stringify(node.type.name)} content outside its rule ${JSON.stringify(node.type.spec.content ?? "")} yet (${JSON.stringify(held.rule)} is read from version ${held.readFrom} and created from ${held.createFrom === null ? "no version" : `version ${held.createFrom}`})`;
 }

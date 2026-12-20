@@ -22,8 +22,9 @@ import {
 } from "y-prosemirror";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { creatable } from "../src/block-schema.js";
+import { type BlockSchema, creatable } from "../src/block-schema.js";
 import type { ContentShape } from "../src/content-shape-entries";
+import { heldBlockIds } from "../src/held-blocks";
 import type { EditDeclined } from "../src/lib";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { visibleSiblings } from "../src/outliner-folds";
@@ -32,6 +33,7 @@ import { endOfTask } from "../src/progressive-build";
 import { dispatchAsOwnUndoStep } from "../src/shared-undo";
 import { UncreatableShapeError } from "../src/uncreatable-shape-error";
 import {
+  CONTENT_SHAPE_SINCE,
   corpusFile,
   corpusFiles,
   creatorBlockSchema,
@@ -600,6 +602,103 @@ test("with a manifest whose entry is creatable, select-all then Delete removes t
       expect(reader.declined).toEqual([]);
     },
     { blockSchema: creatorBlockSchema }
+  );
+});
+
+/** The release's manifest with a `block+` entry on `list_item` too, which no editor of it
+ *  creates. */
+const LIST_ITEM_READER: BlockSchema = {
+  ...readerBlockSchema,
+  nodes: (readerBlockSchema.nodes ?? []).map((node) =>
+    node.name === "list_item"
+      ? {
+          ...node,
+          content_versions: { "block+": { since: CONTENT_SHAPE_SINCE, creatable_since: null } },
+        }
+      : node
+  ),
+};
+
+/** A shared document holding a list whose one item opens with a nested list, and that item's id. */
+async function itemOpeningWithAList(): Promise<{ ydoc: Y.Doc; id: string }> {
+  const ydoc = await widenedYDoc(
+    "Before words.\n\n- Opening words.\n\n  - Nested words late-item-1\n\nAfter words.\n"
+  );
+  const list = ydoc.getXmlFragment("prosemirror").get(1);
+  const item = list instanceof Y.XmlElement ? list.get(0) : undefined;
+  if (!(item instanceof Y.XmlElement) || item.nodeName !== "list_item") {
+    throw new Error("the document's second block is a list of one item");
+  }
+  item.delete(0, 1);
+  const id = item.getAttribute(BLOCK_ID_ATTR);
+  if (typeof id !== "string") throw new Error("the list item holds no id");
+  return { ydoc, id };
+}
+
+test("with a manifest that reads a list item opening with a list and creates none, the editor declines that item's removal and the restore keeps the same item", async () => {
+  const { ydoc, id } = await itemOpeningWithAList();
+  expect(heldBlockIds(LIST_ITEM_READER, ydoc)).toEqual(new Set([id]));
+  await withReader(
+    ydoc,
+    (reader) => {
+      const { press, view } = reader;
+      const { node, pos } = blockWithId(view.state.doc, id);
+      expect(node.type.name).toBe("list_item");
+      expect(node.firstChild?.type.name).toBe("bullet_list");
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
+      expectKept(reader, () => press("Backspace"));
+      expect(reader.declined).toEqual([{ kind: "deletion", node: "list_item" }]);
+    },
+    { blockSchema: LIST_ITEM_READER }
+  );
+});
+
+/** The release's manifest whose requirement also reads `paragraph+ bullet_list?`, which an editor
+ *  of it creates, keyed after `block+` as the server writes an entry's keys. */
+const NARROWER_CREATED: BlockSchema = {
+  ...readerBlockSchema,
+  types: readerBlockSchema.types.map((type) =>
+    type.name === "requirement"
+      ? {
+          ...type,
+          content_versions: {
+            ...type.content_versions,
+            "paragraph+ bullet_list?": {
+              since: CONTENT_SHAPE_SINCE,
+              creatable_since: CONTENT_SHAPE_SINCE,
+            },
+          },
+        }
+      : type
+  ),
+};
+
+test("where a requirement's children keep two wider rules the narrower decides, alike for the editor, its writes and the restore: a list after a paragraph, which the manifest creates, is held by none, and a heading, which it does not, by all three", async () => {
+  const heading = corpusFile("requirement", "heading-quote-code");
+  const ydoc = await widenedYDoc(
+    `Before words.\n\n${REQUIREMENT.markdown}\n${heading.markdown}\nAfter words.\n`
+  );
+  expect(heldBlockIds(NARROWER_CREATED, ydoc)).toEqual(new Set(["r-heading-quote-code"]));
+  await withReader(
+    ydoc,
+    (reader) => {
+      const { handle, press, view } = reader;
+      const held = blockWithId(view.state.doc, "r-heading-quote-code").pos;
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, held)));
+      expectKept(reader, () => press("Backspace"));
+      const created = blockWithId(view.state.doc, REQUIREMENT_ID).pos;
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, created)));
+      press("Backspace");
+      expect(reader.declined).toEqual([{ kind: "deletion", node: "requirement" }]);
+      expect(yText(ydoc)).toContain("late-requirement-4");
+      expect(yText(ydoc)).not.toContain("late-requirement-1");
+      expect(() => handle.setMarkdown(heading.markdown)).toThrow(UncreatableShapeError);
+      handle.setMarkdown(REQUIREMENT.markdown);
+      expect(blockWithId(view.state.doc, REQUIREMENT_ID).node.child(1).type.name).toBe(
+        "bullet_list"
+      );
+    },
+    { blockSchema: NARROWER_CREATED }
   );
 });
 

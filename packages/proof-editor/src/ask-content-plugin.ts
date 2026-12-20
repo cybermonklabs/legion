@@ -116,7 +116,7 @@ function deletionFails(view: EditorView): boolean {
  * `beforeinput`, answer Undo and Redo first and hand every other event to these. The editor's
  * direct `handleKeyDown` offers a key to its menus (`./editor-menu.ts`) first and calls
  * `guardBrokenAskKeys` last; it sets no other direct `handleTextInput`, `handleDrop` or
- * `handleDOMEvents`, so none is replaced. The paste guard is `keepUnselectedAskBlocks`' below.
+ * `handleDOMEvents`, so none is replaced. The paste guard is `keepHeldAndAskBlocks`' below.
  *
  * - `cut`: ProseMirror's cut handler fills the clipboard, then dispatches the selection's
  *   deletion. Wherever the selection's ends lie, the deletion is tried on the state first; when
@@ -335,7 +335,7 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
  * seen as dropped. An edit that deletes none of an unselected block's leaves (typing, inserting
  * text into an unselected option, Backspace joining the lists, a block id set on a node) applies.
  */
-export const keepUnselectedAskBlocks = $prose((ctx) => {
+export const keepHeldAndAskBlocks = $prose((ctx) => {
   ctx.update(editorViewOptionsCtx, (prev) => ({
     ...prev,
     handlePaste: (view, event, slice) =>

@@ -130,7 +130,7 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
-+import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
++import { brokenAskInputGuards, keepHeldAndAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
 +import { autolinkHandlers } from "./autolink-address";
  import {
@@ -962,7 +962,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +920,138 @@ export async function createProofEditor(
+@@ -304,49 +920,140 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1028,7 +1028,9 @@
 +    .use(outlinerActionsPlugin(opts.blockSchema))
 +    .use(outlinerControlsPlugin)
      .use(placeholderPlugin)
-+    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
++    // No edit the editor declines changes a block holding a content shape it may not create, and
++    // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
++    .use(keepHeldAndAskBlocks)
 +    .use(tableRepairPlugin)
 +    .use(tableMenuPlugin)
 +    // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
@@ -1112,7 +1114,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1059,209 @@ export async function createProofEditor(
+@@ -354,91 +1061,209 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1367,7 +1369,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1271,148 @@ export async function createProofEditor(
+@@ -448,16 +1273,148 @@ export async function createProofEditor(
        }
        return null;
      },

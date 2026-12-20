@@ -96,7 +96,7 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { brokenAskInputGuards, keepHeldAndAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
 import {
@@ -976,7 +976,9 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    // No edit the editor declines changes a block holding a content shape it may not create, and
+    // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    .use(keepHeldAndAskBlocks)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)

@@ -26,60 +26,24 @@ export const WIDENED_TYPES = ["requirement", "check", "plan_task", "reading"] as
 export const CONTENT_SHAPE_SINCE = 19;
 
 /**
- * The shipped manifest with the content capability on the four types, at version E at least:
- * `{"block+": {"since": E, "creatable_since": creatableSince}}`, null for the reader release, a
- * version for a manifest whose entry is creatable. Where the shipped manifest is below E, each
- * element it stages to be created at E is staged at E + 1 instead, so that an editor of this
- * manifest creates what one of the shipped manifest creates. It is the shipped manifest itself
- * once that ships the same entries.
+ * The shipped manifest with the content capability on the four types:
+ * `{"block+": {"since": E, "creatable_since": creatableSince}}`, null for the reader release, as
+ * the shipped manifest holds it, and a version for a manifest whose entry is creatable.
  */
-export function withContentCapability(
-  creatableSince: number | null,
-  schema: BlockSchema = serverBlockSchema
-): BlockSchema {
-  const stage = schema.version < CONTENT_SHAPE_SINCE;
-  const staged = <T extends { readonly creatable_since?: number }>(element: T): T =>
-    stage && element.creatable_since === CONTENT_SHAPE_SINCE
-      ? { ...element, creatable_since: CONTENT_SHAPE_SINCE + 1 }
-      : element;
+export function withContentCapability(creatableSince: number | null): BlockSchema {
   return {
-    ...schema,
-    version: Math.max(schema.version, CONTENT_SHAPE_SINCE),
-    ...(schema.nodes === undefined ? {} : { nodes: schema.nodes.map(staged) }),
-    ...(schema.marks === undefined ? {} : { marks: schema.marks.map(staged) }),
-    types: schema.types.map((type) => {
-      const attributes = Object.fromEntries(
-        Object.entries(type.attributes).map(([name, attribute]) => [
-          name,
-          staged({
-            ...attribute,
-            ...(attribute.choice_versions === undefined
-              ? {}
-              : {
-                  choice_versions: Object.fromEntries(
-                    Object.entries(attribute.choice_versions).map(([choice, versions]) => [
-                      choice,
-                      staged(versions),
-                    ])
-                  ),
-                }),
-          }),
-        ])
-      );
-      const widened = (WIDENED_TYPES as readonly string[]).includes(type.name);
-      return staged({
-        ...type,
-        attributes,
-        ...(widened
-          ? {
-              content_versions: {
-                ...type.content_versions,
-                "block+": { since: CONTENT_SHAPE_SINCE, creatable_since: creatableSince },
-              },
-            }
-          : {}),
-      });
-    }),
+    ...serverBlockSchema,
+    types: serverBlockSchema.types.map((type) =>
+      (WIDENED_TYPES as readonly string[]).includes(type.name)
+        ? {
+            ...type,
+            content_versions: {
+              ...type.content_versions,
+              "block+": { since: CONTENT_SHAPE_SINCE, creatable_since: creatableSince },
+            },
+          }
+        : type
+    ),
   };
 }
 
