@@ -37,8 +37,9 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 // prefetch fetches into a partial clone, with one git fetch from its promisor remotes, each blob
 // the read of a push's records asks git for (Guard.pushRecords) that the clone lacks. Without it,
 // git fetches each such blob alone as a read reaches it, one fetch from the promisor remote a
-// blob, and a fetch from GitHub takes 2 to 4 s. Guard.Push runs it before the shared check, whose
-// reads of the push's files then find them too. read is what Guard.readPush read of the push.
+// blob, and 25 such fetches from GitHub took 121.1 s in one measured push. Guard.Push runs it
+// before the shared check, whose reads of the push's files then find them too. read is what
+// Guard.readPush read of the push; Guard.relistPush corrects its commits after the shared check.
 //
 // The blobs are listed with the read's own walk of the push (Guard.walkPush): each blob an
 // update's tag chain ends at, the files of each tree one ends at, and the files of each commit the

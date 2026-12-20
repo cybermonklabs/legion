@@ -159,9 +159,11 @@ func PushName(remote string) string {
 // and fetches in one batch the blobs the clone lacks that its records are read from
 // (Guard.prefetch), so that neither the shared check nor the guard's own read fetches them one at
 // a time. A failure of those reads then refuses the push before the shared check runs, where in
-// any other clone it refuses it after. The rule file is read first in any clone, and a rule file
-// that cannot be used refuses the push after the shared check; where none is named, the guard runs
-// no git at all.
+// any other clone it refuses it after. The shared check can fetch a tip of the destination into
+// the clone, so after it the guard lists the push again where the clone now holds more of the
+// destination's tips (Guard.relistPush), and reads the push as it would have read it after the
+// shared check. The rule file is read first in any clone, and a rule file that cannot be used
+// refuses the push after the shared check; where none is named, the guard runs no git at all.
 //
 // The records are scanned one at a time as they are read (pass), so the rule pass never holds the
 // push's whole content: a commit's files are read one at a time (Guard.fileLines).

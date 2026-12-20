@@ -4,7 +4,7 @@ body: |-
     now fetches the files of the push that its reads need and the clone lacks in one `git fetch`
     from the clone's promisor remote, before the shared public leak check runs. Before, git
     fetched each such file alone as the shared check or the guard reached it, one fetch from
-    GitHub of 2 to 4 s a file, so a push whose reads reached a few hundred such files stalled for
+    GitHub of several seconds a file (25 took 121.1 s in one measured push), so a push whose reads reached a few hundred such files stalled for
     many minutes. In such a clone, under a usable rule file, the guard now reads the destination's
     visibility and what the push adds before the shared check, so a failure of those two reads
     refuses the push before the shared check runs; a rule file that cannot be used still refuses
