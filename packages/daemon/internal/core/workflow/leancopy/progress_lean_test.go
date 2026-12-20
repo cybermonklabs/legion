@@ -1149,14 +1149,14 @@ func TestLean_ProgressReadmit_readmit_available_withdraws_held(t *testing.T) {
 
 var progressModProgressMemberWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressMemberWaits",
 	"Workflow.MemberWaits.member_waits_on_record",
-	"Workflow.MemberWaits.treeWaits_ruled")
+	"Workflow.MemberWaits.treeWaitsWith_record")
 
 func TestLean_MemberWaits_member_waits_on_record(t *testing.T) {
 	progressModProgressMemberWaits.Check(t, "Workflow.MemberWaits.member_waits_on_record")
 }
 
-func TestLean_MemberWaits_treeWaits_ruled(t *testing.T) {
-	progressModProgressMemberWaits.Check(t, "Workflow.MemberWaits.treeWaits_ruled")
+func TestLean_MemberWaits_treeWaitsWith_record(t *testing.T) {
+	progressModProgressMemberWaits.Check(t, "Workflow.MemberWaits.treeWaitsWith_record")
 }
 
 var progressModFaultsProgressMemberWaitsUnrecorded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",

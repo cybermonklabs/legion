@@ -81,11 +81,11 @@ theorem refutes_operatorHold : ¬ CaseFourWith lineDropsUnrecordedAuthority awai
   revert this; unfold MemberWaitWith; decide
 
 /-- The record's own rule: the root with its cleanup started waits in the line. -/
-theorem control_inLine : treeWaitsRuled owedRoot = true ∧ MemberWaitWith queuedRoot owedRoot := by
+theorem control_inLine : treeWaits owedRoot = true ∧ MemberWaitWith queuedRoot owedRoot := by
   unfold MemberWaitWith; decide
 
 /-- The record's own rule: the root on its next change waits in the line. -/
-theorem control_stopped : treeWaitsRuled onChange = true ∧ MemberWaitWith queuedRoot onChange := by
+theorem control_stopped : treeWaits onChange = true ∧ MemberWaitWith queuedRoot onChange := by
   unfold MemberWaitWith; decide
 
 /-- The record's own rule: a root at awaiting_person with no ask breaks the loader's contract, which a root waiting on a
@@ -95,11 +95,11 @@ theorem control_gated : ¬ OwedRootsMemberWith awaitingPerson askless ∧
   unfold OwedRootsMemberWith MemberWaitWith; decide
 
 /-- The record's own rule: the root at done with no merge read stands in the line. -/
-theorem control_mergeRead : treeWaitsRuled atDone = true ∧ MemberWaitWith queuedRoot atDone := by
+theorem control_mergeRead : treeWaits atDone = true ∧ MemberWaitWith queuedRoot atDone := by
   unfold MemberWaitWith; decide
 
 /-- The record's own rule: the root whose tree has no lifecycle row waits in the line. -/
-theorem control_operatorHold : treeWaitsRuled rowless = true ∧ MemberWaitWith queuedRoot rowless := by
+theorem control_operatorHold : treeWaits rowless = true ∧ MemberWaitWith queuedRoot rowless := by
   unfold MemberWaitWith; decide
 
 end Workflow.Faults.ProgressMemberWaitsUnrecorded

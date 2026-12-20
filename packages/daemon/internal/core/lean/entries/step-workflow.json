@@ -7481,9 +7481,9 @@
       "test": "TestLean_MemberWaits_member_waits_on_record"
     },
     {
-      "name": "Workflow.MemberWaits.treeWaits_ruled",
+      "name": "Workflow.MemberWaits.treeWaitsWith_record",
       "module": "Cores.Workflow.ProgressMemberWaits",
-      "test": "TestLean_MemberWaits_treeWaits_ruled"
+      "test": "TestLean_MemberWaits_treeWaitsWith_record"
     },
     {
       "name": "Workflow.Progress.headOf_putInput_unsorted",

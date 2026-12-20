@@ -23,8 +23,17 @@ return whose tree waits stands in exactly one of five recorded states, each with
 5. the operator's hold (`operatorHold`, `Lifecycle.HeldByOperator`): the operator's close
    (`api/operator.go:630`, `store/tree_lifecycle.go:236-256`), stated like the stop.
 A request waits for its merge read only on a root at done (`workflow.Engine.RouteRequest`, `waitForRead`,
-`workflow/merge_read.go:144-151, 184, 228-242`), and a root comes to done by a leave, which arms its linger
-(`beginLinger`, `workflow/linger.go:184-189`); only a re-admission or a next change clears it (`admit/admit.go:2360`,
+`workflow/merge_read.go:144-151, 184, 228-242`). Every write that puts a root at done goes through the leave, which
+arms its linger (`beginLinger`, `workflow/linger.go:184-189`) or keeps an armed one (`:148-170`): every transition
+into done (`workflow/engine_transition.go:347-348`), the root architect's close, the close on its checks, a person's
+status and admission's leave; the take of a merge in a lingering tree finds the linger armed
+(`workflow/pullrequest.go:1565-1615`); no other write of the issue's standing can put it at done, since the record
+reads a plan's task that merges as its one task that no task needs, from the stored needs alone
+(`record.StoredPlan.MergingTask`, `record/plan.go:568-585`), so only that task's merge closes the issue. That holds
+for a stored plan with exactly one task that no task needs. Plan validation checks it at intake only
+(`plan/validate.go:831-835`, `api/plan.go:212`), and a plan stored before #4948 (2026-11-27) was never checked, so it
+is a premise: every stored plan passed manySinks. Only a re-admission or a next change clears the linger
+(`admit/admit.go:2360`,
 `admit/merged_new_work.go:110`). So such a root lingers, and `TreeWaits` reads its tree as the linger's, no wait: the
 member stands in the linger hold, whose next move is the linger's end (`NextMove.startReady`'s M9; `NoHolds`' first
 hold), as `TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead`

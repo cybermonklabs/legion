@@ -167,9 +167,12 @@ Case 4, a member a re-admission owes its return while its tree waits, is stated 
 one of the five recorded states the owner decided, each with its next move: in admission's line for room (wait 4), the
 person's stop, the open ask, the merge read, and the operator's hold. Its premise is the loader's contract
 `OwedRootsMemberWith`, whose three parts are the three ways a tree waits with no owed member (no root, a root moved
-into another tree, a root that carries its own run in a tree not open), each backed by a Go test or a cited write. The
-merge read reads as a wait by the rule LEGION ruled, pending t-tree-runs; the member's tree-wait write is pending
-t-g1-ta. Planted faults: `Faults/ProgressMemberWaitsUnrecorded.lean`, one per branch's missing record.
+into another tree, a root that carries its own run in a tree not open), each backed by a Go test or a cited write. A
+root whose request waits for its merge read lingers (every write that puts a root at done goes through the leave), so
+its members stand in the linger hold; the merge read is a waiting tree's branch only under the operator's hold. That
+census rests on one premise with no Go backing: every stored plan has exactly one task that no task needs (manySinks,
+checked at intake only). The member's tree-wait write is pending t-g1-ta. Planted faults:
+`Faults/ProgressMemberWaitsUnrecorded.lean`, one per branch's missing record.
 
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
 false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
