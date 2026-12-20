@@ -1,0 +1,45 @@
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 819a187189..237abfe3f4 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -728,8 +728,7 @@ export function waitForInboxOpen(
+           }
+           decided = true;
+         });
+-        // An open whose decision failed still ends: a completed result at its estimate, with its
+-        // missed paint where that record can still be made, one still drawing at the open's bound.
++        // An open whose answer failed still ends at its estimate.
+         if (!decided && isCurrent()) {
+           let missed: InboxOpenWatchRecord | undefined;
+           if (!drawing) {
+@@ -737,16 +736,7 @@ export function waitForInboxOpen(
+               missed = missedPaint();
+             });
+           }
+-          attempt(() => {
+-            const left = untilBound(started);
+-            if (!drawing) {
+-              output(draw, missed);
+-            } else if (left > 0) {
+-              waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+-            } else if (finish()) {
+-              inboxOpen.overBound();
+-            }
+-          });
++          attempt(() => output(draw, missed));
+         }
+         rethrow();
+       }, wait);
+@@ -775,11 +765,7 @@ export function waitForInboxOpen(
+     },
+     frames
+   );
+-  // At the open's bound a watch with no answer yet ends the open over its bound: an earlier
+-  // watch's estimate can have cancelled the press's own bound, so this watch sends that mark.
+-  let timeout = setTimeout(() => {
+-    if (finish()) inboxOpen.overBound();
+-  }, untilBound(started));
++  let timeout = setTimeout(finish, untilBound(started));
+   // The page may have changed while no watch observed it.
+   noteLayoutChange();
+   journal.layoutFrom = draws.layoutChanges;
