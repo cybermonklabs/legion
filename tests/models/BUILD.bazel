@@ -46,7 +46,9 @@ step_test(
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
-        "delivery-promise",
+        "delivery-promise/quint",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_replay
+        "delivery-promise/replay",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
         "delivery-promise-notifications-restore-direct",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
