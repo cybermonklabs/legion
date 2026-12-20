@@ -1300,7 +1300,7 @@ class Legs(unittest.TestCase):
             E2E_DATA: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e_group_inputs"]},
             "//packages/dispatch:e2e_group_inputs": {"kind": "filegroup", "srcs": ["//packages/dispatch:package.json"]},
             harness: {"kind": "filegroup", "srcs": [E2E_DATA, shared, "//packages/dispatch:web_dist"]},
-            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/own-network.sh"]},
+            shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/chromium-netlink.c"]},
             "//packages/dispatch:web_dist": {"kind": "dispatch_web_dist"},
             "//packages/dispatch:control_inputs": {"kind": "filegroup", "srcs": [shared]},
             control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive"],
