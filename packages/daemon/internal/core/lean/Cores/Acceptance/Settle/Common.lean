@@ -103,15 +103,13 @@ instance (s x : State) (T : Task) (m : List Effect) : Decidable (EndsStep s x T 
   unfold EndsStep
   infer_instance
 
-instance (s x : State) (t : Task) : Decidable (WorkRejected s x t) := by unfold WorkRejected; infer_instance
+instance (x : State) (t : Task) : Decidable (WorkRejected x x t) := by unfold WorkRejected; infer_instance
 
-/-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its rejection read without R7's `MergedRow`,
-and its failure or unreported row without R7's `MayRejoin`. -/
+/-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its rejection read without R7's `MergedRow`
+(`rowRejects`, which reads the task alone), and its failure or unreported row without R7's `MayRejoin`. -/
 def WaitingParts (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
-    (joinedCurrent s.tasks t = false ∨
-      ((stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested) ∨
-      WorkUnreported s t)
+    (joinedCurrent s.tasks t = false ∨ rowRejects t (stepRow s t) = true ∨ WorkUnreported s t)
 
 /-- A step at reviewing off main whose row holds no mark of a failure recorded as defects (`mainFailureRecorded`)
 and no approval that lets it on: `ReviewLets` fails on every stepping, as `MergedRow` reads the row's mark first. -/

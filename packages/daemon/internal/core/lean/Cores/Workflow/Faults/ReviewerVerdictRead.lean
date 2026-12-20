@@ -93,8 +93,7 @@ theorem needRejection_names (s : State) (t : Task) (row : Row) (entry : Run) (r 
     rcases hfh with hf | ⟨hfl, -⟩
     · exact hf hF
     · rcases hfl with ⟨-, hon⟩ | ⟨-, hf | ⟨hcr, -⟩⟩
-      · rw [hon hrole] at hgh
-        exact absurd hgh.1 (by decide)
+      · exact absurd hgh.1 (by rw [hon hrole]; decide)
       · exact hf hF
       · rw [happ] at hcr
         exact absurd hcr (by decide)
