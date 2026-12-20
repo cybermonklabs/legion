@@ -127,18 +127,45 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 
 // dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
 // not other constants or strings in the source that could mention a variable which no setting reads.
+// A row names its variable with a string literal or with a string constant that one of the same
+// settings_*.go files declares, the only Go files of cmd/dispatch in this test's Bazel data.
 func dispatchServerSettingNames(t *testing.T) map[string]bool {
 	t.Helper()
 	paths, err := filepath.Glob("../../cmd/dispatch/settings_*.go")
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
-	names := map[string]bool{}
+	var files []*ast.File
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(gotoken.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		require.NoError(t, err)
+		files = append(files, f)
+	}
+	constants := map[string]string{}
+	for _, f := range files {
+		for _, declaration := range f.Decls {
+			constDecl, ok := declaration.(*ast.GenDecl)
+			if !ok || constDecl.Tok != gotoken.CONST {
+				continue
+			}
+			for _, spec := range constDecl.Specs {
+				decl := spec.(*ast.ValueSpec)
+				for i, name := range decl.Names {
+					if i >= len(decl.Values) {
+						continue
+					}
+					if literal, ok := decl.Values[i].(*ast.BasicLit); ok && literal.Kind == gotoken.STRING {
+						constants[name.Name], err = strconv.Unquote(literal.Value)
+						require.NoError(t, err)
+					}
+				}
+			}
+		}
+	}
+	names := map[string]bool{}
+	for _, f := range files {
 		for _, declaration := range f.Decls {
 			groupDecl, ok := declaration.(*ast.GenDecl)
 			if !ok || groupDecl.Tok != gotoken.VAR {
@@ -177,8 +204,18 @@ func dispatchServerSettingNames(t *testing.T) map[string]bool {
 						kv := field.(*ast.KeyValueExpr)
 						switch kv.Key.(*ast.Ident).Name {
 						case "Name":
-							name, err = strconv.Unquote(kv.Value.(*ast.BasicLit).Value)
-							require.NoError(t, err)
+							switch value := kv.Value.(type) {
+							case *ast.BasicLit:
+								name, err = strconv.Unquote(value.Value)
+								require.NoError(t, err)
+							case *ast.Ident:
+								var declared bool
+								name, declared = constants[value.Name]
+								require.True(t, declared, "a settings row names its variable through %s, which no cmd/dispatch/settings_*.go file declares as a string constant: declare it beside its row, or write the name", value.Name)
+							default:
+								require.Failf(t, "a settings row names its variable in a form this inventory cannot read",
+									"%T: write the name, or a string constant that a cmd/dispatch/settings_*.go file declares", kv.Value)
+							}
 						case "File":
 							file, err = strconv.ParseBool(kv.Value.(*ast.Ident).Name)
 							require.NoError(t, err)

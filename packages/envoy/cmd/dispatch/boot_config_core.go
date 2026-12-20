@@ -115,10 +115,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	return boot
 }
 
-// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
-// an upload may be (bootConfig.LargeFileStorage).
-const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
-
 // largeFileStorageMaxBytes bounds DISPATCH_LARGE_FILE_STORAGE, so the refusal that ends with it
 // stays one line of about 300 bytes.
 const largeFileStorageMaxBytes = 200

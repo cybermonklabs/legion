@@ -34,8 +34,8 @@ var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL"
 // certificate file that cannot be read or holds no certificate, are each refused under their own
 // setting and never print its value. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where
 // the broker's identity token is minted; beside no broker it would configure nothing, and is
-// refused. With all three set, each of them and DISPATCH_TEST_BROKER_IAM_URL is judged on its own,
-// so config check names every one that is wrong.
+// refused. Each broker setting that is set, and DISPATCH_TEST_BROKER_IAM_URL beside any of them, is
+// judged on its own, in a partial set as well, so config check names every one that is wrong.
 func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	var unset []string
@@ -58,6 +58,19 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 		for _, name := range unset {
 			problems.invalid(name, err)
 		}
+		if values[0] != "" {
+			_, brokerErr := brokerURLSetting(values[0])
+			problems.invalid("DISPATCH_BROKER_URL", brokerErr)
+		}
+		if values[1] != "" {
+			_, proxyErr := httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
+			problems.invalid("DISPATCH_BROKER_PROXY_URL", proxyErr)
+		}
+		if values[2] != "" {
+			problems.invalid("DISPATCH_BROKER_CA_FILE", brokerCAFileRefusal(values[2]))
+		}
+		var iam string
+		problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &iam))
 		return brokertokens.Config{}
 	}
 	broker, brokerErr := brokerURLSetting(values[0])

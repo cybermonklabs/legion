@@ -719,6 +719,48 @@ func TestConfigCheckHoldsNoCallerToTheAnswerersQuotaBesideAQuotaListItsWeighingR
 	}
 }
 
+// A partial set of the broker settings names each unset one and, in the same run, each set one
+// that is wrong, and a refused DISPATCH_TEST_BROKER_IAM_URL beside them, so one run of config check
+// finds every setting to fix; the commands refuse it before they connect to anything.
+func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	empty := filepath.Join(t.TempDir(), "empty.crt")
+	if err := os.WriteFile(empty, []byte("no certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const proxy = "http://secrets.internal.example:3128"
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"a plain-http broker on the network beside two unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a plain-http broker on the network beside a proxy and no certificate file",
+			map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example", "DISPATCH_BROKER_PROXY_URL": proxy},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a proxy that is no http(s) URL beside two unset", map[string]string{"DISPATCH_BROKER_PROXY_URL": "socks5://secrets.internal.example:1080"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a certificate file with no certificate beside a proxy and no broker",
+			map[string]string{"DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_CA_FILE": empty},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a stand-in IAM without the test hooks beside a broker alone",
+			map[string]string{"DISPATCH_BROKER_URL": "https://secrets.internal.example", "DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:4242"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a partial broker set made %d connections, want none", n)
+	}
+}
+
 // A ClickHouse URL with no schema user beside it is a missing setting, classed required as the
 // other missing settings are, and the commands refuse it before they connect to anything.
 func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) {
