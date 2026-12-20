@@ -307,16 +307,17 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 // already names, which the claim may hold already (a retry of its step, its worker lost, a report
 // of an older entry), so the start is marked a resend (record.SuperviseRequest.ResendEntry) and the
 // claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
-// claim in a session of its own (record.SuperviseRequest.FreshSession).
+// claim in a session of its own (record.SuperviseRequest.FreshSession), and reason, a retry's
+// reason, is named last in the work sent (startMarks.retryReason).
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
 ) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
-	marks.freshSession, marks.resend = fresh, true
+	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}

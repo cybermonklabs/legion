@@ -55,9 +55,10 @@ type Engine interface {
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
-	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh).
+	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
+	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-		owed record.ObligationRef, obligationGeneration uint64, fresh bool) error
+		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	// CarryReturn carries each open defect of the issue's generation that no change carries yet for
 	// task, which a move back out of its retro or its merge returns (the core's carry_defects): the
 	// start of the place it reaches names them.

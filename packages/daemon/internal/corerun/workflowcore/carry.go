@@ -748,7 +748,7 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 			continue
 		}
 		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
-			identity.ref, identity.generation, o.Fresh)
+			identity.ref, identity.generation, o.Fresh, o.Reason)
 	}
 	return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
 }

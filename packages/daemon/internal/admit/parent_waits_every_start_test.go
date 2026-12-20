@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -762,6 +763,23 @@ func pwHeldFromTesting(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return pwAdmission(t, 2)
 }
 
+// pwHoldFailed writes the parent's one task held from from as an earlier release held it after its
+// worker's claim failed (a hold with no reason, record.HoldTask's ""), with its issue held from from:
+// no failure makes such a hold since the workflow core's worker_lost (INFRA-3570 S6), and the
+// architect's retry still releases one an earlier release left.
+func pwHoldFailed(t *testing.T, pool *pgxpool.Pool, from phase.Phase) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.HoldTask(context.Background(), tx, storedTaskID(t, tx, records, spParent, 1, planwords.DefaultTask), ""); err != nil {
+			t.Fatalf("hold the task of %s as a failure held it: %v", spParent, err)
+		}
+	})
+	held := issue(t, pool, spParent)
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: from}
+	putIssue(t, pool, held)
+}
+
 // pwPaths is every path into awaiting_children, 15 in all: the nine transition triggers of
 // pwMoves, which reach it through the transition's guard (holdForChildren); the three acts that
 // start a step again: the architect's retry of a hold an earlier release made of a failure
@@ -1403,8 +1421,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
-		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
-			Reason: "the launch budget ran out"})
+		pwHoldFailed(t, pool, phase.Implementing)
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 			Reason: "the runner is back"})
 		retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
@@ -1452,8 +1469,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
-		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
-			Reason: "the launch budget ran out"})
+		pwHoldFailed(t, pool, phase.Implementing)
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 			Reason: "the runner is back"})
 		retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
@@ -1505,8 +1521,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwRoleToken(t, spParent, claim.RoleImplementer)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, "", fixedNow.Add(-time.Hour))
-		pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
-			Reason: "the launch budget ran out"})
+		pwHoldFailed(t, pool, phase.Implementing)
 		pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 			Reason: "the runner is back"})
 		retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
