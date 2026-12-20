@@ -218,8 +218,8 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 // agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
 // Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable
-// does: a waiter that an entry parks again during the pass is not visited again in that pass, so the
-// pass ends whatever an entry does (the copy's CHECK).
+// does: a waiter that an entry makes wait again during the pass is not visited again in that pass,
+// so the pass ends whatever an entry does (the copy's CHECK).
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil

@@ -725,8 +725,8 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // waits for the join of its needs has no open run, so a change started outside verifying would
 // replace the plan in force in the middle of its work (the start in any phase served only the
 // core's record_defect, which is gone). An issue out of the
-// workflow starts no change either (InWorkflow: a status a person or the controller parks or
-// closes with, or the phase done), even while it still stands in verifying. The guard is the
+// workflow starts no change either (InWorkflow: backlog, icebox or a closed status, which a person
+// or the controller sets, or the phase done), even while it still stands in verifying. The guard is the
 // engine's alone: the workflow core holds no rule of it.
 //
 // In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs

@@ -882,11 +882,12 @@ func TestReleaseAdoptsAMemberOfATreeInBacklogWithTheRecordsBeneathIt(t *testing.
 	}
 }
 
-// A member of a parked tree whose work merged, standing in verifying when its root was parked,
-// is released into a live tree in one wave with two other members of that parked tree: a sibling
-// that has no pull request of its own (its approved work rode in the merged member's pull
-// request) and a member whose pull request is still open. The adoption parks each at done
-// (workflow's moveIntoTree), and the release's todo is a request for new work on each (D17):
+// A member of a tree in backlog whose work merged, standing in verifying when a person moved its
+// root to backlog, is released into a live tree in one wave with two other members of that tree
+// in backlog: a sibling that has no pull request of its own (its approved work rode in the merged
+// member's pull request) and a member whose pull request is still open. The adoption writes each
+// out of the workflow at done (workflow's moveIntoTree), and the release's todo is a request for
+// new work on each (D17):
 //
 //   - The adoption deletes the merged pull request's row with the generation it leaves
 //     (moveIntoTree's ClearGeneration, which keeps the merge as the issue's snapshot), so from
@@ -903,22 +904,22 @@ func TestReleaseAdoptsAMemberOfATreeInBacklogWithTheRecordsBeneathIt(t *testing.
 // next read of the checks the change ends with no pull request (workflow's endChange): the member
 // stands in verifying again at the same generation with its merge kept, and nothing queues a new
 // branch or an implementer's start for it.
-func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *testing.T) {
-	const parked, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
+func TestReleaseOfAMergedMemberOfATreeInBacklogStartsANextChangeThatFollowsItsMerge(t *testing.T) {
+	const inBacklog, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
 	const mergedPR, openPR = 42, 43
 	merge := record.Merge{Repo: "acme/widgets", Number: mergedPR, Base: "main", Head: strings.Repeat("8", 40), SHA: strings.Repeat("6", 40),
 		MergedAt: time.Date(2026, 12, 16, 5, 16, 50, 0, time.UTC)}
 	a := newAdoptionHarness(t, 4)
 	ctx := context.Background()
 	lingered := time.Now().Add(-time.Hour)
-	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
+	a.recordIssue(record.Issue{Key: inBacklog, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: inBacklog, Project: testDispatchProject, Title: inBacklog,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
-	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-		Parent: record.ParentOf(parked), Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1})
-	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: sibling,
-		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B1", LastDispatchSeq: 1})
-	a.recordIssue(record.Issue{Key: open, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: open,
-		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: inBacklog, Project: testDispatchProject, Title: member,
+		Parent: record.ParentOf(inBacklog), Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: inBacklog, Project: testDispatchProject, Title: sibling,
+		Parent: record.ParentOf(inBacklog), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B1", LastDispatchSeq: 1})
+	a.recordIssue(record.Issue{Key: open, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: inBacklog, Project: testDispatchProject, Title: open,
+		Parent: record.ParentOf(inBacklog), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
 	if err := store.Transact(ctx, a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := a.records.PutMergeSnapshot(ctx, tx, member, merge); err != nil {
 			return err
@@ -969,7 +970,7 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("release of %s, %s and %s = %d %s, want released", member, sibling, open, recorder.Code, recorder.Body)
 	}
 
-	// The adoption gives each its generation 2, parked at done, and the release's todo its
+	// The adoption gives each its generation 2, out of the workflow at done, and the release's todo its
 	// generation 3, which starts planning at a free slot of the live tree.
 	got := a.record(member)
 	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Planning {

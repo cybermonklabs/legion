@@ -818,7 +818,7 @@ func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
 	}
 }
 
-// A launch the previous daemon left parked keeps its original obligation through the restart: the
+// A launch the previous daemon left delayed keeps its original obligation through the restart: the
 // boot's relaunch of it (RequestSpawn.Unfinished) that fails records the failure against that
 // exact episode and the relaunch's own launch generation, read back from the stored claim, not
 // from anything the relaunch request carries. The negative control is the same restart of a
@@ -830,8 +830,8 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 		identity StartObligation
 		want     bool
 	}{
-		{"a parked start with its obligation", identity, true},
-		{"a parked start with no obligation", StartObligation{}, false},
+		{"a delayed start with its obligation", identity, true},
+		{"a delayed start with no obligation", StartObligation{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)

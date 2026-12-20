@@ -26,7 +26,7 @@ import (
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
 // StartObligation is the exact open episode whose work raised a launch. It remains bound to
-// that work across parks and restarts, even when the claim normally serves a different issue.
+// that work across delays and restarts, even when the claim normally serves a different issue.
 type StartObligation struct {
 	Project    string `json:"project,omitempty"`
 	Issue      string `json:"issue,omitempty"`
