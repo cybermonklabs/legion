@@ -9879,9 +9879,15 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		mutants                                          []linkMutant
 	}{
 		{
-			name: "v2", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", path: "/api/v2/issues/K-1?session=s",
+			name: "v2", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", branch: "plain", path: "/api/v2/issues/K-1?session=s",
 			code: "LABELS_INPUT", field: "labels[]",
 			body: `{"code":"LABELS_INPUT","error":"labels holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: serviceDesc, mutants: []linkMutant{{"successor-link-on-v2", `</api/v2/issues/K-1>; rel="successor-version"`}},
+		},
+		{
+			name: "v2-patch-plain-actor-carries-no-changed", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", branch: "plain", path: "/api/v2/issues/K-1",
+			code: "ACTOR_KIND", field: "actor.id",
+			body: `{"code":"ACTOR_KIND","error":"actor.id holds a lone carriage return; remove the lone carriage return"}` + "\n",
 			link: serviceDesc, mutants: []linkMutant{{"successor-link-on-v2", `</api/v2/issues/K-1>; rel="successor-version"`}},
 		},
 		{
