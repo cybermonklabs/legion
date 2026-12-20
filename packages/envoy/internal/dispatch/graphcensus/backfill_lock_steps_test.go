@@ -23,9 +23,9 @@ import (
 // writeCommentBatch, writeRoleBatch and writeSessionBatch, the two batches of the passes over
 // the project of every node, writeObjectBatch and writeScopeBatch (projects_lock_steps_test.go),
 // the three writers of an older pod's runs, writeOwedRun, writeRunFrames and writeGoneRun, and
-// writeEndedPreventions, each a store write call site graphstore's
-// TestEveryStoreWriteCallSiteIsListed lists. graphstore's TestEveryStoreWriteTakesOneLockOrder
-// cannot run them, since this package imports graphstore.
+// writeEndedPreventions, each a store write call site the register the code-rule analyzer
+// storewriters holds lists. graphstore's TestEveryStoreWriteTakesOneLockOrder cannot run them,
+// since this package imports graphstore.
 //
 // Each subtest seeds the rows one batch writes from, then holds, each in a transaction of its own,
 // a row of every step the batch takes and a row of every step it does not take, and runs the real

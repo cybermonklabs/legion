@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The broker's sweep keeps the airlock placeholders of a revoked or expired grant for a day after
+  the grant ended, where it deleted them at the first sweep after the end, so a refusal of such a
+  placeholder can name its grant and session for that day. A kept placeholder still opens nothing:
+  every read of one checks its grant first.
+time: 2026-12-18T09:34:52Z
+custom:
+    Issue: INFRA-2773

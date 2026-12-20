@@ -4,7 +4,9 @@ import * as Y from "yjs";
 
 import {
   discardPendingEdits,
+  keepInMemory,
   listKeptDocuments,
+  memoryPendingEdits,
   newFormKey,
   openPendingEdits,
   type PendingEdits,
@@ -410,21 +412,89 @@ test("the kept documents name each document holding rows once, in either form, w
   ]);
 });
 
+// A refusal on a store it could not read keeps each refused edit in this tab's memory under its
+// own key, parked, which the store may hold too, unparked: the kept rows list that edit once, as
+// parked, and the count holds it as kept, since no admission of this tab sends it.
+test("a key IndexedDB holds and this tab's memory holds parked is listed once and counted as parked", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 84, 0, alice);
+  const update = edit(84, "kept twice");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 84, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, "alice");
+  const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
+  const reader = await open(artifact, 9, 0, alice);
+
+  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+});
+
+// A Discard drops a memory copy only once IndexedDB has deleted the stored row, so a tally read
+// while the Discard runs can still see the copy: the count holds no kept edit once it settles.
+test("a tally read while a Discard runs counts no kept edit once the Discard has removed both copies", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 85, 0, alice);
+  const update = edit(85, "discarded");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 85, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  const reader = await open(artifact, 9, 0, alice);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+
+  const discarding = discardPendingEdits([key]);
+  const during = reader.tally();
+  await discarding;
+  await during;
+
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+});
+
+// A copy names the login of the page whose refusal kept it, and a v36.7.0 stored row names none, so
+// another login signed in to this tab sees the stored row. The admission of this tab sets that row
+// aside for any login, so the count marks it parked from the copy, as the lists do.
+test("a v36.7.0 row this tab keeps in memory under one login is listed and counted as kept for another login", async () => {
+  const artifact = artifactId();
+  const update = edit(86, "kept by alice");
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 86, seq: 1, update });
+  const key: PendingKey = [artifact, 86, 1];
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, bob.login);
+  const reader = await open(artifact, 9, 0, bob);
+
+  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+});
+
+// A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
+// two rows of one client and seq under the two forms are two entries.
 test("discarding deletes exactly the keys it is given, in either form", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 92, seq: 1, update: edit(92, "e") });
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 93, seq: 1, update: edit(93, "f") });
   const writer = await open(artifact, 92, 0, alice);
   await writer.record(edit(92, "c")).written;
   await writer.record(edit(92, "d")).written;
+  await (await open(artifact, 93, 0, alice)).record(edit(93, "g")).written;
 
-  await discardPendingEdits([[artifact, 91, 2], newFormKey(artifact, 92, 1)]);
+  await discardPendingEdits([[artifact, 91, 2], newFormKey(artifact, 92, 1), [artifact, 93, 1]]);
 
   expect(
-    (await storedRowsOf(artifact)).map((row) => [row.artifactId === artifact, row.seq])
+    (await storedRowsOf(artifact)).map((row) => [
+      row.artifactId === artifact,
+      row.clientId,
+      row.seq,
+    ])
   ).toEqual([
-    [false, 2],
-    [true, 1],
+    [false, 92, 2],
+    [false, 93, 1],
+    [true, 91, 1],
+    [true, 92, 1],
   ]);
 });
 
@@ -525,6 +595,31 @@ test("a store does not count a row whose write failed", async () => {
   const refused = store.record(edit(131, "second"));
   await expect(refused.written).rejects.toBeDefined();
   expect((await store.tally()).count).toBe(1);
+});
+
+// A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
+// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
+// send, since it restores no row from memory.
+test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
+  const artifact = artifactId();
+  const reader = await open(artifact, 143, 0, alice);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+  const byAlice = memoryPendingEdits(artifact, 141, 0, alice);
+  const byBob = memoryPendingEdits(artifact, 142, 0, bob);
+  opened.push(byAlice, byBob);
+  const keys = [
+    newFormKey(artifact, 141, byAlice.record(edit(141, "kept")).seq),
+    newFormKey(artifact, 141, byAlice.record(edit(141, "sendable")).seq),
+    newFormKey(artifact, 142, byBob.record(edit(142, "bob's")).seq),
+  ];
+  try {
+    await byAlice.park([keys[0]]);
+    await byBob.park([keys[2]]);
+
+    expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+  } finally {
+    await discardPendingEdits(keys);
+  }
 });
 
 // A clearThrough whose delete fails leaves its rows stored, and the store reads them back. A later

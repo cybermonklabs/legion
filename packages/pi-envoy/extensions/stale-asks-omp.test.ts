@@ -138,8 +138,8 @@ const makeDirectory = temporaryDirectories("stale-asks-omp");
 
 /**
  * The stand-in: the gateway, which answers each turn `reply(step, turn)` or `Answer N.` and the
- * self-check PROCEEDING; Dispatch's open-asks and answers routes; and the Envoy listener.
- * `arm` answers the arming read, so a prompt arms the run-end self-check.
+ * self-check PROCEEDING; Dispatch's open-asks route, beside no answers route; and the Envoy
+ * listener. `arm` answers the arming read, so a prompt arms the run-end self-check.
  */
 function standIn(
   workspace: string,
@@ -225,14 +225,20 @@ function standIn(
       await over.promise;
       return snapshot();
     }
-    const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
-    if (answers !== null) {
-      return Response.json({
-        session_id: decodeURIComponent(answers[1] ?? ""),
-        since: new Date(Date.now() - 72 * HOUR * 1000).toISOString(),
-        total: 0,
-        items: [],
-      });
+    // A Dispatch with no answers route, as a build older than the route answers (routes/router.go's
+    // fallback): the session reads it once, carries no line, and reads it no more for 5 minutes
+    // (`readSessionAnswers`). Served, the route was read before every model request, and a read
+    // that missed its 800 ms put the answers failure line after the reminder, where `isReminder`
+    // looks (the pr-10206 merge group's run 50347992983, row (c)).
+    if (/^\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: `no route for GET ${url.pathname}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
     }
     // The Envoy listener: registration and any read answer with an interest, and a registration
     // the consumer the listener gave the session (`deliveryFor`).

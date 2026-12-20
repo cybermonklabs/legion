@@ -55,6 +55,8 @@ export async function forgetKilledProcess(
   await sql(`with removed as (
       delete from server_processes where instance = ${sqlLiteral(killed[0] ?? "")}::uuid
       returning instance
+    ), ranks as (
+      delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
     ), keywords as (
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     )

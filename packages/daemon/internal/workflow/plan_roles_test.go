@@ -94,7 +94,7 @@ func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
 	// step_stop row names that claim, would be written and read below rather than refused.
 	pass := intake.HandoffComplete{Generation: gen, Issue: key, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
 		Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
-	if result := applyFacts(t, pool, engine)("impl-1", pass); result.Refusal != nil {
+	if result := complete(t, pool, engine, "impl-1", pass); result.Refusal != nil {
 		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}
 	if starts := roleStartsOf(t, pool, key, "prober"); len(starts) != 1 {
