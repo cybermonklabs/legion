@@ -11,39 +11,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An attester whose input returns and passes again joins again at its own place, and then starts
-// its steps again on the input's new head (R25: "When the step before them passed, Legion starts
-// each of them at that head"), whether or not a step's report of the earlier round comes late.
-// Task c attests and needs a, which passed; c's steps took their starts. A request for changes on
-// c's pull request at c's joined head returns a (with c's tester and reviewer joined, once the
-// tester has reported too). a passes again at fixed-a. Then c's reviewer reports late, at c's
-// joined head and the entry of the run it took (the control sends no late report). After the answer
-// to the read of a's new head, the end of any join and a settle, a start of c's step is queued, and
-// no apply errors.
+// An attester whose steps are joined and whose input returns and passes again joins again at its
+// own place, and then starts each of its steps again on the input's new head (R25: "When the step
+// before them passed, Legion starts each of them at that head"), whether or not a step's report of
+// the earlier round comes late. Task c attests and needs a, which passed; c's tester and reviewer
+// run together and took their starts. A request for changes on c's pull request at c's joined head,
+// with the tester's pass, returns a. a passes again at fixed-a. Then c's reviewer reports late, at
+// c's joined head and the entry of the run it took (the control sends no late report). After the
+// answer to the read of a's new head, the end of any join and a settle, a start of c's step is
+// queued, and no apply errors.
 //
 // The fault it guards against is the one production's engine has (legion-v30.25.4, release gate 3):
 // the rejoin moves c to the place it already stands at, which keeps the join's old reports
 // (join_reported), so the join's end starts no step it already reported, and c runs with no wait,
-// no run and no start, with or without the late report.
+// no run and no start, with or without the late report. The reviewer alone is no join, and its late
+// report is main's own case (release gate 3's t-g1-lr), not this one.
 func TestAnAttesterJoinedAgainAtItsPlaceStartsItsStepsAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		steps  []string
-		agents []claim.Agent
 		report bool
 	}{
-		{name: "the reviewer alone", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, report: true},
-		{name: "tester and reviewer joined", steps: []string{"tester", "+reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, report: true},
-		{name: "tester and reviewer joined, no late report", steps: []string{"tester", "+reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}},
+		{name: "a late reviewer report", report: true},
+		{name: "no late report"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			steps, agents := []string{"tester", "+reviewer"}, []claim.Agent{"test-c", "rev-c"}
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "c", steps: steps, agents: agents, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			key := f.issue.Key
-			joined := len(tc.steps) > 1
 			for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 				if len(startsOfTask(t, f.pool, key, role, "c")) == 1 {
 					deliverStart(t, f.pool, key, "c", role)
@@ -58,7 +56,7 @@ func TestAnAttesterJoinedAgainAtItsPlaceStartsItsStepsAgain(t *testing.T) {
 			apply("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
 				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A is wrong."})
 			tasks := tasksOf(t, f.pool, f.engine, key)
-			if joined && tasks["a"].Counts.Pass == 0 {
+			if tasks["a"].Counts.Pass == 0 {
 				tested := f.complete("c", claim.RoleTester, "test-c", "pass", "test-report")
 				t.Logf("the tester's pass: refusal %+v", tested.Refusal)
 				tasks = tasksOf(t, f.pool, f.engine, key)
