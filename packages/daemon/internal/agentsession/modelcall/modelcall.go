@@ -13,6 +13,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
+	// A definition's providers speak anthropic-messages and openai-responses, whose SDKs this
+	// registers (agentloop/doc.go).
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"

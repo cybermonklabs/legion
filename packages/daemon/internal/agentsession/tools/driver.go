@@ -72,12 +72,13 @@ type Env struct {
 	Depth int
 }
 
-// History's bounds: the most events one call reads, the most text it answers, and the most of one
-// event's text it shows.
+// History's bounds: the most events one call reads, the most text it answers, the most of one
+// event's text it shows, and the most output chunks (64 KiB each) one call reads.
 const (
 	historyEvents    = 200
 	historyBytes     = 64 << 10
 	historyEventText = 8 << 10
+	historyChunks    = 1
 )
 
 // RunDriver runs a driver-side call. A refusal the model should read is a result with isError; an
@@ -119,11 +120,16 @@ func RunDriver(ctx context.Context, s Session, env Env, name string, args json.R
 			return refuse(err)
 		}
 		if a.CallID != "" {
-			data, err := s.Chunks(ctx, a.CallID, a.FromChunk, a.ToChunk)
+			to := min(a.ToChunk, a.FromChunk+historyChunks)
+			data, err := s.Chunks(ctx, a.CallID, a.FromChunk, to)
 			if err != nil {
 				return event.CallToolResult{}, err
 			}
-			return event.TextResult(event.ValidText(data), false), nil
+			text := event.ValidText(data)
+			if to < a.ToChunk {
+				text += fmt.Sprintf("\n[read on from chunk %d]\n", to)
+			}
+			return event.TextResult(text, false), nil
 		}
 		to := min(a.ToSeq, a.FromSeq+historyEvents-1)
 		events, err := s.Range(ctx, a.FromSeq, to)
