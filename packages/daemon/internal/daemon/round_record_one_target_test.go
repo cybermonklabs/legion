@@ -249,8 +249,8 @@ func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead(t *testi
 		roundUnpushed,
 	} {
 		read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: work}
-		if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
-			t.Fatal("record the round's replacement")
+		if _, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
+			t.Fatalf("record the round's replacement: %v", err)
 		}
 	}
 	rig.rt.ScriptSuspendedOver(podUpdatePod)
