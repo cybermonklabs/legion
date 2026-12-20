@@ -73,7 +73,8 @@ theorem notReadyOut_is_not_a_settle :
   have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
   have hL2 : ∀ k, k < 2 →
       ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
-        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
+        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
+        RejoinsUnjoined notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
@@ -95,7 +96,8 @@ theorem reviewOut_is_not_a_settle :
   have hlen : (finishedTasks reviewCase.s).length = 1 := by decide +kernel
   have hL1 : ∀ k, k < 1 →
       ¬ (RejoinsIdle reviewCase.s (reviewCase.s.tasks.getD k default) ∨
-        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
+        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default) ∨
+        RejoinsUnjoined reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
       ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →

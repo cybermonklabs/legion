@@ -228,6 +228,45 @@ func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
 }
 
+// LEGION's ruling of 2026-12-19 11:30:16Z, option (a) (ClassifyJoinWait's case (iii)): once its inputs pass again, the
+// settle rejoins a task that implements nothing and waits for attestation with no joined head.
+var firstJoinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.FirstJoinRules",
+	"Workflow.FirstJoinRules.unjoined_in", "Workflow.FirstJoinRules.fj_rejoins",
+	"Workflow.FirstJoinRules.fj_settle_rejoins", "Workflow.FirstJoinRules.joined_waits",
+	"Workflow.FirstJoinRules.not_ready_waits")
+
+var faultsFirstJoinStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstJoinStalls",
+	"Workflow.Faults.FirstJoinStalls.plant_fixed", "Workflow.Faults.FirstJoinStalls.never_rejoined",
+	"Workflow.Faults.FirstJoinStalls.refutes", "Workflow.Faults.FirstJoinStalls.control")
+
+func TestLean_FirstJoinRules_unjoined_in(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.unjoined_in")
+}
+func TestLean_FirstJoinRules_fj_rejoins(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.fj_rejoins")
+}
+func TestLean_FirstJoinRules_fj_settle_rejoins(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.fj_settle_rejoins")
+}
+func TestLean_FirstJoinRules_joined_waits(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.joined_waits")
+}
+func TestLean_FirstJoinRules_not_ready_waits(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.not_ready_waits")
+}
+func TestLean_Faults_FirstJoinStalls_plant_fixed(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.plant_fixed")
+}
+func TestLean_Faults_FirstJoinStalls_never_rejoined(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.never_rejoined")
+}
+func TestLean_Faults_FirstJoinStalls_refutes(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.refutes")
+}
+func TestLean_Faults_FirstJoinStalls_control(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.control")
+}
+
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
 	proofs.Check(t, "Workflow.stale_reads_the_first_task")

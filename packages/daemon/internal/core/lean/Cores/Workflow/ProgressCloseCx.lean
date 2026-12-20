@@ -335,11 +335,13 @@ theorem cx_workNotStandingImpl : CloseCx implUnstood 300 WorkNotStanding := by
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
 /-- The merge task `m` implements nothing; it waits for its attestation at its test, place 1, its own pull request
-merged to main; its tester's row is not written, and no read of its own head stands. -/
+merged to main; its tester's row is not written, and no read of its own head stands. It joined once (its joined head
+`hm`): the settle's rejoin before a first join (LEGION 2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only
+a task with no joined head. -/
 def mainWaits : Task :=
   { (default : Task) with
     id := "m", line := [testStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    pullState := PullRequestMerged, pullHead := "hm" }
+    pullState := PullRequestMerged, pullHead := "hm", joinedHead := "hm", joinAttempt := 1 }
 
 def mainUnstood : State :=
   { (default : State) with attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
@@ -348,14 +350,36 @@ def mainUnstood : State :=
 theorem mainUnstood_close : closeFact step mainUnstood 300 [] [] = mainUnstood := by decide +kernel
 
 /-- **Stall `WorkNotStanding`, of a task on main.** The merge task `m` implements nothing, its own pull request merged
-to main, and waits for its attestation at its test, whose row is not completed and holds no approval. The close
-changes nothing: the settle skips a wait whose work does not stand, and `returnLacking` takes no task on main. No run
-stands at its place, so no read is due, and it waits for no task. -/
+to main, has joined once, and waits for its attestation at its test, whose row is not completed and holds no approval.
+The close changes nothing: the settle skips a wait whose work does not stand unless it waits before its first join
+(`cx_mainUnjoined_rejoins`), and `returnLacking` takes no task on main. No run stands at its place, so no read is due,
+and it waits for no task. -/
 theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
   refine closeCx_static mainUnstood_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) ?_
   exact not_progressing_of (t := mainWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-- The counterexample's task as 124b950f stated it: `m` before its first join, its joined head "". -/
+def mainUnjoinedWaits : Task := { mainWaits with joinedHead := "", joinAttempt := 0 }
+
+def mainUnjoined : State :=
+  { (default : State) with
+    attests := true, owner := "L-1/architect", tasks := [mainUnjoinedWaits], runningAgentsKnown := true }
+
+/-- **124b950f's counterexample is the ruled case** (LEGION 2026-12-19 11:30:16Z, option (a), `FirstJoinRules`): with
+no joined head, `m` waits for attestation before its first join (`SettleAttest.RejoinsUnjoined`), whether or not its
+work is on main, so the close's settle rejoins it at its test, waiting for its join at the next attempt with its pass
+counted: no stall. -/
+theorem cx_mainUnjoined_rejoins :
+    SettleAttest.RejoinsUnjoined mainUnjoined mainUnjoinedWaits ∧ WorkNotStanding mainUnjoined ∧
+      onMain mainUnjoinedWaits = true ∧
+      ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).«at» = 1 ∧
+      ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).state = TaskRunning ∧
+      ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).wait = WaitJoin ∧
+      ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).joinAttempt = 1 ∧
+      ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).pass = 1 := by
+  decide +kernel
 
 /-! ## The axioms check -/
 
@@ -401,6 +425,8 @@ info: 'Workflow.Progress.Close.Cx.cx_workNotStandingImpl' depends on axioms: [pr
 info: 'Workflow.Progress.Close.Cx.cx_workNotStandingMain' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms cx_workNotStandingMain
+/-- info: 'Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_mainUnjoined_rejoins
 
 end Cx
 end Close
