@@ -5,7 +5,10 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 go_library(
     name = "proxyrules",
-    srcs = ["airlock.go"],
+    srcs = [
+        "airlock.go",
+        "scope.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/fold"],
@@ -16,6 +19,7 @@ go_test(
     srcs = [
         "airlock_fuzz_test.go",
         "airlock_test.go",
+        "scope_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
