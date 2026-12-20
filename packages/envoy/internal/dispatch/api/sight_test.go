@@ -403,7 +403,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 // TestAHiddenRowAnswersTheCodeOfAMissingOne holds the code the gate answers for a row a sightPath
 // route's path names and the caller does not see or nobody holds (sightNotFound) to the code the
 // route tour records the route answering for one nobody holds, wherever the tour names that row's
-// value missing, so a viewer that sees every row and one that does not meet one code for it.
+// value missing, so a viewer that sees every row and one that does not meet one code for it. A
+// route whose every caller is project-scoped (routeRow.ProjectScopedCallers) is left out: the
+// project check answers such a caller 403 PROJECT_SCOPE before the gate (holdToSight's scoped
+// branch) for a hidden key as for a missing one, which is the code the tour records for it.
 func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]apiRoute{}
@@ -413,7 +416,7 @@ func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 	compared := 0
 	for _, step := range tourSteps() {
 		route, held := mounted[step.route()]
-		if !held || route.Sight != sightPath {
+		if !held || route.Sight != sightPath || route.ProjectScopedCallers {
 			continue
 		}
 		for _, missing := range step.Missing {
