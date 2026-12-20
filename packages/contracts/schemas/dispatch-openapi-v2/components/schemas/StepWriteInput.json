@@ -25,6 +25,12 @@
         "array"
       ]
     },
+    "end_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "ended_at": {
       "format": "date-time",
       "type": [

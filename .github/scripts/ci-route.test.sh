@@ -1271,7 +1271,7 @@ def leg_own(step):
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1."""
+    """The graph checks and the step that sets up their Bazel and host go on an empty test-arm64 leg 1."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1315,7 +1315,7 @@ class EmptyLegs(unittest.TestCase):
                                 if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
                                 and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 2 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
@@ -1335,6 +1335,51 @@ class EmptyLegs(unittest.TestCase):
                     self.assertIn("Set up Bazel", [step.get("name") for step in ran])
                     # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
                     self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
+
+    def graph_runs(self, document, job, variables):
+        steps = document["jobs"][job]["steps"]
+        reader = next(step for step in steps
+                      if step.get("name") == "Read whether this leg runs a test that reads the build graph")
+        writer = next(step for step in steps
+                      if step.get("name") == "Write the build graph for this leg's tests that read it")
+        case = next(case for case in CASES if case.name == "pull request")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            selection = root / "ci-targets"
+            selection.mkdir()
+            (selection / "selection.json").write_text(json.dumps({
+                "legs": {job: {"2": {"labels": ["//fixture:graph_test"], "env_inherit": variables}}}}))
+            output = root / "output"
+            output.touch()
+            text = interpolate(str(reader["run"]), Evaluator({"matrix": {"leg": 2}}))
+            result = subprocess.run(["bash", "-e", "-c", text], cwd=work, capture_output=True, text=True,
+                                    env={**os.environ, "GITHUB_JOB": job, "RUNNER_TEMP": work,
+                                         "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        context = {**case.context(document), "matrix": {"leg": 2},
+                   "steps": {"restores": {"outcome": "success", "outputs": {"empty": "false"}},
+                             reader["id"]: {"outcome": "success", "outputs": outputs}}}
+        self.assertTrue(runs(reader, Evaluator(context), f"{job} graph read"))
+        self.assertLess(steps.index(reader), steps.index(writer))
+        return runs(writer, Evaluator(context), f"{job} graph write")
+
+    def test_a_leg_writes_a_graph_only_when_its_selection_names_the_graph_variable(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for variables, wanted in ((["CI_SIZE_GRAPH", "GITHUB_EVENT_NAME"], True),
+                                      (["CI_SIZE_GRAPH_X"], False), ([], False)):
+                with self.subTest(job=job, variables=variables):
+                    self.assertEqual(self.graph_runs(document, job, variables), wanted)
+
+    def test_graph_writing_gated_on_empty_alone_is_caught(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            writer = next(step for step in document["jobs"][job]["steps"]
+                          if step.get("name") == "Write the build graph for this leg's tests that read it")
+            writer["if"] = "steps.restores.outputs.empty != 'true'"
+            with self.subTest(job=job):
+                self.assertTrue(self.graph_runs(document, job, []))
 
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)
