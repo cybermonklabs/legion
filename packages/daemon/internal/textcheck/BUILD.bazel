@@ -60,8 +60,9 @@ go_test(
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
-# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
-# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# that go list reads, so a change to it reaches the target: the daemon tree, the Envoy packages the
+# daemon imports (Envoy's go_tree: their non-test Go files and the files they embed) and the
+# workspace and module files (//:go_work), since go.work names every module.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -73,12 +74,9 @@ go_test_part(
         anchored(_GO_LIST_TESTS),
     ],
     data = [
-        "//:go.work",
-        "//:go.work.sum",
+        "//:go_work",
         "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
+        "//packages/envoy:go_tree",
     ],
     deadline = 900,
     tags = [
