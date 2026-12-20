@@ -42,16 +42,16 @@ theorem facts :
     event.pullRequest.own = true ∧ PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 ∧
       ¬ PullRequestRules.StandsOnMain (onMainHeld.tasks.getD 0 default) ∧
       PullRequestRules.Judged (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) ∧
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) ∧
       onMainHeld.lingers = false ∧
       (event.pullRequest.pullRequest.state = PullRequestMerged ∨
         event.pullRequest.pullRequest.state = PullRequestClosed) ∧
       PullRequestRules.SettledAt event.pullRequest.pullRequest
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)).commit ∧
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)).commit ∧
       PullRequestRules.WorkOnMain (onMainHeld.tasks.getD 0 default) event.pullRequest ∧
       stepsPassed (onMainHeld.tasks.getD 0 default) = false ∧
       guardedOut ≠ PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
   decide +kernel
 
 /-- The guarded plant does not end the hold. -/
@@ -71,7 +71,7 @@ theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   have hnp : ¬ (stepsPassed (onMainHeld.tasks.getD 0 default) = true) := by rw [hp]; decide
   have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
       PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
     rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS,
       RoundRules.ite_f hnp, RoundRules.ite_t hW]
   have h1 := h onMainHeld event rfl
