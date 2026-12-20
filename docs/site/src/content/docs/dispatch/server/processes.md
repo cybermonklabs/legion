@@ -693,8 +693,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers how it reads an issue's keyword vector in `server_process_issue_spec_search`, keyed by its instance (migration `20261220105300_issue_spec_search`):
   this build registers 1 (`processes.IssueSpecSearch`), a build that reads the issue's row joined with its spec row (`issue_search_effective`).
   A build with no row reads `issues.search` alone, so the issue spec pass sets its cutover, after which an issue's row holds its key and title alone, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierIssueSpecSearch`).
-  Before a rollback past the cutover to a build that reads `issues.search` alone, run `envoy-dispatch issue-search-widen`, and roll back only once it exits 0: it refuses the cutover (`cut_refused_at`), so no process of this build narrows a row again, writes every narrowed issue row whole in batches that hold the issue's owner locks before they begin, and clears each project's term snapshot.
-  It resumes where its committed batches end when run again.
+  Before a rollback past the cutover to a build that reads `issues.search` alone, run `envoy-dispatch issue-search-widen` (this build may keep serving meanwhile), and start the earlier build only once it exits 0.
+  It rebuilds each issue's whole vector online in a new column, `issues.search_whole`, which every key, title and spec write keeps meanwhile, in batches that try each issue's owner lock; builds its index concurrently; then in one transaction that locks `issues` for at most 5 s (it waits 1 ms for the lock, and tries again while refused) writes the spec versions still owed, swaps the column in as `issues.search`, and refuses the cutover (`cut_refused_at`), so no process of this build narrows a row again; and last drops the old column.
+  It resumes where its committed steps end when run again.
   Before the cutover, an image rollback needs no step.
 
 - **Board moves between equal neighbours.**

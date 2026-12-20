@@ -862,30 +862,33 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 
 // issueSearchWidenUsage is what `envoy-dispatch issue-search-widen -h` prints.
 const issueSearchWidenUsage = `usage: envoy-dispatch issue-search-widen
-The rollback of the issue spec table's cutover (migration 20261220105300): it refuses the cutover and clears
-it (issue_spec_search_state.cut_refused_at), so every issue write and every owed write stores an issue's
-keyword vector whole again and no process narrows one; records owed (issue_search_owed) each issue whose
-row holds its key and title alone; rewrites each whole from its key, title and newest spec, in batches
-bounded as the owed writes' are, each holding its issues' owner locks before it begins; and then clears
-the term snapshot of each project with an issue spec, so the next term pass counts the project in full.
-Run it before a rollback past the cutover to a build that reads issues.search alone, and roll back only
-once it exits 0. It prints the line issue-search-widen: owed=<n> written=<n> reset=<n>. Where it stops, a
-second line says why, and the run exits 1; it resumes where its committed batches end when run again.
-The cutover stays refused until a release clears cut_refused_at.
+The rollback of the issue spec table's cutover (migration 20261220105300). It rebuilds each issue's whole
+keyword vector online: it adds the column issues.search_whole, which every key and title write and every
+owed write of a spec version keeps from then on; fills it in batches bounded as the fill's are, each
+trying its issues' owner locks; builds its GIN concurrently; then in one transaction that locks issues for
+at most 5 s writes it for each issue still owed a spec version (more owed than one transaction's lexeme
+budget first runs batches of the owed writes), swaps it in as issues.search, refuses the cutover and
+clears it (issue_spec_search_state.cut_refused_at), so every write stores an issue's vector whole again
+and no process narrows one, and clears the term snapshot of each project with an issue spec, so the next
+term pass counts the project in full; and last drops the old column. Start a build that reads
+issues.search alone only once it exits 0. It prints the line issue-search-widen: rebuilt=<n>
+swapped=<true|false>. Where it stops, a second line says why, and the run exits 1; it resumes where its
+committed steps end when run again. The cutover stays refused until a release clears cut_refused_at.
 It opens and migrates the database DATABASE_URL names, and can be run again at any time.
 `
 
-// issueSearchWidenRetry is how long issue-search-widen waits after a step that met a row another
-// transaction held: a batch of the issue spec passes or of the owed writes, which ends within 5 s.
+// issueSearchWidenRetry is how long issue-search-widen waits after a step that met a lock another
+// transaction held (a writer's, which ends within 5 s), or that left every issue of its batch for
+// the writers holding their owners.
 const issueSearchWidenRetry = time.Second
 
 // issueSearchWiden runs `envoy-dispatch issue-search-widen`, the rollback of the issue spec table's
 // cutover (store.StepIssueSearchWiden, step by step until done), so a build that reads
 // issues.search alone finds every issue by its spec again. It prints a line of the issues it
-// recorded owed, the owed rows it wrote and the projects whose term snapshot it cleared, and a
-// second line where it stopped, and exits 1 then. A write to out that fails exits 1 too, since
-// what it prints is the run's whole report. It writes keyword vectors alone, never a document, so
-// it installs no block schema (openMigratedWithoutBlockSchema).
+// rebuilt and whether it swapped the rebuilt column in, and a second line where it stopped, and
+// exits 1 then. A write to out that fails exits 1 too, since what it prints is the run's whole
+// report. It writes keyword vectors alone, never a document, so it installs no block schema
+// (openMigratedWithoutBlockSchema).
 func issueSearchWiden(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("issue-search-widen", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -908,8 +911,8 @@ func issueSearchWiden(ctx context.Context, args []string, databaseURL string, ou
 		return 1
 	}
 	defer database.Pool.Close()
-	var owed, written int
-	var reset int64
+	var rebuilt int
+	var swapped bool
 	var stopped error
 	for {
 		step, err := database.StepIssueSearchWiden(ctx)
@@ -917,18 +920,18 @@ func issueSearchWiden(ctx context.Context, args []string, databaseURL string, ou
 			stopped = err
 			break
 		}
-		owed, written, reset = owed+step.Owed, written+step.Written, reset+step.Reset
+		rebuilt, swapped = rebuilt+step.Rebuilt, swapped || step.Swapped
 		if step.Done {
 			break
 		}
-		if err != nil || !step.Refused && step.Owed == 0 && step.Written == 0 {
+		if err != nil || step.Skipped > 0 && step.Rebuilt == 0 {
 			if err := clock.Real().Sleep(ctx, issueSearchWidenRetry); err != nil {
 				stopped = err
 				break
 			}
 		}
 	}
-	report := fmt.Sprintf("issue-search-widen: owed=%d written=%d reset=%d", owed, written, reset)
+	report := fmt.Sprintf("issue-search-widen: rebuilt=%d swapped=%t", rebuilt, swapped)
 	code := 0
 	if stopped != nil {
 		report += fmt.Sprintf("\nissue-search-widen: stopped: %v", stopped)

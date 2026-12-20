@@ -11,8 +11,9 @@ import (
 )
 
 // envoy-dispatch issue-search-widen, run as the binary runs it, after the issue spec cutover and
-// the narrowing: it exits 0 having recorded the narrowed issue owed and written it whole, so a build
-// that reads issues.search alone finds it by its spec's word, and a second run finds nothing to do.
+// the narrowing: it exits 0 having rebuilt the narrowed issue's whole vector and swapped it in, so a
+// build that reads issues.search alone finds it by its spec's word, and a second run finds nothing
+// to do.
 func TestIssueSearchWidenWritesEveryNarrowedIssueWholeAndCanRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,13 +65,13 @@ func TestIssueSearchWidenWritesEveryNarrowedIssueWholeAndCanRunAgain(t *testing.
 		code := runSubcommand(t.Context(), []string{"issue-search-widen"}, env, &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
-	if code, out := run(); code != 0 || !strings.Contains(out, "issue-search-widen: owed=1 written=1 reset=0\n") {
-		t.Fatalf("issue-search-widen after the narrowing: exit %d, want exit 0 having owed and written WIDE-1:\n%s", code, out)
+	if code, out := run(); code != 0 || !strings.Contains(out, "issue-search-widen: rebuilt=1 swapped=true\n") {
+		t.Fatalf("issue-search-widen after the narrowing: exit %d, want exit 0 having rebuilt WIDE-1 and swapped:\n%s", code, out)
 	}
 	if !matched() {
 		t.Error("after issue-search-widen WIDE-1's row does not hold its spec's word, which a build that reads issues.search alone reads")
 	}
-	if code, out := run(); code != 0 || !strings.Contains(out, "issue-search-widen: owed=0 written=0 reset=0\n") {
-		t.Fatalf("issue-search-widen run again: exit %d, want exit 0 writing nothing:\n%s", code, out)
+	if code, out := run(); code != 0 || !strings.Contains(out, "issue-search-widen: rebuilt=0 swapped=false\n") {
+		t.Fatalf("issue-search-widen run again: exit %d, want exit 0 doing nothing:\n%s", code, out)
 	}
 }
