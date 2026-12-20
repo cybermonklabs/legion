@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The passes of the issue spec table (migration 20261220105300): the owed writes of each spec
@@ -565,14 +568,20 @@ type IssueSearchWidenStep struct {
 }
 
 // issueSearchWidenState locks the state row without waiting and reads where the widen stands: the
-// cutover, its refusal, the rebuild (search_whole kept since widen_started_at; its cursor, retry list
-// and end), whether search_whole's GIN is built and valid (null where none stands), and whether the
-// swap left the old column to drop.
+// cutover, its refusal, and the rebuild (search_whole kept since widen_started_at; its cursor, retry
+// list and end).
 const issueSearchWidenState = `
 	select cut_at is not null, cut_refused_at is not null, widen_started_at is not null, widen_cursor, widen_retry,
-		widened_at is not null, (select indisvalid from pg_index where indexrelid = to_regclass('issues_search_whole')),
-		exists (select from pg_attribute where attrelid = 'issues'::regclass and attname = 'search_narrow' and not attisdropped)
+		widened_at is not null
 	from issue_spec_search_state for no key update nowait`
+
+// issueSearchWidenColumns reads, once the state row is held, whether search_whole's GIN is built and
+// valid (null where none stands), and whether the swap left the old column to drop. It reads the
+// catalog of issues in a statement of its own so that the state row's lock clause stands beside no
+// owner table.
+const issueSearchWidenColumns = `
+	select (select indisvalid from pg_index where indexrelid = to_regclass('issues_search_whole')),
+		exists (select from pg_attribute where attrelid = 'issues'::regclass and attname = 'search_narrow' and not attisdropped)`
 
 // issueSearchWidenFill writes the whole vector of each issue of the batch whose search_whole is
 // null: a row that holds weight C as it stands, which is what a build before 20261220105300 read
@@ -666,8 +675,10 @@ func (s *Store) StepIssueSearchWiden(ctx context.Context, serving func(context.C
 		var valid *bool
 		var cursor string
 		var retry []string
-		if err := tx.QueryRow(ctx, issueSearchWidenState).Scan(&cut, &refused, &started, &cursor, &retry, &widened,
-			&valid, &narrowLeft); err != nil {
+		if err := tx.QueryRow(ctx, issueSearchWidenState).Scan(&cut, &refused, &started, &cursor, &retry, &widened); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, issueSearchWidenColumns).Scan(&valid, &narrowLeft); err != nil {
 			return err
 		}
 		live, err := serving(ctx, tx)
@@ -778,13 +789,17 @@ func issueSearchWidenSwap(ctx context.Context, tx pgx.Tx) (bool, error) {
 // indexSearchWhole builds search_whole's GIN as issues_search's (fastupdate off) without blocking
 // a write of issues, first dropping the invalid one a build that died left, under a session lock
 // that keeps a second widen from dropping the index this one builds. Another widen holding the lock
-// answers ErrIssueSpecSearchBusy.
+// answers ErrIssueSpecSearchBusy. The build and the drop run under withoutTransactionWatch, as the
+// search index build's do: a concurrent index build is outside the transactions the log covers,
+// runs as long as issues takes to read, and bounds each of its lock waits instead, here at
+// pgmigrate.IndexBuildLockTimeout. The setting stays with the session, so the connection is closed
+// and dropped from the pool rather than given back.
 func (s *Store) indexSearchWhole(ctx context.Context, invalid bool) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
+	defer s.closeAndDrop(ctx, conn)
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(`+issueSearchWidenIndexLock+`)`).Scan(&locked); err != nil {
 		return err
@@ -795,12 +810,17 @@ func (s *Store) indexSearchWhole(ctx context.Context, invalid bool) error {
 	defer func() {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock(`+issueSearchWidenIndexLock+`)`)
 	}()
+	building := withoutTransactionWatch(ctx)
+	if _, err := conn.Exec(building, `select set_config('lock_timeout', $1, false)`,
+		strconv.FormatInt(pgmigrate.IndexBuildLockTimeout.Milliseconds(), 10)); err != nil {
+		return err
+	}
 	if invalid {
-		if _, err := conn.Exec(ctx, `drop index concurrently if exists issues_search_whole`); err != nil {
+		if _, err := conn.Exec(building, `drop index concurrently if exists issues_search_whole`); err != nil {
 			return err
 		}
 	}
-	_, err = conn.Exec(ctx, `create index concurrently issues_search_whole on issues using gin (search_whole) with (fastupdate = off)`)
+	_, err = conn.Exec(building, `create index concurrently issues_search_whole on issues using gin (search_whole) with (fastupdate = off)`)
 	return err
 }
 
