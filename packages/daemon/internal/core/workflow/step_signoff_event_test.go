@@ -80,16 +80,6 @@ func TestStepSignOffEvent(t *testing.T) {
 			}()},
 		},
 		{
-			name:    "an acceptance with no step before it writes nothing",
-			control: "the sign-off of an acceptance with no step before it writes its row or moves the task",
-			start: with(accepting(), func(s *State) {
-				s.Tasks[0].Line, s.Tasks[0].At = signOffLine()[2:], 1
-			}),
-			steps: []step{unchangedBy(NewSignOff(300, ""), with(accepting(), func(s *State) {
-				s.Tasks[0].Line, s.Tasks[0].At = signOffLine()[2:], 1
-			}))},
-		},
-		{
 			name:    "in a tree that lingers the sign-off writes the acceptance's row and moves nothing",
 			control: "the sign-off moves the task in a lingering tree, or writes no row",
 			start:   with(accepting(), func(s *State) { s.Lingers = true }),

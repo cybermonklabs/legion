@@ -49,8 +49,9 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
 		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
 		// The core's own reading of a sign-off (workflow.SignedOff), not a second one: an acceptance with no
-		// step before it accepts nothing, and a completed row of another role is no sign-off.
-		{name: "a sign-off of an acceptance with no step before it", tasks: []workflow.Task{done, acceptingFirst}, rows: signedOffFirst, want: "", ok: false},
+		// step before it is signed off too (signoff-joined-head's rule, carried into the core), and a
+		// completed row of another role is no sign-off.
+		{name: "a sign-off of an acceptance with no step before it", tasks: []workflow.Task{done, acceptingFirst}, rows: signedOffFirst, want: "f", ok: true},
 		{name: "a completed row of another role at the acceptance's place", tasks: []workflow.Task{done, accepting}, rows: otherRole, want: "", ok: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
