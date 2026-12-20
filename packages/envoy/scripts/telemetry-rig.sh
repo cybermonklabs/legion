@@ -41,9 +41,11 @@
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
 # the second way stored a new envelope, some table keeps more rows keyed on the envelope's
 # event_id than on the owner's id. A case that reaches no table fails. Across the cases: the
-# daemon's events keyed on the envelope's event_id count their owner ids once each, and keyed on
-# their content fewer; Dispatch's events keyed on their content count fewer than their owner ids;
-# and every typed table whose lane the stream captures is reached by some case.
+# daemon's events keyed on the envelope's event_id count twice their owner ids through the direct
+# sender, which gives each publish a new event_id, and once each through the listener, which
+# stores the second send of the same bytes once; keyed on their content they count fewer;
+# Dispatch's events keyed on their content count fewer than their owner ids; and every typed table
+# whose lane the stream captures is reached by some case.
 #
 # It prints each check that failed and each count the tests log, `passed=N failed=K` over the
 # top-level tests it ran, and where go test's whole output is kept, and exits 0 only when every
