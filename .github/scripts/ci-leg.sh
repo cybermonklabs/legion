@@ -193,6 +193,11 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             Before Bazel starts and after its client ends, it reads the kernel's out-of-memory
+#             kill counts (oom_kills: /proc/vmstat's oom_kill and the job cgroup's memory.events
+#             oom_kill) into leg/ordinary/oom-kills.json, {"vmstat":{"before":N,"after":N},
+#             "cgroup":{...}}, null for a count it cannot read, never 0, and logs both, so
+#             failed-targets marks the leg's file when the kernel killed a process during the run.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs, each failed action's stderr and its Go
 #             tests' test2json events (each executed result's file listed in the ledger's
@@ -811,6 +816,33 @@ cmd_service() {
   cat "$rc"
 }
 
+# oom_kills <vmstat|cgroup>: the kernel's count of processes its out-of-memory killer ended: the
+# whole machine's oom_kill of /proc/vmstat (Linux 4.13 and later), which on a hosted runner, one job
+# a machine, also counts the requires-docker containers outside the job's cgroup, or the oom_kill
+# of the job cgroup's memory.events (cgroup v2, the 0:: line of /proc/self/cgroup), which counts
+# every process under it. null where it cannot be read: no file, or no oom_kill line in it, as on a
+# kernel that keeps none. CI_LEG_VMSTAT and CI_LEG_MEMORY_EVENTS name other files for the test.
+oom_kills() {
+  local file count='' cgroup=''
+  case "$1" in
+    vmstat) file=${CI_LEG_VMSTAT:-/proc/vmstat} ;;
+    cgroup)
+      file=${CI_LEG_MEMORY_EVENTS:-}
+      if [ -z "$file" ]; then
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup 2> /dev/null) || cgroup=''
+        file=/sys/fs/cgroup$cgroup/memory.events
+      fi
+      ;;
+  esac
+  count=$(awk '$1 == "oom_kill" { print $2; exit }' "$file" 2> /dev/null) || count=''
+  if [[ $count =~ ^[0-9]+$ ]]; then printf '%s' "$count"; else printf null; fi
+}
+
+# oom_span <before> <after>: a count's two readings for the log, "unreadable" where either is null.
+oom_span() {
+  if [ "$1" = null ] || [ "$2" = null ]; then printf unreadable; else printf '%s to %s' "$1" "$2"; fi
+}
+
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
 # root file system's free disk, the one-minute load and the three largest processes by resident
 # memory, each with what it belongs to where that is readable: the Bazel test it runs under
@@ -918,6 +950,12 @@ cmd_ordinary() {
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
+  # The kernel's out-of-memory kill counts as the run starts. Read again when it ends, a rise says
+  # the kernel killed a process meanwhile, perhaps the compiler rules_go's builder runs, after which
+  # the builder exits 1 as for a compile error; failed-targets marks the leg's file for it.
+  local vmstat_before cgroup_before
+  vmstat_before=$(oom_kills vmstat)
+  cgroup_before=$(oom_kills cgroup)
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
   # cut step leaves no process of its own behind.
@@ -988,6 +1026,12 @@ cmd_ordinary() {
   else
     printf '%s\n' "$status" > "$legdir/ordinary/status"
   fi
+  local vmstat_after cgroup_after
+  vmstat_after=$(oom_kills vmstat)
+  cgroup_after=$(oom_kills cgroup)
+  printf '{"vmstat":{"before":%s,"after":%s},"cgroup":{"before":%s,"after":%s}}\n' \
+    "$vmstat_before" "$vmstat_after" "$cgroup_before" "$cgroup_after" > "$legdir/ordinary/oom-kills.json"
+  echo "ci-leg: $job leg $leg: the out-of-memory killer's count while Bazel ran: machine $(oom_span "$vmstat_before" "$vmstat_after"), job cgroup $(oom_span "$cgroup_before" "$cgroup_after")"
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"

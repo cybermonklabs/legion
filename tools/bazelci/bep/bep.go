@@ -112,11 +112,14 @@ type TargetID struct {
 // its message, for people, and its category, the one field of its category oneof the event sets,
 // by its proto3 JSON name (spawn, remoteExecution, execution, ...), with that category's code, the
 // name of its enum value. Code is empty where the category gives none: proto3 JSON leaves out an
-// enum's zero value, each category's own UNKNOWN code.
+// enum's zero value, each category's own UNKNOWN code. SpawnExitCode is the spawn category's
+// spawn_exit_code, the exit status of the spawn's process: 128 plus the signal's number for a
+// process a signal ended (137 for SIGKILL), 0 where the detail gives none.
 type FailureDetail struct {
-	Message  string
-	Category string
-	Code     string
+	Message       string
+	Category      string
+	Code          string
+	SpawnExitCode int32
 }
 
 // ActionID is BuildEventId.ActionCompletedId: an action by its primary output, its owner's label
@@ -377,12 +380,13 @@ func (d *failureDetailJSON) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("a failureDetail with two categories, %s and %s", d.Category, name)
 		}
 		var category struct {
-			Code json.RawMessage `json:"code"`
+			Code          json.RawMessage `json:"code"`
+			SpawnExitCode int32           `json:"spawnExitCode"`
 		}
 		if err := json.Unmarshal(value, &category); err != nil {
 			return fmt.Errorf("failureDetail %s: %w", name, err)
 		}
-		d.Category = name
+		d.Category, d.SpawnExitCode = name, category.SpawnExitCode
 		if len(category.Code) > 0 && json.Unmarshal(category.Code, &d.Code) != nil {
 			var number json.Number
 			if err := json.Unmarshal(category.Code, &number); err != nil {
