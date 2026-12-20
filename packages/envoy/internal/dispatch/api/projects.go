@@ -213,11 +213,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	var created createdProject
 	var event model.Event
 	err = pool.RunHolding(r.Context(), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		var visibility string
 		if err := tx.QueryRow(r.Context(), `
 			insert into projects (key, name, default_assignee) values ($1, $2, $3)
-			returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
+			returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
 		`, input.Key, input.Name, projectDefault).Scan(
-			&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt); err != nil {
+			&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
 			if isUniqueViolation(err) {
 				return errorf(apicode.ProjectExists, "a project with this key already exists")
 			}
@@ -230,7 +231,11 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		if stored.RowsAffected() == 0 {
 			return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
 		}
-		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+		// project.created's row carries the project's visibility after the create, which Legion's
+		// event store reads (model.ProjectCreatedPayload); the answer carries none, as a project
+		// read does.
+		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
+			model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 		return err
 	})
 	if err != nil {
@@ -239,7 +244,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// The answer carries the rank revision project.created stored, which the broker read in the
 	// event's own statement, as a project read answers it.
-	if payload, ok := event.Payload.(model.Project); ok {
+	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
 		created.RankRevision = payload.RankRevision
 	}
 	s.publish(r.Context(), event)
