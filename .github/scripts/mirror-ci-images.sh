@@ -68,7 +68,6 @@
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
-scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 cd "$(dirname "$0")/../.."
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . .github/scripts/ci-log-guard.sh
@@ -82,7 +81,7 @@ fi
 # it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
 # functions, so a row it counts as the library/golang row is a row this script checks.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
 import yaml
 
 from ci_images import BUILT, row_kind, upstream_parts

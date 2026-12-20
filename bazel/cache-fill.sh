@@ -40,14 +40,13 @@
 set -euo pipefail
 
 bazel=${BAZEL:-bazel}
-scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts" && pwd)
 
 # jobs_of <verb> [<os> <arch>]: reads ci.yaml's jobs. `platforms` prints the platforms' JSON;
 # `classes` prints, one a line, the classes whose test job runs on <os>/<arch>, and fails when no
 # job restores the repository cache there; `selector` prints true where ci.yaml's targets job,
 # whose bazel-diff reads the module graph, restores it on <os>/<arch>, and false elsewhere.
 jobs_of() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - "$@" <<'PY'
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - "$@" <<'PY'
 import json
 import re
 import sys

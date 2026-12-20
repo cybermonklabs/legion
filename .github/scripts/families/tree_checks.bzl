@@ -147,6 +147,22 @@ def tree_checks_targets():
         ],
     )
 
+    bun_script_test(
+        name = "check_biome_tree_test",
+        command = [
+            "bash",
+            ".github/scripts/check-biome-tree.test.sh",
+        ],
+        data = [
+            "check-biome-tree.sh",
+            "check-biome-tree.test.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "test-lib.sh",
+        ],
+        directory = "",
+    )
+
     # Job test-arm64: the private-names sweep.
     harness_test(
         name = "private_names_sweep_test",

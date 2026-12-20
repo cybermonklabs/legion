@@ -61,8 +61,16 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
     },
+    "//.github/scripts:check_azure_cli_lock_test": {
+      "uncached_seconds": 2.2,
+      "uncached_runs": ["49384048764"]
+    },
     "//.github/scripts:check_biome_tree": {
       "uncached_seconds": 42.1,
+      "uncached_runs": ["49384048764"]
+    },
+    "//.github/scripts:check_biome_tree_test": {
+      "uncached_seconds": 3.6,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_bun_lock": {
@@ -81,8 +89,16 @@
       "uncached_seconds": 0.3,
       "uncached_runs": ["49384048764"]
     },
+    "//.github/scripts:check_bun_workspace_manifests_test": {
+      "uncached_seconds": 0.8,
+      "uncached_runs": ["49384048764"]
+    },
     "//.github/scripts:check_ci_images_package": {
       "uncached_seconds": 6.3,
+      "uncached_runs": ["49384048764"]
+    },
+    "//.github/scripts:check_ci_images_test": {
+      "uncached_seconds": 16,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_ci_images_tree": {
@@ -125,8 +141,20 @@
       "uncached_seconds": 49.3,
       "uncached_runs": ["49384048764"]
     },
+    "//.github/scripts:check_go_work_sum_test": {
+      "uncached_seconds": 7,
+      "uncached_runs": ["49384048764"]
+    },
     "//.github/scripts:check_image_build_inputs": {
       "uncached_seconds": 7.1,
+      "uncached_runs": ["49384048764"]
+    },
+    "//.github/scripts:check_image_build_inputs_test": {
+      "uncached_seconds": 2.8,
+      "uncached_runs": ["49384048764"]
+    },
+    "//.github/scripts:check_image_trigger_paths_test": {
+      "uncached_seconds": 64,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_kept_for_one_release": {
@@ -293,6 +321,10 @@
       "uncached_seconds": 75.5,
       "uncached_runs": ["49384048764"]
     },
+    "//.github/scripts:main_bypass_check_test": {
+      "uncached_seconds": 2.1,
+      "uncached_runs": ["49384048764"]
+    },
     "//.github/scripts:merge_group_cancels_test": {
       "uncached_seconds": 2.9,
       "uncached_runs": ["49384048764"]
@@ -307,6 +339,10 @@
     },
     "//.github/scripts:post_check_run_test": {
       "uncached_seconds": 0.4,
+      "uncached_runs": ["49384048764"]
+    },
+    "//.github/scripts:postgres_service_settings_test": {
+      "uncached_seconds": 2.5,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:private_names_sweep_test": {

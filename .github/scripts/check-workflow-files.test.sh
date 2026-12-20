@@ -34,6 +34,32 @@ run_check() {
 errors() { grep -c '^::error file=' <<<"$1" || true; }
 has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
+# The runner decodes command data after recognizing the command, not before.
+unescape_data() {
+  local value=${1//\%0D/$'\r'}
+  value=${value//\%0A/$'\n'}
+  printf '%s' "${value//\%25/%}"
+}
+
+# Properties have their own delimiters and escape set in ActionCommand.cs.
+error_property() {
+  local lines pair value
+  local -a pairs
+  lines=$(grep '^::error ' <<<"$1" || true)
+  [ -n "$lines" ] && [ "$(wc -l <<<"$lines")" -eq 1 ] || return 0
+  lines=${lines#::error }
+  IFS=, read -ra pairs <<<"${lines%%::*}"
+  for pair in "${pairs[@]}"; do
+    [ "${pair%%=*}" = "$2" ] || continue
+    value=${pair#*=}
+    value=${value//\%0D/$'\r'}
+    value=${value//\%0A/$'\n'}
+    value=${value//\%3A/:}
+    value=${value//\%2C/,}
+    printf '%s' "${value//\%25/%}"
+  done
+}
+
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
@@ -360,6 +386,39 @@ check "names both keys and the line of the second, each newline escaped" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'A%0A::WARNING TITLE=FORGED::INJECTED' is the key 'a%0A::warning title=forged::injected' of line 4 again")"
 check "starts no line with ::warning, in either case" "$(is "$(grep -ci '^::warning' <<<"$out" || true)" 0)"
 check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
+# The runner recognizes :: commands before looking for a legacy ##[ command in the line.
+# Its shared parser checks both streams in each possible read order modeled here.
+root=$(fixture escaped-property)
+cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  "x##[group]": one
+  "X##[GROUP]": two
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+set +e
+(cd "$root" && ./.github/scripts/check-workflow-files.sh) > "$root.out" 2> "$root.err"
+status=$?
+set -e
+check "exits 1" "$(is "$status" 1)"
+commands=$(python3 "$script_dir/ci-log-parse.py" "$root.out" "$root.err")
+for order in per-stream stderr-first stdout-first stdout-in-block; do
+  check "$order: the runner acts on one command of the log, an error" \
+    "$(is "$(awk -F'\t' -v order="$order" '$1 == order { print $3 }' <<<"$commands")" error)"
+done
+message=$(awk -F'\t' '$1 == "per-stream" && $3 == "error" { print $4 }' <<<"$commands")
+check "its message names the file and both keys as they are written" \
+  "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
+log=$(cat "$root.out" "$root.err")
+check "its file property reads as the file's own name" "$(is "$(error_property "$log" file)" .github/workflows/a,b:c.yaml)"
+check "and its line property as the line of the second key" "$(is "$(error_property "$log" line)" 5)"
 
 echo "case: a workflow file that is not valid YAML"
 root=$(fixture bad-yaml)

@@ -260,7 +260,7 @@
 
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 # shellcheck source=.github/scripts/ci-log-guard.sh
-. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh" || exit "$?"
 ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
 
 ci_tools__error() {

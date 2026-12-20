@@ -97,6 +97,17 @@ def images_targets():
         tools = _PYYAML,
     )
 
+    harness_test(
+        name = "check_bun_workspace_manifests_test",
+        src = "check-bun-workspace-manifests.test.sh",
+        data = [
+            "check-bun-workspace-manifests.sh",
+            "ci-log-command",
+            "ci_log_command.py",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",
@@ -107,6 +118,49 @@ def images_targets():
             "ci_log_command.py",
             "test-lib.sh",
         ],
+    )
+
+    tool_harness_test(
+        name = "check_image_trigger_paths_test",
+        src = "check-image-trigger-paths.test.sh",
+        data = [
+            "check-image-trigger-paths.sh",
+            "ci-log-command",
+            "ci_log_command.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//bazel:bazel_patterns.py",
+            "//bazel:tree-aggregates.sh",
+            "//bazel/go:defs.bzl",
+        ],
+        tools = _PYYAML,
+    )
+
+    tool_harness_test(
+        name = "check_image_build_inputs_test",
+        src = "check-image-build-inputs.test.sh",
+        data = [
+            "check-image-build-inputs.sh",
+            "ci-log-command",
+            "ci_log_command.py",
+            "image_build_entries.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+        ],
+        tools = [
+            "bun",
+            "pyyaml",
+        ],
+    )
+
+    tool_harness_test(
+        name = "check_ci_images_test",
+        src = "check-ci-images.test.sh",
+        data = [
+            "check-ci-images.sh",
+            "test-lib.sh",
+        ] + _CI_IMAGES_PACKAGE_DATA,
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the CI image mirror, over a stand-in crane. A case hashes this repository's
@@ -207,7 +261,8 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the action pin check's hold on the job's token in a setup-go step.
+    # Job test-arm64: the action pin check, and its rule that every buildx step skips the builder's
+    # teardown.
     tool_harness_test(
         name = "check_action_pins_test",
         src = "check-action-pins.test.sh",
@@ -218,6 +273,19 @@ def images_targets():
             "test-lib.sh",
         ],
         tools = _PYYAML,
+    )
+
+    harness_test(
+        name = "check_azure_cli_lock_test",
+        src = "check-azure-cli-lock.test.sh",
+        data = [
+            "check-azure-cli-lock.sh",
+            "ci-log-command",
+            "ci_log_command.py",
+            "test-lib.sh",
+            "//packages/daemon:docker/azure-cli/requirements.in",
+            "//packages/daemon:docker/azure-cli/requirements.txt",
+        ],
     )
 
     # Job test-arm64: the worker image's contract order step (a scratch repository). It reads the
@@ -279,6 +347,21 @@ def images_targets():
             "testcontainers_links.py",
         ],
         tags = ["no-sandbox"],
+    )
+
+    harness_test(
+        name = "check_go_work_sum_test",
+        src = "check-go-work-sum.test.sh",
+        data = [
+            "check-go-work-sum.sh",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci_log_command.py",
+            "shell_commands.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//packages/daemon:go.mod",
+        ],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,

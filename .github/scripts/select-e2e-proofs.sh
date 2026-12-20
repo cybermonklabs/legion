@@ -44,10 +44,9 @@
 # a test leg of ci.yaml.
 set -euo pipefail
 
-scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import collections
 import json
 import os

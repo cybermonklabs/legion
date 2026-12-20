@@ -183,14 +183,13 @@
 # Bazel is set up for its queries.
 set -euo pipefail
 
-scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree. The caller's PYTHONPATH stays after them: a Bazel target's declared
 # PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts:$scripts/../../bazel${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import ast
 import functools
 import json

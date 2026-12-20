@@ -96,12 +96,11 @@
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
-# comments, reviews and review comments. check-pr-text.sh writes those below a directory of its own
-# and names it PRIVATE_NAME_TEXT_ROOT: a path below it is printed by its part below it, each "/" as
-# ":", so its review comment 302 (`review-comment/302`) prints as `review-comment:302`. It also
-# names a file PRIVATE_NAME_FINDINGS, to which each finding's path, as printed, is appended as a
-# NUL-terminated record before its annotation is written: in a step, the annotation goes to the
-# step's sink, which no pipe of the caller's reads. The first two
+# comments, reviews and review comments, as files of a directory of its own that it names
+# PRIVATE_NAME_SCAN_ROOT and runs this script from. check-pr-text.sh also names a file
+# PRIVATE_NAME_FINDINGS, to which each finding's path, as printed, is appended as a NUL-terminated
+# record before its annotation is written: in a step, the annotation goes to the step's sink, which
+# no pipe of the caller's reads. The first two
 # rules and the fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -265,8 +264,7 @@ case $public_only in
     exit 2
     ;;
 esac
-# check-pr-text.sh's two names (the header says what each is for).
-text_root=${PRIVATE_NAME_TEXT_ROOT:-}
+# check-pr-text.sh's record of the findings (the header says what it is for).
 findings_record=${PRIVATE_NAME_FINDINGS:-}
 
 lockfiles=(bun.lock go.sum go.work.sum)
@@ -431,21 +429,9 @@ mask() {
   printf '%s' "$masked_text"
 }
 
-# display <path>: the path as the log prints it, masked; below PRIVATE_NAME_TEXT_ROOT, its part
-# below that directory, each "/" as ":".
-display() {
-  local path=$1
-  if [ -z "$text_root" ] || [[ $path != "$text_root"/* ]]; then
-    mask "$path"
-    return
-  fi
-  path=$(mask "${path#"$text_root"/}")
-  printf '%s' "${path//\//:}"
-}
-
 for target in "${targets[@]}"; do
   if [ ! -e "$target" ]; then
-    echo "check-private-names: $(display "$target") does not exist, so there is nothing to scan there" >&2
+    echo "check-private-names: $(mask "$target") does not exist, so there is nothing to scan there" >&2
     exit 2
   fi
 done
@@ -470,21 +456,12 @@ elif [ ${#terms[@]} -eq 0 ]; then
   esac
 fi
 
-# masked_errors: each line of $errors, masked and with no PRIVATE_NAME_TEXT_ROOT in it, on
-# standard error.
-masked_errors() {
-  local line
-  while IFS= read -r line; do
-    [ -z "$text_root" ] || line=${line//"$text_root/"/}
-    printf '%s\n' "$(mask "$line")" >&2
-  done < "$errors"
-}
-
-# A command's message can carry a path that names something private.
+# sanitized <command...>: runs the command with its error output masked line by line, since a
+# command's message can carry a path that names something private; returns the command's exit.
 sanitized() {
-  local status=0
+  local status=0 line
   "$@" 2> "$errors" || status=$?
-  [ ! -s "$errors" ] || masked_errors
+  while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$errors"
   return "$status"
 }
 
@@ -516,7 +493,7 @@ if [ ${#targets[@]} -eq 0 ]; then
   scanned="$entries files in the repository"
 else
   shown=()
-  for target in "${targets[@]}"; do shown+=("$(display "$target")"); done
+  for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
 fi
 
@@ -597,7 +574,7 @@ if [ -s "$hits" ]; then
     line=${hit%%$'\t'*}
     rest=${hit#*$'\t'}
     label=${rest%%$'\t'*}
-    path=$(display "${rest#*$'\t'}")
+    path=$(mask "${rest#*$'\t'}")
     if [ -n "$findings_record" ]; then printf '%s\0' "$path" >> "$findings_record"; fi
     if [ "$line" = 0 ]; then
       private_names_command error "$path: $label"

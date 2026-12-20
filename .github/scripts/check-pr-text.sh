@@ -386,11 +386,11 @@ jq -r '.[]' "$commits_json" | tr -d '\000' > "$text/commits"
 trusted='(.author.__typename // "") == "Bot" or (.authorAssociation // "" | IN("OWNER", "MEMBER", "COLLABORATOR"))'
 
 # write_items <kind> <nodes>: writes the body of every trusted item of <nodes>, a JSON list of
-# THE READ's nodes, to $text/<kind>/<id>, the id GitHub gives it (fullDatabaseId, the REST id). An
-# item whose id is not a whole number is refused rather than scanned in part.
+# THE READ's nodes, to $text/<kind>:<id>, the id GitHub gives it (fullDatabaseId, the REST id), and
+# adds that name to item_files. An item whose id is not a whole number is refused rather than
+# scanned in part.
 write_items() {
   local kind=$1 nodes=$2 id trust association body
-  mkdir "$text/$kind"
   jq -r ".[] | [(.fullDatabaseId // \"\" | tostring), ($trusted | tostring),
       \"\(.authorAssociation // \"<none>\")\",
       (.body // \"\" | explode | map(select(. != 0)) | implode | @base64)] | @tsv" \
@@ -402,7 +402,8 @@ write_items() {
       exit 1
     fi
     if [ "$trust" = true ]; then
-      base64 -d <<< "$body" > "$text/$kind/$id"
+      base64 -d <<< "$body" > "$text/$kind:$id"
+      item_files+=("$kind:$id")
     else
       ci_log_guard echo "skipped $kind:$id: its author ($association) is not trusted"
     fi
@@ -468,20 +469,21 @@ lists=(
   review-comment "$work/review-comment-nodes.json"
 )
 kinds=()
+item_files=()
 for ((i = 0; i < ${#lists[@]}; i += 2)); do
   kinds+=("${lists[i]}")
   write_items "${lists[i]}" "${lists[i + 1]}"
 done
 
-# check-private-names.sh names each file below $text as the log does, an item as <kind>:<id>, and
-# records each finding's name: in a step its annotations go to the step's sink, which no pipe here
-# reads, so the guidance below is decided from its exit and that record.
+# check-private-names.sh runs from $text, its root, over the names below it, so each line it prints
+# names an item by its file's name, <kind>:<id>. It records each finding's name: in a step its
+# annotations go to the step's sink, which no pipe here reads, so the guidance below is decided from
+# its exit and that record.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 : > "$work/findings"
 status=0
-PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_TEXT_ROOT=$text PRIVATE_NAME_FINDINGS="$work/findings" \
-  "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
-  "${kinds[@]/#/$text/}" || status=$?
+(cd "$text" && PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_SCAN_ROOT=$text PRIVATE_NAME_FINDINGS="$work/findings" \
+  "$script_dir/check-private-names.sh" title body branch commits "${item_files[@]}") || status=$?
 if [ "$status" -ne 0 ] && grep -q -z -x -E "$kind_pattern:[0-9]+" "$work/findings"; then
   {
     echo "  - a comment, review or review comment reported above is public on the pull request's page"

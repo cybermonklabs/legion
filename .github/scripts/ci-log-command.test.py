@@ -126,6 +126,11 @@ class CommandFixture(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertEqual(result.stderr, b"")
 
+    def take_sink(self):
+        data = self.sink.read_bytes()
+        self.sink.write_bytes(b"")
+        return data
+
     def rows(self, out, err):
         stdout, stderr = self.work / "stdout", self.work / "stderr"
         stdout.write_bytes(out)
@@ -169,17 +174,15 @@ class WriterTests(CommandFixture):
             (("remove-matcher", "owner=go"), b"ignored\n", b"::remove-matcher owner=go::"),
         ):
             with self.subTest(command=args[0]):
-                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(args, message))
-                self.assertEqual(self.sink.read_bytes(), frame(command))
+                self.assertEqual(self.take_sink(), frame(command))
 
     def test_stdin_preserves_leading_and_trailing_linefeeds(self):
         for message, escaped in ((b"", b""), (b"\n", b"%0A"),
                                  (b"\n\nbody\n\n", b"%0A%0Abody%0A%0A")):
             with self.subTest(message=message):
-                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(message=message))
-                self.assertEqual(self.sink.read_bytes(), frame(b"::warning::" + escaped))
+                self.assertEqual(self.take_sink(), frame(b"::warning::" + escaped))
 
     def test_plain_command_without_token_uses_same_escaping(self):
         env = {k: v for k, v in self.env.items() if k != "CI_LOG_STEP_TOKEN_FILE"}
@@ -260,14 +263,13 @@ os.execv(os.environ["REAL_CAT"], [os.environ["REAL_CAT"], *sys.argv[1:]])
         for shell in ("sh", "bash"):
             with self.subTest(shell=shell):
                 report.write_bytes(b"")
-                self.sink.write_bytes(b"")
                 env = dict(self.env, t="inherited-public-token", REAL_CAT=shutil.which("cat"),
                            CAT_ENV_REPORT=str(report), PATH=f"{tools}:{self.env['PATH']}")
                 result = subprocess.run([shutil.which(shell), str(WRITER), "warning"],
                                         input=b"message", env=env, cwd=self.work,
                                         capture_output=True, timeout=15)
                 self.assert_success(result)
-                self.assertEqual(self.sink.read_bytes(), frame(b"::warning::message"))
+                self.assertEqual(self.take_sink(), frame(b"::warning::message"))
                 observed = report.read_bytes().splitlines()
                 self.assertTrue(observed)
                 self.assertTrue(all(value == b"private" for value in observed), observed)
@@ -292,7 +294,6 @@ os.execv(os.environ["REAL_CAT"], [os.environ["REAL_CAT"], *sys.argv[1:]])
         impostor.chmod(0o700)
         for shell in ("bash", "sh"):
             with self.subTest(shell=shell):
-                self.sink.write_bytes(b"")
                 env = dict(self.env, TEST_PATH=str(tools), ci_log_command_dir=str(SCRIPTS))
                 result = self.invoke(shell=shell, env=env, script='''
 . "$1" || exit
@@ -302,7 +303,7 @@ export PATH
 ci_log_command "$@"
 ''')
                 self.assert_success(result)
-                self.assertEqual(self.sink.read_bytes(), frame(b"::warning::message"))
+                self.assertEqual(self.take_sink(), frame(b"::warning::message"))
 
     def test_wrapper_rejects_missing_nonexecutable_and_relative_writer(self):
         nonexec = self.work / "nonexec"
@@ -356,9 +357,8 @@ exit "$status"
     def test_byte_limit_and_exact_ascii_cut(self):
         for count in (3995, 3996, 20000):
             with self.subTest(count=count):
-                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(message=b"x" * count))
-                packet = self.sink.read_bytes()
+                packet = self.take_sink()
                 data = self.command_data(packet)
                 expected = b"x" * count if count == 3995 else b"x" * 3989 + b" [cut]"
                 self.assertEqual(data, expected)
@@ -371,10 +371,9 @@ exit "$status"
         for unit in (b"%", b"\r", b"\n", "é".encode(), "€".encode(), "🙂".encode()):
             for offset in range(5):
                 with self.subTest(unit=unit, offset=offset):
-                    self.sink.write_bytes(b"")
                     original = b"x" * offset + unit * 5000
                     self.assert_success(self.invoke(message=original))
-                    data = self.command_data(self.sink.read_bytes())
+                    data = self.command_data(self.take_sink())
                     self.assertTrue(data.endswith(b" [cut]"))
                     kept = data[:-6]
                     self.assertIsNone(re.search(rb"%(?![0-9A-F]{2})", kept))

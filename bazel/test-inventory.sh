@@ -75,7 +75,6 @@
 # this check writes its own (bazel_patterns.RuleGraph.load). Without it the check asks Bazel.
 . "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
-inventory_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 rules=""
 case "$#:${1:-}" in
@@ -347,7 +346,7 @@ for name in ("go-sum.txt", "module-bazel-lock.txt"):
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$inventory_dir/../.github/scripts:$inventory_dir${PYTHONPATH:+:$PYTHONPATH}" python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

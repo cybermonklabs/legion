@@ -54,6 +54,7 @@ Then it removes the problem matchers of `setup-go` and `setup-node`, since a mat
 The runner keeps the stop state for each step, so the block ends with the step and no line closes it.
 The writer writes `::<token>::`, the escaped command and `::stop-commands::<token>` to the sink in one write, so no other line falls inside its window.
 The writer opens the sink by its path, so a capture with `$(…)` or a redirection on a child command does not catch the window; but while the step's main shell redirects its own standard error, as `exec 2>file` does, or `2>` on a group, a loop, an `if`, a function call or a builtin that runs in the main shell, the window goes where that redirection points.
+A command whose name is an expansion is such a function call when the expansion names a shell function: `"$@" 2> "$dir/err"` in `gh-read.sh`'s `_gh_read_run` would send to that file the window of a writer call the named function makes, and its callers pass the `gh` program, not a function.
 A builtin's redirection holds only while the builtin runs, but `wait $! 2>/dev/null` runs while a background writer can write, and sends that writer's whole window to `/dev/null`.
 The writer appends, so in a file that the main shell opened with `2>` the lines already there stay and the window follows them; but the shell writes on at its own offset, which the window did not move, so its next write overwrites the window from its start, the resume line first.
 With `2>>`, the shell writes after the window, which acts when the file is printed to the log.

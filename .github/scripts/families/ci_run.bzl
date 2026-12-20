@@ -68,6 +68,19 @@ def ci_run_targets():
         ],
     )
 
+    harness_test(
+        name = "postgres_service_settings_test",
+        src = "postgres-service-settings.test.sh",
+        data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "ci-log-parse.py",
+            "postgres-service-settings.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
     # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(

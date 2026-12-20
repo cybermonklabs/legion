@@ -315,7 +315,6 @@ def main(argv: list) -> int:
         try:
             report = check_module(module)
         except Refusal as refusal:
-            # The annotation is the refusal's first line; go's own message follows as log lines.
             first, _, rest = str(refusal).partition("\n")
             emit("error", f"{name}: {first}")
             if rest:

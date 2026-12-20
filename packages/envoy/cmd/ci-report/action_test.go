@@ -350,6 +350,9 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 				token = rest
 				break
 			}
+			if !strings.HasPrefix(line, "::remove-matcher ") {
+				break
+			}
 		}
 		frame := "\n::" + token + "::\n::add-mask::" + placeholder + "\n::stop-commands::" + token + "\n"
 		_, after, framed := strings.Cut(run.log, frame)

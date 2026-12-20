@@ -691,7 +691,7 @@ items 101 "Looks good." 102 "$(printf 'Line one.\nAs %s Labs found.\n' "$company
 run_pr_text
 check "an issue comment naming the company fails" "$(is "$status" 1)"
 check "names the comment by its id and line" "$(contains "$out" 'comment:102:2: names the company')"
-check "names no other comment" "$(is "$(contains "$out" 'comment:101')" false)"
+check "reports no finding in the clean comment" "$(is "$(contains "$out" '^::error file=comment:101,')" false)"
 check "does not print the name" "$(is "$(contains "$out" "$company_proper")" false)"
 check "says how to take a comment down" "$(contains "$out" 'delete each comment')"
 
@@ -731,6 +731,33 @@ check "the review comment fails" "$(is "$status" 1)"
 check "the writer gets its annotation, naming the review comment by its id and line" \
   "$(is "$(grep -c -F -x 'error|file=review-comment:302|line=3|review-comment:302:3: names a private internal host|' "$writer_calls")" 1)"
 check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
+
+echo "case: an error line names a review comment by the path its finding names"
+# grep can name a source file on stderr without refusing the search. Those diagnostics must use
+# the same item names as findings.
+mkdir -p "$work/search-warns"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+search='' files=''
+for a in "$@"; do
+  if [ -n "$files" ]; then printf 'grep: %s: a warning the case plants\n' "$a" >&2
+  elif [ "$a" = -H ]; then search=1
+  elif [ "$a" = -- ] && [ -n "$search" ]; then files=1
+  fi
+done
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/search-warns/grep"
+chmod +x "$work/search-warns/grep"
+clean_pr
+items 302 "$(printf 'Nit.\n\nSee https://listener.%s.%s/x\n' "$internal" "$private_host_suffix")" > "$work/review-comments.1"
+PATH="$work/search-warns:$PATH" run_pr_text
+check "the review comment fails" "$(is "$status" 1)"
+check "its finding names it review-comment:302" "$(contains "$out" '^::error file=review-comment:302,line=3::review-comment:302:3: ')"
+check "the warning about it names it review-comment:302 too" \
+  "$(contains "$out" '^grep: review-comment:302: a warning the case plants$')"
+check "no line names it by another path" "$(is "$(contains "$out" 'review-comment/302')" false)"
 
 echo "case: a pull request's own text refuses a host that ends in .internal, which the tree passes"
 # Each form of the ending in the body, one a line: a port, a path, a blank, a quote, a bracket, a

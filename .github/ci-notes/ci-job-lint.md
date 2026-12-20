@@ -70,6 +70,7 @@ The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
 The check is the Bazel test `//.github/scripts:check_azure_cli_lock`, whose data is the two files, in the sandbox, so a test leg runs it again only when one of them changes.
+The harness `.github/scripts/check-azure-cli-lock.test.sh`, `//.github/scripts:check_azure_cli_lock_test`, checks PEP 503 distribution-name normalization against the lock.
 
 ## The full-tree Gazelle check
 

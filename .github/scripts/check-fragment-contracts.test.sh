@@ -51,6 +51,7 @@ clone=$work/clone
 git clone -q --filter=blob:none "file://$upstream" "$clone"
 mkdir -p "$clone/.github/scripts"
 ln -s "$check_script" "$clone/.github/scripts/check-fragment-contracts.sh"
+ln -s "$script_dir/ci_log_command.py" "$clone/.github/scripts/ci_log_command.py"
 
 run_check() {
   set +e
@@ -180,6 +181,7 @@ shallow=$work/shallow
 git clone -q --depth=1 "file://$upstream" "$shallow"
 mkdir -p "$shallow/.github/scripts"
 ln -s "$check_script" "$shallow/.github/scripts/check-fragment-contracts.sh"
+ln -s "$script_dir/ci_log_command.py" "$shallow/.github/scripts/ci_log_command.py"
 set +e
 err=$("$shallow/.github/scripts/check-fragment-contracts.sh" 2>&1 > /dev/null)
 status=$?

@@ -46,6 +46,7 @@ def workflow_checks_targets():
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
+            "ci-log-parse.py",
             "test-lib.sh",
         ],
         tools = ["pyyaml"],

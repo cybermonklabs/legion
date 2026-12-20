@@ -168,6 +168,22 @@ def github_targets():
         ],
     )
 
+    harness_test(
+        name = "main_bypass_check_test",
+        src = "main-bypass-check.test.sh",
+        data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "ci-log-templates.txt",
+            "gh-read.sh",
+            "main-bypass-check.sh",
+            "test-lib.sh",
+            "//:.github/workflows/ci.yaml",
+            "//:.github/workflows/main-bypass-check.yaml",
+        ],
+    )
+
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
     # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH and a bare
     # repository served through file:// for build mode's git reads.

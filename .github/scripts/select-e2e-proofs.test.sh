@@ -7,11 +7,11 @@
 # `Traceback`.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file e2e.yaml runs. The fixtures' scripts and
-# rows are invented. One case runs the script over the repository's own
-# .github/e2e-scripts.json and scripts/e2e/, so the real data is checked too, and the last one
-# reads scripts/e2e/*.sh for each kind proof that reads its own head's worker image and holds its
-# row to head_worker_image true.
+# script, and the log adapter it imports (ci_log_command.py), into it, so the script under test is
+# the file e2e.yaml runs. The fixtures' scripts and rows are invented. One case runs the script
+# over the repository's own .github/e2e-scripts.json and scripts/e2e/, so the real data is
+# checked too, and the last one reads scripts/e2e/*.sh for each kind proof that reads its own
+# head's worker image and holds its row to head_worker_image true.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.test.sh
 # CI runs it as //.github/scripts:select_e2e_proofs_test, in a test leg of ci.yaml.
@@ -37,6 +37,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/scripts/e2e"
   ln -s "$check_script" "$root/.github/scripts/select-e2e-proofs.sh"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
   local name
   for name in alpha-proof beta-proof gamma-proof; do
     printf '#!/usr/bin/env bash\necho %s\n' "$name" > "$root/scripts/e2e/$name.sh"

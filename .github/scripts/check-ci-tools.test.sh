@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-tools.sh`, its rule 2 over the Quint bundle's release pairing, and for the
-# model tools installer (.github/actions/install-model-tools/install.sh) before it fetches anything.
+# Tests for `check-ci-tools.sh`: the Quint release pairing, GitHub release-asset URL semantics,
+# and the model tools installer before it fetches anything.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into its .github/scripts/, so the code under test is the code CI runs, not a copy that
@@ -101,6 +101,8 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
     "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest"
   ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
   # no verdict at all when it cannot run it, so the fixture holds the real script beside the
   # gate. The name every fixture is judged against is the one that script defaults to,
@@ -237,7 +239,7 @@ YAML
 quint_fixture() {
   local root file
   root=$(fixture "$1")
-  for file in ci-tools.sh ci-log-guard.sh ci-log-command.sh ci-log-command ci_log_command.py; do
+  for file in ci-tools.sh ci-log-guard.sh ci-log-command.sh; do
     ln -s "$script_dir/$file" "$root/.github/scripts/$file"
   done
   quint_row "$root" quint "${5-0.35.0}" "$TOOL"
@@ -395,5 +397,226 @@ check "exits 0" "$(is "$status" 0)"
 check "prints pinned Quint settings on stdout" "$(contains "$out" '^QUINT_VERSION=0\.35\.0$')"
 check "the pairing helper emitted the warning" "$(is "$([[ -f $root/warned ]] && echo yes || echo no)" yes)"
 check "does not print the pairing warning on stderr" "$(is "$([[ $err == *'pairing warning'* ]] && echo yes || echo no)" no)"
+
+echo "case: rule 2 — a .bazelversion and no bazel row"
+root=$(fixture pin-bazel-no-row)
+printf '1.0.0\n' > "$root/.bazelversion"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+
+echo "case: rule 3 — release-asset addresses the gate's one spelling misses"
+# GitHub serves one release asset at more than one address, and this rule compares text against
+# one of them. All three below were measured against github.com on 2026-11-09:
+# /releases/latest/download/<asset> answered 302 to the tagged asset, and the http:// and the
+# www.github.com spellings each answered 301 to it. None of the three is an address a job
+# assembles from pieces, and none is in a file whose name holds .test., so none is one of the two
+# bounds this gate's header names: each is a release asset a new install fetches with no row, no
+# entry and nothing saying so, which is the class rule 3 closes.
+root=$(fixture reach-asset-spellings)
+cat > "$root/.github/workflows/spellings.yaml" <<'YAML'
+name: Spellings
+on: [push]
+jobs:
+  spellings:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://github.com/other/thing/releases/latest/download/thing.tar.gz
+          curl -fsSL -O http://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O https://www.github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the latest-release permalink" \
+  "$(contains "$out" '^.github/workflows/spellings.yaml:9: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/latest/download/thing.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the http:// spelling of a tagged asset" \
+  "$(contains "$out" '^.github/workflows/spellings.yaml:10: this file fetches a release asset of other/thing at http://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the www.github.com spelling of a tagged asset" \
+  "$(contains "$out" '^.github/workflows/spellings.yaml:11: this file fetches a release asset of other/thing at https://www.github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+
+echo "case: rule 3 — the host is case-insensitive and the path is not"
+# A URL's host is not case-sensitive and github.com's release path is, measured against
+# github.com on 2026-11-09: https://GitHub.com/<o>/<r>/releases/download/<tag>/<asset> answered
+# 302 with the asset, and so did https://GITHUB.COM/<o>/<r>/releases/latest/download/<asset>,
+# while /RELEASES/download/ and /releases/DOWNLOAD/ each answered 404. So the two spellings that
+# serve the asset are refused and the one that serves nothing is not: a rule that reads the whole
+# address without regard to case would refuse an address github.com does not answer, which is a
+# false refusal of its own. The count assertion is what holds those two apart.
+root=$(fixture reach-host-case)
+cat > "$root/.github/workflows/host-case.yaml" <<'YAML'
+name: Host case
+on: [push]
+jobs:
+  host-case:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://GitHub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O https://GITHUB.COM/other/thing/releases/latest/download/thing.tar.gz
+          curl -fsSL -O https://github.com/other/thing/RELEASES/download/v3.0.0/thing-3.0.0.tar.gz
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the mixed-case host" \
+  "$(contains "$out" '^.github/workflows/host-case.yaml:9: this file fetches a release asset of other/thing at https://GitHub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the upper-case host on the latest permalink" \
+  "$(contains "$out" '^.github/workflows/host-case.yaml:10: this file fetches a release asset of other/thing at https://GITHUB.COM/other/thing/releases/latest/download/thing.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "and refuses those two alone, leaving the upper-case path github.com answers 404 for" \
+  "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
+
+echo "case: rule 3 — the host written with a trailing dot and with an explicit port"
+# Two more spellings of the same host, measured against github.com on 2026-11-09:
+# https://github.com./<o>/<r>/releases/download/… answered 301 to the canonical form,
+# https://github.com:443/… answered 302 with the asset, and http://github.com:80/… answered 301.
+# A host is the same host written these ways, so the rule reads all three.
+root=$(fixture reach-host-dot-port)
+cat > "$root/.github/workflows/host-forms.yaml" <<'YAML'
+name: Host forms
+on: [push]
+jobs:
+  host-forms:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://github.com./other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O https://github.com:443/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O http://github.com:80/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the trailing-dot host" \
+  "$(contains "$out" '^.github/workflows/host-forms.yaml:9: this file fetches a release asset of other/thing at https://github.com./other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the host with an explicit 443" \
+  "$(contains "$out" '^.github/workflows/host-forms.yaml:10: this file fetches a release asset of other/thing at https://github.com:443/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "and names the http host with an explicit 80" \
+  "$(contains "$out" '^.github/workflows/host-forms.yaml:11: this file fetches a release asset of other/thing at http://github.com:80/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+
+echo "case: rule 3 — a bare host, an upper-case scheme, userinfo, and a bare API host"
+# curl and wget supply a bare host's scheme, and GitHub ignores userinfo.
+# These spellings must identify the same release asset as the canonical URL.
+root=$(fixture reach-scheme-and-userinfo)
+cat > "$root/.github/workflows/spellings-more.yaml" <<'YAML'
+name: More spellings
+on: [push]
+jobs:
+  more:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O HTTPS://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O api.github.com/repos/other/thing/releases/assets/183937293
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the address written with no scheme at all" \
+  "$(contains "$out" '^.github/workflows/spellings-more.yaml:9: this file fetches a release asset of other/thing at github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the upper-case scheme" \
+  "$(contains "$out" '^.github/workflows/spellings-more.yaml:10: this file fetches a release asset of other/thing at HTTPS://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the address that carries userinfo" \
+  "$(contains "$out" '^.github/workflows/spellings-more.yaml:11: this file fetches a release asset of other/thing at https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
+check "names the API endpoint written with no scheme" \
+  "$(contains "$out" '^.github/workflows/spellings-more.yaml:12: this file fetches a release asset of other/thing at api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
+check "and refuses those four and nothing else" \
+  "$(contains "$out" '^::error::4 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
+
+echo "case: rule 3 — a host that only ENDS in github.com, and github.com under another host"
+# A suffix or a path component does not make a third-party host GitHub.
+root=$(fixture reach-host-suffix)
+cat > "$root/.github/workflows/host-suffix.yaml" <<'YAML'
+name: Host suffix
+on: [push]
+jobs:
+  suffix:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://notgithub.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+          curl -fsSL -O https://evil.example/github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz
+YAML
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 3 — the API's release-asset endpoint"
+# api.github.com serves the same bytes at /repos/<o>/<r>/releases/assets/<id>, measured on
+# 2026-11-09: that address answered 302 to the asset under `Accept: application/octet-stream`.
+# Its owner sits one path element later than github.com's, so it is read by a pattern of its own.
+root=$(fixture reach-api-asset)
+cat > "$root/.github/workflows/api-asset.yaml" <<'YAML'
+name: API asset
+on: [push]
+jobs:
+  api-asset:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -H "Accept: application/octet-stream" \
+            -O https://api.github.com/repos/other/thing/releases/assets/183937293
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the repository the API endpoint's path carries" \
+  "$(contains "$out" '^.github/workflows/api-asset.yaml:10: this file fetches a release asset of other/thing at https://api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
+
+echo "case: rule 3 — a release asset of this repository's own"
+# These bytes this repository publishes, and no job of it installs them, so the address is read
+# and passed over. The name it is compared against is what repo-paths.sh answers, and that
+# comparison is casefolded like every other comparison of a repository here: the second URL is
+# this repository's own name in another case, which github.com reads as the same repository
+# publishing the same bytes.
+root=$(fixture reach-own-asset)
+cat > "$root/.github/workflows/publish.yaml" <<'YAML'
+name: Publish
+on: [push]
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v1.2.3/envoy-infra-linux-amd64.tar.gz
+          curl -fsSL -O https://github.com/CyberMonkLabs/Legion/releases/download/envoy-infra-v1.2.3/envoy-infra-linux-amd64.tar.gz
+YAML
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a no_second_source entry whose repository a row covers in another letter case"
+# github.com reads an owner and a repository without regard to case, measured on 2026-11-09:
+# the owner in another case, the repository in another case and both at once each answered 302
+# with the asset, between two readings of the canonical address that answered 302. So
+# Example/Tool is the tool row's repository, and an entry for it bypasses a tool that has a
+# second source.
+root=$(fixture decline-covered-repository-case)
+cat > "$root/.github/workflows/tool.yaml" <<YAML
+name: Tool
+on: [push]
+jobs:
+  tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: |
+          curl -fsSL -O https://github.com/Example/Tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
+          echo "$SOLO  tool_2.0.0_linux_amd64.tar.gz" | sha256sum -c -
+YAML
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+no_second_source:
+  - url: https://github.com/Example/Tool/releases/download/v2.0.0/tool_2.0.0_linux_amd64.tar.gz
+    digest: $SOLO
+    pinned_in: .github/workflows/tool.yaml
+    why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row that covers it, and the repository as the entry writes it" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the tool row's primary already covers Example/Tool, so this tool has a second source")"
 
 summary "check-ci-tools.sh"

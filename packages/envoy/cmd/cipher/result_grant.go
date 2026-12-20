@@ -122,7 +122,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 			redact.OneLine(host))
 		return 1
 	}
-	if err := maskPlaceholder(grant.Placeholder, stdout, stderr); err != nil {
+	if !maskPlaceholder(grant.Placeholder, stdout, stderr) {
 		return 1
 	}
 	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
@@ -161,37 +161,33 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// errNoMaskWriter is maskPlaceholder's refusal of a CI_LOG_STEP_WRITER that names no absolute
-// executable file.
-var errNoMaskWriter = errors.New("CI_LOG_STEP_WRITER names no absolute executable file")
-
 // maskPlaceholder writes the placeholder's mask: through the step's writer in a step that holds a
 // token file, and on stdout in any other GitHub job. A mask it cannot write it reports on stderr
-// and answers as an error.
-func maskPlaceholder(placeholder string, stdout, stderr io.Writer) error {
+// and answers false.
+func maskPlaceholder(placeholder string, stdout, stderr io.Writer) bool {
 	if os.Getenv("CI_LOG_STEP_TOKEN_FILE") != "" {
 		writer := os.Getenv("CI_LOG_STEP_WRITER")
 		info, err := os.Stat(writer)
 		if !filepath.IsAbs(writer) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			fmt.Fprintln(stderr, "agent-secrets result-grant: CI_LOG_STEP_WRITER must name an absolute executable file; nothing was run")
-			return errNoMaskWriter
+			return false
 		}
 		mask := exec.CommandContext(context.Background(), writer, "add-mask")
 		mask.Stdin = strings.NewReader(placeholder)
 		// A writer's diagnostics can quote its stdin, so neither output stream may reach the log.
 		if err := runChild(mask); err != nil {
 			fmt.Fprintln(stderr, "agent-secrets result-grant: CI_LOG_STEP_WRITER failed to mask the placeholder; nothing was run")
-			return err
+			return false
 		}
-		return nil
+		return true
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		if _, err := fmt.Fprintf(stdout, "::add-mask::%s\n", placeholder); err != nil {
 			fmt.Fprintln(stderr, "agent-secrets result-grant: could not write the placeholder mask; nothing was run")
-			return err
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // oidcRequestVars are GitHub's OIDC token request, the URL and the bearer with which a job that
