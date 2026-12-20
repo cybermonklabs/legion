@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -311,23 +310,15 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return fail("read the contexts the record holds", err)
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
-	// The list is newest first: the first status of a context by a creator is that creator's newest
-	// (a null creator is one creator, unknown). Each creator's newest is published only from a list
-	// read to its end: a read that stopped once it saw the held contexts, or at its page cap, may not
-	// have reached a creator whose newest status is on a later page, so it publishes each context's
-	// newest status alone.
-	seen, published := map[string]bool{}, map[[2]string]bool{}
+	// The list is newest first: the first status of a context is its newest, the one status of it
+	// the run publishes.
+	seen := map[string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()
-		seen[held] = true
-		key := [2]string{held, ""}
-		if end && statuses[i].Creator != nil {
-			key[1] = strconv.FormatInt(statuses[i].Creator.GetID(), 10)
-		}
-		if published[key] {
+		if seen[held] {
 			continue
 		}
-		published[key] = true
+		seen[held] = true
 		encoded, err := json.Marshal(statuses[i])
 		if err != nil {
 			return fail("encode the status of "+held, err)
@@ -338,8 +329,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if err := decoder.Decode(&status); err != nil {
 			return fail("encode the status of "+held, err)
 		}
-		// One status an answer, with whether its list was read to the end (contracts.StatusListAnswerBody).
-		body := contracts.StatusListAnswerBody([]map[string]any{status}, end)
+		// One status an answer (contracts.StatusListAnswerBody).
+		body := contracts.StatusListAnswerBody([]map[string]any{status})
 		if err := publish(lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: h.repo, HeadSHA: h.sha, Name: held}, body); err != nil {
 			return fail("publish the status of "+held, err)
 		}
