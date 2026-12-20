@@ -517,5 +517,214 @@ theorem defect_fields (h : Prem s r) {id : String} {f : Effect}
 
 end
 
+/-! ## The report's row -/
+
+theorem sorted_clearMarkers (T : Task) {rows : List Row} (hs : RowsSorted rows) :
+    RowsSorted (clearMarkers T rows) := by
+  unfold clearMarkers
+  show List.Pairwise _ _
+  rw [List.pairwise_map]
+  refine hs.imp fun {a b} hab => ?_
+  unfold rowCmp at hab ⊢
+  split <;> split <;> exact hab
+
+theorem mem_clearMarkers_self {T : Task} {rows : List Row} {x : Row} (hx : x ∈ rows) (hp : x.place = T.«at») :
+    x ∈ clearMarkers T rows := by
+  unfold clearMarkers
+  refine List.mem_map.2 ⟨x, hx, ?_⟩
+  have hlt : ¬ T.«at» < T.«at» := Int64.lt_irrefl
+  simp [hp, hlt]
+
+theorem rowAt_put_key {rows : List Row} (hs : RowsSorted rows) (row : Row) {task : String} {place : Int64}
+    {role : String} (h1 : row.task = task) (h2 : row.place = place) (h3 : row.role = role) :
+    rowAt (putRow rows row) task place role = row := by
+  rw [← h1, ← h2, ← h3]
+  exact rowAt_putRow_self hs row
+
+theorem reviewedHead_fields (s : State) (row : Row) (e : Run) (r : Report) :
+    (reviewedHead s row e r).verdict = row.verdict ∧ (reviewedHead s row e r).record = row.record ∧
+      (reviewedHead s row e r).report = row.report ∧ (reviewedHead s row e r).task = row.task ∧
+      (reviewedHead s row e r).place = row.place ∧ (reviewedHead s row e r).role = row.role ∧
+      (reviewedHead s row e r).failedTasks = row.failedTasks ∧
+      (reviewedHead s row e r).decision.state = row.decision.state := by
+  unfold reviewedHead
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split
+    · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem completedRow_reads {s : State} {t : Core.Time} {r : Report} :
+    (completedRow s t r).failedTasks = r.failedTasks ∧
+      (completedRow s t r).decision.state = (Case.row s r).decision.state := by
+  unfold completedRow ratedRow
+  split <;> (dsimp only; split <;> exact ⟨rfl, rfl⟩)
+
+theorem eq_of_mem_id : ∀ {l : List Task}, (l.map (·.id)).Nodup → ∀ {u v : Task}, u ∈ l → v ∈ l → u.id = v.id → u = v
+  | [], _, _, _, hu, _, _ => absurd hu List.not_mem_nil
+  | x :: l, hN, u, v, hu, hv, h => by
+    rw [List.map_cons, List.nodup_cons] at hN
+    rcases List.mem_cons.1 hu with rfl | hu' <;> rcases List.mem_cons.1 hv with rfl | hv'
+    · rfl
+    · exact absurd (by rw [h]; exact List.mem_map_of_mem (f := (·.id)) hv') hN.1
+    · exact absurd (by rw [← h]; exact List.mem_map_of_mem (f := (·.id)) hu') hN.1
+    · exact eq_of_mem_id hN.2 hu' hv' h
+
+section
+variable {s : State} {t : Core.Time} {r : Report}
+
+theorem completedRow_key (h : Prem s r) :
+    (completedRow s t r).task = (Case.task s r).id ∧ (completedRow s t r).place = (Case.task s r).«at» ∧
+      (completedRow s t r).role = r.role := by
+  obtain ⟨-, -, -, -, k1, k2, k3⟩ := completedRow_fields (s := s) (t := t) (r := r)
+  rw [k1, k2, k3, row_eq h]
+  exact rowAt_key _ _ _ _
+
+theorem clears_true (h : Prem s r) : clears s r = true := by
+  unfold clears
+  rw [show Case.current s r = true from h.current, h.late]
+  rfl
+
+/-- The row the failure is read on: rule 17's completion at the report's key, in rows sorted and unique by key. -/
+theorem base_row (h : Prem s r) :
+    RowsSorted (baseSt s t r).s.rows ∧
+    (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).verdict = r.verdict ∧
+    (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).record = r.record ∧
+    (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).report = r.body ∧
+    (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).failedTasks = r.failedTasks ∧
+    (rowAt (baseSt s t r).s.rows (Case.task s r).id (Case.task s r).«at» r.role).decision.state =
+      (Case.row s r).decision.state := by
+  obtain ⟨c1, c2, c3, c4, -, -, -⟩ := completedRow_fields (s := s) (t := t) (r := r)
+  obtain ⟨c5, c6⟩ := completedRow_reads (s := s) (t := t) (r := r)
+  obtain ⟨k1, k2, k3⟩ := completedRow_key (t := t) h
+  have hs : RowsSorted s.rows := h.rows
+  have hs1 := sorted_putRow hs (completedRow s t r)
+  have hs2 := sorted_clearMarkers (Case.task s r) hs1
+  have hmem : completedRow s t r ∈ clearMarkers (Case.task s r) (putRow s.rows (completedRow s t r)) :=
+    mem_clearMarkers_self (mem_put_self _ _ _) k2
+  have hC : rowAt (clearMarkers (Case.task s r) (putRow s.rows (completedRow s t r))) (Case.task s r).id
+      (Case.task s r).«at» r.role = completedRow s t r := by
+    have := rowAt_of_mem hs2 hmem
+    rwa [k1, k2, k3] at this
+  rw [(baseSt_frame (t := t) h).2.2.2]
+  unfold takenRows clearRows
+  rw [if_pos (clears_true h)]
+  by_cases hS : Case.current s r = true ∧ Case.stands s r = StepPhase
+  · rw [if_pos hS]
+    obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8⟩ := reviewedHead_fields s (completedRow s t r) (Case.entry s r) r
+    refine ⟨sorted_putRow hs2 _, ?_⟩
+    rw [rowAt_put_key hs2 _ (f4.trans k1) (f5.trans k2) (f6.trans k3)]
+    exact ⟨f1.trans c3, f2.trans c2, f3.trans c4, f7.trans c5, f8.trans c6⟩
+  · rw [if_neg hS, hC]
+    exact ⟨hs2, c3, c2, c4, c5, c6⟩
+
+/-- The marked row the failure's defects leave: its verdict, record and report, and the mark of the run and join
+attempt of the step. -/
+theorem failSt_row (h : Prem s r) :
+    let T := Case.task s r
+    let R := rowAt (failSt s t r).s.rows T.id T.«at» r.role
+    RowsSorted (failSt s t r).s.rows ∧ R.verdict = r.verdict ∧ R.record = r.record ∧ R.report = r.body ∧
+      R.mainFailureRecorded = true ∧ R.mainFailureNoRun = !(entryRun s.runs T.id T.«at» r.role).2 ∧
+      R.mainFailureEntry = (entryRun s.runs T.id T.«at» r.role).1.entry ∧ R.mainFailureAttempt = T.joinAttempt ∧
+      R.failedTasks = r.failedTasks ∧ R.decision.state = (Case.row s r).decision.state := by
+  intro T R
+  obtain ⟨hs, b1, b2, b3, b4, b5⟩ := base_row (t := t) h
+  obtain ⟨k1, k2, k3⟩ := completedRow_key (t := t) h
+  obtain ⟨hruns, -, -, -⟩ := baseSt_frame (t := t) h
+  have hm := allOnMain_base (t := t) h
+  rw [← names_base (t := t) h] at hm
+  have hF : (failSt s t r).s.rows = putRow (baseSt s t r).s.rows
+      { rowAt (baseSt s t r).s.rows T.id T.«at» r.role with
+        reportKey := r.key, mainFailureRecorded := true,
+        mainFailureNoRun := !(entryRun s.runs T.id T.«at» r.role).2,
+        mainFailureEntry := (entryRun s.runs T.id T.«at» r.role).1.entry,
+        mainFailureAttempt := T.joinAttempt } := by
+    rw [failSt_eq]
+    unfold recordMergedDefects
+    simp only [hm, ↓reduceIte, defectFold_emitAll, emitAll_s_eq, k1, k2, k3]
+    have hk := rowAt_key (baseSt s t r).s.rows T.id T.«at» r.role
+    rw [hk.2.1, hk.2.2, hruns]
+  have hk := rowAt_key (baseSt s t r).s.rows T.id T.«at» r.role
+  have hR : R = { rowAt (baseSt s t r).s.rows T.id T.«at» r.role with
+        reportKey := r.key, mainFailureRecorded := true,
+        mainFailureNoRun := !(entryRun s.runs T.id T.«at» r.role).2,
+        mainFailureEntry := (entryRun s.runs T.id T.«at» r.role).1.entry,
+        mainFailureAttempt := T.joinAttempt } := by
+    show rowAt (failSt s t r).s.rows T.id T.«at» r.role = _
+    rw [hF]
+    exact rowAt_put_key hs _ hk.1 hk.2.1 hk.2.2
+  refine ⟨by rw [hF]; exact sorted_putRow hs _, ?_⟩
+  rw [hR]
+  exact ⟨b1, b2, b3, rfl, rfl, rfl, rfl, b4, b5⟩
+
+/-! ## The tasks the report's steppings hold -/
+
+/-- Rule 17 writes of the tasks only the reporting task's joined head and inputs. -/
+theorem base_map (hc : Case.current s r = true) {β : Type} (f : Task → β)
+    (hf : ∀ u : Task, ∀ h : String, ∀ ins : List Input, f { u with joinedHead := h, joinedInputs := ins } = f u) :
+    (baseSt s t r).s.tasks.map f = s.tasks.map f := by
+  unfold baseSt
+  split
+  · rename_i hV
+    have hst : (Case.stands s r == StepPhase) = false := by
+      have : Case.stands s r = Reviewing := by simpa using hV
+      rw [this]; decide
+    cases ha : s.attests
+    · rw [takenSt_off ha hst]; rfl
+    · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
+      rw [hE]
+      exact joinedTasks_map f hf
+  · cases ha : s.attests
+    · rw [stepTaken_off ha hc]; rfl
+    · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
+      have e : (stepTaken s t r).s.tasks = (takenSt s t r).s.tasks := by
+        unfold stepTaken
+        split <;> rfl
+      rw [e, hE]
+      exact joinedTasks_map f hf
+
+theorem failSt_tasks : (failSt s t r).s.tasks = (baseSt s t r).s.tasks := by
+  rw [failSt_eq]
+  unfold recordMergedDefects
+  dsimp only
+  split
+  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [defectFold_emitAll, emitAll_s_eq]
+
+theorem failSt_map (h : Prem s r) {β : Type} (f : Task → β)
+    (hf : ∀ u : Task, ∀ h : String, ∀ ins : List Input, f { u with joinedHead := h, joinedInputs := ins } = f u) :
+    (failSt s t r).s.tasks.map f = s.tasks.map f := by
+  rw [failSt_tasks]
+  exact base_map h.current f hf
+
+theorem failSt_nodup (h : Prem s r) : ((failSt s t r).s.tasks.map (·.id)).Nodup := by
+  rw [failSt_map (t := t) h (·.id) (fun _ _ _ => rfl)]
+  exact h.contract.1
+
+theorem failSt_length (h : Prem s r) : (failSt s t r).s.tasks.length = s.tasks.length := by
+  have := congrArg List.length (failSt_map (t := t) h (·.id) (fun _ _ _ => rfl))
+  simpa using this
+
+/-- The task at the report's index in the failure's stepping: `T` but for its joined head and inputs. -/
+theorem failSt_task (h : Prem s r) {β : Type} (f : Task → β)
+    (hf : ∀ u : Task, ∀ h : String, ∀ ins : List Input, f { u with joinedHead := h, joinedInputs := ins } = f u) :
+    f ((failSt s t r).s.tasks.getD (Case.index s r) default) = f (Case.task s r) := by
+  rw [getD_map_eq f, failSt_map (t := t) h f hf, ← getD_map_eq f]
+
+/-- Every task of the failure's stepping with `T`'s id stands at `T`'s place. -/
+theorem failSt_place (h : Prem s r) :
+    ∀ u ∈ (failSt s t r).s.tasks, u.id = (Case.task s r).id → (Case.task s r).«at» ≤ u.«at» := by
+  intro u hu hid
+  have hpair := failSt_map (t := t) h (fun u => (u.id, u.«at»)) (fun _ _ _ => rfl)
+  have hmem : (u.id, u.«at») ∈ s.tasks.map (fun u => (u.id, u.«at»)) := by
+    rw [← hpair]; exact List.mem_map_of_mem hu
+  obtain ⟨v, hv, e⟩ := List.mem_map.1 hmem
+  simp only [Prod.mk.injEq] at e
+  have hvT : v = Case.task s r := eq_of_mem_id h.contract.1 hv (task_mem h) (e.1.trans hid)
+  rw [← e.2, hvT]
+  exact Int64.le_refl _
+
+end
+
 end MergedFailureRecorded
 end Workflow
