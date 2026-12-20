@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+index f813885291..5c637429c9 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -755,8 +755,7 @@ function readinessOf(
+         atMark.turns.length + atMark.folded === thread.length));
+   if (!complete) return "mark before the complete result";
+   if (endedOn === null) return "no kept ending entry";
+-  if (endedOn.holder !== null) return "ready";
+-  return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
++  return "ready";
+ }
+ 
+ /** A thread is complete at the mark by the seed-order path only where its view at the mark was

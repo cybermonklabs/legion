@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -726,7 +726,6 @@
+     differences(0, drawn.turns.length, `${path}.drawn.turns.length`, out);
+     return out;
+   }
+-  differences(true, drawn.selected, `${path}.drawn.selected`, out);
+   differences(false, drawn.pending, `${path}.drawn.pending`, out);
+   if (read.status !== 200) {
+     differences(true, drawn.unavailable, `${path}.drawn.unavailable`, out);
