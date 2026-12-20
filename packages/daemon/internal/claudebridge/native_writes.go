@@ -798,7 +798,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 			})
 			return true
 		}
-		if b.refusedByWords(d) {
+		if d.message == "" && b.refusedByWords(d) {
 			return true
 		}
 		b.claimLegacy(d)
