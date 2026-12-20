@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -44,6 +45,13 @@ func (p *Partition) step(src Source) (Result, error) {
 	case ClassDirect, ClassProjectlessDirect:
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassSenderNotice:
+		if !p.sessionPartition(cls.Session) {
+			break
+		}
+		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+			result.Unreadable = err
+			break
+		}
 		recipients = p.sessionRecipients(src, cls, true)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)

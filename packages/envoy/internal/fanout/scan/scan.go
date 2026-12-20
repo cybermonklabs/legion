@@ -238,6 +238,9 @@ type Counts struct {
 	Receipts, RefusedReceipts, DeliveredAgain uint64
 	// ForeignDuplicates and MsgIDRefused are the copy writers' counts (store.CopyWriter).
 	ForeignDuplicates, MsgIDRefused uint64
+	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
+	// not recovery replay; each owner's activation starts at zero.
+	RefusedSenderNotices uint64
 }
 
 func (c *Counts) add(o Counts) {
@@ -247,6 +250,7 @@ func (c *Counts) add(o Counts) {
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
 
 // Arm is one replica's scan arm: it contends for each partition no live owner holds and runs each

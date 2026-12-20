@@ -46,9 +46,8 @@ type Position struct {
 	Seq      uint64
 }
 
-// Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it. The core
-// classifies it by Subject alone and never by Header or Data; it decodes Data only for an
-// authority change or pass record.
+// Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it.
+// Header and Data never choose its route; sender-notice bodies must pass rolenotice's decoder.
 type Source struct {
 	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
 	StreamID string
@@ -235,14 +234,14 @@ type Result struct {
 	Writes []Write
 	// Withheld are the contexts a GitHub source was withheld from.
 	Withheld []Withheld
-	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
 	// ContextLost are the contexts whose state for this source is unknown. Each entry counts one
 	// context_lost outcome; that context receives no copy.
 	ContextLost []ContextKey
-	AgentInput  string
+	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
+	AgentInput string
 	// Pending is set when the source is held: its writes come from Resume.
 	Pending *Pending
-	// Unreadable is why a control record the core could not read applied nothing.
+	// Unreadable is why a control record applied nothing or a sender notice was copied nowhere.
 	Unreadable error
 }
 

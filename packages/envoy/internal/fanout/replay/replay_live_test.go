@@ -7,6 +7,7 @@
 package replay_test
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -22,6 +23,30 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv(modelreplay.TraceCacheEnv) != "" {
+		os.Exit(m.Run())
+	}
+	// Direct go test runs need the same source-keyed cache that the model runner supplies,
+	// otherwise the second arm generates every module again.
+	cache, err := os.MkdirTemp("", "fanout-replay-traces-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create the replay trace cache:", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv(modelreplay.TraceCacheEnv, cache); err != nil {
+		_ = os.RemoveAll(cache)
+		fmt.Fprintln(os.Stderr, "set the replay trace cache:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(cache); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the replay trace cache:", err)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
@@ -112,23 +137,48 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 	}
 }
 
-// replayAll replays every trace of each row and trace module against the arm of kind, each in a
-// subtest of its own, under its module's subtest, on a rig of its own, and holds each trace
-// heldForSpecV17 names.
+// Each trace owns its cluster, connections and clocks. Go's -parallel bounds generation and
+// replays together; neither a slow freshness epoch nor a cluster start orders another trace.
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
-	ran := 0
-	var heldForSpecV17 []heldTrace
-	for _, module := range append(slices.Clone(rowModules), traceModules...) {
+	modules := append(slices.Clone(rowModules), traceModules...)
+	type result struct {
+		ran  bool
+		held *heldTrace
+	}
+	results := make([][]result, len(modules))
+	t.Cleanup(func() {
+		ran := 0
+		var heldForSpecV17 []heldTrace
+		for _, module := range results {
+			for _, trace := range module {
+				if trace.ran {
+					ran++
+				}
+				if trace.held != nil {
+					heldForSpecV17 = append(heldForSpecV17, *trace.held)
+				}
+			}
+		}
+		t.Logf("heldForSpecV17: %v", heldForSpecV17)
+		t.Logf("replayed %d traces against the %s arm in %s", ran, kind, time.Since(start).Round(time.Millisecond))
+	})
+	for m, module := range modules {
 		t.Run(module, func(t *testing.T) {
-			for i, trace := range traces(t, module) {
+			t.Parallel()
+			began := time.Now()
+			all := traces(t, module)
+			t.Logf("loaded %d traces of %s in %s", len(all), module, time.Since(began).Round(time.Millisecond))
+			results[m] = make([]result, len(all))
+			for i, trace := range all {
 				t.Run(strconv.Itoa(i)+"_"+trace.Name, func(t *testing.T) {
+					t.Parallel()
 					states := traceStates(t, trace)
 					if commits := specV17Expectations(states); len(commits) > 0 {
-						heldForSpecV17 = append(heldForSpecV17, heldTrace{module: module, trace: trace.Name, commits: commits})
+						results[m][i].held = &heldTrace{module: module, trace: trace.Name, commits: commits}
 						t.Skipf("heldForSpecV17: %s/%s, expectation set by %v", module, trace.Name, commits)
 					}
-					ran++
+					results[m][i].ran = true
 					began := time.Now()
 					replayStates(t, kind, trace.Name, states)
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
@@ -136,8 +186,6 @@ func replayAll(t *testing.T, kind string) {
 			}
 		})
 	}
-	t.Logf("heldForSpecV17: %v", heldForSpecV17)
-	t.Logf("replayed %d traces against the %s arm in %s", ran, kind, time.Since(start).Round(time.Millisecond))
 }
 
 // position is a record of ENVOY_NOTIFICATIONS: its stream's identity and its sequence there.
@@ -219,7 +267,9 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 	if kind == "router" {
 		durable = router.ConsumerConfig()
 	}
+	started := time.Now()
 	w := startWorld(t, durable)
+	t.Logf("started the trace's cluster and stores in %s", time.Since(started).Round(time.Millisecond))
 	r := &replay{
 		t: t, w: w, kind: kind, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
@@ -233,12 +283,15 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 	} else {
 		r.arm = newScanArm(w)
 	}
+	started = time.Now()
 	r.setup()
+	t.Logf("set up profile %s in %s", r.profile, time.Since(started).Round(time.Millisecond))
 	if diff := r.compare(states[0]); diff != "" {
 		t.Fatalf("%s: the arm's state after the setup differs from the model's initial state of profile %s:\n%s", name, r.profile, diff)
 	}
 	for i := 1; i < len(states); i++ {
 		before, after := states[i-1], states[i]
+		started = time.Now()
 		row, ok := actions[after.action]
 		if !ok {
 			t.Fatalf("%s state %d: the model's action %s has no replay row", name, after.index, after.action)
@@ -249,6 +302,9 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 		r.snapshotAfter(after)
 		if diff := r.compare(after); diff != "" {
 			t.Fatalf("%s state %d (%s, picks %v): the arm's state differs from the model's:\n%s", name, after.index, after.action, after.picks, diff)
+		}
+		if elapsed := time.Since(started); elapsed >= time.Second {
+			t.Logf("state %d (%s) took %s", after.index, after.action, elapsed.Round(time.Millisecond))
 		}
 	}
 }
