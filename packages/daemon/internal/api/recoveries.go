@@ -13,12 +13,15 @@ import (
 )
 
 // Refusal describes a recovery that could not complete. Code is empty where the refusal is its
-// Message alone. AfterStop reports that the recovery stopped the claim before it was refused.
+// Message alone. AfterStop reports that the recovery stopped the claim before it was refused, and
+// SessionLeftBehind names the recorded session it left behind before it was refused, empty where
+// it left none.
 type Refusal struct {
-	Status    int
-	Code      string
-	Message   string
-	AfterStop bool
+	Status            int
+	Code              string
+	Message           string
+	AfterStop         bool
+	SessionLeftBehind string
 
 	pause *PauseFailure
 }
@@ -359,10 +362,9 @@ func (r freshRecovery) refusedNote(token claim.Token, state supervise.ClaimState
 	return refusedAfterForgetNote(token, r.forgot, r.refusalText, state)
 }
 
-// FreshSession leaves the claim's recorded session and starts it again. A Refusal returned with
-// PhaseNotRestarted set came after this request had changed the claim, which PhaseNotRestarted
-// names: with AfterStop the request stopped the claim, and without it the request left the claim's
-// recorded session behind.
+// FreshSession leaves the claim's recorded session and starts it again. A Refusal it returns
+// names what the request had already done to the claim, either or both: AfterStop that it stopped
+// the claim, and SessionLeftBehind the recorded session it left behind.
 func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
 	ctx, m, refusal := r.target(ctx, token)
 	if refusal != nil {
@@ -384,6 +386,19 @@ func (r freshRecovery) answer(token claim.Token, m *supervise.Machine) (FreshSes
 	}
 }
 
+// leftSessionBehind marks the recovery's refusal, if it has one, as made once the claim's recorded
+// session forgot was left behind.
+func (r *freshRecovery) leftSessionBehind(forgot string) {
+	if forgot == "" {
+		return
+	}
+	for _, refusal := range []*Refusal{r.refusal, r.oldRefusal} {
+		if refusal != nil {
+			refusal.SessionLeftBehind = forgot
+		}
+	}
+}
+
 func (s *server) stoppedFresh(token claim.Token, by supervise.SuspendSource, step refusedStep, err error,
 	detail ...any) freshRecovery {
 	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
@@ -396,7 +411,7 @@ func (s *server) stoppedFresh(token claim.Token, by supervise.SuspendSource, ste
 	}
 }
 
-func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) freshRecovery {
+func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, token claim.Token, by supervise.SuspendSource) (recovery freshRecovery) {
 	c := m.Claim()
 	if c.Role == claim.RoleController {
 		return freshRecovery{recoveryStart: recoveryStart{refusal: recoveryConflict("NOT_THE_CONTROLLER",
@@ -433,6 +448,8 @@ func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, t
 	}
 	// The restart can wake the outbox as soon as its fact commits, so forget first.
 	forgot := ""
+	// A step that refuses after the forget refuses a claim that has already changed.
+	defer func() { recovery.leftSessionBehind(forgot) }()
 	if session := m.Claim().Session; session != "" && !heldForItsFailedLaunches(c, view) {
 		switch err := s.forgetRecordedSession(ctx, m, token, session, by); {
 		case holdRefusal(err):

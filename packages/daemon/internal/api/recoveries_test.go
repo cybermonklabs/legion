@@ -412,3 +412,61 @@ func (c *catalogueRequired) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	}
 	return c.factRecorder.Apply(ctx, tx, fact)
 }
+
+// A daemon caller of FreshSession tells what a refused fresh session had already done to the claim
+// by the Refusal's typed fields alone, as the routes tell it by answering a current caller 200: a
+// failure of the daemon's own after the forget, the workflow's refusal after it, a refusal after
+// this request both stopped the claim and left its session behind, and the controller's refusal
+// before anything changed.
+func TestAFreshSessionRefusalSaysWhatItHadDoneToTheClaim(t *testing.T) {
+	recoveries := func(h *harness, handler intake.Handler) *Recoveries {
+		return mustRecoveries(t, Options{
+			Supervisor: h.supervisor, Project: testProject, Controller: h.store, Pool: h.store.Pool(),
+			Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Decisions: h.decisions,
+			Handlers: []intake.Handler{handler},
+		})
+	}
+	for _, tc := range []struct {
+		name       string
+		refused    func(t *testing.T) *Refusal
+		leftBehind string
+		afterStop  bool
+	}{
+		{"a failure of the daemon's own after the forget", func(t *testing.T) *Refusal {
+			h, token := stoppedImplementer(t, &failingRestarter{})
+			_, _, refusal := recoveries(h, &failingRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			return refusal
+		}, "ses_implementer", false},
+		{"the workflow's refusal after the forget", func(t *testing.T) *Refusal {
+			facts := &heldRetrier{lingers: true}
+			h, token := stoppedImplementer(t, facts)
+			heldIssue(t, h, phase.Implementing)
+			_, _, refusal := recoveries(h, facts).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			return refusal
+		}, "ses_implementer", false},
+		{"a refusal after this request's stop and forget", func(t *testing.T) *Refusal {
+			h := compactHarness(t, nil)
+			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
+			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			return refusal
+		}, "ses_implementer", true},
+		{"the controller's refusal before anything changed", func(t *testing.T) *Refusal {
+			h := newHarness(t)
+			token, _ := h.launchController()
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			return refusal
+		}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusal := tc.refused(t)
+			if refusal == nil {
+				t.Fatal("the fresh session returned no refusal")
+			}
+			if refusal.SessionLeftBehind != tc.leftBehind || refusal.AfterStop != tc.afterStop {
+				t.Fatalf("refusal says it left session %q behind, stopped %v; want %q, stopped %v",
+					refusal.SessionLeftBehind, refusal.AfterStop, tc.leftBehind, tc.afterStop)
+			}
+		})
+	}
+}
