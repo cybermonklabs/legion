@@ -1091,14 +1091,14 @@ const identifierListenerDumpWait = 15 * time.Second
 // nothing.
 const identifierListenerStderrHeld = false
 
-func startNativeListenerProcess(t *testing.T, role string, input identifierRoleInput, natsURL string, rig *identifierSharedRig) *nativeListenerProcess {
+func startNativeListenerProcess(t *testing.T, role string, input identifierRoleInput, natsURL string, rig *identifierSharedRig, extraEnv ...string) *nativeListenerProcess {
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(input.ListenerBin)
 	home := t.TempDir()
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + home,
 		"PORT=" + strconv.Itoa(held.Port),
 		"ENVOY_LISTEN_HOST=127.0.0.1",
@@ -1112,7 +1112,7 @@ func startNativeListenerProcess(t *testing.T, role string, input identifierRoleI
 		// rather than leaving that write for the production 60s retry window.
 		"ENVOY_UNPLACEABLE_RETRY_WINDOW=0s",
 		"ENVOY_CONSUMER_NAMES=fixed",
-	}
+	}, extraEnv...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	proc := newNativeListenerProcess(t, role, input, rig, cmd, held.Port)
 	waitNativeListenerHealthy(t, role, proc, input.ListenerBin)

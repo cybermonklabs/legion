@@ -141,6 +141,8 @@ Each R4 part that drives code `W` predates compares `P` with nothing at `P`, log
 
 - `r4/github/unlisted-merge-bot-workflow`, since `W` has no merge-bot shadow route;
 
+- `r4/outputs/merge-state-resolution`, since `W` has no merge-state reader;
+
 - in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
 
 Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `BASE_COMMIT`, the main the head contains, and `--artifacts` storing the evidence directory, which holds the copied records.
