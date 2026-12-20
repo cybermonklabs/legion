@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,9 +50,9 @@ func (w *world) bucket(t *testing.T, name string) jetstream.KeyValue {
 	return kv
 }
 
-// putPresence stores a presence of sid's client instance in envoy_presence, as its library does,
-// and returns its revision.
-func (w *world) putPresence(t *testing.T, sid, instance string) uint64 {
+// presenceRecord is the key and value of a presence of sid's client instance in envoy_presence, as
+// its library writes them.
+func presenceRecord(t *testing.T, sid, instance string) (string, []byte) {
 	t.Helper()
 	p := native.Presence{SessionID: sid, ClientInstanceID: instance, Plugin: "envoy-test", PluginVersion: "1.0.0", Host: "host-a", Dir: "/work", Title: "a test session"}
 	key, err := p.Key()
@@ -62,6 +63,14 @@ func (w *world) putPresence(t *testing.T, sid, instance string) uint64 {
 	if err != nil {
 		t.Fatalf("encode a presence of %s: %v", sid, err)
 	}
+	return key, raw
+}
+
+// putPresence stores a presence of sid's client instance in envoy_presence, as its library does,
+// and returns its revision.
+func (w *world) putPresence(t *testing.T, sid, instance string) uint64 {
+	t.Helper()
+	key, raw := presenceRecord(t, sid, instance)
 	revision, err := w.bucket(t, native.PresenceBucket).Put(testnats.Context(t), key, raw)
 	if err != nil {
 		t.Fatalf("store a presence of %s: %v", sid, err)
@@ -154,16 +163,30 @@ func TestAFirstStartReadsThePresenceBucketFromItsFirstStoredMessage(t *testing.T
 	}
 }
 
-// The owner's first check of absence waits until a delivery reaches the last sequence of
-// envoy_presence that the stream's leader answered after the reader's reset, whatever the
-// durable's own server reports. A returned session's newest presence is stored at the leader after
-// another session's, before the owner's activation. The presence durable delivers both while the
-// server's answers to the owner's connection are held back, until each pull that took them has
-// given up, so both deliveries are lost on their way: the durable's server holds nothing pending
-// while the reader has read neither. The owner's first two checks, two minutes apart on a clock its
-// former owner left a minute short of the absence limit, wait; a later write shows the reader the
-// skipped deliveries, it reads the newest presence again, and neither check owes the session's
-// retirement.
+// presencePulls counts the pulls of partition 0's presence reader durable that proxy has relayed.
+func presencePulls(proxy *testnats.Proxy) func() int {
+	next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + native.PresenceBucket + "." + scan.ReaderDurable(native.PresenceBucket, 0)
+	return func() int {
+		n := 0
+		for _, pull := range proxy.Traffic().PullRequests {
+			if pull.Subject == next {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+// The owner's first check of absence reads envoy_presence's last sequence at the stream's leader
+// and waits until a delivery reaches it, whatever the durable's own server reports. A returned
+// session's newest presence is stored at the leader after another session's, before the owner's
+// activation. The presence durable delivers both while the server's answers to the owner's
+// connection are held back, until each pull that took them has given up, so both deliveries are
+// lost on their way: the durable's server holds nothing pending while the reader has read neither,
+// as a durable whose server lags the leader answers. The owner's first two checks, two minutes
+// apart on a clock its former owner left a minute short of the absence limit, wait; a later write
+// shows the reader the skipped deliveries, it reads the newest presence again, and neither check
+// owes the session's retirement.
 func TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence(t *testing.T) {
 	w := startWorld(t)
 	const partitions = 2
@@ -174,15 +197,7 @@ func TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence(t *testing.T) {
 	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	durable := scan.ReaderDurable(native.PresenceBucket, 0)
 	next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + native.PresenceBucket + "." + durable
-	pulls := func() int {
-		n := 0
-		for _, pull := range proxy.Traffic().PullRequests {
-			if pull.Subject == next {
-				n++
-			}
-		}
-		return n
-	}
+	pulls := presencePulls(proxy)
 	// The reader's pulls of one delivery are held back until the server's answers are.
 	held := proxy.Withhold(next, `"batch":1`)
 	reader, err := owner.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
@@ -215,6 +230,135 @@ func TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence(t *testing.T) {
 	requireNoRetirement(t, checks)
 	if _, ok := core.State().Presence[sid]; !ok {
 		t.Errorf("the core holds no presence of %s, whose newest presence the leader held", sid)
+	}
+}
+
+// Each check of absence reads envoy_presence's last sequence at the stream's leader again, not
+// only the owner's first. The owner's first check ends on a core whose session's context its
+// former owner left a minute short of the absence limit. Then the session returns: its newest
+// presence is stored at the leader while every pull of the presence durable is held back. The
+// owner's second check, two minutes later on its clock, waits for that presence; once the pulls go
+// on and a later write shows the reader the delivery its held pull lost, it reads the presence, and
+// the check owes no retirement.
+func TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_returned", 0, partitions)
+	other := sessionOf(t, "ses_other", 1, partitions)
+	w.putPresence(t, other, "instance-b")
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	durable := scan.ReaderDurable(native.PresenceBucket, 0)
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's presence reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	core := nearLimit(t, sid, partitions)
+	now := time.Now()
+	writes, err := reader.CheckAbsence(testnats.Context(t), core, now)
+	if err != nil {
+		t.Fatalf("the first absence check: %v", err)
+	}
+	if len(writes) > 0 {
+		t.Fatalf("the first absence check owes %d writes, want none before the clock has counted", len(writes))
+	}
+
+	pulls := presencePulls(proxy)
+	held := proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT.KV_"+native.PresenceBucket+"."+durable, "")
+	testwait.Receive(t, "a pull of the reader, held back", held.Held())
+	w.putPresence(t, sid, "instance-a")
+	checks := make(chan checked, 1)
+	go func() {
+		writes, err := reader.CheckAbsence(testnats.Context(t), core, now.Add(2*time.Minute))
+		checks <- checked{writes, err}
+	}()
+	before := pulls()
+	testwait.Until(t, "two more pulls of the presence reader, held back, or the second check's answer", func() (int, bool) {
+		n := pulls()
+		return n, len(checks) > 0 || n >= before+2
+	})
+	held.Release()
+	// Each pull held back takes a delivery the reader never hears of once released; the reader
+	// reads them again once a later delivery shows it the skipped ones.
+	testwait.Until(t, "the second absence check, while another session writes its presence", func() (int, bool) {
+		if len(checks) > 0 {
+			return len(checks), true
+		}
+		w.putPresence(t, other, "instance-b")
+		return 0, false
+	})
+	got := <-checks
+	if got.err != nil {
+		t.Fatalf("the second absence check: %v", got.err)
+	}
+	for _, write := range got.writes {
+		t.Errorf("the second absence check owes a %s of %s/%s naming revision %d: it weighed absence before the session's newest presence, which the leader held when the check began", write.Kind, write.Session, write.Context, write.Revision)
+	}
+	if _, ok := core.State().Presence[sid]; !ok {
+		t.Errorf("the core holds no presence of %s, whose newest presence the leader held", sid)
+	}
+}
+
+// steadyWrites is how many presence writes, one each 20 ms, an absence check must end within.
+const steadyWrites = 1000
+
+// Under steady presence writes each check of absence still ends: it reads envoy_presence's last
+// sequence once, and the reader reaches that sequence while later writes keep the stream's tail
+// ahead of every delivery. Every chunk crossing the owner's connection takes 300 ms each way, so
+// the reader's deliveries trail the leader's tail while another session writes its presence each
+// 20 ms; the owner's check ends before steadyWrites such writes have been stored.
+func TestAnAbsenceCheckEndsUnderSteadyPresenceWrites(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	steady := sessionOf(t, "ses_steady", 1, partitions)
+	w.putPresence(t, steady, "instance-a")
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	proxy.SetLatency(600 * time.Millisecond)
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's presence reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, protocol.State{})
+	if err != nil {
+		t.Fatalf("protocol.New: %v", err)
+	}
+
+	key, raw := presenceRecord(t, steady, "instance-a")
+	kv := w.bucket(t, native.PresenceBucket)
+	var stored atomic.Int64
+	stop, written := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for stored.Load() < steadyWrites {
+			select {
+			case <-stop:
+				written <- nil
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			if _, err := kv.Put(testnats.Context(t), key, raw); err != nil {
+				written <- err
+				return
+			}
+			stored.Add(1)
+		}
+		written <- nil
+	}()
+	testwait.Until(t, "the steady presence writes to begin", func() (int64, bool) {
+		n := stored.Load()
+		return n, n >= 25
+	})
+	_, err = reader.CheckAbsence(testnats.Context(t), core, time.Now())
+	ended := stored.Load()
+	close(stop)
+	if err := testwait.Receive(t, "the steady presence writes to stop", written); err != nil {
+		t.Fatalf("a steady presence write: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("the absence check: %v", err)
+	}
+	if ended >= steadyWrites {
+		t.Fatalf("the absence check ended only once the %d steady presence writes had stopped", ended)
 	}
 }
 

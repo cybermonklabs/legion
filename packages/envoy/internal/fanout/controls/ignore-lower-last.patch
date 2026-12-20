@@ -1,0 +1,19 @@
+Control ignore-lower-last of fanout-v-ops-replay: a bucket that keeps its identity holds a reader's
+position whatever its last sequence, so once envoy_presence is restored below the reader's position
+under the same identity while fan-out runs, the reader never reads the presence a session writes
+below that position and, on a shortened clock, owes the present session's retirement (p6).
+It must fail TestAPresenceBucketRestoredBelowTheReadersPositionUnderItsIdentityIsReadWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAPresenceBucketRestoredBelowTheReadersPositionUnderItsIdentityIsReadWhole$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -74,7 +74,8 @@
+ // holds reports whether status, a read of a bucket's stream at its leader, holds position: the
+ // position's identity, with a last sequence at or past the position's sequence.
+ func holds(status bus.StreamStatus, position ReaderPosition) bool {
+-	return status.ID == position.StreamID && position.Seq <= status.LastSequence
++	// Control ignore-lower-last: the identity alone holds the position, whatever the last sequence.
++	return status.ID == position.StreamID
+ }
+ 
+ // reader is an owner's reader of one bucket through its reader durable. Its goroutine (run) alone

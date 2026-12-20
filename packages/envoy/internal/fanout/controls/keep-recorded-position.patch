@@ -1,0 +1,22 @@
+Control keep-recorded-position of fanout-v-ops-replay: a reader keeps its position under a new
+identity of its bucket wherever the stream's last sequence reaches that position, so once
+envoy_presence is made again empty under a new identity while fan-out runs it misses the presence
+a session writes below the position and, on a shortened clock, requests the present session's
+retirement (p6).
+It must fail TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole in store and
+TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole|TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks)$' ./internal/fanout/store/ ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -74,7 +74,9 @@
+ // holds reports whether status, a read of a bucket's stream at its leader, holds position: the
+ // position's identity, with a last sequence at or past the position's sequence.
+ func holds(status bus.StreamStatus, position ReaderPosition) bool {
+-	return status.ID == position.StreamID && position.Seq <= status.LastSequence
++	// Control keep-recorded-position: any recorded identity holds wherever the stream's last
++	// sequence reaches the position, so the reader keeps its position under a new identity.
++	return position.StreamID != "" && position.Seq <= status.LastSequence
+ }
+ 
+ // reader is an owner's reader of one bucket through its reader durable. Its goroutine (run) alone

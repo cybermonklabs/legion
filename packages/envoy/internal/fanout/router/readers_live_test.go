@@ -16,7 +16,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,14 +43,14 @@ func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.Fano
 	return checkpoint
 }
 
-// presenceAt is the presence time the committed state of sid's context named n holds, zero for
-// none, read at envoy_fanout's leader.
-func (w *world) presenceAt(t *testing.T, sid, n string) time.Time {
+// contextState is the committed state of sid's context named n, the zero one for none, read at
+// envoy_fanout's leader.
+func (w *world) contextState(t *testing.T, sid, n string) listenerwire.FanoutContextState {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+".context."+sid+"."+contextOf(t, sid, n)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return time.Time{}
+		return listenerwire.FanoutContextState{}
 	}
 	if err != nil {
 		t.Fatalf("read %s's context state at the leader: %v", sid, err)
@@ -57,7 +59,20 @@ func (w *world) presenceAt(t *testing.T, sid, n string) time.Time {
 	if err != nil {
 		t.Fatalf("decode %s's context state: %v", sid, err)
 	}
-	return state.PresenceAt
+	return state
+}
+
+// presenceAt is the presence time the committed state of sid's context named n holds, zero for
+// none.
+func (w *world) presenceAt(t *testing.T, sid, n string) time.Time {
+	t.Helper()
+	return w.contextState(t, sid, n).PresenceAt
+}
+
+// absenceOf is the absence the committed state of sid's context named n holds.
+func (w *world) absenceOf(t *testing.T, sid, n string) time.Duration {
+	t.Helper()
+	return time.Duration(w.contextState(t, sid, n).AbsenceMs) * time.Millisecond
 }
 
 // positionWriter writes the positions of sid's context named n as its library does.
@@ -273,5 +288,112 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	})
 	if w.presenceAt(t, passed, ctxN(1)).IsZero() {
 		t.Errorf("the successor's state holds no presence of %s, which the former owner's reset passed over", passed)
+	}
+}
+
+// handled is a change of a native position to a handled one of the source at seq of the stream of
+// identity notifications, raising read_seq and mailbox_seq to seq.
+func handled(notifications string, seq uint64) func(*native.NativePosition) {
+	return func(p *native.NativePosition) {
+		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, seq, seq, notifications, seq
+	}
+}
+
+// While a routed owner runs, envoy_presence is made again empty under a new identity, its recovery
+// record naming restored_through 0, and envoy_session_positions is restored from a snapshot under a
+// new identity with a recovery record, each bucket's reader durable made again as provisioning
+// makes it. Before the restores a former owner's clock left a registered session's context within
+// ten minutes of the absence limit, the session never present; after them the session writes its
+// presence at the new identity's first sequence, below the owner's presence position, and two
+// handled positions below its positions position. Within a minute of its clock the owner reads the
+// new presence identity whole and resumes its positions reader at restored_through + 1: its state
+// comes to hold the session's presence, so twenty more minutes of its clock request no retirement,
+// and it counts a receipt for each handled write since the restore and none for the handled write
+// the restore brought back that the stream still holds; each handled write since the restore is
+// of a key of its own after it, since the bucket keeps one value of each key.
+func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_returning", 0)
+	filler := w.sessionIn(t, "ses_filler", 0)
+	w.register(t, sid, ctxN(1), alpha)
+	for range 3 {
+		fanouttest.PutPresence(t, w.ops, filler, "instance-filler")
+	}
+	positions, kept := w.positionWriter(t, sid, ctxN(1)), w.positionWriter(t, sid, ctxN(2))
+	positions.Write(t, handled(w.notifications, 1))
+	kept.Write(t, handled(w.notifications, 1))
+	snap := fanouttest.SnapshotBucket(t, w.ops, native.PositionsBucket)
+	positions.Write(t, handled(w.notifications, 2))
+	kept.Write(t, handled(w.notifications, 2))
+	w.startRouter(t, 0, w.config("router", unbounded))
+	nudge := w.nudger()
+
+	near := protocol.AbsenceLimit - 10*time.Minute
+	former := clocktest.New(time.Now())
+	cfg := w.config("replica-a", unbounded)
+	cfg.Clock, cfg.CheckpointEvery = former, 100*time.Millisecond
+	a := w.activate(t, 1, cfg, 0)
+	w.awaitMarker(t, sid, ctxN(1))
+	former.Advance(5 * time.Minute)
+	testwait.Until(t, "the former owner's state to hold the context's absence clock started", func() (time.Duration, bool) {
+		nudge(t)
+		got := w.absenceOf(t, sid, ctxN(1))
+		return got, got >= 4*time.Minute
+	})
+	former.Advance(near - 5*time.Minute)
+	testwait.Until(t, "the former owner's state to hold the context within ten minutes of the limit", func() (time.Duration, bool) {
+		nudge(t)
+		got := w.absenceOf(t, sid, ctxN(1))
+		return got, got >= near-time.Minute
+	})
+	a.crash()
+
+	clk := clocktest.New(time.Now())
+	cfg = w.config("replica-b", unbounded)
+	cfg.Clock, cfg.CheckpointEvery = clk, 100*time.Millisecond
+	owners, _ := w.startOwners(t, 2, cfg, 0)
+	before := w.fullCheckpoint(t, 0)
+	if before.PresenceSeq == nil || before.PositionsSeq == nil {
+		t.Fatalf("the checkpoint names the readers at %v and %v, want both", before.PresenceSeq, before.PositionsSeq)
+	}
+	clk.Advance(time.Second)
+
+	const presenceIdentity, positionsIdentity = "presence-made-again", "positions-restored"
+	fanouttest.RecreateBucket(t, w.ops, native.PresenceBucket, 1, presenceIdentity, "recreate-presence-1")
+	presence := fanouttest.PutPresence(t, w.ops, sid, "instance-a")
+	fillerLast := presence
+	for fillerLast <= *before.PresenceSeq {
+		fillerLast = fanouttest.PutPresence(t, w.ops, filler, "instance-filler")
+	}
+	link := fanouttest.RestoreBucket(t, w.ops, native.PositionsBucket, snap, 1, positionsIdentity, "restore-positions-1")
+	positions.Write(t, handled(w.notifications, 3))
+	if last := w.positionWriter(t, sid, ctxN(3)).Write(t, handled(w.notifications, 1)); last > *before.PositionsSeq {
+		t.Fatalf("the handled writes since the restore end at %d, want at or below the checkpoint's positions position %d", last, *before.PositionsSeq)
+	}
+	w.positionWriter(t, sid, ctxN(9)).Write(t, func(p *native.NativePosition) { p.Outcome, p.Repeats = native.OutcomeRepeat, 1 })
+	clk.Advance(time.Minute)
+	testwait.Until(t, "the owner to read both buckets past the writes since their restores", func() (uint64, bool) {
+		clk.Advance(200 * time.Millisecond)
+		nudge(t)
+		c := w.fullCheckpoint(t, 0)
+		again := owners[0].Counts().DeliveredAgain
+		return again, again >= 1 && c.PresenceSeq != nil && *c.PresenceSeq >= fillerLast
+	})
+	c := w.fullCheckpoint(t, 0)
+	if c.PresenceStreamID != presenceIdentity || c.PositionsStreamID != positionsIdentity {
+		t.Errorf("the checkpoint names the readers under %s and %s, want the restored identities %s and %s", c.PresenceStreamID, c.PositionsStreamID, presenceIdentity, positionsIdentity)
+	}
+	if w.presenceAt(t, sid, ctxN(1)).IsZero() {
+		t.Errorf("the owner's state holds no presence of %s, which the new identity holds at %d", sid, presence)
+	}
+	if got := owners[0].Counts().Receipts; got != 2 {
+		t.Errorf("the owner counted %d receipts, want 2: one for each handled write since the restore and none for those through restored_through %d", got, link.RestoredThrough)
+	}
+	for range 20 {
+		clk.Advance(time.Minute)
+		time.Sleep(200 * time.Millisecond)
+	}
+	if requests := w.messagesOn(t, bus.Stream, native.RetirementRequestSubject(0)); len(requests) > 0 {
+		t.Errorf("the owner requested %d retirements, want none: %s is present", len(requests), sid)
 	}
 }

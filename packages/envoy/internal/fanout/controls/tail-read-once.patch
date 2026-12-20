@@ -1,0 +1,20 @@
+Control tail-read-once of fanout-v-ops-replay: only the owner's first check of absence waits for the
+presence tail it read at the leader, and each later check weighs absence at once, so with a 72-hour
+clock shortened a later check weighs absence before a returned session's newest presence and owes
+the session's retirement (p5).
+It must fail TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEachAbsenceCheckWaitsForThePresenceTheLeaderHeldWhenItBegan$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -485,7 +485,9 @@
+ 		return nil, nil
+ 	}
+ 	var w *tailWait
+-	if tail.FirstSequence <= tail.LastSequence && position.Seq < tail.LastSequence {
++	// Control tail-read-once: only the owner's first check waits for the tail it read; each later
++	// check weighs absence at once.
++	if !p.appliedTail && tail.FirstSequence <= tail.LastSequence && position.Seq < tail.LastSequence {
+ 		w = &tailWait{until: tail.LastSequence, reached: make(chan struct{})}
+ 		p.wait = w
+ 	}

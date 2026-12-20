@@ -1,0 +1,31 @@
+Control reread-tail-after-delivery of fanout-v-ops-replay: a check of absence reads envoy_presence's
+last sequence at the leader again after each delivery it waits through, so under steady presence
+writes, with the reader's deliveries trailing the leader, the check never ends (p5).
+It must fail TestAnAbsenceCheckEndsUnderSteadyPresenceWrites:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAnAbsenceCheckEndsUnderSteadyPresenceWrites$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -414,10 +414,22 @@
+ 		}
+ 	}
+ 	p.mu.Lock()
++	waiting := p.wait != nil // Control reread-tail-after-delivery: a check that waits reads the leader's last sequence again after each delivery.
++	p.mu.Unlock()            // Control reread-tail-after-delivery.
++	var until uint64         // Control reread-tail-after-delivery.
++	if waiting {             // Control reread-tail-after-delivery.
++		if tail, err := owner.h.client.StreamStatus(owner.ctx, p.r.stream, ""); err == nil { // Control reread-tail-after-delivery.
++			until = tail.LastSequence // Control reread-tail-after-delivery.
++		} // Control reread-tail-after-delivery.
++	} // Control reread-tail-after-delivery.
++	p.mu.Lock()
+ 	if presence != nil {
+ 		p.read = append(p.read, *presence)
+ 	}
+ 	p.at = m.seq
++	if w := p.wait; w != nil && until > 0 { // Control reread-tail-after-delivery.
++		w.until = until // Control reread-tail-after-delivery.
++	} // Control reread-tail-after-delivery.
+ 	if w := p.wait; w != nil && p.at >= w.until {
+ 		close(w.reached)
+ 		p.wait = nil

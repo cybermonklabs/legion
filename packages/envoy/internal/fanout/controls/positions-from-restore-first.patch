@@ -1,0 +1,23 @@
+Control positions-from-restore-first of fanout-v-ops-replay: under a restored identity of
+envoy_session_positions the positions reader starts at the new identity's first sequence rather
+than at restored_through + 1, so it counts a receipt for the handled write the restore brought
+back (p6).
+It must fail TestAPositionsReaderResumesPastRestoredThroughUnderARestoredIdentity in store and
+TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAPositionsReaderResumesPastRestoredThroughUnderARestoredIdentity|TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks)$' ./internal/fanout/store/ ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -576,8 +576,10 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		if link, ok := chain.Restore(); ok && link.From == position.StreamID {
+-			return link.RestoredThrough + 1, nil
++		if _, ok := chain.Restore(); ok {
++			// Control positions-from-restore-first: under a restored identity the positions reader
++			// starts at the new identity's first sequence.
++			return 1, nil
+ 		}
+ 	}
+ 	return status.LastSequence + 1, nil

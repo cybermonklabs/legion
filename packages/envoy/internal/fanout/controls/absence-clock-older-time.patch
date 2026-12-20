@@ -1,0 +1,18 @@
+Control absence-clock-older-time of fanout-v-ops-replay: a session's presence older than the newest
+one the core holds takes its place, so a restored envoy_presence's older presence takes back the
+session's presence time, which its contexts' absence clocks count from (p6).
+It must fail TestNoPresenceTimeGoesBackToARestoredBucketsOlderPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestNoPresenceTimeGoesBackToARestoredBucketsOlderPresence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/absence.go
++++ b/packages/envoy/internal/fanout/protocol/absence.go
+@@ -19,7 +19,8 @@
+ 	if !p.sessionPartition(sid) {
+ 		return
+ 	}
+-	if prev, ok := p.state.Presence[sid]; ok && !at.After(prev) {
++	// Control absence-clock-older-time: a presence older than the newest one held takes its place.
++	if prev, ok := p.state.Presence[sid]; ok && at.Equal(prev) {
+ 		return
+ 	}
+ 	p.state.Presence[sid] = at

@@ -7,13 +7,13 @@ TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition in both arms:
 
 --- a/packages/envoy/internal/fanout/store/readers.go
 +++ b/packages/envoy/internal/fanout/store/readers.go
-@@ -413,7 +413,8 @@
- 		return nil, fmt.Errorf("store: partition %d is no partition of %d", o.cfg.Partition, partitions)
+@@ -580,7 +580,8 @@
+ 			return link.RestoredThrough + 1, nil
+ 		}
  	}
- 	p := &PositionReader{partitions: partitions, position: map[string]native.NativePosition{}}
--	r, err := o.openReader(ctx, native.PositionsBucket, durable, recorded, func(last uint64) uint64 { return last + 1 }, p.take)
+-	return status.LastSequence + 1, nil
 +	// Control positions-from-first: with no checkpoint the positions reader starts at the bucket's first sequence.
-+	r, err := o.openReader(ctx, native.PositionsBucket, durable, recorded, func(uint64) uint64 { return 1 }, p.take)
- 	if err != nil {
- 		return nil, err
- 	}
++	return 1, nil
+ }
+ 
+ // restart takes the reader's reset to from under identity, after a restore seen while the owner
