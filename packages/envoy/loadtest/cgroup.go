@@ -37,11 +37,14 @@ const cgroupMaxGap = 30 * time.Second
 // counters at one 5 s sample, on the sampler's clock. A read that failed is a line with Error set
 // and no number. MemoryMax is the text of memory.max: digits, or "max" for no limit; it is "" on a
 // failed read and on a line without the key, and a sample written with it empty has no such key.
+// Deployment is the Deployment of a Dispatch pod's container, "" for every other role's, which the
+// sizing reads each role's CPU and memory by (readDeploymentSamples).
 type cgroupSample struct {
 	At            time.Time `json:"at"`
 	Role          string    `json:"role"`
 	Pod           string    `json:"pod"`
 	Container     string    `json:"container"`
+	Deployment    string    `json:"deployment,omitempty"`
 	UsageUsec     *int64    `json:"usage_usec"`
 	ThrottledUsec *int64    `json:"throttled_usec"`
 	CPUMax        string    `json:"cpu_max"`
@@ -113,6 +116,12 @@ func (rs *roleSamples) window(ws, we time.Time) roleSeries {
 // before windowEnd. A line that is not a sample is an error naming the file and line, except an
 // unterminated last line, which the sampler may still be writing: it is skipped.
 func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*roleSamples, error) {
+	return readCgroupSamplesBy(path, from, windowEnd, to, func(s *cgroupSample) string { return s.Role })
+}
+
+// readCgroupSamplesBy is readCgroupSamples with the samples filed under key's answer for each, in
+// place of its role; a sample key answers "" for is not kept.
+func readCgroupSamplesBy(path string, from, windowEnd, to time.Time, key func(*cgroupSample) string) (map[string]*roleSamples, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -136,7 +145,9 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 			case s.Role == "" || s.At.IsZero():
 				return nil, fmt.Errorf("%s line %d: a sample needs a role and an at time", path, n)
 			default:
-				keepCgroupSample(roles, s, from, windowEnd, to)
+				if k := key(&s); k != "" {
+					keepCgroupSample(roles, k, s, from, windowEnd, to)
+				}
 			}
 		}
 		if readErr != nil {
@@ -145,13 +156,13 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 	}
 }
 
-// keepCgroupSample files s under its role when the step needs it: in the span from `from` to `to`,
-// or as the nearest good sample on either side of it.
-func keepCgroupSample(roles map[string]*roleSamples, s cgroupSample, from, windowEnd, to time.Time) {
-	rs := roles[s.Role]
+// keepCgroupSample files s under key when the step needs it: in the span from `from` to `to`, or
+// as the nearest good sample on either side of it.
+func keepCgroupSample(roles map[string]*roleSamples, key string, s cgroupSample, from, windowEnd, to time.Time) {
+	rs := roles[key]
 	if rs == nil {
 		rs = &roleSamples{}
-		roles[s.Role] = rs
+		roles[key] = rs
 	}
 	rs.seen = rs.seen || !s.At.After(windowEnd)
 	switch {

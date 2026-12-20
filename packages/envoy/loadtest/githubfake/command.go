@@ -21,7 +21,7 @@ const Synopsis = "-repos <owner/name>[,<owner/name>...] [-heads seeded-heads.jso
 var Description = fmt.Sprintf(`Serves the load stack's GitHub until SIGINT or SIGTERM: the API a Dispatch server reaches when its
 DISPATCH_GITHUB_API_BASE names the fake. It answers each REST path and each GraphQL query the server
 sends, in the shape the server decodes, built from the request alone, after the time a real read of
-the same endpoint class took in the latency sample (-latency sample, testdata/github-latency.json) or
+the same endpoint class took in the latency sample (-latency sample, github-latency.json) or
 at once (-latency 0). It serves one installation for each owner of -repos, mints installation tokens
 for it, and answers the X-RateLimit-* headers with production's installation's limits (core %d,
 graphql %d an hour), so the server's own GitHub counter and the fake's counts agree. A head's

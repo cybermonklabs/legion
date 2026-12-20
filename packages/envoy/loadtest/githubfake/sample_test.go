@@ -39,7 +39,7 @@ func TestTheLatencySampleHoldsTwoHundredCheckRunReadsAndTwoHundredOthers(t *test
 	if sample.Repository != publicRepository {
 		t.Errorf("the sample timed the repository %q; want the public %s", sample.Repository, publicRepository)
 	}
-	raw, err := os.ReadFile("testdata/github-latency.json")
+	raw, err := os.ReadFile("github-latency.json")
 	if err != nil {
 		t.Fatal(err)
 	}

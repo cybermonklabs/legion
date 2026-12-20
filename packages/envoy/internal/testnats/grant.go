@@ -35,10 +35,10 @@ const (
 	HostGrantFixture     = "host-permissions.json"
 )
 
-//go:embed testdata/listener-permissions.json
+//go:embed listener-permissions.json
 var listenerGrantFixture []byte
 
-//go:embed testdata/host-permissions.json
+//go:embed host-permissions.json
 var hostGrantFixture []byte
 
 // Grant is one NATS user's permissions as a grant fixture holds them, in the shape of a

@@ -10,7 +10,7 @@ go_library(
         "routes.go",
         "sample.go",
     ],
-    embedsrcs = ["testdata/github-latency.json"],
+    embedsrcs = ["github-latency.json"],
     importpath = "github.com/sjawhar/envoy/loadtest/githubfake",
     visibility = ["//visibility:public"],
 )

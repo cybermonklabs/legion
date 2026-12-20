@@ -3,22 +3,38 @@
 # from scratch: no production credential, address or setting. cluster.sh fills every
 # placeholder from validated values.
 #
-# The Deployment starts at 0 replicas: cluster.sh scales the listener up first and Dispatch after
-# it, so the listener creates ENVOY_NOTIFICATIONS with ENVOY_NATS_REPLICAS=3.
+# One render is one Deployment of the run's layout (cluster.sh up --layout): all roles in one
+# Deployment named dispatch (layout all, with no DISPATCH_ROLES, as before the roles), or the
+# Deployment dispatch of api,rooms and the Deployment dispatch-worker of worker (layout split),
+# each with its own size, pool sizes (the DISPATCH_POOL_SIZE_* settings, each line left out when
+# the run sets none) and replicas. Every render carries the same two Services, named for the
+# Deployment that serves api, and they select only the pods whose dispatch-loadtest/api label is
+# "true": the load reaches the api pods alone, as production's Service selects the Deployment of
+# the entry that runs api. Each pod carries dispatch-loadtest/deployment, which the sampler writes
+# into every cgroup line of it.
+#
+# The Deployment renders at 0 replicas (up and redeploy): cluster.sh scales the listener up first
+# and Dispatch after it, so the listener creates ENVOY_NOTIFICATIONS with ENVOY_NATS_REPLICAS=3. A
+# roll renders it at the replicas the run gives it.
+#
+# A build whose image carries envoy-dispatch migrate gets DISPATCH_MIGRATE_STEP=on and its
+# readiness on /readyz, as production's pod with the migrate step (cluster.sh runs the migrate
+# Job, manifests/dispatch-migrate.yaml, before any of its servers starts); any other build keeps
+# /healthz and migrates at boot.
 #
 # No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
 # names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
 # copy's own, without auth), header identity instead of cookies, and no GitHub App, secrets broker
-# or embedder. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production. DISPATCH_SIGNING_KEY comes
-# from the run's Secret, as production's comes from its own: the key is the same in every pod of
-# the run, so HOME keeps nothing a pod recreated between steps needs, and HOME is an emptyDir. The
-# profiler binds 127.0.0.1:6060 inside the pod; the pprof sidecar forwards :6061 to it for
-# loadgen's -pprof. Dispatch serves /metrics on its API port, 8766, which loadgen's -metrics and
-# the replay's per-process sampler read.
+# or embedder but the run's own fakes. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production.
+# DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its own: the key is
+# the same in every pod of the run, so HOME keeps nothing a pod recreated between steps needs, and
+# HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the pprof sidecar forwards
+# :6061 to it for loadgen's -pprof. Dispatch serves /metrics on its API port, 8766, which loadgen's
+# -metrics and the replay's per-process sampler read.
 apiVersion: v1
 kind: Service
 metadata:
-  name: __DISPATCH_NAME__
+  name: __DISPATCH_SERVICE__
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -28,6 +44,7 @@ spec:
   selector:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: __DISPATCH_ROLE__
+    dispatch-loadtest/api: "true"
   ports:
     - name: http
       port: 8766
@@ -36,7 +53,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: __DISPATCH_NAME__-pprof
+  name: __DISPATCH_SERVICE__-pprof
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -46,6 +63,7 @@ spec:
   selector:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: __DISPATCH_ROLE__
+    dispatch-loadtest/api: "true"
   ports:
     - name: pprof
       port: 6061
@@ -60,11 +78,11 @@ metadata:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
 spec:
-  replicas: 0
+  replicas: __DISPATCH_REPLICAS__
   strategy:
-    # RollingUpdate so cluster.sh rollout --to-commit replaces the pod in place (maxSurge 1,
-    # maxUnavailable 0), keeping a replica and the clone's connections through the roll; up and
-    # redeploy still apply this at 0 replicas and scale from there.
+    # Production's roll: one pod at a time, no pod lost before its replacement is ready, keeping
+    # the replicas and the clone's connections through a roll (cluster.sh rollout, replay-mix
+    # --rollout-at).
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1
@@ -73,6 +91,7 @@ spec:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
       dispatch-loadtest/role: __DISPATCH_ROLE__
+      dispatch-loadtest/deployment: __DISPATCH_NAME__
       dispatch-loadtest/build: __DISPATCH_BUILD__
   template:
     metadata:
@@ -80,6 +99,8 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: __DISPATCH_ROLE__
+        dispatch-loadtest/deployment: __DISPATCH_NAME__
+        dispatch-loadtest/api: "__DISPATCH_API__"
         dispatch-loadtest/build: __DISPATCH_BUILD__
         theorem.dev/omp-session: __OMP_SESSION__
       annotations:
@@ -87,8 +108,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # Production's: the 5 s preStop wait plus the 30 s Dispatch builds its shutdown for.
-      terminationGracePeriodSeconds: 35
+      # Production's by default: the preStop wait below plus the 30 s Dispatch builds its shutdown
+      # for (cluster.sh up --grace-seconds, default 35).
+      terminationGracePeriodSeconds: __GRACE_SECONDS__
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -106,6 +128,8 @@ spec:
               export DATABASE_URL
               exec /usr/local/bin/envoy-dispatch
           # @end
+          # manifests/dispatch-migrate.yaml holds this env as it is, so the migrate step runs with the
+          # copy's Dispatch env; cluster.test.sh holds the two the same.
           env:
             - name: HOME
               value: /home/envoy
@@ -134,6 +158,19 @@ spec:
                   name: __DSN_LOGIN_SECRET__
                   key: password
             # @end
+            # The roles and pool sizes of this Deployment (INFRA-7369's settings), each line left
+            # out where the run sets none, so layout all runs every role at the default sizes.
+            - {name: DISPATCH_ROLES, value: "__DISPATCH_ROLES__"}
+            - {name: DISPATCH_POOL_SIZE_SHARED, value: "__DISPATCH_POOL_SIZE_SHARED__"}
+            - {name: DISPATCH_POOL_SIZE_ROOMS, value: "__DISPATCH_POOL_SIZE_ROOMS__"}
+            - {name: DISPATCH_POOL_SIZE_ROOM_APPENDS, value: "__DISPATCH_POOL_SIZE_ROOM_APPENDS__"}
+            - {name: DISPATCH_POOL_SIZE_COMPACTION, value: "__DISPATCH_POOL_SIZE_COMPACTION__"}
+            - {name: DISPATCH_POOL_SIZE_EVENT_HORIZON, value: "__DISPATCH_POOL_SIZE_EVENT_HORIZON__"}
+            - {name: DISPATCH_POOL_SIZE_OUTBOX, value: "__DISPATCH_POOL_SIZE_OUTBOX__"}
+            - {name: DISPATCH_POOL_SIZE_TEXT_TREES, value: "__DISPATCH_POOL_SIZE_TEXT_TREES__"}
+            - {name: DISPATCH_POOL_SIZE_LEASES, value: "__DISPATCH_POOL_SIZE_LEASES__"}
+            # The migrate step's setting, on a build whose image carries envoy-dispatch migrate.
+            - {name: DISPATCH_MIGRATE_STEP, value: "__DISPATCH_MIGRATE_STEP__"}
             - name: DISPATCH_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -151,7 +188,7 @@ spec:
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
             - name: DISPATCH_SERVER_URL
-              value: http://__DISPATCH_NAME__.__NAMESPACE__.svc:8766
+              value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
             # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
@@ -195,12 +232,31 @@ spec:
                   name: dispatch-credentials
                   key: DISPATCH_APP_PEM_B64
             # @end
+            # @stubembed
+            # The run's embedder is loadgen stub-embed in the runner pod, behind the Service
+            # stub-embed (manifests/stub-embed.yaml), with the run's throwaway key from the run's
+            # Secret, at production's quota. Its certificate is its own root, mounted below from
+            # ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
+            - name: DISPATCH_EMBEDDER
+              value: azure
+            - name: DISPATCH_AZURE_EMBED_ENDPOINT
+              value: https://stub-embed.__NAMESPACE__.svc:8443
+            - name: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
+              value: "1000000"
+            - name: DISPATCH_AZURE_EMBED_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: STUB_EMBED_KEY
+            - name: SSL_CERT_FILE
+              value: /var/run/stub-embed/cert.pem
+            # @end
           ports:
             - name: http
               containerPort: 8766
           readinessProbe:
             exec:
-              command: [curl, -fsS, http://127.0.0.1:8766/healthz]
+              command: [curl, -fsS, http://127.0.0.1:8766__READY_PATH__]
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3
@@ -208,14 +264,14 @@ spec:
           lifecycle:
             preStop:
               exec:
-                command: [sleep, "5"]
+                command: [sleep, "__PRESTOP_SECONDS__"]
           resources:
             requests:
-              cpu: "16"
+              cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
             limits:
-              cpu: "16"
+              cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
@@ -224,6 +280,11 @@ spec:
             - name: envoy-listener-token
               mountPath: /var/run/secrets/envoy-listener
               readOnly: true
+            # @stubembed
+            - name: stub-embed-cert
+              mountPath: /var/run/stub-embed
+              readOnly: true
+            # @end
         - name: pprof
           image: __SOCAT_IMAGE__
           args: ["TCP-LISTEN:6061,fork,reuseaddr", "TCP:127.0.0.1:6060"]
@@ -252,3 +313,8 @@ spec:
             items:
               - key: ENVOY_ACCOUNT_TOKEN
                 path: token
+        # @stubembed
+        - name: stub-embed-cert
+          configMap:
+            name: stub-embed-cert
+        # @end

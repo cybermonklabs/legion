@@ -45,8 +45,8 @@ go_library(
         "unanswered_relay.go",
     ],
     embedsrcs = [
-        "testdata/host-permissions.json",
-        "testdata/listener-permissions.json",
+        "host-permissions.json",
+        "listener-permissions.json",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],

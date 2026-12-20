@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -150,5 +152,45 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 	}
 	if d := s.scrapes[fastAddr][0].At.Sub(start); d > 100*time.Millisecond {
 		t.Errorf("the fast address was stamped %s after the round's start; a slow address shifted it", d)
+	}
+}
+
+// TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape: a pod that serves the server's pool gauges
+// beside its envoy_dispatch_* series has each scrape keep its pool's connections in use, the
+// interior scrapes too, which the scraper cuts to what every scrape needs, so the sizing reads the
+// in-use reading of every scrape; a series of neither kind is not kept, and an interior scrape
+// drops its buckets.
+func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
+	var scrapes atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := scrapes.Add(1)
+		_, _ = fmt.Fprintf(w, "%s"+
+			"envoy_dispatch_db_pool_acquire_seconds_bucket{pool=\"shared\",le=\"0.005\"} %d\n"+
+			"dispatch_db_pool_in_use_conns{pool=\"shared\"} %d\n"+
+			"dispatch_db_pool_max_conns{pool=\"shared\"} 64\n"+
+			"go_goroutines 12\n", envoyMetricsBody, n, 10*n)
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now)
+	for range 3 {
+		s.round()
+	}
+	got := s.scrapes[addr]
+	if len(got) != 3 {
+		t.Fatalf("%d scrapes, want 3", len(got))
+	}
+	inUse := metricKey(poolInUseGauge, map[string]string{"pool": "shared"})
+	bucket := metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "shared", "le": "0.005"})
+	for i, scrape := range got {
+		if v, ok := scrape.Series[inUse]; !ok || v != float64(10*(i+1)) {
+			t.Errorf("scrape %d holds the pool's connections in use %v (kept %t), want %d", i+1, v, ok, 10*(i+1))
+		}
+		if _, ok := scrape.Series["go_goroutines"]; ok {
+			t.Errorf("scrape %d kept a series that is neither the server's nor a pool gauge", i+1)
+		}
+	}
+	if _, ok := got[1].Series[bucket]; ok {
+		t.Error("the interior scrape kept its buckets, which only a process's first and last scrapes need")
 	}
 }

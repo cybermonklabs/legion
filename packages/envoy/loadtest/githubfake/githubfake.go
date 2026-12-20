@@ -1,7 +1,7 @@
 // Package githubfake is the load test's GitHub: a program a load Job runs beside the Dispatch
 // server it measures, whose DISPATCH_GITHUB_API_BASE names it. It answers each REST path and each
 // GraphQL query the server sends (routes, graphQL), after the time a real read of the same
-// endpoint class took (the latency sample, testdata/github-latency.json), and counts each request
+// endpoint class took (the latency sample, github-latency.json), and counts each request
 // by endpoint class and token class, and each installation's charged calls by counter and hour.
 // The load test's judge reads those counts at CountsPath.
 //

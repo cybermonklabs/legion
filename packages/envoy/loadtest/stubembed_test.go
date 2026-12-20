@@ -28,12 +28,17 @@ import (
 // the client's root pool holds the written file and nothing else.
 func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *logtest.Buffer) {
 	t.Helper()
+	return startStubEmbedWith(t, stubEmbedOptions{key: key, throttleEvery: throttleEvery})
+}
+
+// startStubEmbedWith is startStubEmbed for a stub of the options given, served on a loopback port
+// with its certificate in a temporary directory.
+func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *logtest.Buffer) {
+	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
 	logged = &logtest.Buffer{}
-	stub, err := newStubEmbed(stubEmbedOptions{
-		listen: "127.0.0.1:0", certOut: certOut, key: key, throttleEvery: throttleEvery,
-		lg: log.New(logged, "", 0),
-	})
+	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
+	stub, err := newStubEmbed(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +134,30 @@ func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 		t.Errorf("the stub's log lacks %q:\n%s", want, logged.String())
 	}
 	t.Logf("the stub logged: %s", strings.TrimSpace(logged.String()))
+}
+
+// TestStubEmbedAnswersAtItsStatedTime: with -latency, each embeddings answer reaches Dispatch's own
+// client no sooner than the stated answer time; the control, the same call to a stub with none,
+// answers well inside it, so the wait is the stub's and not the call's own.
+func TestStubEmbedAnswersAtItsStatedTime(t *testing.T) {
+	const latency = 400 * time.Millisecond
+	took := func(latency time.Duration) time.Duration {
+		endpoint, client, _ := startStubEmbedWith(t, stubEmbedOptions{key: "stub-key", latency: latency})
+		azure := azureClientFor(t, endpoint, "stub-key", client)
+		started := time.Now()
+		if _, err := azure.Embed(context.Background(), []string{"a text the queue owes"}, embed.InputDocument); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(started)
+	}
+	if got := took(latency); got < latency {
+		t.Errorf("a stub with an answer time of %s answered in %s", latency, got)
+	} else {
+		t.Logf("answer time %s: answered in %s", latency, got)
+	}
+	if got := took(0); got >= latency {
+		t.Errorf("a stub with no answer time took %s, at or past %s, so the stated time is not what the first call measured", got, latency)
+	}
 }
 
 // TestStubEmbedRefusesABatchPastAzuresByteLimit: more than 320,000 bytes of input is refused with
@@ -311,6 +340,7 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 		{[]string{}, "-key-file is required"},
 		{[]string{"-key-file", keyFile, "-listen", ""}, "-listen is required"},
 		{[]string{"-key-file", keyFile, "-throttle-every", "-1"}, "-throttle-every must be 0 or more"},
+		{[]string{"-key-file", keyFile, "-latency", "-1s"}, "-latency must be 0 or more"},
 		{[]string{"-key-file", keyFile, "extra"}, `unexpected argument "extra"`},
 	} {
 		err := runStubEmbed(c.args)

@@ -46,15 +46,15 @@ type Sample struct {
 	Reads      []Read    `json:"reads"`
 }
 
-//go:embed testdata/github-latency.json
+//go:embed github-latency.json
 var capturedSample []byte
 
 // DefaultSample is the capture testdata/capture-github-latency.sh wrote to
-// testdata/github-latency.json.
+// github-latency.json.
 func DefaultSample() (*Sample, error) {
 	var sample Sample
 	if err := json.Unmarshal(capturedSample, &sample); err != nil {
-		return nil, fmt.Errorf("githubfake: testdata/github-latency.json: %w", err)
+		return nil, fmt.Errorf("githubfake: github-latency.json: %w", err)
 	}
 	return &sample, nil
 }

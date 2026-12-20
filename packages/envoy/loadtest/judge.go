@@ -118,6 +118,14 @@ type judgeInput struct {
 	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
 	// copy's request lines, nil where they hold none.
 	ArtifactsLargestBytes *int64
+	// Layout, Background, Rollout and Minutes are the report's sections of a run on the cluster
+	// copy (report_sections.go), and Sizing the readings the sizing applies its rule to
+	// (sizing.go); each nil or empty where the run wrote none.
+	Layout     *stepLayout
+	Background reportBackground
+	Rollout    *stepRollout
+	Minutes    []minuteFailures
+	Sizing     *sizingReadings
 }
 
 // replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
@@ -570,6 +578,11 @@ func renderReportMarkdown(r report) string {
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderArtifactsMarkdown(&b, r.Measures)
+	renderLayoutMarkdown(&b, r.Layout)
+	renderBackgroundMarkdown(&b, r.Background)
+	renderMinutesMarkdown(&b, r.Minutes)
+	renderRolloutMarkdown(&b, r.Rollout)
+	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
 }
 
@@ -677,8 +690,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
 	}
 	measures := runJudgeMeasures(in)
-	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile)}
-	rep.Run.FamiliesVersion = familiesVersion
+	rep := reportOf(in, run2, measures)
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return err
@@ -707,6 +719,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		os.Exit(code)
 	}
 	return nil
+}
+
+// reportOf is report.json of a run judged from in: its identity, its measures, and the sections
+// in carries beside them, the sizing made from its readings and measures.
+func reportOf(in judgeInput, run reportRun, measures []measure) report {
+	run.FamiliesVersion = familiesVersion
+	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
+		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
+		Sizing: sizingOf(in.Layout, in.Sizing, measures)}
 }
 
 // cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
@@ -807,6 +828,15 @@ type judgeInputJSON struct {
 	// ArtifactsLargestBytes is the largest answer of the artifacts listing in the copy's request
 	// lines (final-metrics-<pod>.log), absent where they hold none.
 	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
+	// Layout is the step's layout.json, Background its background-start.json and
+	// background-end.json, Rollout its rollout.json, Minutes summary.json's minutes, and Sizing the
+	// sizing's readings of a run of layout split (sizingReadingsOf); each absent where the step
+	// holds none.
+	Layout     *stepLayout      `json:"layout,omitempty"`
+	Background reportBackground `json:"background"`
+	Rollout    *stepRollout     `json:"rollout,omitempty"`
+	Minutes    []minuteFailures `json:"minutes,omitempty"`
+	Sizing     *sizingReadings  `json:"sizing,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
@@ -846,6 +876,11 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Merges:                j.Merges,
 		Load:                  j.Load,
 		ArtifactsLargestBytes: j.ArtifactsLargestBytes,
+		Layout:                j.Layout,
+		Background:            j.Background,
+		Rollout:               j.Rollout,
+		Minutes:               j.Minutes,
+		Sizing:                j.Sizing,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

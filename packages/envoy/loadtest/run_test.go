@@ -1451,3 +1451,36 @@ func TestAnArrivalTheCapDropsStaysInItsRoutesSchedule(t *testing.T) {
 		}
 	})
 }
+
+// TestMinuteFailuresCountsEachRequestInTheMinuteItBegan: over a window of two and a half minutes,
+// each request and in-window event write counts in the minute it began in, a 5xx answer as a 5xx, a
+// reset connection as a reset, a refused connect as aborted, and an answer of any other status as
+// neither; a write outside the window counts nowhere, and a request begun a moment after the
+// window's end counts in its last, shorter minute.
+func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
+	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	we := ws.Add(150 * time.Second)
+	at := func(d time.Duration) int64 { return ws.Add(d).UnixNano() }
+	reqs := []reqRec{
+		{at: at(5 * time.Second), status: 200},
+		{at: at(10 * time.Second), status: 429},
+		{at: at(70 * time.Second), status: 503},
+		{at: at(71 * time.Second), transport: true, connFailure: connReset},
+		{at: at(130 * time.Second), transport: true, connFailure: connectRefused},
+		{at: at(151 * time.Second), status: 500},
+	}
+	writes := []writeRec{
+		{Sent: at(20 * time.Second), Status: 502, InWindow: true},
+		{Sent: at(80 * time.Second), TransportErr: "EOF", ConnFailure: connReset, InWindow: true},
+		{Sent: at(90 * time.Second), Status: 500},
+	}
+	got := minuteFailuresOf(ws, we, reqs, writes)
+	want := []minuteFailures{
+		{Minute: ws, Requests: 3, FiveXX: 1},
+		{Minute: ws.Add(time.Minute), Requests: 3, FiveXX: 1, Resets: 2},
+		{Minute: ws.Add(2 * time.Minute), Requests: 2, FiveXX: 1, Aborted: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("minutes:\n got %+v\nwant %+v", got, want)
+	}
+}

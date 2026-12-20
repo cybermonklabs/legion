@@ -172,6 +172,20 @@ The Postgres claim is `--pg-volume`, or, for a run at a multiple, the source's s
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
+**The migrate step.** `up` first runs a probe Job of Dispatch's image (`envoy-dispatch migrate --help`, with no env), which tells whether the image carries `envoy-dispatch migrate`.
+For a build that carries it, every start of the copy's Dispatch on a database (`up`, a step's reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`) and every roll (`rollout`, `replay-mix --rollout-at`) first runs production's migrate Job, `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`: the build's image, `/usr/local/bin/envoy-dispatch migrate`, the copy's Dispatch env, the namespace's default account), and waits for it.
+The build's servers start only after the Job completes, with `DISPATCH_MIGRATE_STEP=on` and readiness on `/readyz`, and the copy waits for `/readyz`; one line of the log gives the Job's completion time beside each server pod's start time.
+A failed Job stops the command, naming the step's error, and `logs/migrate-<deployment>.log` keeps its log.
+A build without the command runs no migrate command: it migrates at boot and the copy waits for `/healthz`, as before the step.
+`up --no-migrate-job` runs no Job for a build that carries the command, so its servers start on the database as it is.
+
+**The layout.** `up --layout split` runs Dispatch as two Deployments: `dispatch` of the roles `api,rooms` and `dispatch-worker` of `worker`.
+Each has its own replicas, pod size and pool sizes (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and the same `--worker-*` flags), and state.json keeps them for every later render.
+The Services the load generator calls select only the pods that serve `api`, and each Dispatch pod's cgroup samples name its Deployment.
+`--layout all`, the default, is the one Deployment of every role.
+`replay-prepare` and `all` take only the one Deployment, and `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `--layout split`.
+`--grace-seconds` (default 35) and `--prestop-seconds` (default 5) are each Dispatch pod's grace period and `preStop` wait, production's by default; setting both to 0 rolls without production's shutdown.
+
 To drive one step manually, bring up the copy with the same deployment flags. Then seed, run the step, collect, and tear down:
 
 ```bash
@@ -245,7 +259,7 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    ```
 
 2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest of the ten-times run, `tenfold`, including the local mix file as a ConfigMap.
-   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down` in one process on the copy's Postgres pod by default, with the claim sized by `--source-size-gib` and `--claim-multiple` and the `--baseline-*` counts defaulting to the read of production's; with `--database cloudsql` it runs on the database outside the pod, from `--recovery-point` or `--reuse-copy` in place of the restore.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down` in one process on the copy's Postgres pod by default, with the claim sized by `--source-size-gib` and `--claim-multiple` and the `--baseline-*` counts defaulting to the read of production's; with `--database cloudsql` it runs on the database outside the pod, from `--recovery-point` or `--reuse-copy` in place of the restore; with `--seed` it writes the harness's seed in place of the restore and copies nothing of production (see the runs below).
    `cluster.sh tenfold --help` lists its flags.
 
    ```bash
@@ -261,6 +275,9 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    The Job brings up the copy, restores and multiplies the data, runs the mix, and tears down its Kubernetes resources.
    `replay-mix` replays the mix against the copy and, on the pod, writes the database's CPU over the window to *db-cpu.json* from the Postgres container's samples (`loadgen pod-cpu`); `--merges-per-day` and `--merge-views` add the merges driver beside it, which needs `--github-fake`.
    The replay can include the access probe and, when required, failure or rollout scenarios. See `packages/envoy/loadtest/cluster/cluster.sh replay-mix --help`.
+   Every step counts each Dispatch background loop's owed work at the window's start and end (`loadgen background`). With `--background-multiple M --stub-embed-latency D`, it first raises each loop's owed work to M times its count, and the copy's Dispatch embeds through `loadgen stub-embed`, which answers at the stated time D, in the runner pod.
+   Each step writes *layout.json* (the layout, each Deployment and each pod's roles), *background-start.json* and *background-end.json*, and, with `--rollout-at`, *rollout.json* (the migrate Job's completion and each pod's build, start, readiness and deletion). The judge's report renders them; `cluster.sh --help`, "Output files", gives their fields.
+   The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
 
 3. After the Job ends, read its run ID and time bounds. Run the judge with access to the Job's log. It verifies and reassembles the inputs from the log, reads the database's CPU (*db-cpu.json*, or, for a Cloud SQL database, Cloud Monitoring by `-instance`), then writes *REPORT.md* and *report.json*, and exits 0 when every gated measure passes, 1 naming each failure and 2 naming each unmeasured one. `-floors tenfold` gates the load lines.
 
@@ -272,6 +289,71 @@ A check that runs on one machine and reads no copy of production, such as a `sta
 
    Use `packages/envoy/loadtest/stack.sh loadgen job-files-fetch -h` to fetch the framed files without judging them. Use `packages/envoy/loadtest/stack.sh loadgen effects -h` for the write-effects verdict.
    The run's copy and its disk are deleted with the run.
+
+### Runs of the migrate step, the layout, the background work and the roll
+
+These four runs use a seed, not production's data: `tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does).
+It then copies the seed at multiple 1 (`--seed-multiple N` for more) with no private project, taking the seed's own creation time as the copy's snapshot.
+Nothing of production's database reaches the run, and no dump is needed; the replayed mix is step 1's request mix.
+Each run is one `run-job` manifest in `dispatch-scratch`, in-cluster, judged as in step 3; `<up's flags>` are the in-cluster flags of step 2 without the dump's.
+Give each image by digest: the build under test as `--dispatch-image`, an older build as `--seed-image`, and a roll's second build as `--to-image`, beside its commit as `--to-commit`.
+
+`c-copy-migrate` makes the seed with an older build whose migrations are behind the build under test (`--seed-image`). It then starts the build that carries `envoy-dispatch migrate` on that seed, so its migrate Job migrates the seed forward before any of its servers starts.
+Its log gives the migrate Job's completion time beside each server pod's start time.
+Its negative control is the same run with `--no-migrate-job`.
+
+```bash
+packages/envoy/loadtest/cluster/cluster.sh run-job \
+  --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
+  --active-deadline-seconds "$deadline_seconds" -- \
+  tenfold --namespace dispatch-scratch <up's flags> \
+  --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the build with migrate> \
+  --seed --seed-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of an older build> \
+  --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 5m \
+  > "$job_manifest"
+```
+
+`c-copy-roles` runs a short step with the roles apart, on a build that carries the role setting. Its negative control is the same run with `--layout all`.
+
+```bash
+packages/envoy/loadtest/cluster/cluster.sh run-job \
+  --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
+  --active-deadline-seconds "$deadline_seconds" -- \
+  tenfold --namespace dispatch-scratch <up's flags> \
+  --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of a build with roles> \
+  --seed --layout split --api-replicas 2 --worker-replicas 1 \
+  --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 10m \
+  > "$job_manifest"
+```
+
+`c-copy-background` runs the background work at multiple 10, its embeddings answered after `$embed_latency`, the answer time the run states (such as `300ms`). Its negative control is the same run with `--background-multiple 1`, on the same seed.
+
+```bash
+packages/envoy/loadtest/cluster/cluster.sh run-job \
+  --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
+  --active-deadline-seconds "$deadline_seconds" -- \
+  tenfold --namespace dispatch-scratch <up's flags> \
+  --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the build under test> \
+  --seed \
+  --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 30m \
+  --background-multiple 10 --stub-embed-latency "$embed_latency" \
+  > "$job_manifest"
+```
+
+`c-copy-rollout` rolls to a second build, `$to_commit`, at the step's midpoint with the roles apart. Both builds carry the migrate step and the role setting. Its negative control is the same run with `--grace-seconds 0 --prestop-seconds 0`.
+
+```bash
+packages/envoy/loadtest/cluster/cluster.sh run-job \
+  --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
+  --active-deadline-seconds "$deadline_seconds" -- \
+  tenfold --namespace dispatch-scratch <up's flags> \
+  --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the first build> \
+  --seed --layout split --api-replicas 2 --worker-replicas 2 \
+  --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 20m \
+  --rollout-at 10m --to-commit "$to_commit" \
+  --to-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the second build> \
+  > "$job_manifest"
+```
 
 ## The GitHub fake and the results check
 
@@ -358,7 +440,7 @@ The executables accept both `--help` and `-h`. For the generator examples, run t
 | [Outage buckets](outage-2026-10-26-buckets.csv) | Reference input for comparing code-path counts. |
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
-| [GitHub latency sample](githubfake/testdata/github-latency.json) | The real GitHub reads whose times and check-run counts the GitHub fake answers with. |
+| [GitHub latency sample](githubfake/github-latency.json) | The real GitHub reads whose times and check-run counts the GitHub fake answers with. |
 | [Commit trigger](commit-trigger.sql) | Installs the load-test event commit rows on a test database. |
 | [VM configuration example](vm/deployment.example.json) | Placeholder deployment configuration for the VM driver. |
 | [Cluster manifests](cluster/manifests/) | Kubernetes templates for the cluster copy. |

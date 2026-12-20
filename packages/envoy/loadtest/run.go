@@ -977,6 +977,9 @@ type summary struct {
 	// Mix is the saved mix's replay under -source mix (mix_replay_run.go mixRecord).
 	Mix  *mixRecord `json:"mix,omitempty"`
 	Loop *loopRun   `json:"loop,omitempty"`
+	// Minutes are the 5xx answers and the requests that got no complete answer in each minute of
+	// the measured window (minuteFailuresOf), from every request and event write the run sent.
+	Minutes []minuteFailures `json:"minutes,omitempty"`
 }
 
 // populationSummary is one population's share of a step: the seed its writes and reads were
@@ -1941,6 +1944,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
 		Live:            summarizeLive(frames, ws, commits),
 		LiveBytes:       live.sockets.bytes.Load(),
+		Minutes:         minuteFailuresOf(st.winStart, st.winEnd, reqs, ws),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()

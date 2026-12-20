@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures in packages/envoy/internal/testnats/testdata")
+var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures in packages/envoy/internal/testnats")
 
-var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats", "testdata")
+var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats")
 
 // Envoy's tests can run a process under the grants this module renders by reading them from
 // fixtures (testnats.ListenerGrant, testnats.HostGrant). The grants come from fixtures because the

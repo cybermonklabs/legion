@@ -112,10 +112,12 @@ type stubEmbedRefusal struct {
 
 // stubEmbedder answers the embeddings route. key is the api-key every request must carry;
 // throttleEvery makes every nth batch a 429, and 0 never does; batches counts the batches that
-// decoded, which is what throttleEvery counts.
+// decoded, which is what throttleEvery counts; latency is how long every answer waits before it is
+// written, the answer time a run states.
 type stubEmbedder struct {
 	key           string
 	throttleEvery int
+	latency       time.Duration
 	batches       atomic.Int64
 	lg            *log.Logger
 }
@@ -143,6 +145,15 @@ func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 // after a later request's own line.
 func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := s.answer(r)
+	if s.latency > 0 {
+		wait := time.NewTimer(s.latency)
+		select {
+		case <-wait.C:
+		case <-r.Context().Done():
+			wait.Stop()
+			return
+		}
+	}
 	payload, err := json.Marshal(answer.body)
 	if err != nil {
 		answer = stubEmbedRefuse(http.StatusInternalServerError, "encode_failed")
@@ -298,7 +309,9 @@ type stubEmbedOptions struct {
 	hosts []string
 	// throttleEvery answers 429 to every nth batch; 0 never does.
 	throttleEvery int
-	lg            *log.Logger
+	// latency is how long every answer waits before it is written; 0 answers at once.
+	latency time.Duration
+	lg      *log.Logger
 }
 
 // stubEmbed is a stub that is listening: the server, its listener, and the certificate it wrote.
@@ -338,7 +351,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		}
 	}
 	server := &http.Server{
-		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, lg: opts.lg},
+		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, latency: opts.latency, lg: opts.lg},
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -387,8 +400,9 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
+	latency := fs.Duration("latency", 0, "how long every answer waits before it is written, the embedder's stated answer time; 0 answers at once")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every <n>] [-latency <duration>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
 		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
 		fs.PrintDefaults()
@@ -412,11 +426,13 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		return stubEmbedOptions{}, fmt.Errorf("-listen is required")
 	case *throttleEvery < 0:
 		return stubEmbedOptions{}, fmt.Errorf("-throttle-every must be 0 or more, not %d", *throttleEvery)
+	case *latency < 0:
+		return stubEmbedOptions{}, fmt.Errorf("-latency must be 0 or more, not %s", *latency)
 	}
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-embed.pem")
 	}
-	return stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery}, nil
+	return stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery, latency: *latency}, nil
 }
 
 func runStubEmbed(args []string) error {
@@ -429,7 +445,7 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d",
-		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery)
+	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d, answer time %s",
+		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery, opts.latency)
 	return stub.serve()
 }

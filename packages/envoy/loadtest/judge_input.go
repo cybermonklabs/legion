@@ -63,6 +63,17 @@ import (
 //   - copy.json              the copy's record, of which judge-input keeps the multiple, the source's
 //                            snapshot and each side's open checks (copyFacts); absent for a run on
 //                            no copy.
+//   - layout.json            the copy's Dispatch Deployments, their roles, replicas, pod size and
+//                            pool settings, and each pod's Deployment (stepLayout); absent for a run
+//                            on no cluster copy, whose report skips its Layout and Sizing sections.
+//   - background-start.json  loadgen background's counts of each background loop's owed work at
+//     background-end.json    the window's start and end (backgroundFile); each absent for a run
+//                            that counted none.
+//   - rollout.json           the rollout's migrate Job and each pod's build and times
+//                            (stepRollout); absent for a run that rolled no build.
+//   - cgroup.jsonl           the run's cgroup samples, whose Dispatch containers' samples by their
+//                            deployment the sizing reads each role's CPU and memory from
+//                            (sizingReadingsOf), with layout split only.
 //
 // The CPU is not assembled here: loadgen judge reads the Postgres pod's db-cpu.json, which the
 // run's Job writes beside this file, or for a database outside the pod reads Cloud SQL's from
@@ -202,6 +213,26 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	layout, err := readStepLayout(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	bgStart, err := readBackgroundFile(step, backgroundStartFile)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	bgEnd, err := readBackgroundFile(step, backgroundEndFile)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	rollout, err := readStepRollout(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 
 	j := judgeInputJSON{
 		Run:                   runIdentity(meta, sum, ws, we),
@@ -222,6 +253,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
 		Load:                  loadFactsOf(meta, sum, mixDoc, ws, we),
+		Layout:                layout,
+		Background:            reportBackground{Start: bgStart, End: bgEnd},
+		Rollout:               rollout,
+		Minutes:               sum.Minutes,
+		Sizing:                sizing,
 	}
 	j.ResultsMix = mixHolds(mixDoc, sum, keepResults)
 	j.DeployMix = mixHolds(mixDoc, sum, keepDeploys)
@@ -273,8 +309,10 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 			}
 			final, unstamped = fm, un
 		}
+		pod := podOfFinalLog(r.FinalLog)
 		for i := range segments {
 			p := segments[i]
+			p.Pod = pod
 			if i == len(segments)-1 {
 				// The last process at the address is the one the record's edges describe: its
 				// container start, whether it ended, its final metrics log and unstamped total.
@@ -293,6 +331,25 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		return nil, fmt.Errorf("%s holds no process", path)
 	}
 	return procs, nil
+}
+
+// The name cluster.sh gives each Dispatch pod's log it follows, final-metrics-<pod>.log.
+const (
+	finalLogPrefix = "final-metrics-"
+	finalLogSuffix = ".log"
+)
+
+// podOfFinalLog is the pod a final metrics log's name names, "" for a name of another shape.
+func podOfFinalLog(name string) string {
+	pod, ok := strings.CutPrefix(name, finalLogPrefix)
+	if !ok {
+		return ""
+	}
+	pod, ok = strings.CutSuffix(pod, finalLogSuffix)
+	if !ok {
+		return ""
+	}
+	return pod
 }
 
 // outboxOldestUnsentMax is the greatest envoy_dispatch_outbox_oldest_unsent_seconds gauge any

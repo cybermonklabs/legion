@@ -1,0 +1,22 @@
+# stub-embed.yaml: the Service the copy's Dispatch reaches its embedder at
+# (dispatch.yaml's # @stubembed block, https://stub-embed.<namespace>.svc:8443): loadgen stub-embed,
+# which cluster.sh replay-mix --background-multiple starts in the runner pod with the run's
+# throwaway key and the answer time --stub-embed-latency states, so the embedding queue drains
+# through it. cluster.sh fills every placeholder from validated values.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-embed
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: runner
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443

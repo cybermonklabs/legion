@@ -43,7 +43,7 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -56,7 +56,7 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
 			out[metricKey(name, labels)] = value
 		}
 	}
@@ -150,21 +150,22 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-// scrapeMetricsPrefix GETs base/metrics and keeps its <prefix>* series; an error when the GET
-// fails, answers other than 200, does not parse, or holds no such series.
-func scrapeMetricsPrefix(base, prefix string) (map[string]float64, error) {
+// scrapeMetricsPrefix GETs base/metrics and keeps the series whose name starts with one of
+// prefixes; an error when the GET fails, answers other than 200, does not parse, or holds no such
+// series.
+func scrapeMetricsPrefix(base string, prefixes ...string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, prefix)
+	m, err := parseMetrics(body, prefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), prefix)
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(prefixes, "* or "))
 	}
 	return m, nil
 }
@@ -395,8 +396,8 @@ const envoyMetricsPrefix = "envoy_dispatch_"
 const judgeScrapeInterval = 5 * time.Second
 
 // processScrape is one scrape of one Dispatch process's /metrics: its moment and its
-// envoy_dispatch_* series by metricKey, nil Series for a scrape that failed (unanswered, or did
-// not parse).
+// envoy_dispatch_* series and pool gauges (scrapeEnvoyMetrics) by metricKey, nil Series for a
+// scrape that failed (unanswered, or did not parse).
 type processScrape struct {
 	At     time.Time
 	Series map[string]float64
@@ -416,9 +417,11 @@ type finalMetrics struct {
 // Kubernetes API (zero when the process was already up at the window's start), whether it ended
 // inside the window (a rollout, a drain, a kill), its final metrics log when it ended whole, and
 // the unstamped total it last reported. A process that ended with no complete final log (a kill)
-// is not whole, and the measures it feeds are unmeasured.
+// is not whole, and the measures it feeds are unmeasured. Pod is the pod its record's final log
+// names (final-metrics-<pod>.log), "" for a record that names none.
 type dispatchProcess struct {
 	Address   string
+	Pod       string
 	StartTime time.Time
 	Ended     bool
 	Scrapes   []processScrape
@@ -477,13 +480,14 @@ func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
 }
 
 // reducedScrapeSeries is a scrape's series cut to what the judge reads from every scrape: the
-// outbox-oldest-unsent gauge outboxOldestUnsentMax scans and the *_count series groupByProcess
-// sums, the bulky buckets and sums dropped. sampleWindow reads the full series only at each
-// process's first and last good scrape, which the scraper keeps whole.
+// outbox-oldest-unsent gauge outboxOldestUnsentMax scans, the pool gauges the sizing reads at each
+// scrape (poolGauges), and the *_count series groupByProcess sums, the bulky buckets and sums
+// dropped. sampleWindow reads the full series only at each process's first and last good scrape,
+// which the scraper keeps whole.
 func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for key, v := range series {
-		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric {
+		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric || slices.Contains(poolGauges, name) {
 			out[key] = v
 		}
 	}
@@ -641,10 +645,22 @@ func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
 	return lowerBound, true
 }
 
-// scrapeEnvoyMetrics keeps the judge's four envoy_dispatch_* series (a process the scrape did not
-// reach holds none).
+// poolGaugePrefix is the prefix of the server's per-pool connection gauges (cmd/dispatch's
+// registerPoolMetrics), which a build with them serves beside the envoy_dispatch_* series, and
+// poolGauges the three of them the sizing reads at each scrape, each labelled by pool.
+const (
+	poolGaugePrefix = "dispatch_db_pool_"
+	poolInUseGauge  = "dispatch_db_pool_in_use_conns"
+	poolOpenGauge   = "dispatch_db_pool_open_conns"
+	poolMaxGauge    = "dispatch_db_pool_max_conns"
+)
+
+var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge}
+
+// scrapeEnvoyMetrics keeps the judge's envoy_dispatch_* series and the pool gauges (a process the
+// scrape did not reach holds none).
 func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
-	return scrapeMetricsPrefix(base, envoyMetricsPrefix)
+	return scrapeMetricsPrefix(base, envoyMetricsPrefix, poolGaugePrefix)
 }
 
 // The final metrics log a process writes at its shutdown (cmd/dispatch's writeFinalMetrics under

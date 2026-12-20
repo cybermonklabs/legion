@@ -257,6 +257,13 @@ func TestReplayCountsRequestConnectionFailure(t *testing.T) {
 	if reqs[0].at < start.UnixNano() || reqs[0].at > time.Now().UnixNano() {
 		t.Error("replay request did not record its start time")
 	}
+	// The same request in the per-minute count: a window of three minutes whose second minute it
+	// began in counts it there, as a reset.
+	ws := start.Add(-90 * time.Second)
+	minutes := minuteFailuresOf(ws, ws.Add(3*time.Minute), reqs, nil)
+	if want := (minuteFailures{Minute: ws.Add(time.Minute).UTC(), Requests: 1, Resets: 1}); len(minutes) != 3 || minutes[1] != want || minutes[0].Requests+minutes[2].Requests != 0 {
+		t.Errorf("minutes %+v, want the reset alone in the second: %+v", minutes, want)
+	}
 }
 
 // docOrder is, per logged document, the plan indices of the write actions on it, in plan order.

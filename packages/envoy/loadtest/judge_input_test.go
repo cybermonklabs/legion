@@ -293,6 +293,91 @@ func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 	}
 }
 
+// TestJudgeInputCarriesTheCopysSectionsIntoTheReport: a step's layout.json, background-start.json,
+// background-end.json, rollout.json and summary.json's minutes reach the judge through
+// judge-input.json, and REPORT.md renders each from them: the Deployment and the pod with their
+// roles, each loop's owed work at the window's start and at its end, each minute's 5xx and resets,
+// and the rollout's migrate Job and pods. A step without those files renders each section with
+// the reason it has none, naming the file it lacks.
+func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
+	dir := judgeInputFixture(t)
+	write := func(name string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(layoutFileName, stepLayout{Layout: layoutAll,
+		Deployments: []layoutDeployment{{Name: "dispatch", Roles: []string{"all"}, Replicas: 2, CPU: "16", Memory: "32Gi"}},
+		Pods:        []layoutPod{{Pod: "dispatch-7f9c-abcde", Deployment: "dispatch", Roles: []string{"all"}}}})
+	start := winStart
+	write(backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 10, At: start, Loops: []backgroundLoop{
+		{Loop: "embedding queue", Owed: 1370, Unit: "embeddings", How: "cleared the embedded hash of 1233 embedded rows"},
+		{Loop: "outbox publisher", Owed: 4, Unit: "events", How: "left at its count: published events stay published"},
+	}})
+	write(backgroundEndFile, backgroundFile{Phase: backgroundPhaseEnd, Multiple: 10, At: start.Add(30 * time.Minute), Loops: []backgroundLoop{
+		{Loop: "embedding queue", Owed: 12, Unit: "embeddings", How: "counted at the window's end"},
+		{Loop: "outbox publisher", Owed: 0, Unit: "events", How: "counted at the window's end"},
+	}})
+	ready := start.Add(15*time.Minute + 40*time.Second)
+	write(rolloutFileName, stepRollout{MigrateJob: &rolloutMigrateJob{Name: "migrate-dispatch-loadtest", CompletedAt: start.Add(15 * time.Minute)},
+		Pods: []rolloutPod{{Pod: "dispatch-8a1b-fghij", Deployment: "dispatch", Build: "tobuild", StartedAt: start.Add(15*time.Minute + 10*time.Second), ReadyAt: &ready}}})
+	write("summary.json", summary{Minutes: []minuteFailures{
+		{Minute: start, Requests: 41},
+		{Minute: start.Add(time.Minute), Requests: 40, FiveXX: 3, Resets: 2, Aborted: 1},
+	}})
+
+	readAssembledInput(t, dir)
+	in, run, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	section := func(md, heading string) string {
+		t.Helper()
+		i := strings.Index(md, "## "+heading+"\n")
+		if i < 0 {
+			t.Fatalf("REPORT.md has no %s section:\n%s", heading, md)
+		}
+		rest := md[i+len(heading)+4:]
+		if j := strings.Index(rest, "\n## "); j >= 0 {
+			rest = rest[:j]
+		}
+		return rest
+	}
+	for heading, rows := range map[string][]string{
+		"Layout":                   {"Layout `all`.", "| dispatch | all | 2 | 16 | 32Gi | the defaults |", "| dispatch-7f9c-abcde | dispatch | all |"},
+		"Background work":          {"Multiple 10;", "| embedding queue | embeddings | 1370 | 12 | cleared the embedded hash of 1233 embedded rows |", "| outbox publisher | events | 4 | 0 |"},
+		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
+		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
+	} {
+		got := section(md, heading)
+		for _, row := range rows {
+			if !strings.Contains(got, row) {
+				t.Errorf("the %s section lacks %q:\n%s", heading, row, got)
+			}
+		}
+	}
+
+	bare := judgeInputFixture(t)
+	readAssembledInput(t, bare)
+	in, run, err = readJudgeInput(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md = renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+	for heading, file := range map[string]string{
+		"Layout": layoutFileName, "Background work": backgroundStartFile, "5xx and resets by minute": "summary.json", "Rollout": rolloutFileName, "Sizing": layoutFileName,
+	} {
+		if got := section(md, heading); !strings.HasPrefix(got, "\nSkipped: ") || !strings.Contains(got, file) {
+			t.Errorf("the %s section of a step without %s gives no reason naming it:\n%s", heading, file, got)
+		}
+	}
+}
+
 // TestReadEnvoyProcessesSplitsARestartAtOneAddress: envoy-processes.jsonl holds one record whose
 // counter drops partway, a container that restarted at the same address; readEnvoyProcesses reads it
 // as two processes, not one summed process. Seen failing first: head returned one process.
