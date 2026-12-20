@@ -24,33 +24,28 @@ import (
 // its oldest verify message to its end, on the server that holds the watch's consumer.
 //
 // The watch is a kvwatch.Watcher of the verify keys alone (kvwatch.WithKeys), which the first
-// listing makes and which follows every put and every delete the bucket takes. Eight events make a
+// listing makes and which follows every put and every delete the bucket takes. Six events make a
 // new watch, a walk of the bucket whole from the oldest verify message:
 //   - the bucket deleted and created again, which the watcher's stream probe finds;
 //   - the watcher ended: its connection closed, or nats.go met a failure it does not retry while it
 //     made its ordered consumer again;
 //   - a read whose scan delivers nothing for kvwatch.BackoffScanIdleTimeout;
 //   - a read whose completion check cannot read the bucket's stream;
-//   - a read that cannot read the newest verify record from the stream's leader once its scan has
-//     ended;
-//   - a read whose consumer delivers nothing for kvwatch.BackoffScanIdleTimeout while it waits,
-//     past its scan's end, for the records stored while it scanned;
 //   - reads of the stream failing without a break for longer than verifyStaleBound, after which the
 //     copy stops following until a read completes;
 //   - a read of the stream answered "stream not found" for the stream the watch reads.
 //
-// The six the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
-// check, the unread newest record, the idle wait past the scan and the stale bound -- are re-reads,
-// each waiting by verifyRereads. While a re-read waits, the watch keeps no consumer: the watcher
-// stops the read it is to re-read when it arms the re-read, which deletes that read's consumer, so
-// nats.go does not make it again in the wait (kvwatch.BackoffScanIdleTimeout says why a stalled
-// read is stopped in time). The ended watcher, a watcher whose connection closed while a re-read
-// waited (kvwatch.Watcher.NeedsRead), and the "stream not found" probe are made again by a listing
-// (list), on the writer's connection, by verifyRereads too: the first attempt at once, each later
-// one after the backoff's next wait, and the next at once again once a listing has found the copy
-// following. So a hub that stalls costs each process at most one walk of the bucket whole per
-// verifyRereads.Max once the backoff has reached it, starting from verifyRereads.First again after
-// each read that completes.
+// The four the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
+// check and the stale bound -- are re-reads, each waiting by verifyRereads. While a re-read waits,
+// the watch keeps no consumer: the watcher stops the read it is to re-read when it arms the
+// re-read, which deletes that read's consumer, so nats.go does not make it again in the wait
+// (kvwatch.BackoffScanIdleTimeout says why a stalled read is stopped in time). The ended watcher,
+// a watcher whose connection closed while a re-read waited (kvwatch.Watcher.NeedsRead), and the
+// "stream not found" probe are made again by a listing (list), on the writer's connection, by
+// verifyRereads too: the first attempt at once, each later one after the backoff's next wait, and
+// the next at once again once a listing has found the copy following. So a hub that stalls costs
+// each process at most one walk of the bucket whole per verifyRereads.Max once the backoff has
+// reached it, starting from verifyRereads.First again after each read that completes.
 //
 // Anything else nats.go rides out without a new watch: after a reconnect, and at each check of the
 // consumer's idle heartbeats, every 10 s, that finds nothing heard from it since the check before,
