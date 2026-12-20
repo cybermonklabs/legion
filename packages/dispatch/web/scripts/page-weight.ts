@@ -87,7 +87,7 @@ import {
 import { repoPath, WEB_DIR, writtenScripts } from "./route-chunks";
 
 const QUIET_MS = 1_500;
-const DEFAULT_TARGETS = join(WEB_DIR, "scripts", "page-weight-targets.json");
+const DEFAULT_TARGETS = join(import.meta.dir, "page-weight-targets.json");
 
 const USAGE = `usage: bun web/scripts/page-weight.ts static <outDir>
        bun web/scripts/page-weight.ts chains <outDir> <module substring>...

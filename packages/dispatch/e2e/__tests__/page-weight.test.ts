@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Plugin } from "vite";
 
 import {
   answer,
@@ -22,6 +23,7 @@ import {
   UNMAPPED,
   unknownReading,
 } from "../../web/scripts/page-weight-readings";
+import pageWeightConfig from "../../web/scripts/page-weight.vite.config";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const SCRIPT = fileURLToPath(new URL("../../web/scripts/page-weight.ts", import.meta.url));
@@ -551,6 +553,58 @@ test(
     expect(misspelt.code).toBe(2);
   },
   rowLimit("short", "short", "short")
+);
+
+// The row above writes the graph by hand, so it would still pass where the plugin of
+// page-weight.vite.config.ts wrote another shape, or put a dynamic import among the static ones.
+test(
+  "chains reads the module graph that page-weight.vite.config.ts writes",
+  async () => {
+    const generateBundle = pageWeightConfig.plugins?.find(
+      (option): option is Plugin =>
+        typeof option === "object" &&
+        option !== null &&
+        "name" in option &&
+        option.name === "page-weight-module-graph"
+    )?.generateBundle;
+    if (typeof generateBundle !== "function") {
+      throw new Error("page-weight.vite.config.ts holds no page-weight-module-graph plugin");
+    }
+    const web = "/x/packages/dispatch/web";
+    // Each module's static imports, then its dynamic ones.
+    const imports: Record<string, [string[], string[]]> = {
+      [`${web}/index.html`]: [[`${web}/src/main.tsx`], []],
+      [`${web}/src/lazy-tools.ts`]: [[], []],
+      [`${web}/src/main.tsx`]: [[`${web}/src/tools.ts`], [`${web}/src/lazy-tools.ts`]],
+      [`${web}/src/tools.ts`]: [[], []],
+    };
+    const emitted: { fileName?: string; source?: unknown }[] = [];
+    await Reflect.apply(
+      generateBundle,
+      {
+        getModuleIds: () => Object.keys(imports).values(),
+        getModuleInfo: (id: string) => ({
+          importedIds: imports[id][0],
+          dynamicallyImportedIds: imports[id][1],
+        }),
+        emitFile: (file: { fileName?: string; source?: unknown }) => {
+          emitted.push(file);
+          return "module-graph";
+        },
+      },
+      [{}, {}, true]
+    );
+    expect(emitted.map((file) => file.fileName)).toEqual(["module-graph.json"]);
+    const out = scratch();
+    writeFileSync(join(out, "module-graph.json"), String(emitted[0]?.source));
+    const found = await command(["chains", out, "tools"]);
+    expect(found.code).toBe(0);
+    expect(found.stdout).toContain(`tools: ${web}/src/tools.ts`);
+    const lazy = await command(["chains", out, "lazy-tools"]);
+    expect(lazy.stdout).toContain("lazy-tools: no static chain from the entry");
+    expect(lazy.code).toBe(0);
+  },
+  rowLimit("short", "short")
 );
 
 test(
