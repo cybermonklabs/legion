@@ -402,9 +402,9 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // as a frame the edge cannot place in a project, and one whose event names a project or an issue
 // the token does not list is withheld as of that project. On any subject but the session's own -
 // another session's, or a topic of the edge's project, whether its envelope names the session's
-// subject or that topic - such a post is withheld as a frame the edge cannot place in a project;
-// a carried post's attempt to a role, on the role's subject, is withheld as before. Today's direct
-// message and a comment of a listed project's issue still pass.
+// subject in either form or that topic - such a post is withheld as a frame the edge cannot place
+// in a project; a carried post's attempt to a role, on the role's subject, is withheld as before.
+// Today's direct message and a comment of a listed project's issue still pass.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -489,7 +489,9 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			}), unread},
 
 		{"the post on another session's subject", contracts.LegacyAgentSubject(other), post(nil), unread},
-		{"the post on a topic of the edge project the session follows", "notifications.dispatch.document.PRIV.spec.comment.created", post(nil), unread},
+		{"the post on a topic of the edge project, its envelope naming the session's old-form subject", "notifications.dispatch.document.PRIV.spec.comment.created", post(nil), unread},
+		{"the post on a topic of the edge project, its envelope naming the session's new-form subject", "notifications.dispatch.document.PRIV.spec.comment.created",
+			withTopic(t, post(nil), contracts.AgentSubject("PRIV", payloadSession)), unread},
 		{"the post on a topic of the edge project, its envelope naming that topic", "notifications.dispatch.document.PRIV.spec.comment.created",
 			withTopic(t, post(nil), "notifications.dispatch.document.PRIV.spec.comment.created"), unread},
 		{"a post to another session", own, post(payloadSet("direct_session_id", other)), unread},

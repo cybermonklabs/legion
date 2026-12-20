@@ -80,7 +80,8 @@ var laterAuthor = model.Actor{Kind: "user", ID: "alice"}
 // Once the adopted message's attempt is past its 72 hours, with its listener up, its intent is
 // failed with no send. Then, after three more passes, each with a claim renewal, and a read of when
 // the intent pass is next due, every one of the later release's rows reads as it did, the stand-in
-// listener took one send of each intent of this build and of the reply's and nothing else, the
+// listener took one send of each intent of this build and of the reply's and nothing else, this
+// build's Retries of the carried direct message and broadcast copy were neither tried nor sent, the
 // edit's event went out on the issue's topic with no relay destination for its intent, the pass
 // names no wake for the back-offs of the later release's intents, the abandoned attempt is not
 // settled, and none of the outbox's reads scans comments, messages or events whole.
@@ -301,6 +302,17 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 	if !rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"), edit) {
 		t.Errorf("the carried post's edit %d reached no copy on %s's topic", edit, relayIssue)
+	}
+	for _, post := range []string{retried, cast} {
+		key := model.MessageIdempotencyKey(post, "steer")
+		if taken := listener.sendsUnder(key); len(taken) > 0 {
+			t.Errorf("the stand-in took %v under %s, the key of this build's Retry of an attempt the later release sends", taken, key)
+		}
+		for _, intent := range intentsOfPost(t, db, post) {
+			if intent.PostKind != model.IntentPostComment && (intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.FirstTriedAt != nil) {
+				t.Errorf("this build's Retry of %s reads %+v, want it pending, never tried and never claimed by a try", post, intent)
+			}
+		}
 	}
 	var destinations []string
 	if err := db.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, edit).Scan(&destinations); err != nil {

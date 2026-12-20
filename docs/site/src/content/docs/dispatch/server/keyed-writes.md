@@ -134,6 +134,8 @@ Four kinds of write that deliver to sessions keep their own recovery point besid
 a broadcast's repeat answers at once and sends what it owes behind the answer.
 A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
 Neither send route takes a body `idempotency_key` any more.
+A later build writes a post through the message and broadcast routes as a comment with no message side, and keeps a recovery point this build cannot read: one that names a comment and no message, a message this build does not hold, or a broadcast whose copy is only a comment.
+A repeat of such a write answers `503 RECOVERY_UNREADABLE`, with no `Idempotency-Replayed`, keeps no answer under the key and writes nothing (`recoveredMessage`, `replayBroadcast` in `api/`), so the caller asks again under the same key until a process of that build answers it.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
