@@ -163,24 +163,49 @@ func startShared(nodes []*ladderNode) {
 }
 
 // startUntried sets the node at its first lossy rung where no faithful rung of its reads back in
-// any place (untried).
-func (n *ladderNode) startUntried(text string) {
-	if n.untried = holdsUnkeptLine(text); n.untried {
+// any place (untried): where its text holds a later line that no faithful rung keeps in its
+// paragraph (holdsUnkeptLine).
+func (n *ladderNode) startUntried(text string, onBreakLine bool, context blockContext) {
+	if n.untried = holdsUnkeptLine(text, n.kind == ladderCode, onBreakLine, context); n.untried {
 		n.at = slices.IndexFunc(n.ladder, func(r rung) bool { return r >= rungNearest })
 	}
 }
 
-// holdsUnkeptLine reports whether text, a code span's or an HTML value's, holds a line between two
-// of its line feeds that no paragraph keeps however it is indented: spaces and tabs alone, which
-// end the paragraph, or a typed block's opening, which Go's reader refuses in a paragraph
-// (paragraphDirectiveReason). A heading's, a list item's, a fence's or an HTML block's line
-// continues a paragraph four columns in (writeInlineHTML), so a node holding one is still tried.
-func holdsUnkeptLine(text string) bool {
+// holdsUnkeptLine reports whether text, a code span's (code) or an HTML value's, holds a later line
+// that no faithful rung of its writer keeps in its paragraph, whatever that paragraph holds. A code
+// span's rungs, and an HTML value's off the line a hard break opens, write each later line as it
+// stands behind its containers' prefix, so such a line is one codeLineReadsOn refuses in the node's
+// containers (context) both after a line of one table cell and after a line of two, since only a
+// table's delimiter row reads otherwise for another line before it: each line between two line
+// feeds, and a code span's last line too, before the backtick every rung closes it with. An HTML
+// value on the line a hard break opens (onBreakLine) has each later line written four columns in
+// where that keeps it (writeInlineHTML), so there a line is unkept only where no indentation keeps
+// it: spaces and tabs alone, which end the paragraph, a typed block's opening, and, where no quote's
+// marker opens the line, any line the browser editor's parser refuses as a directive
+// (paragraphDirectiveReason).
+func holdsUnkeptLine(text string, code, onBreakLine bool, context blockContext) bool {
 	lines := strings.Split(LineFeeds(text), "\n")
 	spellScanWork.Add(uint64(2 * len(text)))
-	for _, line := range lines[1:max(len(lines)-1, 1)] {
-		line = strings.Trim(line, " \t")
-		if line == "" || paragraphTypedOpening.MatchString(line) {
+	if len(lines) < 2 {
+		return false
+	}
+	later := lines[1 : len(lines)-1 : len(lines)-1]
+	if code {
+		closer := "`"
+		if inlineCodePadding(text) {
+			closer = " `"
+		}
+		later = append(later, lines[len(lines)-1]+closer)
+	}
+	for _, line := range later {
+		if code || !onBreakLine {
+			if !codeLineReadsOn(func() string { return "x" }, line, context) && !codeLineReadsOn(func() string { return "x|x" }, line, context) {
+				return true
+			}
+			continue
+		}
+		trimmed := strings.Trim(line, " \t")
+		if _, refused := browserLineReason(trimmed); trimmed == "" || paragraphTypedOpening.MatchString(trimmed) || refused && !context.inQuote {
 			return true
 		}
 	}
@@ -399,8 +424,8 @@ func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 		}
 		return node
 	}
-	var visit func(node *Node, path []int, blockID string, prefix int)
-	visit = func(node *Node, path []int, blockID string, prefix int) {
+	var visit func(node *Node, path []int, blockID string, prefix int, context blockContext)
+	visit = func(node *Node, path []int, blockID string, prefix int, context blockContext) {
 		if id := node.ID(); id != "" {
 			blockID = id
 		}
@@ -417,20 +442,27 @@ func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 			}
 			return
 		case "paragraph", "heading":
-			nodes = append(nodes, inlineLadders(node, at, blockID, prefix, writtenOf, w)...)
+			nodes = append(nodes, inlineLadders(node, at, blockID, prefix, context, writtenOf, w)...)
 			return
 		case "blockquote":
 			prefix += len("> ")
+			context.inQuote = true
 		case "list_item":
 			prefix += len("999999999. ")
+			context.inList = true
 		case "footnote_definition":
 			prefix += len(definitionIndent)
+			context.inFootnote = true
+		case "table_cell", "table_header":
+			context.inTable = true
+		default:
+			context.inTyped = context.inTyped || IsTypedBlock(node.Type)
 		}
 		for index, child := range node.Children {
-			visit(child, append(at, index), blockID, prefix)
+			visit(child, append(at, index), blockID, prefix, context)
 		}
 	}
-	visit(spelled, nil, "", 0)
+	visit(spelled, nil, "", 0, blockContext{})
 	return nodes
 }
 
@@ -463,8 +495,11 @@ func languageLadder(block *Node, path []int, blockID string) *ladderNode {
 
 // inlineLadders is the ladder nodes among textblock's inline nodes, by where each starts. prefix
 // is the most bytes its containers write ahead of a line, which a code span's or an HTML value's
-// later line written behind it adds.
-func inlineLadders(textblock *Node, path []int, blockID string, prefix int, writtenOf func(*Node) *Node, w *spellWalk) []*ladderNode {
+// later line written behind it adds, and context names those containers. An HTML value stands on
+// the line a hard break opens where htmlOnBreakLines finds it so: after a hard break that is no
+// soft break, with no line ending between the two, in a paragraph outside a table cell or in a
+// heading of level one or two.
+func inlineLadders(textblock *Node, path []int, blockID string, prefix int, context blockContext, writtenOf func(*Node) *Node, w *spellWalk) []*ladderNode {
 	children := textblock.Children
 	var nodes []*ladderNode
 	plain := func(index int) bool {
@@ -478,7 +513,19 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, writ
 		}
 		nodes = append(nodes, n)
 	}
+	breakLines := !context.inTable && (textblock.Type == "paragraph" || HeadingLevel(textblock) <= 2)
+	open := false
 	for index, node := range children {
+		onBreakLine := breakLines && open
+		written := writtenOf(node)
+		switch {
+		case node.Type == "hardbreak":
+			open = !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value()
+		case written.Type == "html":
+			open = open && !strings.Contains(attrsOf[HTMLAttrs](written.Attrs.Core).Value.Value(), "\n")
+		case node.Type == "text":
+			open = open && !strings.Contains(node.Text, "\n")
+		}
 		switch node.Type {
 		case "image":
 			image := attrsOf[ImageAttrs](node.Attrs.Core)
@@ -494,10 +541,10 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, writ
 					ladder: []rung{rungAsWritten}, upper: len(linkTitle) + len(` ""`)}, false)
 			}
 		case "html":
-			add(htmlLadder(writtenOf(node), node, index, prefix, w), true)
+			add(htmlLadder(written, node, index, prefix, onBreakLine, context, w), true)
 		case "text":
-			if written := writtenOf(node); written != node && written.Type == "html" {
-				add(htmlLadder(written, node, index, prefix, w), true)
+			if written != node && written.Type == "html" {
+				add(htmlLadder(written, node, index, prefix, onBreakLine, context, w), true)
 			}
 		}
 		if node.Type != "text" {
@@ -515,7 +562,7 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, writ
 			add(n, false)
 		}
 		if isCodeText(node) && (index == 0 || !isCodeText(children[index-1])) {
-			if n := codeLadder(textblock, index, prefix, writtenOf, w); n != nil {
+			if n := codeLadder(textblock, index, prefix, context, writtenOf, w); n != nil {
 				add(n, true)
 			}
 		}
@@ -524,7 +571,7 @@ func inlineLadders(textblock *Node, path []int, blockID string, prefix int, writ
 	return nodes
 }
 
-func htmlLadder(written, spelled *Node, index, prefix int, w *spellWalk) *ladderNode {
+func htmlLadder(written, spelled *Node, index, prefix int, onBreakLine bool, context blockContext, w *spellWalk) *ladderNode {
 	value := attrsOf[HTMLAttrs](written.Attrs.Core).Value.Value()
 	spellScanWork.Add(uint64(len(value)))
 	n := &ladderNode{kind: ladderHTML, from: index, to: index + 1, written: []*Node{written}, spelled: []*Node{spelled},
@@ -534,14 +581,14 @@ func htmlLadder(written, spelled *Node, index, prefix int, w *spellWalk) *ladder
 		n.ladder = append(n.ladder, rungNearest)
 	}
 	n.ladder = append(n.ladder, rungFallback)
-	n.startUntried(value)
+	n.startUntried(value, onBreakLine, context)
 	return n
 }
 
 // codeLadder is the ladder node of the code span of textblock's run of code text nodes from index,
 // or nil where the span holds no line break and no run of two backticks, which every render writes
 // as it is.
-func codeLadder(textblock *Node, index, prefix int, writtenOf func(*Node) *Node, w *spellWalk) *ladderNode {
+func codeLadder(textblock *Node, index, prefix int, context blockContext, writtenOf func(*Node) *Node, w *spellWalk) *ladderNode {
 	children := textblock.Children
 	end := index
 	for end < len(children) && isCodeText(children[end]) {
@@ -591,7 +638,7 @@ func codeLadder(textblock *Node, index, prefix int, writtenOf func(*Node) *Node,
 	if len(written) == 1 {
 		n.startAt(written[0].source.code)
 	}
-	n.startUntried(text)
+	n.startUntried(text, false, context)
 	return n
 }
 

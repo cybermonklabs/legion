@@ -92,15 +92,21 @@ func seededStored(t *testing.T, tree *Node, spelling DocumentSpelling) (string, 
 }
 
 // requireWithinTheReleaseBeforesBytes holds tree spelled in BaseForm within the release before's
-// bytes for it: the spelling fits, both parses read it back as its tree, and each top-level block
-// holding a node the bound took a step from is no longer than golden's span for that block.
+// bytes for it: the spelling fits, both parses read it back as its tree, each top-level block
+// holding a node the bound took a step from is no longer than golden's span for that block, and R4
+// holds near the bound too: no node lossy for its own reading has a listed spelling that reads back
+// (requireNoListedSpellingReadsBack), and the bound needed the earliest node it took
+// (requireTheBoundNeededItsEarliestNode).
 func requireWithinTheReleaseBeforesBytes(t *testing.T, tree *Node, golden seededGolden) {
 	t.Helper()
 	room := len(golden.Markdown)
-	spelling, err := BaseForm.Within(room).Spell(tree)
-	if err != nil {
-		t.Fatal(err)
+	spelling, s, missed := spelledWith(t, BaseForm.Tree(tree), room)
+	if len(missed) != 0 {
+		t.Fatalf("Spell() within %d bytes read the top-level blocks %v back on their own but otherwise", room, missed)
 	}
+	requireNoListedSpellingReadsBack(t, s)
+	_, unbound, _ := spelledWith(t, BaseForm.Tree(tree), 0)
+	requireTheBoundNeededItsEarliestNode(t, s, unbound, room)
 	markdown, offsets := seededStored(t, BaseForm.Tree(tree), spelling)
 	if !spelling.Fits || len(markdown) > room {
 		t.Errorf("Spell() within %d bytes writes %d, fits %v, want it within them", room, len(markdown), spelling.Fits)

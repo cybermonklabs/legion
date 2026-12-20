@@ -184,7 +184,9 @@ func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 			}
 			tree := roundTripDoc(blocks...)
 			first := firstChoiceSize(t, tree)
-			room := first - 2_000
+			// The excess scales with the candidates as well, so the bound takes the same share of
+			// the titles at both counts, and work it does for each node it takes shows as growth.
+			room := first - 2*count
 			before, started := spellWorkSnapshot(), time.Now()
 			spelling, s, missed := spelledWith(t, tree, room)
 			took := time.Since(started)

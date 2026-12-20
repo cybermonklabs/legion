@@ -161,10 +161,12 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 	}
 }
 
-// A paragraph whose first code span opens a tilde fence wherever its line feed is written steps
-// every code span after it for that one's misread, though each reads back as written. The restore
-// brings them back together in one reading, and its halves leave the first one lossy, so the work
-// grows with the paragraph: a restore that read one node at a time would read it once a node.
+// A paragraph whose first code span holds a table's delimiter row of as many cells as the line
+// before it, which makes a table wherever its line feed is written, though another line before it
+// would keep it, steps every code span after it for that one's misread, though each reads back as
+// written. The restore brings them back together in one reading, and its halves leave the first
+// one lossy, so the work grows with the paragraph: a restore that read one node at a time would
+// read it once a node.
 func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_BATCHED_RESTORE_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
@@ -173,7 +175,7 @@ func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 	}
 	var perByte []float64
 	for _, count := range []int{250, 1_000} {
-		inline := []*Node{roundTripText("x "), roundTripCode("a\n~~~")}
+		inline := []*Node{roundTripText("x "), roundTripCode("b\n|-|\nc")}
 		for range count {
 			inline = append(inline, roundTripText(" a "), roundTripCode("&\n``"))
 		}

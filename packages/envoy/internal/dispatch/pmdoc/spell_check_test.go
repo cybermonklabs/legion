@@ -83,6 +83,41 @@ func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 	}
 }
 
+// requireTheBoundNeededItsEarliestNode checks the bound's rule within room: it takes nodes from the
+// document's end until the rendering fits, so the earliest node it took, back at the rung it stands
+// at with no room (unbound, the same tree spelled with none), with every node after it as stored,
+// still writes past room. The rule loses more than the fewest where an earlier node saved enough
+// for a later one to stand faithful, which it does not undo, so a later node is not checked.
+func requireTheBoundNeededItsEarliestNode(t testing.TB, s, unbound *documentSpeller, room int) {
+	t.Helper()
+	if s == nil {
+		return
+	}
+	for index, b := range s.blocks {
+		if b == nil {
+			continue
+		}
+		for at, n := range b.nodes {
+			if !n.bound {
+				continue
+			}
+			final := n.at
+			n.at = unbound.blocks[index].nodes[at].at
+			b.build()
+			r, _, err := s.write(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.b.Len() <= room {
+				t.Fatalf("block %d: the bound took its earliest node, a %s at rung %v, though back at rung %v the document is %d bytes, within %d", index, n.kind.writer(), n.ladder[final], n.rung(), r.b.Len(), room)
+			}
+			n.at = final
+			b.build()
+			return
+		}
+	}
+}
+
 // requireSpelledAsTheWholeRender fails unless, for each top-level block of doc, a splice that
 // renders that block again, in place, writes what a whole render of doc writes, byte for byte, and
 // reports how many of the blocks it spliced held a candidate.
@@ -194,31 +229,61 @@ func TestARoomEditInABlockHoldingACandidateSplices(t *testing.T) {
 	t.Logf("a room edit of a list item opening with a code span holding a candidate splices in %v, and in %v holding none", candidate, plain)
 }
 
-// A node a line between its line feeds of which no paragraph keeps - spaces and tabs alone, or a
-// typed block's opening - takes its lossy rung untried, and a node whose later line opens a block
-// only where written bare is still tried: an HTML value on the line a hard break opens has such a
-// line written four columns in (writeInlineHTML), so it is stored as written. In each row no lossy
+// A node with a later line that no faithful rung of its writer keeps in its paragraph takes its
+// lossy rung untried, and every other node is tried: a code span, and an HTML value off the line a
+// hard break opens, whose rungs write each later line as it stands, are untried for a line that
+// opens a block or ends the paragraph whatever the line before it; an HTML value on the line a
+// hard break opens has such a line written four columns in (writeInlineHTML), so it is untried
+// only for spaces and tabs alone or a typed block's opening. A line four columns in, a table's
+// delimiter row of another count of cells than the line before, and `2. x` outside a container
+// open nothing, so a code span holding one is tried and stored as written. In each row no lossy
 // node has a listed spelling that reads back.
 func TestOnlyALineNoParagraphKeepsLeavesANodeUntried(t *testing.T) {
 	t.Parallel()
+	onBreak := func(node *Node) *Node {
+		return roundTripParagraph(roundTripText("see"), seededHardBreak(), node, roundTripText(" after"))
+	}
+	inText := func(node *Node) *Node {
+		return roundTripParagraph(roundTripText("a | b "), node, roundTripText(" after"))
+	}
 	for _, row := range []struct {
-		line      string
-		spellable bool
-	}{{"# x", true}, {"- x", true}, {"```", true}, {"<div>", true}, {":::x{#a}", false}, {" \t", false}, {"", false}} {
-		for writer, node := range map[string]*Node{"html": roundTripHTML("<span title=\"a\n" + row.line + "\n\">"), "code": roundTripCode("a\n" + row.line + "\nb")} {
-			tree := roundTripDoc(roundTripParagraph(roundTripText("see"), seededHardBreak(), node, roundTripText(" after")))
-			t.Run(writer+"/"+row.line, func(t *testing.T) {
-				t.Parallel()
-				spelling, s, missed := spelledWith(t, tree, 0)
-				requireReadsBack(t, spelling.Markdown, spelling.Tree)
-				if len(missed) != 0 {
-					t.Fatalf("Spell() read the blocks %v back on their own but otherwise in %q", missed, spelling.Markdown)
-				}
-				requireNoListedSpellingReadsBack(t, s)
-				if writer == "html" && row.spellable && len(spelling.Losses) != 0 {
-					t.Fatalf("Spell() lost %v of an HTML value whose later line a paragraph keeps four columns in, writing %q", spelling.Losses, spelling.Markdown)
-				}
-			})
-		}
+		name           string
+		paragraph      *Node
+		untried, lossy bool
+	}{
+		{"html on a break line/# x", onBreak(roundTripHTML("<span title=\"a\n# x\n\">")), false, false},
+		{"html on a break line/- x", onBreak(roundTripHTML("<span title=\"a\n- x\n\">")), false, false},
+		{"html on a break line/```", onBreak(roundTripHTML("<span title=\"a\n```\n\">")), false, false},
+		{"html on a break line/<div>", onBreak(roundTripHTML("<span title=\"a\n<div>\n\">")), false, false},
+		{"html on a break line/:::x{#a}", onBreak(roundTripHTML("<span title=\"a\n:::x{#a}\n\">")), true, true},
+		{"html on a break line/spaces", onBreak(roundTripHTML("<span title=\"a\n \t\n\">")), true, true},
+		{"html in text/# x", inText(roundTripHTML("<span title=\"a\n# x\n\">")), true, true},
+		{"code/# x", inText(roundTripCode("a\n# x\nb")), true, true},
+		{"code/- x", inText(roundTripCode("a\n- x\nb")), true, true},
+		{"code/```", inText(roundTripCode("a\n```\nb")), true, true},
+		{"code/<div>", inText(roundTripCode("a\n<div>\nb")), true, true},
+		{"code/:::x{#a}", inText(roundTripCode("a\n:::x{#a}\nb")), true, true},
+		{"code/spaces", inText(roundTripCode("a\n \t\nb")), true, true},
+		{"code/its last line a fence", inText(roundTripCode("a\n~~~")), true, true},
+		{"code/four columns in", inText(roundTripCode("a\n    ~~~\nb")), false, false},
+		{"code/a delimiter row of one cell", inText(roundTripCode("x\n|-|\ny")), false, false},
+		{"code/2. x", inText(roundTripCode("a\n2. x\nb")), false, false},
+		{"code/2. x on a break line", onBreak(roundTripCode("a\n2. x\nb")), false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			spelling, s, missed := spelledWith(t, roundTripDoc(row.paragraph), 0)
+			requireReadsBack(t, spelling.Markdown, spelling.Tree)
+			if len(missed) != 0 {
+				t.Fatalf("Spell() read the blocks %v back on their own but otherwise in %q", missed, spelling.Markdown)
+			}
+			requireNoListedSpellingReadsBack(t, s)
+			if n := s.blocks[0].nodes[0]; n.untried != row.untried {
+				t.Fatalf("the node is untried %v, want %v", n.untried, row.untried)
+			}
+			if lossy := len(spelling.Losses) != 0; lossy != row.lossy {
+				t.Fatalf("Spell() lost %v writing %q, want a loss %v", spelling.Losses, spelling.Markdown, row.lossy)
+			}
+		})
 	}
 }
