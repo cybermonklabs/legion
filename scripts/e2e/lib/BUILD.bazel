@@ -42,7 +42,8 @@ _E2E_LIB_DATA = glob(
 # pins. daemon-go-job.test.ts runs `go test -json` of a stdlib fixture with the declared go, and
 # packs the Job's tools.tar and stand-in nats-server tarballs with the declared tar; the runner it
 # stages fetches those with fetch-ci-tool.sh from a file:// directory and takes the server out of
-# them with that tar, so no fetch of the target reaches the network.
+# them with that tar, so no fetch of the target reaches the network. Both ci-tools.sh and
+# fetch-ci-tool.sh read the manifest with the declared PyYAML.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy holds it (API_GENERATED).
@@ -70,6 +71,7 @@ bun_test(
     ],
     tools = [
         "go",
+        "pyyaml",
         "shfmt",
         "tar",
     ],

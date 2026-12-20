@@ -32,7 +32,8 @@
     "49982676857": "e3288c676d6403ea1f1861afdc3bcb462e433d7e",
     "50008656244": "779a2270a6a3d107d8564a4b6d5fd6c0e776955a",
     "50108911372": "06f0e5898d0033ae678e777d5651579444154520",
-    "50199392981": "dd11f66636251794321451b206cc683e5011b6a6"
+    "50199392981": "dd11f66636251794321451b206cc683e5011b6a6",
+    "50473943718": "8cf909bd23e5c43edf3e28e3de27d443eecbd673"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -2023,6 +2024,10 @@
       "uncached_seconds": 7.7,
       "uncached_runs": ["49384048764"],
       "cores": 1.03
+    },
+    "//packages/envoy/internal/forcedorder:forcedorder_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["50473943718"]
     },
     "//packages/envoy/internal/integration:integration_test": {
       "uncached_seconds": 7.9,

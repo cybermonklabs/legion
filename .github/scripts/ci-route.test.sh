@@ -441,7 +441,7 @@ class Routes(unittest.TestCase):
         # download and Bazel setup, succeed, as every step but the validator does here.
         held = {step: {"outcome": "success", "outputs": {}}
                 for step in ("held", "held-test", "checkout", "selection", "setup-bazel")}
-        held.update({step: {"outcome": "skipped", "outputs": {}} for step in ("graph-go", "graph-bazel")})
+        held["graph-bazel"] = {"outcome": "skipped", "outputs": {}}
         steps = {validator["id"]: {"outputs": outputs}, "held": held["held"]}
         invocations = []
         for name, job in document["jobs"].items():
@@ -1308,7 +1308,7 @@ def leg_own(step):
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1."""
+    """The graph checks and the step that sets up their Bazel and host go on an empty test-arm64 leg 1."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1352,7 +1352,7 @@ class EmptyLegs(unittest.TestCase):
                                 if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
                                 and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 2 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
@@ -1373,6 +1373,51 @@ class EmptyLegs(unittest.TestCase):
                     # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
                     self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
 
+    def graph_runs(self, document, job, variables):
+        steps = document["jobs"][job]["steps"]
+        reader = next(step for step in steps
+                      if step.get("name") == "Read whether this leg runs a test that reads the build graph")
+        writer = next(step for step in steps
+                      if step.get("name") == "Write the build graph for this leg's tests that read it")
+        case = next(case for case in CASES if case.name == "pull request")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            selection = root / "ci-targets"
+            selection.mkdir()
+            (selection / "selection.json").write_text(json.dumps({
+                "legs": {job: {"2": {"labels": ["//fixture:graph_test"], "env_inherit": variables}}}}))
+            output = root / "output"
+            output.touch()
+            text = interpolate(str(reader["run"]), Evaluator({"matrix": {"leg": 2}}))
+            result = subprocess.run(["bash", "-e", "-c", text], cwd=work, capture_output=True, text=True,
+                                    env={**os.environ, "GITHUB_JOB": job, "RUNNER_TEMP": work,
+                                         "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        context = {**case.context(document), "matrix": {"leg": 2},
+                   "steps": {"restores": {"outcome": "success", "outputs": {"empty": "false"}},
+                             reader["id"]: {"outcome": "success", "outputs": outputs}}}
+        self.assertTrue(runs(reader, Evaluator(context), f"{job} graph read"))
+        self.assertLess(steps.index(reader), steps.index(writer))
+        return runs(writer, Evaluator(context), f"{job} graph write")
+
+    def test_a_leg_writes_a_graph_only_when_its_selection_names_the_graph_variable(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for variables, wanted in ((["CI_SIZE_GRAPH", "GITHUB_EVENT_NAME"], True),
+                                      (["CI_SIZE_GRAPH_X"], False), ([], False)):
+                with self.subTest(job=job, variables=variables):
+                    self.assertEqual(self.graph_runs(document, job, variables), wanted)
+
+    def test_graph_writing_gated_on_empty_alone_is_caught(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            writer = next(step for step in document["jobs"][job]["steps"]
+                          if step.get("name") == "Write the build graph for this leg's tests that read it")
+            writer["if"] = "steps.restores.outputs.empty != 'true'"
+            with self.subTest(job=job):
+                self.assertTrue(self.graph_runs(document, job, []))
+
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)
         install = next(step for step in document["jobs"]["test-x86_64"]["steps"]
@@ -1381,8 +1426,7 @@ class EmptyLegs(unittest.TestCase):
         ran = self.ran(document, "test-x86_64", 2, "true")
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
 
-    CHECKOUT_READERS = ("Keep the ordinary run's evidence", "Set up Go for the graph checks",
-                        "Set up Bazel for the graph checks",
+    CHECKOUT_READERS = ("Keep the ordinary run's evidence", "Set up Bazel for the graph checks",
                         "Check the graph, its inputs, the image triggers and the Go test name lists")
 
     def checkout_readers_run(self, document, job, checkout, selection=None, outcomes=None, empty="false"):
@@ -1401,8 +1445,7 @@ class EmptyLegs(unittest.TestCase):
         elif checkout == "success":
             outputs["restores"] = {"outcome": "success", "outputs": {"empty": empty}}
             outputs["ordinary"] = {"outcome": "failure", "outputs": {}}
-            for graph_setup in ("graph-go", "graph-bazel"):
-                outputs[graph_setup] = {"outcome": "skipped", "outputs": {}}
+            outputs["graph-bazel"] = {"outcome": "skipped", "outputs": {}}
         for name, outcome in (outcomes or {}).items():
             outputs[name] = {"outcome": outcome, "outputs": {}}
         evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs}, failure=True)
@@ -1422,7 +1465,7 @@ class EmptyLegs(unittest.TestCase):
                 want = ["Keep the ordinary run's evidence"] + ([graph] if job == "test-arm64" else [])
                 self.assertEqual(self.checkout_readers_run(document, job, "success"), sorted(want))
         # The control: with the checkout's and the selection's outcomes out of their conditions,
-        # they run after the checkout failed, the graph setup steps succeeding as they would.
+        # they run after the checkout failed, the graph setup succeeding as it would.
         broken = load(CI_TEXT)
         for job in TEST_JOBS:
             for step in broken["jobs"][job]["steps"]:
@@ -1430,7 +1473,7 @@ class EmptyLegs(unittest.TestCase):
                     step["if"] = (str(step["if"]).replace("steps.checkout.outcome == 'success' && ", "")
                                   .replace("steps.selection.outcome == 'success' && ", "")
                                   .replace(" && steps.checkout.outcome == 'success'", ""))
-        ran = {"graph-go": "success", "graph-bazel": "success"}
+        ran = {"graph-bazel": "success"}
         self.assertEqual(self.checkout_readers_run(broken, "test-x86_64", "failure", outcomes=ran),
                          ["Keep the ordinary run's evidence"])
         self.assertEqual(self.checkout_readers_run(broken, "test-arm64", "failure", outcomes=ran),
@@ -1439,35 +1482,32 @@ class EmptyLegs(unittest.TestCase):
     def test_after_a_failed_selection_download_leg_1_runs_no_graph_check_nor_its_setup(self):
         # The graph check reads the selection's ci-executed.json and is no setup step, so after a
         # failed download it would fail and the merge bot would read the leg as the change's failure;
-        # and its setup steps would set up for a check that does not run.
+        # and its setup step would set up for a check that does not run.
         graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
         self.assertEqual(self.checkout_readers_run(load(CI_TEXT), "test-arm64", "success", selection="failure"),
                          ["Keep the ordinary run's evidence"])
-        # The control: with the selection's outcome out of their conditions, the setup steps run and
-        # succeed, and so the graph check runs.
+        # The control: with the selection's outcome out of their conditions, the setup step runs and
+        # succeeds, and so the graph check runs.
         broken = load(CI_TEXT)
         for step in broken["jobs"]["test-arm64"]["steps"]:
             if step.get("name") in self.CHECKOUT_READERS:
                 step["if"] = str(step["if"]).replace("steps.selection.outcome == 'success' && ", "")
         ran = self.checkout_readers_run(broken, "test-arm64", "success", selection="failure",
-                                        outcomes={"graph-go": "success", "graph-bazel": "success"})
+                                        outcomes={"graph-bazel": "success"})
         self.assertIn(graph, ran)
-        self.assertIn("Set up Go for the graph checks", ran)
+        self.assertIn("Set up Bazel for the graph checks", ran)
 
     def test_after_a_failed_setup_step_leg_1_runs_no_graph_check(self):
         # Without Bazel set up the graph check fails, and it is no setup step, so the merge bot
         # would read the leg's setup failure as the change's.
         graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
         cases = (
-            ("a leg with tests whose setup-go failed", "false",
+            ("a leg with tests whose Go version step failed", "false",
              {"setup-go": "failure", "setup-bazel": "skipped", "ordinary": "skipped"}),
-            ("a leg with tests whose Bazel setup failed", "false",
+            ("a leg with tests whose Bazel or host Go setup failed", "false",
              {"setup-bazel": "failure", "ordinary": "skipped"}),
-            ("an empty leg whose graph Go setup failed", "true",
-             {"setup-go": "skipped", "setup-bazel": "skipped", "graph-go": "failure", "graph-bazel": "skipped",
-              "ordinary": "skipped"}),
-            ("an empty leg whose graph Bazel setup failed", "true",
-             {"setup-go": "skipped", "setup-bazel": "skipped", "graph-go": "success", "graph-bazel": "failure",
+            ("an empty leg whose fallback Bazel or host Go setup failed", "true",
+             {"setup-go": "skipped", "setup-bazel": "skipped", "graph-bazel": "failure",
               "ordinary": "skipped"}),
         )
         bazel = " && (steps.setup-bazel.outcome == 'success' || steps.graph-bazel.outcome == 'success')"
@@ -1482,9 +1522,22 @@ class EmptyLegs(unittest.TestCase):
                 # The control: without the Bazel clause, the graph check runs there.
                 self.assertIn(graph, self.checkout_readers_run(
                     broken, "test-arm64", "success", outcomes=outcomes, empty=empty))
-        # After a failed graph Go setup, the graph Bazel setup does not run either.
-        self.assertNotIn("Set up Bazel for the graph checks", self.checkout_readers_run(
+        # An empty leg attempts the fallback, even where that composite setup then fails.
+        self.assertIn("Set up Bazel for the graph checks", self.checkout_readers_run(
             load(CI_TEXT), "test-arm64", "success", outcomes=cases[2][2], empty="true"))
+
+    def test_the_graph_checks_set_up_host_go_with_bazel(self):
+        document = load(CI_TEXT)
+        targets = document["jobs"]["targets"]["steps"]
+        leg = document["jobs"]["test-arm64"]["steps"]
+        setups = (
+            next(step for step in targets if step.get("name") == "Set up Bazel and bazel-diff"),
+            next(step for step in leg if step.get("id") == "setup-bazel"),
+            next(step for step in leg if step.get("id") == "graph-bazel"),
+        )
+        for setup in setups:
+            with self.subTest(step=setup["name"]):
+                self.assertEqual(setup["with"].get("host-go"), "true")
 
     def test_a_variable_tool_installs_only_where_restores_says_a_test_declares_it(self):
         # ci-leg.sh restores writes <tool>=true where a test of the part declares the tool's

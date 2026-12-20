@@ -104,23 +104,23 @@ var stagingSetupSteps = [...]string{
 	"Keep this checkout's repository for the legs",
 	"Download the targets job's checkout",
 	"Check out this run's commit from the targets job's checkout",
-	"Run actions/setup-go",
+	"Read the Go version go.work names",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
 	"Set up Bazel and bazel-diff",
-	"Set up Go for the graph checks",
 	"Set up Bazel for the graph checks",
 	"Lay out Oh My Pi from Bazel's repository",
 	"Run actions/cache/restore",
 	"Run ./.github/actions/worker-image-cache",
 	"Make the module cache writable for the go-envoy-test restore",
-	"Make the module cache writable for the go-envoy-race restore",
 	"Make the module cache writable for the go-envoy-infra restore",
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
 	"Download this run's selection",
 	"Read what this leg's part needs",
+	"Read whether this leg runs a test that reads the build graph",
+	"Write the build graph for this leg's tests that read it",
 	"Run ./.github/actions/install-changie",
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
@@ -150,6 +150,18 @@ var stagingSetupSteps = [...]string{
 	"Warn that this leg's evidence was not kept",
 }
 
+// Runs started before the workflow changed can still be awaiting recovery. These identities were
+// setup in those runs, but are no longer steps of the current staging push.
+var earlierStagingSetupSteps = [...]string{
+	"Run actions/setup-go",
+	"Set up Go for the graph checks",
+	"Make the module cache writable for the go-envoy-race restore",
+	"Point the darwin vet at its build cache",
+	"Keep the restored rollback build apart from the previous release",
+	"Run ./.github/actions/install-helm",
+	"Install the prepush strace recorder",
+}
+
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
 // cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
 func StagingSetupStep(name string) bool {
@@ -157,5 +169,5 @@ func StagingSetupStep(name string) bool {
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
-	return slices.Contains(stagingSetupSteps[:], name)
+	return slices.Contains(stagingSetupSteps[:], name) || slices.Contains(earlierStagingSetupSteps[:], name)
 }

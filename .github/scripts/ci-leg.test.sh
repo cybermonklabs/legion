@@ -228,6 +228,7 @@ case "$command" in
     ;;
   info)
     case "${!#}" in
+      bazel-bin) printf '%s\n' "$RUNNER_TEMP/fake-bazel-bin" ;;
       execution_root) printf '%s\n' "$STUB_EXECROOT" ;;
       output_base) printf '%s\n' "$STUB_OUTPUT_BASE" ;;
       *) exit 2 ;;
@@ -2258,7 +2259,7 @@ check "the ordinary run's environment holds the binary, for the tests that inher
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
 check "the leg built the tool once in all, in omp" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
-new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, which has a linux-x64 build alone, even where its env_inherit holds the variable"
+new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, whose only Linux build is linux-x64, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" '[]' "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all
@@ -2448,10 +2449,9 @@ GITHUB_OUTPUT="$temp/output-x86" leg restores test-x86_64 1
 check "  and an empty test-x86_64 part writes go-envoy-test=false too" "$(has "$(cat "$temp/output-x86")" "go-envoy-test=false")"
 
 # go-envoy-test: every test-x86_64 leg that runs a test restores it, since that job's host-go tests
-# build the envoy module's commands; in test-arm64 only readme_guard builds them, the base commit's
-# Dispatch server from git history, and every other arm64 test that once read the entry runs
-# Envoy commands Bazel built.
-new_case "restores writes go-envoy-test=true for a test-x86_64 part and for readme_guard's test-arm64 part"
+# build the envoy module's commands. The arm64 readme_guard uses declared revision builds with
+# action-local Go caches, so no test-arm64 part restores the host-go entry.
+new_case "restores writes go-envoy-test=true for a test-x86_64 part"
 select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2459,7 +2459,9 @@ check "writes go-envoy-test=true for a test-x86_64 part that holds a label" "$(h
 check "says so" "$(contains "$out" "go-envoy-test=true")"
 select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/cmd/dispatch-readme-guard:readme_guard"]'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
-check "  and for a test-arm64 part that holds readme_guard" "$(has "$(cat "$temp/output-arm")" "go-envoy-test=true")"
+check "  and the test-arm64 restores step exits 0" "$(is "$status" 0)"
+check "  and for a test-arm64 part that holds readme_guard it writes false" "$(has "$(cat "$temp/output-arm")" "go-envoy-test=false")"
+check "  and does not write true for readme_guard" "$(is "$(has "$(cat "$temp/output-arm")" "go-envoy-test=true")" false)"
 check "runs no Bazel command" "$(is "$calls" "")"
 
 new_case "restores writes go-envoy-test=false for a test-arm64 part without readme_guard"
