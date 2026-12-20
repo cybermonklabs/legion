@@ -1046,11 +1046,19 @@ func TestARepositoryWhoseReadFailsListsNoOldRows(t *testing.T) {
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_files set read_at = now() - interval '7 hours'`); err != nil {
 		t.Fatal(err)
 	}
-	r.pool = storetest.Traced(t, r.pool, &statementFault{fail: func(sql string, args []any) bool {
+	fault := &statementFault{fail: func(sql string, args []any) bool {
 		return strings.Contains(sql, "delete from pull_request_window_checks c") && len(args) > 0 && args[0] == "acme/other"
-	}}, nil)
-	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "acme/other") {
-		t.Fatalf("the pass answered %v; want acme/other's read failed", err)
+	}}
+	r.pool = storetest.Traced(t, r.pool, fault, nil)
+	err := r.Pass(t.Context())
+	fault.mu.Lock()
+	fired := fault.failed
+	fault.mu.Unlock()
+	if fired != 1 {
+		t.Fatalf("the fault on acme/other's pruning of checks fired %d times; want once, or the test checks nothing", fired)
+	}
+	if err == nil || !strings.Contains(err.Error(), "merge window acme/other: prune checks: ") {
+		t.Fatalf("the pass answered %v; want acme/other's read failed at its pruning of checks", err)
 	}
 	got := codeOwnersListed(g)
 	slices.Sort(got)
