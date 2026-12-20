@@ -48,11 +48,12 @@ func TestInterestRetentionResumesStoppedSession(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
-			client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithRetentionDurable(), bus.WithInterestRetention(row.interest))...)
+			client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithInterestRetention(row.interest))...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
+			client.HoldRetention()
 			want := nats.LimitsPolicy
 			if row.interest {
 				want = nats.InterestPolicy

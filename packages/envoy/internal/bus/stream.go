@@ -903,7 +903,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // new row in TestTheStreamConfigEqualsItsGenerationsPinnedRow: the generation names that durable
 // (RetentionDurable), so two builds never give one name two filter sets. A build that finds a
 // higher generation deployed leaves the stream as it is, at the start (ensureStreamWithConfig,
-// holdRetention) and in the keeper (keepStream), so while two builds run, the older one never
+// switchRetention) and in the keeper (keepStream), so while two builds run, the older one never
 // reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
 // copies and the byte limit it is only ever raised, so two builds that compile different caps
 // never lower each other's.
@@ -1088,7 +1088,9 @@ func versionNumber(field string) int {
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
-// later, and the reconcile owns the cap from there (ownedStream).
+// later, and the reconcile owns the cap from there (ownedStream). Its retention is limits, and no
+// write of it changes a deployed stream's: only switchRetention switches the stream to interest
+// retention, once this generation's retention durable exists.
 var streamCfg = &nats.StreamConfig{
 	Name:         Stream,
 	Subjects:     streamCarriedSubjects,
@@ -1401,9 +1403,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
-		// A create takes limits retention whatever cfg's: holdRetention switches it once this
-		// generation's retention durable exists, so nothing is stored uncovered meanwhile.
-		created.Retention = nats.LimitsPolicy
 		created.Metadata = stampGeneration(cfg.Metadata)
 		created.Metadata[StreamIDMetadataKey] = id.New()
 		// A create whose answer was lost is made again with the same configuration and the same
@@ -1472,7 +1471,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return nil, err
 	}
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
-	// onto a stream a newer build stamped while this one's update went unanswered (updateStream).
+	// onto a stream this client leaves as it is (leavesStreamAsItIs).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		if leavesStreamAsItIs(ctx, current) {
 			return nats.StreamConfig{}, false
@@ -1491,8 +1490,10 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
-		// A newer build's start wrote the stream while this one's update was unanswered: its
-		// settings stand, as on a first read that finds them, and so does its new election.
+		// Another writer left the stream one this client leaves as it is: a newer build's
+		// generation, or interest retention at a lower generation before this client confirmed its
+		// retention durable. Its settings stand, as on a first read that finds them, and so does its
+		// new election.
 		if leaderless(update.from) && at == atStart {
 			if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
 				return nil, err

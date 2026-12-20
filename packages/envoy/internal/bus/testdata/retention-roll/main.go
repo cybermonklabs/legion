@@ -26,6 +26,7 @@ func main() {
 		fail("connect: %v", err)
 	}
 	defer client.Close()
+	holdRetention(client)
 	if err := os.WriteFile(os.Args[2], []byte("ready"), 0600); err != nil {
 		fail("ready: %v", err)
 	}

@@ -547,7 +547,7 @@ func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 			want = append(want, "notifications.github.*.*."+kind, "notifications.github.*.*."+kind+".>")
 		}
 	}
-	got := RetentionFilters()
+	got := RetentionDurableConfig().FilterSubjects
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

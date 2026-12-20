@@ -798,6 +798,9 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
+// GithubFiltersWithoutCI is a consumer's filters for every GitHub kind except ci: each kind
+// and the subtree under it, after prefix, the subject up to the kind token without its
+// trailing dot (GithubTopicPrefix+"*.*" for every repository).
 func GithubFiltersWithoutCI(prefix string) []string {
 	filters := make([]string, 0, 2*len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {

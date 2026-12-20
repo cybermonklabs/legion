@@ -6,7 +6,11 @@ import (
 )
 
 func retentionOption(want nats.RetentionPolicy) []bus.ConnectOption {
-	return []bus.ConnectOption{bus.WithRetentionDurable(), bus.WithInterestRetention(want == nats.InterestPolicy)}
+	return []bus.ConnectOption{bus.WithInterestRetention(want == nats.InterestPolicy)}
 }
+
+// holdRetention takes the retention durable on, as envoy-listener does once its user holds the
+// session consumers' calls.
+func holdRetention(client *bus.Client) { client.HoldRetention() }
 
 func retentionDurable() string { return bus.RetentionDurable }

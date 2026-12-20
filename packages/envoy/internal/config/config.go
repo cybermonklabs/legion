@@ -132,10 +132,9 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	retention := strings.TrimSpace(os.Getenv(bus.NotificationsRetentionEnvVar))
-	if retention != "" && retention != bus.NotificationsRetentionLimits && retention != bus.NotificationsRetentionInterest {
-		return Service{}, fmt.Errorf("%s must be %s or %s, got %q",
-			bus.NotificationsRetentionEnvVar, bus.NotificationsRetentionLimits, bus.NotificationsRetentionInterest, retention)
+	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	if err != nil {
+		return Service{}, err
 	}
 	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
 	if err != nil {
@@ -163,7 +162,7 @@ func Load(defaultPort int) (Service, error) {
 		NATSURLs:          urls,
 		NATSReplicas:      replicas,
 		StreamMaxBytes:    streamMaxBytes,
-		InterestRetention: retention == bus.NotificationsRetentionInterest,
+		InterestRetention: interestRetention,
 		SessionMaxAge:     sessionMaxAge,
 		ListenHost:        listenHost,
 		Port:              port,

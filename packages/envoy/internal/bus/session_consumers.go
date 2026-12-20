@@ -1550,6 +1550,8 @@ const passedOverConsumerPrefix = "p-"
 // so the filter change goes on.
 func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
+	// No Replicas: the counter takes the stream's copies, since nats-server refuses a consumer with
+	// fewer copies than an interest stream (server/consumer.go, v2.15.4).
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
 		FilterSubject:     subject,

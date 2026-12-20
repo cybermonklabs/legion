@@ -192,36 +192,22 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
-	if o.interestRetention {
-		cfg.Retention = nats.InterestPolicy
-	}
 	return cfg
 }
 
-// NotificationsRetentionEnvVar is envoy-listener's setting for WithInterestRetention, and
-// NotificationsRetentionLimits and NotificationsRetentionInterest the two values it takes. The
-// listener's parse (internal/config) and envoy-infra's listener settings
-// (github.com/sjawhar/envoy/infra/core), which may not compile internal/config, both name them.
-const (
-	NotificationsRetentionEnvVar   = "ENVOY_NOTIFICATIONS_RETENTION"
-	NotificationsRetentionLimits   = "limits"
-	NotificationsRetentionInterest = "interest"
-)
-
 // WithInterestRetention sets the retention the client's retention steps switch the stream to:
-// interest when enabled, once this generation's retention durable exists (holdRetention); the
+// interest when enabled, once this generation's retention durable exists (switchRetention); the
 // default leaves the deployed retention as it is. It acts only in a client that makes those steps
-// (WithRetentionDurable, HoldRetention). An operator sets it only after every consumer of the
-// stream runs a build that supports interest retention (packages/envoy/deploy/README.md,
-// ENVOY_NOTIFICATIONS_RETENTION).
+// (HoldRetention). An operator sets it only after every consumer of the stream runs a build that
+// supports interest retention (packages/envoy/deploy/README.md, ENVOY_NOTIFICATIONS_RETENTION).
 func WithInterestRetention(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
 }
 
-// WithRetentionDurable makes the owning client's retention steps from its first connect
-// (retentionHold.enabled), as HoldRetention makes them from the moment it is called: for a caller
-// that knows at its start that its user holds the retention durable's calls.
-func WithRetentionDurable() ConnectOption {
+// withRetentionDurable makes the owning client's retention steps from its first connect
+// (retentionHold.enabled), as HoldRetention makes them from the moment it is called; the bus
+// package's tests take it to start a client whose steps run from the start.
+func withRetentionDurable() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.retentionDurable = true })
 }
 
@@ -1378,6 +1364,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if ownsStream {
 		c.streamConfig = &stream
 		c.retention.enabled.Store(opts.retentionDurable)
+		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -1566,8 +1553,9 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // and keeps the subjects it carries afterwards as a read of them like any other: numbered as it
 // starts, and kept unless the client already keeps a read that started after it (keepSubjects).
 // The ensure's own list is what it wrote, after a read of its own, or what that read answered
-// when it wrote nothing (the stream needed no change, or a newer
-// build's generation owns its settings). A read the client began between the ensure's read and its
+// when it wrote nothing (the stream needed no change, a newer build's generation owns its
+// settings, or it runs interest retention at a lower generation before this client confirmed its
+// retention durable). A read the client began between the ensure's read and its
 // write can be answered before the write lands, so when a read began while the ensure ran, the
 // subjects are read back once the ensure ends, numbered as that read-back starts: a read answered
 // before the write started before it and keeps nothing over it. An ensure no read began during
@@ -1595,11 +1583,12 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 }
 
 // retentionStepLogged returns no error: the stream works under its earlier retention, and
-// holdRetention or the next keeper pass makes the step again.
+// switchRetention or the next keeper pass makes the step again. A step that fails while the client
+// stops is not logged.
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
 	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
 	defer cancel()
-	if err := step(withReadLimit(ctx)); err != nil {
+	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)
 	}
 }
@@ -1635,7 +1624,9 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 // ensureStreamReported ensures the stream through js with what conn's server reports it is
 // (Client.connectedDefaultsAnUnsetCap), waiting for that report until versionCtx is done or
 // natsversion.VersionWait passes; a connection that reports none in that time ensures nothing and
-// answers the error. ctx ends the ensure itself, made for at (ensureStream).
+// answers the error. ctx ends the ensure itself, made for at (ensureStream). Around the ensure it
+// makes the retention steps: createRetentionDurableFirst before it, and at a start switchRetention
+// after it. Each step's failure is logged, never returned.
 func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
@@ -1643,7 +1634,7 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	}
 	js = c.readsOwnRefusals(conn, js)
 	c.retentionStepLogged(ctx, "envoy nats retention durable not created before the stream's ensure", func(ctx context.Context) error {
-		return c.createRetentionDurableFirst(ctx, js, c.streamConfig)
+		return c.createRetentionDurableFirst(ctx, js)
 	})
 	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
 		return err
@@ -1652,7 +1643,7 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	// retention step at most (createRetentionDurableFirst).
 	if at == atStart {
 		c.retentionStepLogged(ctx, "envoy nats stream retention not switched; the keeper tries again", func(ctx context.Context) error {
-			return c.holdRetention(ctx, js, c.streamConfig, true)
+			return c.switchRetention(ctx, js, true)
 		})
 	}
 	return nil

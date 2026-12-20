@@ -73,7 +73,7 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, js := startClusterJetStream(t)
+			cluster, js := startClusterJetStream(t)
 			cfg := *streamCfg
 			cfg.Retention = row.retention
 			cfg.Replicas = 1
@@ -96,6 +96,9 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
 				t.Fatal(err)
 			}
+			// docs/testing/a-request-after-a-delete-on-a-cluster.md: AddConsumer below reads the
+			// name just deleted before it creates it.
+			cluster.AwaitMetaApplied(t)
 			_, err = js.GetMsg(Stream, ack.Sequence)
 			if !row.kept {
 				if !errors.Is(err, nats.ErrMsgNotFound) {
@@ -297,7 +300,7 @@ func TestACICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
 func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithInterestRetention(true))...)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
 	const subject = "notifications.team.narrowed"
 	publishStored(t, owner, subject, "one")
 	publishStored(t, owner, subject, "two")
@@ -317,7 +320,7 @@ func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithKeepInterval(testKeepInterval))...)
+	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval))...)
 	js := cluster.JetStream(t)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
@@ -325,7 +328,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable is missing before the switch: %v", err)
 	}
-	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("opted-in retention = %s, want interest", got)
 	}

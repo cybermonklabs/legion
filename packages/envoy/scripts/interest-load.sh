@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Measure what interest retention and limits retention with per-message TTLs on CI copies cost
-# the notification stream's publishers, on a three-server cluster the program runs itself, shaped
-# like the hub (internal/bus/testdata/interest-load says how). Run it with agent-infra's
-# legion-remote-test (legion/remote-test): --script packages/envoy/scripts/interest-load.sh, with
-# --mem 14Gi and --work-disk 40Gi for the defaults. Arguments go to the program: -stored,
-# -consumers, -active, -payload, -rates, -for, -delete-every (0 deletes nothing), -retentions and
-# -seed.
+# Measure what consumer deletes cost the notification stream's publishers under interest retention
+# and under limits retention, on a stream shaped like the hub's (internal/bus/testdata/interest-load
+# says how): on a three-server cluster of the module's nats-server that the program runs itself, or,
+# with -servers <client URLs>, on a running cluster of the server build under test. Run it with
+# agent-infra's legion-remote-test (legion/remote-test): --script packages/envoy/scripts/interest-load.sh,
+# with --mem 14Gi and --work-disk 40Gi for the defaults. Arguments go to the program: -servers,
+# -retentions (interest,limits by default), -stored, -consumers, -active, -payload, -rates, -for,
+# -delete-every (0 deletes nothing) and -seed.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)

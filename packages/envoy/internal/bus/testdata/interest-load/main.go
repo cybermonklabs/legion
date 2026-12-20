@@ -1,23 +1,24 @@
-// Command interest-load measures what each way of letting GitHub CI copies leave early costs the
-// notification stream's publishers, on a stream shaped like production's:
+// Command interest-load measures what each retention costs the notification stream's publishers
+// while session consumers are deleted, on a stream shaped like production's: a durable over every
+// subject but CI copies (the retention durable's shape) and a CI reader that acknowledges every CI
+// copy. It measures each retention of -retentions on the same servers, each on a stream of its
+// own, so a server build's interest retention can be held to limits retention's publish rate.
 //
-//   - interest: interest retention, with a durable over every subject but CI copies (the retention
-//     durable's shape) and a CI reader that acknowledges every CI copy;
-//   - ttl: limits retention with per-message TTLs allowed, every CI copy published with
-//     Nats-TTL 12h, and the same CI reader.
-//
-// It runs its own three nats-server 2.15.4 servers in a cluster in this process, three copies of
-// the stream as production keeps, fills it with -stored messages of -payload bytes, and makes
-// -consumers session-like consumers, each over one subject of its own. Each session consumer's ack
-// floor lies -lag messages behind the stream's last message, drawn log-uniformly between 100 and
-// -stored (so about 0.68 of them lie within the 100,000 messages nats-server scans under the
-// stream's write lock on a delete of an interest stream; nats-server 2.15.4 server/consumer.go
-// cleanupNoInterestMessages). The first -active of them receive one publish in ten and acknowledge
-// each one they get. For each rate of -rates it then publishes at that rate for -for, one in ten
-// a CI copy and one in ten to an active session, while it deletes an idle session consumer every
-// -delete-every and makes it again at the stream's end, as a session stop and a new session do.
-// It prints, for each retention and rate, the publishes made, the publish acknowledgement times,
-// the session acknowledgement times, the delete times, and the slowest deletes with their lag.
+// With -servers it measures the running cluster those client URLs name, such as a cluster of the
+// server build under test; without, it runs three servers of the nats-server module it is built
+// with, in a cluster in this process. It prints the version the server it connects to reports. It
+// keeps three copies of the stream as production does, fills it with -stored messages of -payload
+// bytes, and makes -consumers session-like consumers, each over one subject of its own. Each
+// session consumer's ack floor lies -lag messages behind the stream's last message, drawn
+// log-uniformly between 100 and -stored (so about 0.68 of them lie within the 100,000 messages a
+// nats-server checks under the stream's write lock on a consumer delete of an interest stream, in
+// the cleanupNoInterestMessages of its server/consumer.go). The first -active of them receive one
+// publish in ten and acknowledge each one they get. For each rate of -rates it then publishes at
+// that rate for -for, one in ten a CI copy and one in ten to an active session, while it deletes an
+// idle session consumer every -delete-every and makes it again at the stream's end, as a session
+// stop and a new session do. It prints, for each retention and rate, the publishes made, the
+// publish acknowledgement times, the session acknowledgement times, the delete times, and the
+// slowest deletes with their lag.
 package main
 
 import (
@@ -52,15 +53,16 @@ type settings struct {
 
 func main() {
 	var s settings
-	var rates, retentions string
+	var rates, retentions, servers string
 	flag.IntVar(&s.stored, "stored", 2_500_000, "messages stored before the measurement")
 	flag.IntVar(&s.consumers, "consumers", 873, "session-like consumers, each over one subject of its own")
 	flag.IntVar(&s.active, "active", 50, "session consumers that receive publishes and acknowledge them")
 	flag.IntVar(&s.payload, "payload", 512, "bytes of each message")
 	flag.StringVar(&rates, "rates", "11.8,70.9", "publishes a second, one measurement each")
+	flag.StringVar(&retentions, "retentions", "interest,limits", "the retentions measured, each on a stream of its own: interest, limits")
+	flag.StringVar(&servers, "servers", "", "comma-separated client URLs of a running cluster to measure; empty runs three servers in this process")
 	flag.DurationVar(&s.length, "for", 2*time.Minute, "how long each rate is measured")
 	flag.DurationVar(&s.deleteEvery, "delete-every", 3100*time.Millisecond, "how often an idle session consumer is deleted and made again")
-	flag.StringVar(&retentions, "retentions", "interest,ttl", "the retentions measured, in order")
 	flag.Uint64Var(&s.seed, "seed", 1, "the seed of the lags and the subjects")
 	flag.Parse()
 	for _, r := range strings.Split(rates, ",") {
@@ -70,50 +72,56 @@ func main() {
 		}
 		s.rates = append(s.rates, rate)
 	}
-	for _, retention := range strings.Split(retentions, ",") {
-		measure(retention, s)
-	}
-}
-
-// measure runs one retention on a cluster of its own, so the two retentions share no server state.
-func measure(retention string, s settings) {
-	root, err := os.MkdirTemp("", "interest-load-")
-	if err != nil {
-		fail("store: %v", err)
-	}
-	defer os.RemoveAll(root)
-	servers, urls := startCluster(3, root)
-	defer func() {
-		for _, server := range servers {
-			server.Shutdown()
+	var policies []nats.RetentionPolicy
+	for _, name := range strings.Split(retentions, ",") {
+		switch name {
+		case "interest":
+			policies = append(policies, nats.InterestPolicy)
+		case "limits":
+			policies = append(policies, nats.LimitsPolicy)
+		default:
+			fail("retention %q: want interest or limits", name)
 		}
-	}()
+	}
+	urls := strings.Split(servers, ",")
+	if servers == "" {
+		root, err := os.MkdirTemp("", "interest-load-")
+		if err != nil {
+			fail("store: %v", err)
+		}
+		defer os.RemoveAll(root)
+		var started []*natsserver.Server
+		started, urls = startCluster(3, root)
+		defer func() {
+			for _, server := range started {
+				server.Shutdown()
+			}
+		}()
+	}
 	nc, err := nats.Connect(strings.Join(urls, ","), nats.MaxReconnects(-1))
 	if err != nil {
 		fail("connect: %v", err)
 	}
 	defer nc.Close()
+	fmt.Printf("measuring nats-server %s at %s\n", nc.ConnectedServerVersion(), nc.ConnectedUrlRedacted())
 	js, err := nc.JetStream(nats.MaxWait(time.Minute), nats.PublishAsyncMaxPending(4000))
 	if err != nil {
 		fail("jetstream: %v", err)
 	}
-	cfg := &nats.StreamConfig{Name: stream, Subjects: []string{"load.>"}, MaxAge: 72 * time.Hour, Replicas: 3}
-	switch retention {
-	case "interest":
-		cfg.Retention = nats.InterestPolicy
-	case "ttl":
-		cfg.Retention = nats.LimitsPolicy
-		cfg.AllowMsgTTL = true
-	default:
-		fail("retention %q: want interest or ttl", retention)
+	for _, retention := range policies {
+		measure(js, s, retention)
 	}
+}
+
+// measure makes the stream at retention, fills it, makes the session consumers, runs each rate,
+// and deletes the stream.
+func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolicy) {
+	cfg := &nats.StreamConfig{Name: stream, Subjects: []string{"load.>"}, MaxAge: 72 * time.Hour, Replicas: 3, Retention: retention}
 	retry("create the stream", func() error { _, err := js.AddStream(cfg); return err })
-	// The CI reader, and under interest the retention durable's shape, exist before any message,
-	// so interest retention stores what they cover.
+	// The CI reader and the retention durable's shape exist before any message, so interest
+	// retention stores what they cover.
 	add(js, &nats.ConsumerConfig{Durable: "ci-reader", FilterSubject: "load.github.ci.>", AckPolicy: nats.AckExplicitPolicy})
-	if retention == "interest" {
-		add(js, &nats.ConsumerConfig{Durable: "keep", FilterSubjects: []string{"load.other.>", "load.agent.>"}, AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1})
-	}
+	add(js, &nats.ConsumerConfig{Durable: "keep", FilterSubjects: []string{"load.other.>", "load.agent.>"}, AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1})
 	began := time.Now()
 	body := make([]byte, s.payload)
 	for i := range s.stored {
@@ -182,7 +190,7 @@ type samples struct {
 	deletes []deleted
 }
 
-func run(js nats.JetStreamContext, retention string, rate float64, s settings, floors []uint64, rng *rand.Rand) {
+func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64, s settings, floors []uint64, rng *rand.Rand) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.length)
 	defer cancel()
 	// The delete loop draws from a source of its own: a rand.Rand is not safe for two goroutines.
@@ -265,9 +273,6 @@ func run(js nats.JetStreamContext, retention string, rate float64, s settings, f
 			msg.Subject = "load.agent." + strconv.Itoa(rng.IntN(s.active))
 		case 1:
 			msg.Subject = "load.github.ci." + strconv.Itoa(n%16)
-			if retention == "ttl" {
-				msg.Header.Set("Nats-TTL", "12h")
-			}
 		}
 		msg.Data = body
 		start := time.Now()
