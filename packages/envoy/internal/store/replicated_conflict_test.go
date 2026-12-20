@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -60,46 +59,6 @@ func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats
 	return race
 }
 
-// putFixture puts value under key in kv's bucket, a record a test lays down before the call it
-// tests, and returns its revision. It is sent as a fixture's request (testnats.AwaitReply): each
-// send goes through the bucket's jetstream handle under a context of readWait, and a send that
-// drew no answer by then is sent again. Within a send, an answer of "no response from stream" is
-// sent again too, after the half second nats.go's own two sends again take: no stream took the
-// put, so it stored nothing, and a stream answers so for a moment after its leader takes the lead
-// and before it subscribes (bus's sentAgainWhileNoStream). On a bucket of three copies a put can
-// also draw no answer at all: nats-server v2.15.4 answers nothing for one that reaches a copy
-// whose stream still holds its subscription after its lead ended (processClusteredInboundMsg's
-// NewJSClusterNotLeaderError, which the stream's internalLoop drops, stream.go:8767), nor for one
-// whose proposal fails or is dropped as the lead ends (raft drains its proposal queue at every
-// change to follower). A move of the leader (testnats.Cluster.MoveStreamLeader) or an election on
-// a loaded machine is such a change. These rows' handles wait for one send's answer until the
-// test's give-up (testnats.MaxWait, and the registry's WithRequestWait), so a put lost that way
-// held a row there: 44 minutes, then "nats: timeout". A send again puts the same value, so one
-// that landed unanswered changes nothing a row reads but the revision, and the revision returned
-// is that of the send answered.
-func putFixture(t *testing.T, what string, kv bus.KeyValue, key string, value []byte) uint64 {
-	t.Helper()
-	var revision uint64
-	if err := testnats.AwaitReply(t, "the put of "+what, func(wait time.Duration) error {
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		defer cancel()
-		for {
-			var err error
-			revision, err = kv.WatchHandle().Put(ctx, key, value)
-			if !errors.Is(err, jetstream.ErrNoStreamResponse) {
-				return err
-			}
-			if ctx.Err() != nil {
-				// No stream took the put within this send's wait: a send with no answer.
-				return ctx.Err()
-			}
-		}
-	}); err != nil {
-		t.Fatalf("put %s: %v", what, err)
-	}
-	return revision
-}
-
 // Each conditional write of an interest record or a role claim that loses to a write of its key
 // still being replicated, on buckets of three copies, is read as the lost compare-and-swap it is,
 // as one that loses to a write already stored is: the bucket answers it 10164, which
@@ -116,21 +75,19 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s's record: %v", sessionID, err)
 		}
-		return row, value, putFixture(t, sessionID+"'s record", reg.watcher.KV(), sessionID, value)
+		return row, value, testnats.PutFixture(t, sessionID+"'s record", reg.watcher.KV().WatchHandle(), sessionID, value)
 	}
 	// claim claims role for sessionID, a claim a row lays down before the call it tests, and
 	// returns once every copy of the role claims holds it, so the reads after it, which any copy
-	// may answer, read it. It is sent as a fixture's request (testnats.AwaitReply), each send under
-	// a context of readWait, as putFixture's are: its writes can draw no answer the same way, and a
-	// claim under a context with no deadline waits for its write's answer until the registry's
-	// request wait, the test's give-up (claimTriesContext, bus.BoundedOn). A send again is a claim
+	// may answer, read it. It is sent as a fixture's write (testnats.AwaitWrite): its writes can
+	// draw no answer the way a fixture's put can, and a claim under a context with no deadline
+	// waits for its write's answer until the bus client's request wait, the test's give-up
+	// (claimTriesContext, bus.BoundedOn, bustest.AnsweredOnTheWallClock). A send again is a claim
 	// by the same session and process, which writes again over a claim of its own that landed.
 	claim := func(t *testing.T, sessionID, instance, role string) {
 		t.Helper()
 		req := RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: role, ClientInstanceID: instance}
-		if err := testnats.AwaitReply(t, fmt.Sprintf("the claim of %s for %s", role, sessionID), func(wait time.Duration) error {
-			ctx, cancel := context.WithTimeout(context.Background(), wait)
-			defer cancel()
+		if err := testnats.AwaitWrite(t, fmt.Sprintf("the claim of %s for %s", role, sessionID), func(ctx context.Context) error {
 			_, err := reg.SetRoleWithPrevious(ctx, req)
 			return err
 		}); err != nil {
@@ -300,7 +257,7 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	if err != nil {
 		t.Fatalf("encode the claim an earlier listener stored: %v", err)
 	}
-	putFixture(t, fmt.Sprintf("the claim of the %d-byte role", len(role)), reg.roleKV, role, claim)
+	testnats.PutFixture(t, fmt.Sprintf("the claim of the %d-byte role", len(role)), reg.roleKV.WatchHandle(), role, claim)
 	// The pass scans the bucket, which any copy may answer, so every copy holds the claim first.
 	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
 	race := raceRoles(t, cluster, reg)
