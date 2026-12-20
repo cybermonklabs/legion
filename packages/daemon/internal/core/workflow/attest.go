@@ -918,20 +918,21 @@ func (st *stepping) passAttested(ti int) bool {
 
 // passedReviewHead is the head a review step of t, whose completion row is row, passes and ends at. A
 // decision of the round (decided) names it where GitHub decides the step, over the commit the
-// completion reported. Where GitHub does not decide (githubDecides false), the report alone decides
-// (spec v135, "A review round": "The report of the step's agent moves the commit that the review step
-// read to the head at which the agent reported"): a task whose own work is on main passes at the head
-// its report names; an attester whose inputs are on main passes at its own pull request's head, since
-// its report may name an input's head and any approval may be set aside by a push. Where no report
-// names a head, the decision's head stands.
+// completion reported. Where GitHub does not decide (githubDecides false), the report alone decides,
+// and only for the head the review read (spec v135, "A review round": "The report of the step's agent
+// moves the commit that the review step read to the head at which the agent reported"): a task whose
+// own work is on main passes at the head its report names; an attester whose inputs are on main
+// passes at its joined head, the head its review read, since its report may name an input's head and
+// an approval may name a head a push left. Where its own pull request has left that head, the settle
+// joins it again for a review of the new head. Where no report names a head, the decision's stands.
 func passedReviewHead(s State, t Task, row Row, decided bool) string {
 	switch {
 	case githubDecides(s, t, attestedInputs(s, t, t.At)):
 		if decided {
 			return row.Decision.Head
 		}
-	case !onMain(t) && t.PullState != "":
-		return t.PullHead
+	case !onMain(t) && t.JoinedHead != "":
+		return t.JoinedHead
 	case decided && row.Commit == "":
 		return row.Decision.Head
 	}
@@ -1226,9 +1227,15 @@ func (st *stepping) settleAttestations() {
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
-		// report (rejoinedRow).
+		// report (rejoinedRow). Where its report decides the step, the report decided only for the head
+		// the review read, the task's joined head: once its own pull request leaves that head (a push
+		// outside Legion, before or after the completion), the pass no longer stands for the new head,
+		// so the task is joined again and its reviewer's next start reads the new head, as an approval
+		// set aside by a push waits for a new one where GitHub decides (approvalStands).
+		left := step.Phase == Reviewing && !githubDecides(st.s, t, inputs) && t.PullState != "" &&
+			t.JoinedHead != "" && t.PullHead != t.JoinedHead
 		if !implements(t) && (!joinedCurrent(settled.Tasks, t) ||
-			mayRejoinAttester(st.s, t) && (rejected || unreported(row))) {
+			mayRejoinAttester(st.s, t) && (rejected || unreported(row) || left)) {
 			st.rejoinAttester(ti)
 			continue
 		}

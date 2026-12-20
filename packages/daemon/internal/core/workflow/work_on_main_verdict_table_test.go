@@ -686,15 +686,15 @@ func TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs(t *testing.T) {
 }
 
 // A review step GitHub does not decide, of an attester whose own work is not on main, passes at the
-// attester's own pull request's head: c reviews a, whose work is on main; c's reviewer approved c's
-// pull request at c0, a push then moved it to c1, and the reviewer completes at c1 naming nothing.
-// c's report decides, so c passes at c1 (its passed and joined heads, and its step's end), and its
-// gate can open on a current head. The control, a not on main, is GitHub's round: the approval of c0
-// is set aside at the pull request's head c1, so the round waits and nothing ends.
+// head its review read, the attester's joined head: c reviews a, whose work is on main; c joined at
+// c1, its pull request stands at c1, c's reviewer had approved c0, and the reviewer completes at c1
+// naming nothing. c's report decides, so c passes at c1 (its passed and joined heads, and its step's
+// end), and its gate can open on a current head. The control, a not on main, is GitHub's round: the
+// approval of c0 is set aside at the pull request's head c1, so the round waits and nothing ends.
 //
 // The fault it catches is the set-aside approval's head written as c's joined head, which leaves c
 // waiting at its merge's gate for a head its pull request no longer has.
-func TestAReportDecidedAttesterPassesAtItsPullRequestsHead(t *testing.T) {
+func TestAReportDecidedAttesterPassesAtTheHeadItsReviewRead(t *testing.T) {
 	t.Parallel()
 	start := wovIntegration(msDecision(DecisionApproved, "c0"))
 	got, effects := Step(onMainFact(start, true, "a"), wovReview("c", "c1", ""))
@@ -736,5 +736,68 @@ func TestAnApprovalDoesNotStandAReportDecidedAttestersStep(t *testing.T) {
 	}
 	if got, effects := Step(onMainFact(start, false, "a"), NewSettle(300)); !moved(got, effects) {
 		t.Errorf("the control, a not on main, left c waiting on its reviewer's approval: %+v", effects)
+	}
+}
+
+// wovPushed is c moved on to its gate by a completed review at c1, its own pull request then pushed
+// to c2 outside Legion where pushed holds (the loader's record of c's pull request), on line, with
+// its reviewer's row holding d.
+func wovPushed(line []LineStep, d ReviewDecision, pushed bool) State {
+	s := msIntegration(PullRequestOpen, d, nil)
+	s.Tasks[1].Line = line
+	s.Tasks[1].Wait = WaitAttestation
+	s.Rows[0].Commit, s.Rows[0].Record, s.Rows[0].Completed = "c1", "rec-rev", 250
+	if pushed {
+		s.Tasks[1].PullHead, s.PullRequest.Head = "c2", "c2"
+	}
+	return s
+}
+
+// The path GitHub decides, pinned: c reviews a, a not on main, and c's reviewer approved c's pull
+// request at c1, the head c's review passed at. A push outside Legion then moves the pull request to
+// c2. The approval names a head the pull request left (approvalStands), so the settle holds c at its
+// review and does not move it on, and c is not joined again: its merge waits for an approval at c2
+// (the merge's gate also reads c's passed head against its pull request's, passedHeadCurrent). The
+// control, no push, moves c on.
+func TestAPushAfterTheApprovalHoldsTheGitHubDecidedAttester(t *testing.T) {
+	t.Parallel()
+	review := []LineStep{msReviewStep}
+	ended := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Task == "c" })
+	}
+	joined := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin })
+	}
+	if _, effects := Step(wovPushed(review, msDecision(DecisionApproved, "c1"), true), NewSettle(300)); ended(effects) || joined(effects) {
+		t.Errorf("after a push to c2, the settle moved or joined c on its approval of c1: %+v", effects)
+	}
+	if _, effects := Step(wovPushed(review, msDecision(DecisionApproved, "c1"), false), NewSettle(300)); !ended(effects) {
+		t.Errorf("the control, no push, did not move c on its approval of c1: %+v", effects)
+	}
+}
+
+// The same push where c's report decides its step (a on main): the report decided only for the head
+// c's review read, c1, so once c's pull request leaves it the pass no longer stands for the new head.
+// The settle sends c back to its review (joined again, its attempt raised), so its reviewer's next
+// start reads c2, and the merge never takes a head no report read. The control, no push, keeps c at
+// its gate at c1, not joined again.
+//
+// The fault it catches is the report-decided gate taking, or waiting forever on, a head its review
+// never read.
+func TestAPushAfterTheReportSendsAReportDecidedAttesterBackToReview(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{msReviewStep, msMergeStep}
+	merged := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
+	}
+	got, effects := Step(onMainFact(wovPushed(line, ReviewDecision{}, true), true, "a"), NewSettle(300))
+	c, _ := taskOf(got.Tasks, "c")
+	if merged(effects) || c.JoinAttempt != 2 || c.Wait == WaitAttestation || !slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin }) {
+		t.Errorf("after a push to c2, c is %+v with effects %+v; want it joined again (attempt 2) for a review of c2, no merge", c, effects)
+	}
+	got, effects = Step(onMainFact(wovPushed(line, ReviewDecision{}, false), true, "a"), NewSettle(300))
+	c, _ = taskOf(got.Tasks, "c")
+	if c.JoinAttempt != 1 || c.JoinedHead != "c1" || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin }) {
+		t.Errorf("the control, no push, left c at %+v with effects %+v; want it at its gate at c1, not joined again", c, effects)
 	}
 }
