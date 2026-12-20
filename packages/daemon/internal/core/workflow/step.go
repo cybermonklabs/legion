@@ -383,8 +383,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	}
 	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
-	// owing it at the place it just left.
-	t.Wait = ""
+	// owing it at the place it just left. A passed task off main that a request for changes returns
+	// runs again: the return sets it running at the place it reaches (CHECK's S3OnMain finding B2 of
+	// 2026-12-20 23:24Z).
+	t.Wait, t.State = "", TaskRunning
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
