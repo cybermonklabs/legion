@@ -123,12 +123,12 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
 			status(3002, "deploy", "success", "2026-12-20T01:07:00Z", "deployer"),
 			status(3001, "deploy", "failure", "2026-12-20T01:02:00Z", "checker"),
-		}, true)})
+		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "preview", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
 		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
 			status(3004, "preview", "pending", "2026-12-20T01:08:00Z", "previewer"),
 			status(3003, "preview", "success", "2026-12-20T01:03:00Z", "previewer-2"),
-		}, true)})
+		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
 		Status: 200, Phase: contracts.RepairPhaseObject})
 	publish(contracts.RepairInput{Kind: contracts.GithubWorkflowRun, ObjectID: 777, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
