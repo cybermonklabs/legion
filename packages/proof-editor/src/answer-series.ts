@@ -256,9 +256,9 @@ function nothing(): Recorded {
  * on loopback, one joining page at a time on a freshly seeded document, with three writers
  * connected, one to three of them typing. On a build Job of 8 CPUs under gVisor, 462 reconnects of
  * documents up to the 1 MiB cap, from empty and stale state vectors, each got the marker at most
- * 26 ms after the page's SyncStep1, and the answer's SyncStep2 at most 2.47 s after it. That
+ * 26.2 ms after the page's SyncStep1, and the answer's SyncStep2 at most 2.47 s after it. That
  * 2.47 s was one answer of 1,200 large empty-state answers over eight such runs, and no other
- * passed 221 ms; 1,200 measured the same way at `main` reached at most 415 ms. 10 s is over 380
+ * passed 221 ms; 1,200 measured the same way at `main` reached at most 415.3 ms. 10 s is over 380
  * times the first and over four times the second, and a third of the 30 s after which the
  * provider closes a silent socket (Hocuspocus's `messageReconnectTimeout`). On a real link an
  * unmarked answer's whole transfer counts toward the bound too, so a large answer on a slow link
