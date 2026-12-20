@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -220,12 +221,13 @@ func TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			// A bubble (testing/synctest) runs the held fake on the bubble's clock, so the timer's
-			// function takes its wall time without the test spending it.
+			// function takes its wall time without the test spending it: synctest.Sleep spends it
+			// on that clock alone.
 			testwait.Bubble(t, func(t testing.TB) {
 				fake := clocktest.Held()
 				seen := make(chan time.Time, 1)
 				fake.AfterFunc(row.delay, func() {
-					testwait.Pause(250 * time.Millisecond)
+					synctest.Sleep(250 * time.Millisecond)
 					seen <- fake.Now()
 				})
 				if row.overdue {
