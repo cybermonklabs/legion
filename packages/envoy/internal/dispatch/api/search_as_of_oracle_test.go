@@ -259,9 +259,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
 // two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run beside each other, each in a copy of the scenario's template of its own, in which
+// a scenario run one after another, each in a copy of the scenario's template of its own, in which
 // it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's.
+// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
+// servers go when the case ends, so each scenario holds one case's database and connections at a
+// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
+// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
+// past the 3 GiB a test server may have.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -311,7 +315,6 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			t.Parallel()
 			for _, c := range cutReadsCases() {
 				t.Run(c.name(), func(t *testing.T) {
-					t.Parallel()
 					holdCutCase(t, crossing, c)
 				})
 			}
