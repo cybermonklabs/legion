@@ -3,7 +3,7 @@
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
-itself (`internal/testnats/cmd/natsd`), so it needs no container runtime. It
+itself by default (`internal/testnats/cmd/natsd`), so it needs no container runtime. It
 posts signed public GitHub fixtures and a three-paragraph direct message,
 checks the one-warning response for a never-seen GitHub repository, reads the
 registered session back by id from `/v1/registry/<session_id>` and an id that
@@ -56,6 +56,9 @@ the run's NATS.
 packages/envoy/scripts/e2e-local.sh
 ```
 
+To use prebuilt `listener`, `natsd` and `fixturebuckets` executables instead of building them,
+pass `--binaries <directory>`.
+
 The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 
 - `envelopes.jsonl` — raw NATS envelope frames
@@ -84,10 +87,10 @@ does not stop the run on Linux, where natsd serves that port on its own address;
 off Linux it fails the same way. The session opens no port: it registers with
 none, which a listener now refuses above 0, and takes its messages from its own
 NATS consumer. The NATS server is a process of this checkout's own build,
-stopped on exit with the listener and the two fake clients. CI runs it as the
-`step_test` `//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of
-`.github/workflows/ci.yaml` wherever a change reaches a file the run reads (the target's `data`
-holds them).
+stopped on exit with the listener and the two fake clients. CI runs
+`//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of `.github/workflows/ci.yaml`
+with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
+Bazel reuses its result until a file it declares changes.
 
 ## scrub-github-fixture
 
