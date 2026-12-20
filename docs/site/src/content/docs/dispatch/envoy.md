@@ -63,15 +63,6 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 ```
 
-An agent session is handed less than the stream stores. The listener's relay sends a session a
-pull request event without the pull request's body, and sends it no `dequeued` that followed the
-merge, no `auto_merge_enabled` or `auto_merge_disabled`, no `labeled` and no `converted_to_draft`.
-It sends no comment edit that left the body as it was (`body_changed` is `"false"`), and a workflow
-run only once its action is `completed`, on whichever `workflow` topic the session follows. The
-stream keeps each of these events whole, and Legion's daemon and Dispatch read them there. The
-listener counts each event it withholds from a session in `envoy_session_github_withheld_total`,
-by reason.
-
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
@@ -81,19 +72,6 @@ A `dequeued` payload, of a pull request that left the merge queue, also has `rea
 left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends a `reason` with
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
 from a listener older than the key.
-
-A session whose interest names the pull request by its number and matches
-`notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for example `pr.<n>.>` or
-`pr.<n>.merge_state`) is told when the pull request's head conflicts with its base. An interest
-that does not name the number, such as `notifications.github.<owner>.>`, owes no read and is not
-told. The listener does
-not broadcast this event on the GitHub subject: it stores one copy for each subscribed session on
-that session's own consumer, once for each head, from GitHub sources (`source: "github"`). The
-payload (`kind: "merge_state"`) has `repo`, `number`, `url`, `head_sha`, `base_ref`,
-`mergeable` (`CONFLICTING`) and `confirmed_at`. Dispatch confirms a conflict with two reads of one
-head and base at least a minute apart. A push to the head or base, a new subscription and the
-listener's merge-state store becoming ready each owe a read. No periodic read covers a lost
-GitHub delivery.
 
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
@@ -532,15 +510,11 @@ the listener sends nothing and answers the `503` with `Retry-After: 1` that says
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. Each Legion daemon with an `envoy_url` writes
-its agents to the registry and its answering record every minute, under its `envoy_token_file`
-bearer or, with none, its own secrets-broker token, which the listener takes for its own project's
-entries and record alone; every other session's broker token is refused. The record says the
-daemon does not answer, as no daemon runs an answer loop, so the listener hands nothing off. A
-role is handed off to its newest session whether its issue has left the workflow or not. A
-message handed off raises
-no wake report, and costs its sender what its publish stored, as a send's own publish does. For a
-role the registry holds no entry
+the stream's subjects, which it makes every minute. No Legion daemon writes an answering
+record yet, so until one does the listener hands nothing off. A role is handed off to its newest
+session whether its issue has left the workflow or not. A message handed off raises no wake
+report, and costs its sender
+what its publish stored, as a send's own publish does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
 that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
 Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
@@ -590,8 +564,8 @@ targeted message's card warns beside its Retry that sending it in a different mo
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
-refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
-daemon's answering record says it does not answer, so no lookup carries either field.
+refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
+daemon writes an answering record yet, so until one does no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
@@ -933,17 +907,6 @@ So a daemon that reads only
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
-
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
-only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
-carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
-own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
-connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
-` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
-covers the fixed ones. The daemon deletes none of those names: a name it retired is the
-operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
-(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
-daemon at its start.
 
 For those consumers, the NATS user the daemon connects as needs these permissions:
 

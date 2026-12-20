@@ -26,8 +26,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
 	const root, child = "LEGION-208", "LEGION-209"
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
-	until := fixedNow.Add(-time.Hour)
+	until := fixedNow.Add(time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -94,8 +93,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		const root, child = "LEGION-208", "LEGION-209"
-		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
-		until := fixedNow.Add(-time.Hour)
+		until := fixedNow.Add(time.Hour)
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()

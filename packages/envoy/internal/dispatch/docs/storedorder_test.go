@@ -692,7 +692,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.AcceptSuggestion(ctx, artifactID, "s1", "Primary", alice); err != nil {
+		if err := service.AcceptSuggestion(ctx, artifactID, "s1", "Primary", alice); err != nil {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))

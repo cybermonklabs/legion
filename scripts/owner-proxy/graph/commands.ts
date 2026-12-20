@@ -115,7 +115,7 @@ export async function dispatchDocInsert(
   return { ok: r.code === 0, text: r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`.trim() };
 }
 
-/** How the readers of the runner turn a command's output into an HTTP-like answer. */
+/** How the graph readers turn a command's output into an HTTP-like answer. */
 interface Answer {
   status: number;
   body: unknown;

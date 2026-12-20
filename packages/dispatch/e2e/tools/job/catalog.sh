@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # catalog.sh, sourced, defines catalog: `catalog <program> [jq args]`, `catalog index [jq args]`
 # and `catalog template <name>` read agent-infra's catalog, as
 # skill://running-heavy-jobs/references/catalog.md defines it, from the repository

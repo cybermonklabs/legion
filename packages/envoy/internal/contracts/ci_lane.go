@@ -23,53 +23,6 @@ func IsCILaneEvent(event string) bool {
 	return event == GithubWorkflowJob || event == GithubWorkflowRun
 }
 
-// githubWorkflowJobEvent is a workflow_job delivery as the CI lane reads it: the action and the
-// repository (GithubEventFields), and the job's id, run, run attempt, name, status and head commit.
-// No envelope mapper maps the event, so DecodeGithubEvent decodes it into this struct itself; the
-// CI lane carries the body whole and reads these fields only for its summary and its marker.
-type githubWorkflowJobEvent struct {
-	GithubEventFields
-	WorkflowJob struct {
-		ID         GithubNumber `json:"id"`
-		RunID      GithubNumber `json:"run_id"`
-		RunAttempt GithubNumber `json:"run_attempt"`
-		Name       string       `json:"name"`
-		Status     string       `json:"status"`
-		Conclusion string       `json:"conclusion"`
-		HeadSHA    string       `json:"head_sha"`
-	} `json:"workflow_job"`
-}
-
-// ciLaneObject is what the CI lane reads of a decoded CI-lane delivery: its action and repository,
-// the job's or the run's id, the attempt of its run, its head commit, and the summary of its
-// envelope.
-type ciLaneObject struct {
-	action     string
-	repository GithubRepository
-	id         string
-	runAttempt string
-	headSHA    string
-	summary    string
-}
-
-// ciLaneObjectOf is what the CI lane reads of body, a delivery DecodeGithubEvent decoded: a
-// workflow_run as its mapper's declaration decodes it (workflowRunEvent), or a workflow_job
-// (githubWorkflowJobEvent). A body that is neither reads as an empty workflow_job, which names no
-// repository, object or action.
-func ciLaneObjectOf(body GithubEvent) ciLaneObject {
-	switch e := body.(type) {
-	case *workflowRunEvent:
-		if e != nil {
-			return workflowRunObject(e)
-		}
-	case *githubWorkflowJobEvent:
-		if e != nil {
-			return workflowJobObject(e)
-		}
-	}
-	return workflowJobObject(&githubWorkflowJobEvent{})
-}
-
 // GithubCISubject is the CI-lane subject of an event of kind from the repository owner/repo, each
 // of the two made one subject token as the GitHub lane makes them (SanitizeSubjectSegment).
 func GithubCISubject(owner, repo, kind string) string {
@@ -78,13 +31,15 @@ func GithubCISubject(owner, repo, kind string) string {
 
 // GithubCIEnvelope is the CI-lane envelope of one delivery of input.Event, a CI-lane event
 // (IsCILaneEvent): raw is the body as GitHub sent it, whose signature the webhook route checked
-// over these bytes, and input.Body is the same body decoded (DecodeGithubEvent). The payload is raw
-// whole, so a reader of the stream reads every field GitHub sent; the summary names the action,
-// the repository, the job or the run, and its status. The dedupe key is the GitHub lane's,
-// github.<delivery>.
+// over these bytes, and input.Body is the same body decoded. The payload is raw whole, so a reader
+// of the stream reads every field GitHub sent; the summary names the action, the repository, the
+// job or the run, and its status. The dedupe key is the GitHub lane's, github.<delivery>.
 func GithubCIEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
-	object := ciLaneObjectOf(input.Body)
-	item := githubCIEnvelope(input, object, object.summary)
+	summary := workflowJobSummary
+	if input.Event == GithubWorkflowRun {
+		summary = workflowRunSummary
+	}
+	item := githubCIEnvelope(input, summary(input.Body))
 	item.Payload = string(raw)
 	return item
 }
@@ -113,28 +68,27 @@ type GithubCIMarker struct {
 // attempt and its head commit, with bodyBytes, the size of the body GitHub sent, and reason, why
 // the body is left out.
 func GithubCIMarkerEnvelope(input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
-	object := ciLaneObjectOf(input.Body)
-	owner, repo := object.repository.names()
+	owner, repo := githubRepo(input.Body)
 	marker := GithubCIMarker{
 		BodyOmitted: reason,
 		BodyBytes:   bodyBytes,
 		Event:       input.Event,
-		Action:      object.action,
+		Action:      stringValue(input.Body["action"]),
 		Delivery:    input.Delivery,
 		Repository:  owner + "/" + repo,
-		ObjectID:    object.id,
-		RunAttempt:  object.runAttempt,
-		HeadSHA:     object.headSHA,
+		ObjectID:    nestedNumberString(input.Body, input.Event, "id"),
+		RunAttempt:  nestedNumberString(input.Body, input.Event, "run_attempt"),
+		HeadSHA:     nestedString(input.Body, input.Event, "head_sha"),
 	}
 	// A struct of strings and an int always encodes.
 	payload, _ := json.Marshal(marker)
-	item := githubCIEnvelope(input, object, fmt.Sprintf("%s %s %s/%s: body left out, %d bytes, %s", input.Event, marker.Action, owner, repo, bodyBytes, reason))
+	item := githubCIEnvelope(input, fmt.Sprintf("%s %s %s/%s: body left out, %d bytes, %s", input.Event, marker.Action, owner, repo, bodyBytes, reason))
 	item.Payload = string(payload)
 	return item
 }
 
-func githubCIEnvelope(input GithubEnvelopeInput, object ciLaneObject, summary string) Envelope {
-	owner, repo := object.repository.names()
+func githubCIEnvelope(input GithubEnvelopeInput, summary string) Envelope {
+	owner, repo := githubRepo(input.Body)
 	return Envelope{
 		EventID:        input.EventID,
 		Source:         "github",
@@ -147,30 +101,28 @@ func githubCIEnvelope(input GithubEnvelopeInput, object ciLaneObject, summary st
 	}
 }
 
-func workflowJobObject(job *githubWorkflowJobEvent) ciLaneObject {
-	owner, repo := job.Repository.names()
-	w := job.WorkflowJob
-	status := w.Status
-	if w.Conclusion != "" {
-		status += "/" + w.Conclusion
+func workflowJobSummary(body map[string]any) string {
+	owner, repo := githubRepo(body)
+	status := nestedString(body, "workflow_job", "status")
+	if conclusion := nestedString(body, "workflow_job", "conclusion"); conclusion != "" {
+		status += "/" + conclusion
 	}
-	return ciLaneObject{
-		action: job.Action, repository: job.Repository, id: w.ID.Text(), runAttempt: w.RunAttempt.Text(), headSHA: w.HeadSHA,
-		summary: fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s",
-			job.Action, owner, repo, first(w.Name, 90), w.RunID.Text(), status),
-	}
+	return fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s",
+		stringValue(body["action"]), owner, repo,
+		first(nestedString(body, "workflow_job", "name"), 90),
+		nestedNumberString(body, "workflow_job", "run_id"), status)
 }
 
-func workflowRunObject(run *workflowRunEvent) ciLaneObject {
-	owner, repo := run.Repository.names()
-	w := run.WorkflowRun
-	status := w.Status
-	if w.Conclusion != "" {
-		status += "/" + w.Conclusion
+func workflowRunSummary(body map[string]any) string {
+	owner, repo := githubRepo(body)
+	status := nestedString(body, "workflow_run", "status")
+	if conclusion := nestedString(body, "workflow_run", "conclusion"); conclusion != "" {
+		status += "/" + conclusion
 	}
-	return ciLaneObject{
-		action: run.Action, repository: run.Repository, id: w.ID.Text(), runAttempt: w.RunAttempt.Text(), headSHA: w.HeadSHA,
-		summary: fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s",
-			run.Action, owner, repo, first(w.Name, 90), w.ID.Text(), w.RunAttempt.Text(), w.Event, status),
-	}
+	return fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s",
+		stringValue(body["action"]), owner, repo,
+		first(nestedString(body, "workflow_run", "name"), 90),
+		nestedNumberString(body, "workflow_run", "id"),
+		nestedNumberString(body, "workflow_run", "run_attempt"),
+		nestedString(body, "workflow_run", "event"), status)
 }

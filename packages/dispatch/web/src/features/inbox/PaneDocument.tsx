@@ -13,7 +13,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { issueQuery, liveTextQueryOptions, whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -23,6 +23,7 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
+  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";

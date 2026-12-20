@@ -71,14 +71,8 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"ProjectMark", func() error {
 			return service.ProjectMark(unjoined, artifactID, "c1", MarkRecord{Kind: "comment", By: "user:alice", Text: "note"}, alice)
 		}},
-		{"AcceptSuggestion", func() error {
-			_, err := service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice)
-			return err
-		}},
-		{"RejectSuggestion", func() error {
-			_, err := service.RejectSuggestion(unjoined, artifactID, "s1", alice, nil)
-			return err
-		}},
+		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
+		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
 			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)

@@ -308,23 +308,16 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark, and answers what the accept did
-// to the document's tokens (model.WriteTokens), nil where the tree it left could not be read back.
-func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) (*model.WriteTokens, error) {
-	_, tokens, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true, nil)
-	return tokens, err
+// AcceptSuggestion applies the replacement for a suggestion mark.
+func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
+	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+	return err
 }
 
-// RejectSuggestion removes a suggestion mark and its inserted text when necessary, and, for a
-// reject held to a precondition, answers what it did to the document's tokens
-// (model.WriteTokens); an unheld reject answers nil. precondition, where given,
-// holds the reject to the tokens its caller read, as an edit's holds its batch
-// (checkEditPrecondition): it is judged against the tree the reject is computed from, inside the
-// write's own locks, so no other writer lands between the check and the write, and a token that
-// tree no longer carries refuses the reject with ErrPreconditionFailed and writes nothing.
-func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor, precondition *model.EditPrecondition) (*model.WriteTokens, error) {
-	_, tokens, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false, precondition)
-	return tokens, err
+// RejectSuggestion removes a suggestion mark and its inserted text when necessary.
+func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
+	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	return err
 }
 
 // RejectDeletedCommentSuggestion rejects the pending suggestion of a comment its author is
@@ -359,22 +352,13 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	kind, _, err := s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false, nil)
-	return kind, err
+	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
 }
 
 // applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark
-// recorded (suggestionKind) and, for an accept and a reject held to a precondition, what the
-// write did to the document's tokens: the tree it was judged on against the tree it left
-// (writeTokens). Measuring reads the tree back and encodes both trees whole, so no other write
-// pays for it. A tree left that cannot be read back gives nil, which a caller reads as no
-// tokens: the write stands either way.
-func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool, precondition *model.EditPrecondition) (string, *model.WriteTokens, error) {
+// recorded (suggestionKind).
+func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	var tokens *model.WriteTokens
-	// Only an accept's answer and a held reject's carry what the write did to the tokens
-	// (acceptedComment, heldRejection).
-	measure := accept || precondition != nil
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
@@ -384,33 +368,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return err
 		}
 		tree := valid.Node()
-		measured := func() {
-			if !measure {
-				return
-			}
-			left, err := treeOfUnshared(doc)
-			if err != nil {
-				return
-			}
-			if written := writeTokens(valid, left); written.Document.After != "" {
-				tokens = &written
-			}
-		}
-		// Judged before the mark is looked up, as an edit judges its precondition before it
-		// resolves its batch, so a caller whose read is stale is told that first.
-		if precondition != nil {
-			if _, err := checkEditPrecondition(tree, *precondition); err != nil {
-				return err
-			}
-		}
 		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
 		if !ok {
 			return ErrAnchorOrphaned
-		}
-		if precondition != nil {
-			if err := requireRejectCoverage(valid, pmdoc.MarkSpans(tree, string(MarkSuggestion), id), *precondition); err != nil {
-				return err
-			}
 		}
 		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
@@ -430,7 +390,6 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if unmarkErr != nil {
 				return unmarkErr
 			}
-			measured()
 			return nil
 		}
 
@@ -476,11 +435,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			if err := write(next, nil); err != nil {
-				return err
-			}
-			measured()
-			return nil
+			return write(next, nil)
 		}
 
 		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
@@ -571,20 +526,16 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// writes; only the write judges each block by its place among the blocks of its id, which
 		// is where a split's second half of a sized task sets a size, and a rewrite of one of two
 		// copies of a task changes one.
-		if err := write(next, func(refusal error) error {
+		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
 			)}
-		}); err != nil {
-			return err
-		}
-		measured()
-		return nil
+		})
 	})
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	return kind, tokens, nil
+	return kind, nil
 }
 
 // refuseBrokenAsks refuses the first ask a write left unreadable whose id the document could read

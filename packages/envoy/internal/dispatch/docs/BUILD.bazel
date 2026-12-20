@@ -491,7 +491,6 @@ go_test(
         "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
-        "socket_caller_test.go",
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
@@ -516,7 +515,6 @@ go_test(
         "testhooks_schema_admission_test.go",
         "testhooks_task_progress_test.go",
         "token_corpus_test.go",
-        "token_presence_test.go",
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
@@ -822,4 +820,12 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The concurrent_witness planted faults of packages/dispatch patch this file, so the check that
+# applies every planted fault (//packages/dispatch:e2e_planted_faults_apply) copies it.
+# keep
+exports_files(
+    ["schema_admission.go"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )

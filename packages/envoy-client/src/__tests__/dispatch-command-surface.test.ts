@@ -428,9 +428,6 @@ function answerFor(
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    // The comment as `dispatch reject-suggestion` reads it before its reject: unanchored, so its
-    // reject goes to the route it always used.
-    if (rest === "" && method === "GET") return response({ comment: commentBody(), replies: [] });
     if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
       return response(commentBody());
     }

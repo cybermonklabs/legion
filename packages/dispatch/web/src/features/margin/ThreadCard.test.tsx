@@ -28,7 +28,6 @@ import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
-import { useCommentActionQueue } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -609,83 +608,6 @@ test("an expanded suggestion card offers Accept and Reject exactly once", () => 
     expect(screen.queryByRole("button", { name: "Resolve" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
-  }
-});
-
-/** A suggestion card whose Accept and Reject go through the comment action queue, as the issue
- *  page's Details drawer wires them, with no editor beside it to read the document. */
-function QueuedSuggestionCard({ current }: { current: Thread }) {
-  const { mutateItem } = useCommentActionQueue({});
-  return (
-    <EditableCard
-      actionFailure={undefined}
-      artifactSlug="spec"
-      expanded={false}
-      hovered={false}
-      isClosed={false}
-      onAction={(id, kind) =>
-        mutateItem(
-          kind === "reject" ? { anchor: current.root.comment.anchor, id, kind } : { id, kind }
-        )
-      }
-      onEdit={async () => undefined}
-      onRetryAction={() => {}}
-      onToggle={() => {}}
-      owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
-      thread={current}
-      viewerLogin="alice"
-    />
-  );
-}
-
-// A card that draws a pending suggestion tied to text reads the document's text as it draws it,
-// also where no editor beside it has read the document, as in the issue page's Details drawer:
-// its Reject is then held to that read. Control: ThreadCard without its `useHeldDocumentRead`
-// leaves the read unmade, and the row fails waiting for `getArtifactText` to be called.
-test("a card drawing a pending suggestion with no editor beside it reads the document, and its Reject is held to that read", async () => {
-  const user = userEvent.setup();
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    token: "sha256:drawn",
-  } as never);
-  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
-  const suggested = suggestionThread({
-    anchor: {
-      artifact_id: "artifact-drawer",
-      block_id: "block-1",
-      mark_id: "mark-1",
-      orphaned: false,
-      quote: "selected text",
-      version: 1,
-    },
-  });
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <QueuedSuggestionCard current={suggested} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(queryClient.getQueryData(["artifact", "artifact-drawer", "text"])).toBeDefined()
-    );
-    await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
-    await waitFor(() =>
-      expect(rejectCommentHeld).toHaveBeenCalledWith(
-        "root-1",
-        { document: "sha256:drawn" },
-        keyedAttempt
-      )
-    );
-  } finally {
-    view.unmount();
-    rejectCommentHeld.mockRestore();
-    getArtifactText.mockRestore();
   }
 });
 

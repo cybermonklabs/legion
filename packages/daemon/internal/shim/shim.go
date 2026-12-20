@@ -140,11 +140,6 @@ type Config struct {
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
 	AgentSecrets *AgentSecrets
-	// GitHubForwarder is the role's GitHub forwarder's argv (`legion forwarder …`), which the
-	// shim starts once the role's key exists and keeps running until its loop ends
-	// (startForwarder); nil starts none: a tmux pane, an unenrolled pod, and a role whose GitHub
-	// secrets the deployment does not put behind the broker's proxy. It needs AgentSecrets.
-	GitHubForwarder []string
 	// WarmCodegraph, when set, is started once with the workspace the shim's LEGION_WORKSPACE
 	// names, on the first line the wrapped process writes, and once with each task's working copy
 	// beside it, on the first adoption there: Oh My Pi's `ready` frame comes once its
@@ -261,7 +256,6 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// the daemon asked for and which the wait behind it reaps; the renewer ends with the loop as
 	// well; and the warm-up — ended with the loop too — is waited for last, inside the stop grace.
 	defer s.drainWarmUp()
-	defer s.forwarders.Wait()
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
@@ -353,13 +347,10 @@ type shim struct {
 	childExited chan struct{}
 	thumbprint  string // agent-secrets keygen's thumbprint, generated once per shim
 	renewing    bool   // the agent-secrets renewer goroutine has been started
-	forwarding  bool   // the GitHub forwarder goroutine has been started
 
-	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), and forwarders
-	// the GitHub forwarder's (startForwarder), each reaped by Run's deferred Wait before it
-	// returns.
-	renewers   sync.WaitGroup
-	forwarders sync.WaitGroup
+	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), reaped by
+	// Run's deferred Wait before it returns.
+	renewers sync.WaitGroup
 
 	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never
 	// again, not for a later frame and not when a redialled connection finds the child already
@@ -447,23 +438,17 @@ func (s *shim) connect() (acked bool, err error) {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
-readAck:
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		switch frame, err := shimwire.Decode(line); {
-		case err != nil:
-		case frame.FrameType() == shimwire.TypeHelloAck:
-			break readAck
-		case frame.FrameType() == shimwire.TypeShutdown:
-			// Two generations must not write the session and branch they share.
-			s.stopBeforeAck()
-			return false, errors.New("the daemon told this shim to stop before acking its hello")
+		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
+			break
 		}
-		// A child must not consume frames from a connection the daemon has not accepted. The
-		// URL rule reads the far side's whole line before it is cut (redact.Runes).
+		// Nothing the daemon sends before its ack is meant for a child that does not exist yet
+		// (cmdWorkerShimConnect's onLine before hello_ack, worker-shim.ts). The line is the far
+		// side's, so the URL rule reads it whole before it is cut (redact.Runes).
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
 	}
 	// The ack ends the failures before it, and a shim that logged them says once that the stream
@@ -493,14 +478,6 @@ readAck:
 		}
 		s.fromDaemon(line)
 	}
-}
-
-func (s *shim) stopBeforeAck() {
-	if s.terminate("the daemon's stop frame before hello_ack") {
-		return
-	}
-	s.log.Print("[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting")
-	s.finish(128+int(syscall.SIGTERM), nil)
 }
 
 // fromDaemon routes one daemon frame: those the shim acts on or answers itself, a delivery the

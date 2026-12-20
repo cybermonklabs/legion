@@ -169,39 +169,6 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	}
 }
 
-// A project's controller is an agent of its project and of no issue: its entry names no issue,
-// the role controller and the token legion-<legion_project>-controller, and is read back by its
-// session and its role token. It is under no issue key, since it has no issue. A controller entry
-// that names an issue, or a token of another project, is refused (TestEveryInvalidEntryIsRefusedByBothWrites).
-func TestAControllerEntryIsReadByItsSessionAndItsRoleToken(t *testing.T) {
-	r := openRegistry(t)
-	want := legionagents.Entry{
-		SessionID: "ses-controller", LegionProject: "infra", Role: "controller", RoleToken: "legion-infra-controller",
-		Title: "Legion controller", Harness: "omp", StartedAt: "2026-10-26T03:15:00Z",
-	}
-	stored, err := r.store.Put(ctx(t), want)
-	if err != nil {
-		t.Fatalf("put the controller: %v", err)
-	}
-	want.RecordedAt = "2026-10-26T04:00:00Z"
-	if stored != want {
-		t.Fatalf("stored = %#v, want %#v", stored, want)
-	}
-	if got, err := r.store.Get(ctx(t), "ses-controller"); err != nil || got.LegionAgentEntry != want {
-		t.Fatalf("get = %#v, %v; want the controller's entry", got, err)
-	}
-	if byRole, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); err != nil || len(byRole) != 1 || byRole[0].LegionAgentEntry != want {
-		t.Fatalf("by role token = %#v, %v; want the controller's entry", byRole, err)
-	}
-	held := r.contents(t)
-	if _, ok := held["session.ses-controller"]; !ok || len(held) != 2 {
-		t.Fatalf("the bucket holds %v, want the session key and the role key alone", held)
-	}
-	if _, ok := held["role.legion-infra-controller.ses-controller"]; !ok {
-		t.Fatalf("the bucket holds %v, want the controller under its role token", held)
-	}
-}
-
 func TestABatchRoundTripsInOrder(t *testing.T) {
 	r := openRegistry(t)
 	entries := []legionagents.Entry{
@@ -322,16 +289,9 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a session id outside the key alphabet", func(e *legionagents.Entry) { e.SessionID = "ses:tester" }, "session_id"},
 		{"a session id holding a slash", func(e *legionagents.Entry) { e.SessionID = "ses/tester" }, "session_id"},
 		{"a session id too long", func(e *legionagents.Entry) { e.SessionID = strings.Repeat("s", 129) }, "session_id"},
-		{"the controller's role on an issue", func(e *legionagents.Entry) {
+		{"the controller's role", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "controller", "legion-infra-infra-448-controller"
-		}, "issue"},
-		{"the controller's role with its own token, on an issue", func(e *legionagents.Entry) {
-			e.Role, e.RoleToken = "controller", "legion-infra-controller"
-		}, "issue"},
-		{"the controller's role with another project's token", func(e *legionagents.Entry) {
-			e.Issue, e.Role, e.RoleToken = "", "controller", "legion-sjawharlegion-controller"
-		}, "role_token"},
-		{"no issue for a role of an issue", func(e *legionagents.Entry) { e.Issue = "" }, "issue"},
+		}, "role"},
 		{"a role outside the grammar", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "Checker", "legion-infra-infra-448-Checker"
 		}, "role"},
@@ -601,8 +561,8 @@ func TestAReadOfAMalformedNameIsRefused(t *testing.T) {
 	if _, err := r.store.ByIssue(ctx(t), "infra-448"); !errors.Is(err, legionagents.ErrInvalid) {
 		t.Fatalf("by a lower-case issue: %v", err)
 	}
-	if _, err := r.store.ByRoleToken(ctx(t), "legion-In.fra-controller"); !errors.Is(err, legionagents.ErrInvalid) {
-		t.Fatalf("by a controller's token of no project token: %v", err)
+	if _, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); !errors.Is(err, legionagents.ErrInvalid) {
+		t.Fatalf("by the controller's token: %v", err)
 	}
 	if _, err := r.store.ByRoleToken(ctx(t), "legion-infra-infra-448-tester.*"); !errors.Is(err, legionagents.ErrInvalid) {
 		t.Fatalf("by a token with a wildcard: %v", err)
