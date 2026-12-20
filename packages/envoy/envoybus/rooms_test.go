@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -114,10 +113,7 @@ func startRoomHub(t *testing.T) roomHub {
 	expires := now.Add(50 * time.Minute)
 	token := func(account, file string) (string, string) {
 		dir := t.TempDir()
-		payload, err := json.Marshal(map[string]any{"sub": account, "iat": now.Unix(), "exp": expires.Unix()})
-		require.NoError(t, err)
-		encode := base64.RawURLEncoding.EncodeToString
-		raw := encode([]byte(`{"alg":"none"}`)) + "." + encode(payload) + ".unsigned"
+		raw := testnatscallout.UnsignedToken(account, now, expires)
 		path := filepath.Join(dir, file)
 		require.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
 		return raw, path

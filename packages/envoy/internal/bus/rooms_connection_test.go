@@ -2,8 +2,6 @@ package bus_test
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -35,17 +33,9 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	logger := slog.New(slog.DiscardHandler)
 
 	const account = "system:serviceaccount:dispatch:dispatch"
-	type tokenClaims struct {
-		Sub string `json:"sub"`
-		Iat int64  `json:"iat"`
-		Exp int64  `json:"exp"`
-	}
-	encode := base64.RawURLEncoding.EncodeToString
 	now := time.Now().Truncate(time.Second)
 	expires := now.Add(50 * time.Minute)
-	payload, err := json.Marshal(tokenClaims{account, now.Unix(), expires.Unix()})
-	require.NoError(t, err)
-	token := encode([]byte(`{"alg":"none"}`)) + "." + encode(payload) + ".unsigned"
+	token := testnatscallout.UnsignedToken(account, now, expires)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
 	hub := testnatscallout.Start(t, "dispatch/example-dispatch/*="+account,

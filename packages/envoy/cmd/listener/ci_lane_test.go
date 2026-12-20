@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -35,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -235,18 +233,6 @@ func startCILaneListener(t *testing.T, url, machineID string, provision bool, en
 	return listener
 }
 
-// unsignedServiceToken is a platform token naming account and lapsing in an hour, which the
-// test's auth service reads unverified.
-func unsignedServiceToken(account string) string {
-	encode := func(v any) string {
-		raw, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	now := time.Now()
-	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}) + ".unsigned"
-}
-
 // startCalloutCILaneHub starts a three-member hub admitted through the auth callout, whose members
 // take the table's byte limits, with an admin static user the test reads it through, its buckets
 // provisioned, and an auth service in this process that admits the webhook listener of machineID
@@ -288,26 +274,8 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
-			parts := strings.Split(raw, ".")
-			if len(parts) != 3 {
-				return identity.Caller{}, errors.New("not a token")
-			}
-			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				return identity.Caller{}, err
-			}
-			var claims struct {
-				Sub      string
-				Iat, Exp int64
-			}
-			if err := json.Unmarshal(payload, &claims); err != nil {
-				return identity.Caller{}, err
-			}
-			return identity.Caller{Account: identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub},
-				IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
-		},
-		Log: slog.New(slog.DiscardHandler),
+		ServiceToken: testnatscallout.ServiceToken(testnatscallout.ReadUnsignedToken),
+		Log:          slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("start the auth service: %v", err)
@@ -316,7 +284,8 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	if err := service.Ready(testwait.Context(t)); err != nil {
 		t.Fatalf("the auth service is not ready: %v", err)
 	}
-	token := write("token", unsignedServiceToken(account))
+	now := time.Now()
+	token := write("token", testnatscallout.UnsignedToken(account, now, now.Add(time.Hour)))
 	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js},
 		[]string{bus.ServiceTokenFileEnvVar + "=" + token, bus.AllowRemoteEnvVar + "=1"}
 }

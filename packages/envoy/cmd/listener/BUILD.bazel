@@ -791,6 +791,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",

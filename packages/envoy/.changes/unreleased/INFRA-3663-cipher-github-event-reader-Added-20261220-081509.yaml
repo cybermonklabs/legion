@@ -17,7 +17,8 @@ body: |-
   `broker_github_reader_pending_bytes`. `BROKER_GITHUB_FRESH_LIMIT`, a duration from 0 to 10
   minutes, unset 0, is how long an answer the events keep fresh may be served; nothing serves one
   yet, so the reader only measures. The boot logs `broker: the GitHub event reader` with its state
-  and limit.
+  and limit, and each event of the connection is logged as `broker: the GitHub event reader's
+  connection`, a failed reconnect attempt at most once a minute.
 time: 2026-12-20T08:15:09Z
 custom:
     Issue: INFRA-3663

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -121,46 +122,14 @@ func (b *broker) introspect(_ context.Context, token string) (oauthwire.Introspe
 	return b.bound[token], nil
 }
 
-// platformToken is an unsigned JWT naming account, issued at and living life, which the stub
-// ServiceToken reads unverified.
-func platformToken(account string, at time.Time, life time.Duration) string {
-	encode := func(v any) string {
-		raw, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": account, "iat": at.Unix(), "exp": at.Add(life).Unix()}) + ".unsigned"
-}
-
-// serviceTokens is a stub ServiceToken that reads a platformToken unverified, and records what
-// fake held armed at each call (armedAtCall).
+// serviceTokens is a stub ServiceToken that reads a platform token unverified
+// (testnatscallout.ReadUnsignedToken), and records what fake held armed at each call
+// (armedAtCall).
 type serviceTokens struct{ armedAtCall }
 
 func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, error) {
 	s.record()
-	return serviceToken(ctx, raw)
-}
-
-// serviceToken is a stub ServiceToken: the account, issue and expiry raw names, unverified, the
-// account read as BROKER_NATS_SERVICES writes one (config.ParseAccount).
-func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
-	parts := strings.Split(raw, ".")
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	var claims struct {
-		Sub      string
-		Iat, Exp int64
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return identity.Caller{}, err
-	}
-	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+	return testnatscallout.ServiceToken(testnatscallout.ReadUnsignedToken)(ctx, raw)
 }
 
 // The probe says what the hub answered: a session's own channel served, another session's refused
@@ -224,7 +193,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 		cipherclient.SessionVar:          "ses_a",
 	}
 	getenv := func(name string) string { return environment[name] }
-	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
+	serviceFile := write("service-token", testnatscallout.UnsignedToken(daemonAccount, at, at.Add(time.Hour)))
 	const wait = time.Second
 	for _, row := range []struct {
 		name   string

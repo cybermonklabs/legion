@@ -1,6 +1,8 @@
 package githubevents
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -75,7 +78,7 @@ func TestCopyAndMarkerFormsMoveTheSameObject(t *testing.T) {
 		"lane":        lane(t, contracts.GithubWorkflowRun, body),
 		"lane marker": laneMarker(t, contracts.GithubWorkflowRun, body),
 		"copy":        copyOf(t, contracts.GithubWorkflowRun, "completed", body),
-		"copy marker": copyMarker(t, contracts.GithubWorkflowRun, "completed", marker),
+		"copy marker": copyMarker(t, "completed", marker),
 	} {
 		r.publish(t, e)
 		require.Equal(t, run7, r.next(t), name)
@@ -99,7 +102,7 @@ func TestStatusCopyMovesCommit(t *testing.T) {
 	require.Equal(t, commit, r.next(t))
 	first := r.reader.Begin(commit).Generation
 	require.NotZero(t, first)
-	r.publish(t, copyMarker(t, "status", "failure", contracts.GithubCIMarker{BodyOmitted: "past the hub's max payload", Event: "status",
+	r.publish(t, copyMarker(t, "failure", contracts.GithubCIMarker{BodyOmitted: "past the hub's max payload", Event: "status",
 		Delivery: nextDelivery(), Repository: "acme/a", ObjectID: "31337", HeadSHA: sha}))
 	require.Equal(t, commit, r.next(t))
 	require.Greater(t, r.reader.Begin(commit).Generation, first)
@@ -109,7 +112,8 @@ func TestStatusCopyMovesCommit(t *testing.T) {
 
 // An id the reader cannot key an object by moves nothing, since a key no route reads could never
 // meet its event: a run id with a leading zero, a run id of 0, a commit that is no 40-character
-// SHA, a body that names no repository, and an envelope that is no JSON are each counted
+// SHA, a body that names no repository, a payload that is no body and names no omitted body (a
+// marker's fields without its body_omitted), and an envelope that is no JSON are each counted
 // undecodable. A SHA GitHub would write in lower case and a body writes in upper case moves the
 // lower-case commit, the key a route's canonical SHA names. Each bad message is followed on its
 // subscription by a good one, which arrives after it, so the test reads its effect, not its
@@ -123,6 +127,8 @@ func TestNonCanonicalIDsMoveNothing(t *testing.T) {
 
 	noRepository := runBody("acme/a", 9, 1, "requested", base)
 	delete(noRepository, "repository")
+	noOmittedBody := lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 9, 1, "requested", base))
+	noOmittedBody.item.Payload = `{"workflow_run":"no object","event":"workflow_run","action":"requested","repository":"acme/a","object_id":"9","run_attempt":"1"}`
 	shortSHA := statusBody("acme/a", sha[:39], "success", base)
 	for name, bad := range map[string]event{
 		"a run id with a leading zero": laneMarkerOf(t, contracts.GithubCIMarker{BodyOmitted: "past the hub's max payload", Event: contracts.GithubWorkflowRun,
@@ -130,7 +136,8 @@ func TestNonCanonicalIDsMoveNothing(t *testing.T) {
 		"a run id of 0": lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 0, 1, "requested", base)),
 		"a body with no repository": {subject: contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun),
 			item: lane(t, contracts.GithubWorkflowRun, noRepository).item},
-		"an envelope that is no JSON": {subject: contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun)},
+		"a payload that names no omitted body": noOmittedBody,
+		"an envelope that is no JSON":          {subject: contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun)},
 	} {
 		before := r.samples(t, "broker_github_events_total")[`kind="workflow_run",form="undecodable"`]
 		if name == "an envelope that is no JSON" {
@@ -249,81 +256,101 @@ func TestEpochMovesOnDisconnectReconnectAndSlowConsumer(t *testing.T) {
 	before := r.reader.Begin(run7)
 	require.True(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "control: connected, no epoch step yet")
 
-	r.server.Stop(t)
-	testwait.Until(t, "the disconnect's epoch step", func() (uint64, bool) {
-		epoch := r.reader.Begin(run7).Epoch
-		return epoch, epoch == before.Epoch+1
-	})
+	r.hub.StopServer(t)
+	r.awaitEpoch(t, "the disconnect's epoch step", before.Epoch+1)
 	require.False(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "disconnected")
-	r.server.Start(t)
-	r.restarted(t)
-	testwait.Until(t, "the reconnect's epoch step", func() (uint64, bool) {
-		epoch := r.reader.Begin(run7).Epoch
-		return epoch, epoch == before.Epoch+2
-	})
+	r.hub.StartServer(t)
+	r.awaitConnected(t)
+	r.awaitEpoch(t, "the reconnect's epoch step", before.Epoch+2)
 	require.False(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "an answer stamped before the restart")
-	require.Equal(t, before.Epoch+2, r.reader.Begin(run7).Epoch, "a restart is two steps")
 	require.Equal(t, float64(before.Epoch+2), r.samples(t, "broker_github_reader_epoch")[""])
 
-	r.stall(t)
-	r.flood(t, pendingMessages)
-	testwait.Until(t, "the slow consumer's epoch step", func() (uint64, bool) {
-		epoch := r.reader.Begin(run7).Epoch
-		return epoch, epoch == before.Epoch+3
-	})
+	r.stall(t, stalledRun)
+	r.flood(t, pendingLimitMessages, floodRun)
+	r.awaitEpoch(t, "the slow consumer's epoch step", before.Epoch+3)
 	require.Positive(t, r.samples(t, "broker_github_reader_dropped_total")[""])
 }
 
-// Fresh never waits on nats.go's connection lock, which a reconnect holds through its dial and its
-// wait for the server's INFO, up to the 2 s connect timeout, so a request on the store's path never
-// waits on a reconnect. With the gate between the reader and the hub shut, the reader's reconnect
-// is held inside that wait, and Fresh answers within 50 ms that the answer stamped before the cut
-// is not fresh. Two controls: the same stamp is fresh through the open gate, and IsConnected,
-// called at the moment Fresh answered, waits on the lock past 500 ms, so the lock was held.
-func TestFreshAnswersWithoutWaitingOnAHeldReconnect(t *testing.T) {
+// Fresh answers no stamp fresh while the reader is away, and never waits on nats.go's connection
+// lock to say so, which a reconnect holds through its dial and its handshake, so a request on the
+// store's path never waits on a reconnect. The hub's handshake hold drops the reader's connection
+// and holds its reconnect's handshake until the row releases it (HoldReconnectUntilEnded). Within
+// that held attempt (AnswersWithinAttempt, which fails a call that waits for the lock) Fresh
+// answers false for the stamp taken before the drop, and for one taken after the disconnect's
+// epoch step, in that epoch, which only the reader's connected flag refuses: its generation,
+// coverage, drops and age would all pass. The controls: the stamp before the drop is fresh while
+// connected, and once the hold is released and the reader is back, a new stamp is fresh.
+func TestFreshIsNotFreshWhileAwayAndAnswersWithoutWaitingOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	r := startRigOn(t, 5*time.Minute, true)
 	r.cover(t)
-	s := r.reader.Begin(run7)
-	require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: connected through the open gate")
+	before := r.reader.Begin(run7)
+	require.True(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "control: connected through the open hold")
 
-	r.gate.shutNow()
-	testwait.Receive(t, "the reader's reconnect, held by the shut gate", r.gate.held)
-	began := time.Now()
-	fresh := r.reader.Fresh(run7, s, s.At.Add(time.Minute))
-	took := time.Since(began)
-	began = time.Now()
-	connected := r.reader.Conn().IsConnected()
-	waited := time.Since(began)
-	require.False(t, fresh, "an answer stamped before the cut, while the reader reconnects")
-	require.Less(t, took, 50*time.Millisecond, "Fresh waited on the held reconnect")
-	require.False(t, connected)
-	require.Greater(t, waited, 500*time.Millisecond, "control: IsConnected at the same moment did not wait on the reconnect's lock, so the test held nothing")
+	r.hold.HoldReconnectUntilEnded(t, r.reader.nc)
+	r.awaitEpoch(t, "the disconnect's epoch step", before.Epoch+1)
+	away := r.reader.Begin(run7)
+	require.Equal(t, before.Epoch+1, away.Epoch, "the stamp taken while away is in the disconnect's epoch")
+	answers := r.hold.AnswersWithinAttempt(t, r.reader.nc, "Fresh during the held reconnect",
+		func() error {
+			if r.reader.Fresh(run7, before, before.At.Add(time.Minute)) {
+				return errors.New("an answer stamped before the drop is fresh while the reader is away")
+			}
+			return nil
+		},
+		func() error {
+			if r.reader.Fresh(run7, away, away.At.Add(time.Minute)) {
+				return errors.New("an answer stamped after the disconnect is fresh while the reader is away")
+			}
+			return nil
+		})
+	require.NoError(t, errors.Join(answers...))
+
+	r.hold.Release()
+	r.awaitConnected(t)
+	after := r.reader.Begin(run7)
+	require.Equal(t, before.Epoch+2, after.Epoch, "the reconnect's epoch step")
+	require.True(t, r.reader.Fresh(run7, after, after.At.Add(time.Minute)), "control: a stamp taken once the reader is back")
 }
 
 // A message dropped after nats.go's one slow-consumer callback moves no epoch, and it still leaves
-// no answer stamped before it fresh: the drop count moved. The control is the same stamp checked
-// after the first drop and before the second, which is fresh.
+// no answer stamped before it fresh: the drop count moved. Each subscription keeps its own count,
+// so the reader reads every one: the CI lane's workflow_runs, its first, and GitHub's lane's
+// status copies, its last, each stalled and flooded in a row of its own. The stamp is a run's in
+// both, since a drop on any subscription may have been an event of any object. The control is the
+// same stamp checked after the first drop and before the second, which is fresh.
 func TestDropAfterTheSlowConsumerCallbackIsNotFresh(t *testing.T) {
 	t.Parallel()
-	r := startRig(t, 5*time.Minute)
-	r.cover(t)
-	r.stall(t)
-	before := r.reader.Begin(run7)
-	r.flood(t, pendingMessages)
-	s := testwait.Until(t, "the one drop and the slow consumer's epoch step", func() (Stamp, bool) {
-		s := r.reader.Begin(run7)
-		return s, s.Dropped == before.Dropped+1 && s.Epoch == before.Epoch+1
-	})
-	require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: no drop since the stamp")
+	events := natsgrant.CipherEvents()
+	for _, row := range []struct {
+		name, subject string
+		stalled       func(*testing.T) (event, Object)
+		nth           func(*testing.T, int64) event
+	}{
+		{"the CI lane's workflow_runs", events[0], stalledRun, floodRun},
+		{"GitHub's lane's status copies", events[len(events)-1], stalledStatus, floodStatus},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startRig(t, 5*time.Minute)
+			r.cover(t)
+			r.stall(t, row.stalled)
+			before := r.reader.Begin(run7)
+			r.flood(t, pendingLimitMessages, row.nth)
+			r.awaitEpoch(t, "the slow consumer's epoch step", before.Epoch+1)
+			require.Equal(t, 1, r.dropped(t, row.subject), "the one drop, on the stalled subscription")
+			s := r.reader.Begin(run7)
+			require.True(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "control: no drop since the stamp")
 
-	r.flood(t, 1)
-	testwait.Until(t, "a second drop", func() (uint64, bool) {
-		dropped := r.reader.Begin(run7).Dropped
-		return dropped, dropped > s.Dropped
-	})
-	require.Equal(t, s.Epoch, r.reader.Begin(run7).Epoch, "nats.go reports a slow consumer once, so the second drop moved no epoch")
-	require.False(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "a message was dropped after the stamp")
+			r.flood(t, 1, row.nth)
+			testwait.Until(t, "a second drop on the stalled subscription", func() (int, bool) {
+				n := r.dropped(t, row.subject)
+				return n, n == 2
+			})
+			require.Equal(t, s.Epoch, r.reader.Begin(run7).Epoch, "nats.go reports a slow consumer once, so the second drop moved no epoch")
+			require.False(t, r.reader.Fresh(run7, s, s.At.Add(time.Minute)), "a message was dropped after the stamp")
+		})
+	}
 }
 
 // An object's state is kept until Limit and a minute after its last event, so no prune brings back
@@ -380,9 +407,9 @@ func TestCompletionMarks(t *testing.T) {
 	require.False(t, r.reader.JobCompleted("acme/a", 100), "a job in progress, published before a completed one on the same subscription")
 	require.False(t, r.reader.JobCompleted("acme/b", 99), "another repository")
 
-	r.server.Stop(t)
-	r.server.Start(t)
-	r.restarted(t)
+	r.hub.StopServer(t)
+	r.hub.StartServer(t)
+	r.awaitConnected(t)
 	require.True(t, r.reader.RunAttemptCompleted("acme/a", 7, 2), "after a restart")
 	require.True(t, r.reader.JobCompleted("acme/a", 99), "after a restart")
 
@@ -437,4 +464,99 @@ func TestReaderGetsOnlyItsGrantedSubjects(t *testing.T) {
 	require.Equal(t, run7, r.next(t))
 	require.Equal(t, map[string]float64{`kind="workflow_run",form="lane"`: 1}, r.samples(t, "broker_github_events_total"))
 	require.NotContains(t, strings.ToLower(r.log.String()), "permissions violation", "the hub refused a subscription of the reader's")
+}
+
+// The reader's connection names natsgrant.CipherInbox as its inbox prefix, so a request made on it
+// carries a reply subject under that prefix, the only one its grant may publish under the reply
+// root: a request the reader sends to a subject of its own inbox, which the admin subscribes,
+// reaches the admin with such a reply subject. The grant subscribes no inbox yet, so the hub
+// refuses the request's reply subscription, and the reader logs that refusal: the log line
+// TestReaderGetsOnlyItsGrantedSubjects reads the absence of.
+func TestARequestOnTheReaderRepliesUnderTheCipherInbox(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, 0)
+	probe := natsgrant.CipherInbox + ".probe"
+	asked, err := r.admin.SubscribeSync(probe)
+	require.NoError(t, err)
+	require.NoError(t, r.admin.Flush())
+	go func() { _, _ = r.reader.nc.RequestWithContext(t.Context(), probe, nil) }()
+	msg, err := asked.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(msg.Reply, natsgrant.CipherInbox+"."), "the request's reply subject is %q, want one under %s", msg.Reply, natsgrant.CipherInbox)
+	testwait.Until(t, "the reader's log of the refused reply subscription", func() (string, bool) {
+		text := r.log.String()
+		return text, strings.Contains(strings.ToLower(text), "permissions violation")
+	})
+}
+
+// A failed reconnect attempt is logged at WARN, event reconnect_failed, with its error's class: the
+// first of an outage at once, and then at most one a natsconn.ReconnectErrorInterval on the
+// reader's clock, and a reconnect starts the next outage's count afresh. In each outage the hub's
+// handshake hold holds every handshake until the client's own connect timeout fails it
+// (HandshakeHold.Hold), and the row counts the attempts at the hold (AwaitAttempt: past k means k
+// attempts have failed). It reads the lines once the reader is back: nats.go runs its callbacks
+// in order, so every failed attempt's has run by then. The outage's disconnect, a cut the reader
+// did not ask for, is logged at WARN.
+func TestAFailedReconnectIsLoggedOnceAnInterval(t *testing.T) {
+	t.Parallel()
+	r := startRigOn(t, 0, true)
+	failed := func() []string { return r.lines("reconnect_failed") }
+
+	before := r.hold.Attempts()
+	r.hold.Hold()
+	r.hold.AwaitAttempt(t, r.reader.nc, before+2)
+	r.hold.Release()
+	r.awaitConnected(t)
+	require.Len(t, failed(), 1, "two failed attempts of one outage, within an interval")
+	require.Contains(t, failed()[0], "level=WARN")
+	require.Contains(t, failed()[0], " error=")
+	disconnects := r.lines("disconnected")
+	require.Len(t, disconnects, 1)
+	require.Contains(t, disconnects[0], "level=WARN", "a cut the reader did not ask for")
+
+	before = r.hold.Attempts()
+	r.hold.Hold()
+	r.hold.AwaitAttempt(t, r.reader.nc, before+1)
+	r.hold.Release()
+	r.awaitConnected(t)
+	require.Len(t, failed(), 2, "the next outage's first failed attempt, though the reader's clock has not moved")
+
+	r.hold.Hold()
+	testwait.Until(t, "the third outage's first failed attempt logged", func() (int, bool) {
+		n := len(failed())
+		return n, n == 3
+	})
+	r.clock.Set(base.Add(natsconn.ReconnectErrorInterval))
+	after := r.hold.Attempts()
+	r.hold.AwaitAttempt(t, r.reader.nc, after+1)
+	r.hold.Release()
+	r.awaitConnected(t)
+	require.Len(t, failed(), 4, "a failed attempt an interval after the outage's first logged")
+}
+
+// A disconnect the reader asked for, a token renewal's reconnect (nats.Conn.ForceReconnect, which
+// natscred's keeper calls), is logged at INFO with no error; a cut it did not ask for, a server
+// stop, at WARN with its error's class.
+func TestAPlannedDisconnectIsLoggedAtInfoAndACutAtWarn(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, 0)
+	disconnects := func(n int) []string {
+		t.Helper()
+		return testwait.Until(t, fmt.Sprintf("%d disconnect line(s)", n), func() ([]string, bool) {
+			lines := r.lines("disconnected")
+			return lines, len(lines) == n
+		})
+	}
+	require.NoError(t, r.reader.nc.ForceReconnect())
+	planned := disconnects(1)[0]
+	require.Contains(t, planned, "level=INFO")
+	require.NotContains(t, planned, " error=")
+	r.awaitConnected(t)
+
+	r.hub.StopServer(t)
+	cut := disconnects(2)[1]
+	require.Contains(t, cut, "level=WARN")
+	require.Contains(t, cut, " error=")
+	r.hub.StartServer(t)
+	r.awaitConnected(t)
 }

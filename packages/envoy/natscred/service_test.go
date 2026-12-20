@@ -31,11 +31,11 @@ type presented struct {
 	tokens []string
 }
 
-func (p *presented) serviceToken(_ context.Context, raw string) (identity.Caller, error) {
+func (p *presented) serviceToken(ctx context.Context, raw string) (identity.Caller, error) {
 	p.mu.Lock()
 	p.tokens = append(p.tokens, raw)
 	p.mu.Unlock()
-	return readPlatformToken(raw)
+	return readPlatformToken(ctx, raw)
 }
 
 func (p *presented) count(token string) int {
@@ -377,11 +377,11 @@ func closedNames(t *testing.T, server *testnats.Server) []string {
 // IgnoreAuthErrorAbort, which nats.go closes after the same refusal twice.
 func TestServiceCredentialRetriesAfterRefusals(t *testing.T) {
 	var asked atomic.Int64
-	refuseTwice := func(_ context.Context, raw string) (identity.Caller, error) {
+	refuseTwice := func(ctx context.Context, raw string) (identity.Caller, error) {
 		if asked.Add(1) <= 2 {
 			return identity.Caller{}, errors.New("the broker could not verify the token yet")
 		}
-		return readPlatformToken(raw)
+		return readPlatformToken(ctx, raw)
 	}
 	rig := newRig(t, nil, refuseTwice)
 	file := filepath.Join(t.TempDir(), "token")

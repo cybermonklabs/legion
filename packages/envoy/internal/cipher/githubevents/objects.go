@@ -14,17 +14,6 @@ const (
 	KindCommit
 )
 
-// String is the kind's name in a log line.
-func (k Kind) String() string {
-	switch k {
-	case KindRun:
-		return "run"
-	case KindCommit:
-		return "commit"
-	}
-	return "unknown"
-}
-
 // Object is one object an event moves: its repository, owner/name in lower case, its kind and its
 // id, canonical as Kind says, so a route that reads the same object keys it the same way.
 type Object struct {
@@ -79,15 +68,12 @@ type coverageKey struct {
 	kind Kind
 }
 
-// attemptKey is a run's attempt, and jobKey a job, each in its repository.
-type attemptKey struct {
-	repo         string
-	run, attempt int64
-}
-
-type jobKey struct {
-	repo string
-	job  int64
+// completionKey is what a completion mark keys: a run's attempt (run and attempt, job 0) or a job
+// (job, run and attempt 0), in its repository. An id is never 0 (canonicalID), so a run's key and a
+// job's never meet.
+type completionKey struct {
+	repo              string
+	run, attempt, job int64
 }
 
 // timed is a key and when its event reached the reader, an entry of a queue.
@@ -168,20 +154,21 @@ func (r *Reader) Fresh(o Object, s Stamp, now time.Time) bool {
 // RunAttemptCompleted reports whether a completed workflow_run of attempt of run runID of repo
 // reached the reader within MarkLife.
 func (r *Reader) RunAttemptCompleted(repo string, runID, attempt int64) bool {
-	now := r.clock.Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	at, ok := r.attempts[attemptKey{repo: repo, run: runID, attempt: attempt}]
-	return ok && now.Sub(at) < MarkLife
+	return r.completed(completionKey{repo: repo, run: runID, attempt: attempt})
 }
 
 // JobCompleted reports whether a completed workflow_job of job jobID of repo reached the reader
 // within MarkLife.
 func (r *Reader) JobCompleted(repo string, jobID int64) bool {
+	return r.completed(completionKey{repo: repo, job: jobID})
+}
+
+// completed reports whether the completion k keys reached the reader within MarkLife.
+func (r *Reader) completed(k completionKey) bool {
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	at, ok := r.jobs[jobKey{repo: repo, job: jobID}]
+	at, ok := r.completions[k]
 	return ok && now.Sub(at) < MarkLife
 }
 
@@ -198,21 +185,15 @@ func (r *Reader) OnChange(hook func(Object)) {
 // pruneMargin at now, and each completion mark older than MarkLife. The caller holds mu.
 func (r *Reader) pruneLocked(now time.Time) {
 	objects := now.Add(-(r.limit + pruneMargin))
-	r.order.popWhile(func(at time.Time) bool { return at.Before(objects) }, func(o Object, at time.Time) {
+	r.generationOrder.popWhile(func(at time.Time) bool { return at.Before(objects) }, func(o Object, at time.Time) {
 		if r.generations[o].at.Equal(at) {
 			delete(r.generations, o)
 		}
 	})
 	marks := now.Add(-MarkLife)
-	expired := func(at time.Time) bool { return !at.After(marks) }
-	r.attemptOrder.popWhile(expired, func(k attemptKey, at time.Time) {
-		if r.attempts[k].Equal(at) {
-			delete(r.attempts, k)
-		}
-	})
-	r.jobOrder.popWhile(expired, func(k jobKey, at time.Time) {
-		if r.jobs[k].Equal(at) {
-			delete(r.jobs, k)
+	r.completionOrder.popWhile(func(at time.Time) bool { return !at.After(marks) }, func(k completionKey, at time.Time) {
+		if r.completions[k].Equal(at) {
+			delete(r.completions, k)
 		}
 	})
 }
@@ -225,19 +206,15 @@ func (r *Reader) record(e decoded, at time.Time) (moved *Object, hooks []func(Ob
 	defer r.mu.Unlock()
 	r.pruneLocked(at)
 	if e.object != nil {
-		r.global++
-		r.generations[*e.object] = generation{gen: r.global, at: at}
-		r.order.push(*e.object, at)
+		r.lastGeneration++
+		r.generations[*e.object] = generation{gen: r.lastGeneration, at: at}
+		r.generationOrder.push(*e.object, at)
 		r.coverage[coverageKey{repo: e.object.Repo, kind: e.object.Kind}] = at
 		moved, hooks = e.object, r.hooks
 	}
-	switch {
-	case e.attempt != nil:
-		r.attempts[*e.attempt] = at
-		r.attemptOrder.push(*e.attempt, at)
-	case e.job != nil:
-		r.jobs[*e.job] = at
-		r.jobOrder.push(*e.job, at)
+	if e.completion != nil {
+		r.completions[*e.completion] = at
+		r.completionOrder.push(*e.completion, at)
 	}
 	return moved, hooks
 }

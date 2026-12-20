@@ -37,10 +37,9 @@ func TestFreshLimitSettingBounds(t *testing.T) {
 }
 
 // BROKER_CIPHER_NATS_TOKEN_FILE is the projected token of the broker's own NATS client, read with
-// its surrounding space trimmed; unset, the broker runs no event reader, which is cipherd's state
-// until the broker cutover gives it a cipher entry. The client dials the hub the NATS auth service
-// answers, so the file named without BROKER_NATS_URLS is refused at start, naming both settings and
-// never the file's path.
+// its surrounding space trimmed; unset, the broker runs no event reader. The client dials the hub
+// the NATS auth service answers, so the file named without BROKER_NATS_URLS is refused at start,
+// naming both settings and never the file's path.
 func TestTheReaderTokenFileNeedsTheHub(t *testing.T) {
 	user, account, curve, _ := natsSeeds(t)
 	const path = "/var/run/secrets/cipher-nats/token"

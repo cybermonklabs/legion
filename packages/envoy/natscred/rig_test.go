@@ -7,9 +7,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // daemonAccount is the service account the rig's service tokens name, listed as a daemon.
@@ -184,39 +182,13 @@ func liveFor(jkt string, tokens func(string) bool) func(context.Context, string)
 	}
 }
 
-// platformToken is an unsigned JWT naming account, issued now and lapsing at expiry: the stub
-// ServiceToken below reads it, and natscred reads its expiry, neither verifying it.
+// platformToken is a platform token naming account, issued now and lapsing at expiry
+// (testnatscallout.UnsignedToken): readPlatformToken reads it, and natscred reads its expiry,
+// neither verifying it.
 func platformToken(account string, expiry time.Time) string {
-	encode := func(v any) string {
-		raw, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
+	return testnatscallout.UnsignedToken(account, time.Now(), expiry)
 }
 
-// readPlatformToken is a stub ServiceToken: the account, issue and expiry raw names, unverified,
-// the account read as BROKER_NATS_SERVICES writes one (config.ParseAccount), so it carries the
-// kind the rig's daemon entry was listed with.
-func readPlatformToken(raw string) (identity.Caller, error) {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
-		return identity.Caller{}, errors.New("no JWT")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	var claims struct {
-		Sub      string `json:"sub"`
-		Iat, Exp int64
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return identity.Caller{}, fmt.Errorf("claims: %w", err)
-	}
-	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
-}
+// readPlatformToken is a stub ServiceToken: the Kubernetes account, issue and expiry the token
+// names, unverified (testnatscallout.ReadUnsignedToken).
+var readPlatformToken = testnatscallout.ServiceToken(testnatscallout.ReadUnsignedToken)

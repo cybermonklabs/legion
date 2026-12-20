@@ -143,20 +143,13 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
 		},
 	}
+	serviceToken := ServiceToken(verify)
 	h.deps = natscallout.Deps{
 		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			h.mu.Lock()
 			h.tokens = append(h.tokens, raw)
 			h.mu.Unlock()
-			account, google, issued, expiry, err := verify(ctx, raw)
-			if err != nil {
-				return identity.Caller{}, err
-			}
-			kind := kubernetesAccountKind
-			if google {
-				kind = googleAccountKind
-			}
-			return identity.Caller{Account: identity.Account{Kind: kind, Address: account}, IssuedAt: issued, Expiry: expiry}, nil
+			return serviceToken(ctx, raw)
 		},
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),

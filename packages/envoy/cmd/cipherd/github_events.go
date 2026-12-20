@@ -18,8 +18,8 @@ const gitHubEventReaderMessage = "broker: the GitHub event reader"
 // startGitHubEventReader starts the broker's GitHub event reader (internal/cipher/githubevents)
 // where cfg names the broker's own NATS token (BROKER_CIPHER_NATS_TOKEN_FILE), on the hub the NATS
 // auth service answers (BROKER_NATS_URLS, which config.Load requires beside the token file), as
-// cipher/<pod>, until ctx ends; and logs its state. Without the token file it starts none, which is
-// cipherd's state until the broker cutover gives it a cipher entry, and the line says why.
+// cipher/<pod>, until ctx ends; and logs its state. Without the token file it starts none, and the
+// line says why.
 func startGitHubEventReader(ctx context.Context, cfg config.Config, registry *metrics.Registry) error {
 	settings := cfg.GitHubEvents
 	if settings.TokenFile == "" {

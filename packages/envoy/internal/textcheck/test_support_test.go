@@ -93,7 +93,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "testnatscallout",
-		reason: "The NATS auth hub fixture for packages/daemon's tests.",
+		reason: "The NATS auth hub fixture, and the unsigned platform tokens its verifier reads, for packages/daemon's tests and this module's.",
 	},
 	{
 		kind:   entryTestSupport,

@@ -11,10 +11,9 @@ const CipherInbox = ReplyRoot + "._cipher"
 // core subscription of its event reader (internal/cipher/githubevents), which keeps a generation
 // for each run and commit they name: on the CI lane (contracts.GithubCISubject), every
 // workflow_run and workflow_job delivery; on GitHub's lane, the copies of CI deliveries the webhook
-// listener publishes there, notifications.github.<owner>.<repo>.ci.<event>.<action or state>
-// (cybermonklabs/legion#10994): every workflow_run, the completed workflow_job alone, and every
-// status. A copy subject's tokens are written here until that change's constants land. Each call
-// builds the list afresh, so a caller that edits one changes no later call's.
+// listener publishes there, notifications.github.<owner>.<repo>.ci.<event>.<action or state>: every
+// workflow_run, the completed workflow_job alone, and every status. Each call builds the list
+// afresh, so a caller that edits one changes no later call's.
 func CipherEvents() []string {
 	lane := contracts.CITopicPrefix + "*.*."
 	copies := contracts.GithubTopicPrefix + "*.*.ci."

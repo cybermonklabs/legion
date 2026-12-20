@@ -11,10 +11,10 @@ import (
 
 // The kinds of event the reader reads, the label its metrics name each by.
 const (
-	kindWorkflowRun = contracts.GithubWorkflowRun
-	kindWorkflowJob = contracts.GithubWorkflowJob
-	kindStatus      = "status"
-	kindUnknown     = "unknown"
+	eventWorkflowRun = contracts.GithubWorkflowRun
+	eventWorkflowJob = contracts.GithubWorkflowJob
+	eventStatus      = "status"
+	eventUnknown     = "unknown"
 )
 
 // The forms an event comes in, the label broker_github_events_total names each by: the CI lane's
@@ -32,8 +32,7 @@ const (
 type decoded struct {
 	kind, form string
 	object     *Object
-	attempt    *attemptKey
-	job        *jobKey
+	completion *completionKey
 	bodyTime   time.Time
 	// why is why a message is undecodable, for its debug line.
 	why string
@@ -78,7 +77,7 @@ type body struct {
 // no leading zero, a 40-character hexadecimal SHA, an owner/name repository) is undecodable: a key
 // no route reads could never meet its event.
 func decode(subject string, data []byte) decoded {
-	d := decoded{kind: kindUnknown, form: formUndecodable}
+	d := decoded{kind: eventUnknown, form: formUndecodable}
 	tokens := strings.Split(subject, ".")
 	switch {
 	case strings.HasPrefix(subject, contracts.CITopicPrefix) && len(tokens) == 5:
@@ -88,9 +87,9 @@ func decode(subject string, data []byte) decoded {
 	default:
 		return d.undecodable("a subject of neither lane's CI form")
 	}
-	if d.kind != kindWorkflowRun && d.kind != kindWorkflowJob && (d.kind != kindStatus || d.form != formCopy) {
+	if d.kind != eventWorkflowRun && d.kind != eventWorkflowJob && (d.kind != eventStatus || d.form != formCopy) {
 		kind := d.kind
-		d.kind = kindUnknown
+		d.kind = eventUnknown
 		return d.undecodable("an event of kind " + kind)
 	}
 	var e envelope
@@ -99,27 +98,20 @@ func decode(subject string, data []byte) decoded {
 	}
 	payload := []byte(e.Payload)
 	var b body
-	if err := json.Unmarshal(payload, &b); err != nil {
-		var probe struct {
-			BodyOmitted string `json:"body_omitted"`
-		}
-		if json.Unmarshal(payload, &probe) != nil || probe.BodyOmitted == "" {
-			return d.undecodable("a payload that is no body")
-		}
-		b.BodyOmitted = probe.BodyOmitted
-	}
-	if b.BodyOmitted != "" {
+	if err := json.Unmarshal(payload, &b); err != nil || b.BodyOmitted != "" {
 		return d.marker(payload)
 	}
 	return d.fromBody(b)
 }
 
-// marker reads a marker's payload (contracts.GithubCIMarker), whose event must be the subject's.
+// marker reads a marker's payload (contracts.GithubCIMarker), which names why the body was omitted
+// and whose event must be the subject's: a payload that is neither a body nor such a marker is
+// undecodable.
 func (d decoded) marker(payload []byte) decoded {
 	d.form = formMarker
 	var m contracts.GithubCIMarker
-	if err := json.Unmarshal(payload, &m); err != nil {
-		return d.undecodable("a marker that does not decode")
+	if err := json.Unmarshal(payload, &m); err != nil || m.BodyOmitted == "" {
+		return d.undecodable("a payload that is neither a body nor a marker")
 	}
 	if m.Event != d.kind {
 		return d.undecodable("a marker of event " + m.Event)
@@ -130,10 +122,10 @@ func (d decoded) marker(payload []byte) decoded {
 		return d.undecodable("a marker that names no owner/name repository")
 	}
 	switch d.kind {
-	case kindWorkflowRun:
+	case eventWorkflowRun:
 		return d.run(repo, m.ObjectID, m.RunAttempt, m.Action)
-	case kindWorkflowJob:
-		return d.jobOf(repo, m.ObjectID, m.Action)
+	case eventWorkflowJob:
+		return d.job(repo, m.ObjectID, m.Action)
 	}
 	return d.commit(repo, m.HeadSHA)
 }
@@ -149,13 +141,13 @@ func (d decoded) fromBody(b body) decoded {
 		return d.undecodable("a body that names no owner/name repository")
 	}
 	switch d.kind {
-	case kindWorkflowRun:
+	case eventWorkflowRun:
 		if b.WorkflowRun == nil {
 			return d.undecodable("a body that holds no workflow_run")
 		}
 		d.bodyTime = bodyTime(b.WorkflowRun.UpdatedAt)
 		return d.run(repo, string(b.WorkflowRun.ID), string(b.WorkflowRun.RunAttempt), b.Action)
-	case kindWorkflowJob:
+	case eventWorkflowJob:
 		if b.WorkflowJob == nil {
 			return d.undecodable("a body that holds no workflow_job")
 		}
@@ -164,7 +156,7 @@ func (d decoded) fromBody(b body) decoded {
 		} else {
 			d.bodyTime = bodyTime(b.WorkflowJob.StartedAt)
 		}
-		return d.jobOf(repo, string(b.WorkflowJob.ID), b.Action)
+		return d.job(repo, string(b.WorkflowJob.ID), b.Action)
 	}
 	d.bodyTime = bodyTime(b.UpdatedAt)
 	return d.commit(repo, b.SHA)
@@ -180,20 +172,20 @@ func (d decoded) run(repo, id, attempt, action string) decoded {
 	}
 	d.object = &Object{Repo: repo, Kind: KindRun, ID: id}
 	if action == "completed" {
-		d.attempt = &attemptKey{repo: repo, run: runID, attempt: runAttempt}
+		d.completion = &completionKey{repo: repo, run: runID, attempt: runAttempt}
 	}
 	return d
 }
 
-// jobOf is a workflow_job of job id of repo: a completed one marks the job, and it moves no
-// object, since no route events keep fresh reads a job.
-func (d decoded) jobOf(repo, id, action string) decoded {
+// job is a workflow_job of job id of repo: a completed one marks the job, and it moves no object,
+// since no route events keep fresh reads a job.
+func (d decoded) job(repo, id, action string) decoded {
 	jobID, ok := canonicalID(id)
 	if !ok {
 		return d.undecodable("a job id that is no decimal with no leading zero")
 	}
 	if action == "completed" {
-		d.job = &jobKey{repo: repo, job: jobID}
+		d.completion = &completionKey{repo: repo, job: jobID}
 	}
 	return d
 }
@@ -210,7 +202,7 @@ func (d decoded) commit(repo, sha string) decoded {
 }
 
 func (d decoded) undecodable(why string) decoded {
-	d.form, d.object, d.attempt, d.job, d.bodyTime, d.why = formUndecodable, nil, nil, nil, time.Time{}, why
+	d.form, d.object, d.completion, d.bodyTime, d.why = formUndecodable, nil, nil, time.Time{}, why
 	return d
 }
 

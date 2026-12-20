@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testnatscallout",
-    srcs = ["testnatscallout.go"],
+    srcs = [
+        "testnatscallout.go",
+        "tokens.go",
+    ],
     importpath = "github.com/sjawhar/envoy/testnatscallout",
     visibility = ["//visibility:public"],
     deps = [
@@ -16,4 +19,11 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+go_test(
+    name = "testnatscallout_test",
+    srcs = ["tokens_test.go"],
+    embed = [":testnatscallout"],
+    deps = ["//packages/envoy/internal/cipher/identity"],
 )

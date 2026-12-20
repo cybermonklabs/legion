@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -66,12 +67,15 @@ type Settings struct {
 // busiest CI lane hour (about 97,000 workflow_job deliveries), and 16 MiB is five subscriptions'
 // worth within the broker's 1 GiB, where nats.go's own default is 64 MiB each.
 const (
-	pendingMessages = 10_000
-	pendingBytes    = 16 << 20
+	pendingLimitMessages = 10_000
+	pendingLimitBytes    = 16 << 20
 )
 
 // connectionMessage is the message of each line the reader writes of its connection: its connect,
-// each disconnect, reconnect and slow consumer, and every other error nats.go reports of it.
+// each disconnect, reconnect and slow consumer, a failed reconnect attempt at most once a
+// natsconn.ReconnectErrorInterval, and every other error nats.go reports of it. An error is
+// written by its class (natsconn.ConnectionClass), never its text, which can name the server by
+// the host its URL spells.
 const connectionMessage = "broker: the GitHub event reader's connection"
 
 // Reader is a running reader, the View a store reads.
@@ -89,20 +93,21 @@ type Reader struct {
 	// the store's path would wait that long. The handlers run on nats.go's callback goroutine, in
 	// the order of the events, a moment after each.
 	connected atomic.Bool
+	// reconnectFailureLogged is when the last failed reconnect attempt was logged, zero since the
+	// connection last came up. Only nats.go's callback goroutine reads and writes it.
+	reconnectFailureLogged time.Time
 
 	events *metrics.Counter
 	lag    *metrics.Histogram
 
-	mu           sync.Mutex
-	global       uint64
-	generations  map[Object]generation
-	order        queue[Object]
-	coverage     map[coverageKey]time.Time
-	attempts     map[attemptKey]time.Time
-	attemptOrder queue[attemptKey]
-	jobs         map[jobKey]time.Time
-	jobOrder     queue[jobKey]
-	hooks        []func(Object)
+	mu              sync.Mutex
+	lastGeneration  uint64
+	generations     map[Object]generation
+	generationOrder queue[Object]
+	coverage        map[coverageKey]time.Time
+	completions     map[completionKey]time.Time
+	completionOrder queue[completionKey]
+	hooks           []func(Object)
 }
 
 var _ View = (*Reader)(nil)
@@ -110,7 +115,9 @@ var _ View = (*Reader)(nil)
 // Start connects to the hub as s.Credential names, subscribes natsgrant.CipherEvents, and keeps
 // what they say until ctx ends, which closes the connection. The hub need not answer yet: the
 // connection is retried in the background, forever, a second apart, and the subscriptions are
-// sent once it connects. It refuses no URLs, no credential, and a negative limit.
+// sent once it connects. Its inbox prefix is natsgrant.CipherInbox, under the reply root, so a
+// request made on the connection is answered there. It refuses no URLs, no credential, and a
+// negative limit.
 func Start(ctx context.Context, s Settings) (*Reader, error) {
 	if len(s.URLs) == 0 {
 		return nil, errors.New("githubevents: no hub URL")
@@ -124,7 +131,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 	r := &Reader{
 		clock: s.Clock, log: s.Log, limit: s.Limit,
 		generations: map[Object]generation{}, coverage: map[coverageKey]time.Time{},
-		attempts: map[attemptKey]time.Time{}, jobs: map[jobKey]time.Time{},
+		completions: map[completionKey]time.Time{},
 	}
 	if r.clock == nil {
 		r.clock = clock.Real()
@@ -144,6 +151,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		name += " " + build
 	}
 	nc, err := nats.Connect(strings.Join(s.URLs, ","), s.Credential, nats.Name(name),
+		nats.CustomInboxPrefix(natsgrant.CipherInbox),
 		nats.MaxReconnects(-1), nats.RetryOnFailedConnect(true), nats.ReconnectWait(time.Second),
 		// Pings a second apart, two outstanding at most, as the NATS auth service's own connection
 		// to the same hub (bus.WithSilentCutDetection): a connection the network cut silently is
@@ -155,19 +163,38 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		nats.ConnectHandler(func(*nats.Conn) {
 			epoch := r.epoch.Add(1)
 			r.connected.Store(true)
+			r.reconnectFailureLogged = time.Time{}
 			r.log.Info(connectionMessage, "event", "connected", "epoch", epoch)
 		}),
+		// A disconnect with no error is one the reader asked for, a token renewal's reconnect
+		// (natscred.Keeper), so it is logged at INFO; any other at WARN.
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			r.connected.Store(false)
 			epoch := r.epoch.Add(1)
-			r.log.Warn(connectionMessage, "event", "disconnected", "epoch", epoch, "error", errorText(err))
+			if err == nil {
+				r.log.Info(connectionMessage, "event", "disconnected", "epoch", epoch)
+				return
+			}
+			r.log.Warn(connectionMessage, "event", "disconnected", "epoch", epoch, "error", natsconn.ConnectionClass(err))
 		}),
 		// The epoch moves before the flag goes up, so an answer stamped while the reader was away
-		// is never fresh between the two.
+		// is never fresh between the two. Each outage logs its own first failed attempt at once.
 		nats.ReconnectHandler(func(*nats.Conn) {
 			epoch := r.epoch.Add(1)
 			r.connected.Store(true)
+			r.reconnectFailureLogged = time.Time{}
 			r.log.Info(connectionMessage, "event", "reconnected", "epoch", epoch)
+		}),
+		// A failed reconnect attempt is otherwise silent: nats.go retries a second apart, forever.
+		// The first of an outage is logged, and then one a natsconn.ReconnectErrorInterval on the
+		// reader's clock, as the bus logs its own (internal/bus, reconnectErrThrottle).
+		nats.ReconnectErrHandler(func(_ *nats.Conn, err error) {
+			now := r.clock.Now()
+			if !r.reconnectFailureLogged.IsZero() && now.Sub(r.reconnectFailureLogged) < natsconn.ReconnectErrorInterval {
+				return
+			}
+			r.reconnectFailureLogged = now
+			r.log.Warn(connectionMessage, "event", "reconnect_failed", "epoch", r.epoch.Load(), "error", natsconn.ConnectionClass(err))
 		}),
 		nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
 			subject := ""
@@ -183,7 +210,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 				r.log.Warn(connectionMessage, "event", "slow_consumer", "epoch", epoch, "subject", subject, "dropped", dropped)
 				return
 			}
-			r.log.Error(connectionMessage, "event", "error", "subject", subject, "error", errorText(err))
+			r.log.Error(connectionMessage, "event", "error", "subject", subject, "error", natsconn.ConnectionClass(err))
 		}),
 	)
 	if err != nil {
@@ -192,7 +219,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 	for _, subject := range natsgrant.CipherEvents() {
 		sub, err := nc.Subscribe(subject, r.handle)
 		if err == nil {
-			err = sub.SetPendingLimits(pendingMessages, pendingBytes)
+			err = sub.SetPendingLimits(pendingLimitMessages, pendingLimitBytes)
 		}
 		if err != nil {
 			nc.Close()
@@ -213,9 +240,6 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 	}()
 	return r, nil
 }
-
-// Conn is the reader's connection to the hub.
-func (r *Reader) Conn() *nats.Conn { return r.nc }
 
 // handle is each subscription's callback, which nats.go runs on that subscription's one delivery
 // goroutine: it counts the message by kind and form, observes its lag, and keeps what it says,
@@ -260,12 +284,4 @@ func (r *Reader) pendingBytes() int64 {
 		}
 	}
 	return total
-}
-
-// errorText is err's text, or "" for none: a disconnect the caller asked for has none.
-func errorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }

@@ -2,8 +2,6 @@ package bus_test
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -24,19 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 const serviceTokenAccount = "system:serviceaccount:example-ns:example-listener"
 
-// unsignedToken is a platform token naming serviceTokenAccount and lapsing at expiry, which the
-// test's ServiceToken reads unverified.
+// unsignedToken is a platform token naming serviceTokenAccount, issued now and lapsing at expiry
+// (testnatscallout.UnsignedToken), which the test's ServiceToken reads unverified.
 func unsignedToken(expiry time.Time) string {
-	encode := func(v any) string {
-		raw, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": serviceTokenAccount, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
+	return testnatscallout.UnsignedToken(serviceTokenAccount, time.Now(), expiry)
 }
 
 // A bus connection presenting a service's token file moves to the later token the file holds,
@@ -62,25 +56,11 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
+		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
 			mu.Unlock()
-			parts := strings.Split(raw, ".")
-			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				return identity.Caller{}, err
-			}
-			var claims struct {
-				Sub      string
-				Iat, Exp int64
-			}
-			if err := json.Unmarshal(payload, &claims); err != nil {
-				return identity.Caller{}, err
-			}
-			// The account as the listener's entry was listed, kind and all.
-			account := identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub}
-			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+			return testnatscallout.ServiceToken(testnatscallout.ReadUnsignedToken)(ctx, raw)
 		},
 		Log: slog.New(slog.DiscardHandler),
 	})

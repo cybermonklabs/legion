@@ -4,15 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,10 +20,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -36,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // cipherAccount is the account the rig's reader presents a platform token for, which the rig's
@@ -45,23 +37,19 @@ const cipherAccount = "system:serviceaccount:dispatch:envoy-broker"
 // base is where every rig's clock starts.
 var base = time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
 
-// rig is a hub behind the real NATS auth service, which admits the reader as kind cipher with
-// natsgrant.Cipher(), a static admin user that publishes GitHub's CI events as the webhook
+// rig is a hub behind the real NATS auth service (testnatscallout), which admits the reader as kind
+// cipher with natsgrant.Cipher(), its admin, which publishes GitHub's CI events as the webhook
 // listener does, and a reader started on a fake clock.
 type rig struct {
-	server *testnats.Server
-	url    string
-	// admin is the static admin user's connection, and adminSeed its seed, which restart dials
-	// again with: the fixture's connection does not outlive a server restart.
-	admin     *nats.Conn
-	adminSeed string
-	clock     *clocktest.Fake
-	registry  *metrics.Registry
-	log       *logtest.Buffer
-	reader    *Reader
-	// gate is the relay the reader dials the hub through, which the test can shut, or nil where
-	// the reader dials the hub itself (startRigOn).
-	gate *gate
+	hub      *testnatscallout.Hub
+	admin    *nats.Conn
+	clock    *clocktest.Fake
+	registry *metrics.Registry
+	log      *logtest.Buffer
+	reader   *Reader
+	// hold is the handshake hold the reader dials the hub through, which the test can hold and
+	// release, or nil where the reader dials the hub itself (startRigOn).
+	hold *testnats.HandshakeHold
 	// changes receives each object the reader's change hook names, in order. Its room is past
 	// every event a test publishes, a flood's included (flood), so the hook never waits on it.
 	changes chan Object
@@ -74,49 +62,39 @@ func startRig(t *testing.T, limit time.Duration) *rig {
 	return startRigOn(t, limit, false)
 }
 
-// startRigOn is startRig, whose reader dials the hub through a gate of the rig's own where gated
-// (startGate), and the hub itself otherwise.
-func startRigOn(t *testing.T, limit time.Duration, gated bool) *rig {
+// startRigOn is startRig, whose reader dials the hub through a handshake hold of the rig's own
+// (testnats.StartHandshakeHold) where held, and the hub itself otherwise.
+func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	startAuthService(t, url, keys)
-	admin, err := testnats.ConnectSeed(t, url, adminSeed)
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-
+	hub := testnatscallout.Start(t, "cipher/-/*="+cipherAccount, testnatscallout.ReadUnsignedToken)
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(platformToken(cipherAccount, time.Now().Add(time.Hour))+"\n"), 0o600))
+	now := time.Now()
+	require.NoError(t, os.WriteFile(tokenFile, []byte(testnatscallout.UnsignedToken(cipherAccount, now, now.Add(time.Hour))+"\n"), 0o600))
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, "BROKER_CIPHER_NATS_TOKEN_FILE"))
-	r := &rig{server: server, url: url, admin: admin, adminSeed: adminSeed, clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
+	r := &rig{hub: hub, admin: hub.Admin(t), clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
 		changes: make(chan Object, 1<<15)}
-	dial := url
-	if gated {
-		r.gate = startGate(t, url)
-		dial = r.gate.url
+	dial := hub.URL()
+	if held {
+		r.hold = testnats.StartHandshakeHold(t, hub.URL())
+		dial = r.hold.URL()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	var err error
 	r.reader, err = Start(ctx, Settings{
 		URLs: []string{dial}, Credential: credential, Keeper: keeper, Name: "cipher/test",
 		Limit: limit, Clock: r.clock, Metrics: r.registry, Log: slog.New(slog.NewTextHandler(r.log, nil)),
 	})
 	require.NoError(t, err)
+	if held {
+		// nats.go's Close waits for the connection lock a held handshake holds, so the hold ends
+		// before the reader closes (cleanups run last registered, first run).
+		t.Cleanup(r.hold.Restore)
+		t.Cleanup(r.hold.Release)
+	}
 	r.reader.OnChange(func(o Object) { r.changes <- o })
 	r.awaitConnected(t)
 	return r
-}
-
-// restarted waits for the reader to connect again after the test started the server again, and
-// dials the admin user anew.
-func (r *rig) restarted(t *testing.T) {
-	t.Helper()
-	r.awaitConnected(t)
-	admin, err := testnats.ConnectSeed(t, r.url, r.adminSeed)
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-	r.admin = admin
 }
 
 // awaitConnected waits until the reader's own handlers say it is connected (Reader.connected), so
@@ -126,172 +104,34 @@ func (r *rig) awaitConnected(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the reader connected, its subscriptions taken", func() (string, bool) {
 		if !r.reader.connected.Load() {
-			return "the reader's handlers have not said it is connected; nats.go reads " + r.reader.Conn().Status().String(), false
+			return "the reader's handlers have not said it is connected; nats.go reads " + r.reader.nc.Status().String(), false
 		}
-		if err := r.reader.Conn().Flush(); err != nil {
+		if err := r.reader.nc.Flush(); err != nil {
 			return err.Error(), false
 		}
 		return "", true
 	})
 }
 
-// gate is a TCP relay of the test's own between the reader and the hub. Open, it joins each
-// connection it accepts to the hub. Shut (shutNow), it cuts every connection it joined, and holds
-// each one it accepts from then on open, sending nothing, as a hub that took the connection and
-// never sends its INFO; it names each such connection on held. A nats.go client that dials it then
-// waits for that INFO under its connection's lock until its connect timeout, 2 s (nats.go's
-// doReconnect holds the lock through createConn and processConnectInit).
-type gate struct {
-	url      string
-	hub      string
-	listener net.Listener
-	held     chan struct{}
-
-	mu    sync.Mutex
-	shut  bool
-	conns []net.Conn
-}
-
-// startGate starts a gate in front of the hub at hubURL, open, until the test ends.
-func startGate(t *testing.T, hubURL string) *gate {
+// awaitEpoch waits until the reader's epoch is epoch.
+func (r *rig) awaitEpoch(t *testing.T, what string, epoch uint64) {
 	t.Helper()
-	hub, err := url.Parse(hubURL)
-	require.NoError(t, err)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	g := &gate{url: "nats://" + listener.Addr().String(), hub: hub.Host, listener: listener, held: make(chan struct{}, 64)}
-	t.Cleanup(g.close)
-	go g.serve()
-	return g
-}
-
-func (g *gate) serve() {
-	for {
-		client, err := g.listener.Accept()
-		if err != nil {
-			return
-		}
-		go g.join(client)
-	}
-}
-
-// join holds client open, sending nothing, where the gate is shut, and joins it to the hub
-// otherwise, until either side ends.
-func (g *gate) join(client net.Conn) {
-	g.mu.Lock()
-	shut := g.shut
-	g.conns = append(g.conns, client)
-	g.mu.Unlock()
-	if shut {
-		select {
-		case g.held <- struct{}{}:
-		default:
-		}
-		return
-	}
-	upstream, err := net.Dial("tcp", g.hub)
-	if err != nil {
-		_ = client.Close()
-		return
-	}
-	g.mu.Lock()
-	g.conns = append(g.conns, upstream)
-	g.mu.Unlock()
-	ended := sync.OnceFunc(func() {
-		_ = upstream.Close()
-		_ = client.Close()
+	testwait.Until(t, what, func() (uint64, bool) {
+		now := r.reader.epoch.Load()
+		return now, now == epoch
 	})
-	go func() {
-		defer ended()
-		_, _ = io.Copy(upstream, client)
-	}()
-	defer ended()
-	_, _ = io.Copy(client, upstream)
 }
 
-// shutNow shuts the gate: it cuts every connection it joined, and holds each it accepts from now.
-func (g *gate) shutNow() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.shut = true
-	for _, conn := range g.conns {
-		_ = conn.Close()
+// lines is each line the reader logged of its connection whose event is event, as its text
+// handler writes it.
+func (r *rig) lines(event string) []string {
+	var found []string
+	for line := range strings.SplitSeq(r.log.String(), "\n") {
+		if strings.Contains(line, "msg="+strconv.Quote(connectionMessage)) && strings.Contains(line+" ", " event="+event+" ") {
+			found = append(found, line)
+		}
 	}
-	g.conns = nil
-}
-
-func (g *gate) close() {
-	_ = g.listener.Close()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, conn := range g.conns {
-		_ = conn.Close()
-	}
-	g.conns = nil
-}
-
-// startAuthService starts the real auth service in front of the hub at url, on keys, listing the
-// reader's account as a cipher entry and reading each platform token unverified
-// (readPlatformToken).
-func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys) {
-	t.Helper()
-	dir := t.TempDir()
-	write := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
-		return path
-	}
-	listed, err := config.ParseNATSServices("cipher/-/*="+cipherAccount, boot.Settings{})
-	require.NoError(t, err)
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs:     []string{url},
-		SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-		XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) { return readPlatformToken(raw) },
-		Log:          slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)),
-		Metrics:      natscallout.NewMetrics(metrics.New()),
-	})
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(t, service.Ready(ctx))
-}
-
-// platformToken is an unsigned JWT naming account, issued now and lapsing at expiry: the stub
-// ServiceToken reads it, and natscred reads its expiry, neither verifying it.
-func platformToken(account string, expiry time.Time) string {
-	encode := func(v any) string {
-		raw, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
-}
-
-// readPlatformToken is the stub ServiceToken: the account, issue and expiry raw names, unverified.
-func readPlatformToken(raw string) (identity.Caller, error) {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
-		return identity.Caller{}, errors.New("no JWT")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	var claims struct {
-		Sub      string `json:"sub"`
-		Iat, Exp int64
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return identity.Caller{}, fmt.Errorf("claims: %w", err)
-	}
-	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+	return found
 }
 
 // event is one GitHub CI delivery as the webhook listener publishes it: its subject and its
@@ -338,30 +178,6 @@ func laneMarker(t *testing.T, eventName string, body map[string]any) event {
 	return event{subject: item.Topic, item: item}
 }
 
-// copyOf is GitHub's lane's copy of a delivery, its body whole, on
-// notifications.github.<owner>.<repo>.ci.<event>.<token>, where token is the delivery's action, or
-// a status's state, as cybermonklabs/legion#10994's contracts.GithubCICopy publishes it.
-func copyOf(t *testing.T, eventName, token string, body map[string]any) event {
-	t.Helper()
-	item := lane(t, eventName, body).item
-	owner, repo, _ := strings.Cut(nestedRepo(body), "/")
-	item.Topic = contracts.GithubSubject(owner, repo, "ci."+eventName+"."+token)
-	item.DedupeKey = "github-ci." + item.SourceEventID
-	return event{subject: item.Topic, item: item}
-}
-
-// copyMarker is GitHub's lane's marker of a delivery whose copy the hub cannot take whole: marker
-// is its payload.
-func copyMarker(t *testing.T, eventName, token string, marker contracts.GithubCIMarker) event {
-	t.Helper()
-	payload, err := json.Marshal(marker)
-	require.NoError(t, err)
-	owner, repo, _ := strings.Cut(marker.Repository, "/")
-	subject := contracts.GithubSubject(owner, repo, "ci."+eventName+"."+token)
-	return event{subject: subject, item: contracts.Envelope{EventID: "event-id", Source: "github", SourceEventID: marker.Delivery,
-		Topic: subject, DedupeKey: "github-ci." + marker.Delivery, IssuedAt: contracts.NowMillis(), PayloadSummary: "marker", Payload: string(payload), TraceID: "trace-id"}}
-}
-
 // laneMarkerOf is the CI lane's marker whose payload is marker, written whole, so a test can give
 // it fields no delivery would: a run id with a leading zero.
 func laneMarkerOf(t *testing.T, marker contracts.GithubCIMarker) event {
@@ -372,6 +188,30 @@ func laneMarkerOf(t *testing.T, marker contracts.GithubCIMarker) event {
 	subject := contracts.GithubCISubject(owner, repo, marker.Event)
 	return event{subject: subject, item: contracts.Envelope{EventID: "event-id", Source: "github", SourceEventID: marker.Delivery,
 		Topic: subject, DedupeKey: "github." + marker.Delivery, IssuedAt: contracts.NowMillis(), PayloadSummary: "marker", Payload: string(payload), TraceID: "trace-id"}}
+}
+
+// onGitHubLane is e moved onto GitHub's lane, as the webhook listener copies a CI delivery of
+// eventName from repo, owner/name, there: notifications.github.<owner>.<repo>.ci.<event>.<token>,
+// token the delivery's action or a status's state, deduplicated by its delivery.
+func onGitHubLane(e event, repo, eventName, token string) event {
+	owner, name, _ := strings.Cut(repo, "/")
+	e.item.Topic = contracts.GithubSubject(owner, name, "ci."+eventName+"."+token)
+	e.item.DedupeKey = "github-ci." + e.item.SourceEventID
+	e.subject = e.item.Topic
+	return e
+}
+
+// copyOf is GitHub's lane's copy of a delivery, its body whole.
+func copyOf(t *testing.T, eventName, token string, body map[string]any) event {
+	t.Helper()
+	return onGitHubLane(lane(t, eventName, body), nestedRepo(body), eventName, token)
+}
+
+// copyMarker is GitHub's lane's marker of a delivery whose copy the hub cannot take whole: marker
+// is its payload.
+func copyMarker(t *testing.T, token string, marker contracts.GithubCIMarker) event {
+	t.Helper()
+	return onGitHubLane(laneMarkerOf(t, marker), marker.Repository, marker.Event, token)
 }
 
 func nestedRepo(body map[string]any) string {
@@ -442,38 +282,79 @@ func (r *rig) next(t *testing.T) Object {
 	return testwait.Receive(t, "the reader's next change", r.changes)
 }
 
-// stall blocks the delivery of the CI lane's workflow_run subscription in a change hook, on run 1
-// of acme/stall, and returns once it is blocked, with the release, which may run more than once.
-// While it holds, every workflow_run the CI lane carries waits in nats.go's pending list, which
-// counts the stalled delivery until its callback returns (nats.go's waitForMsgs), so the
-// pendingMessages-th message published after the stall is the first nats.go drops.
-func (r *rig) stall(t *testing.T) (release func()) {
+// stall publishes the event stalled makes, which moves the object stalled names, and blocks its
+// delivery in a change hook, and returns once it is blocked, with the release, which may run more
+// than once. While it holds, every message the subscription the event came on carries waits in
+// nats.go's pending list, which counts the stalled delivery until its callback returns (nats.go's
+// waitForMsgs), so the pendingLimitMessages-th message published on it after the stall is the
+// first nats.go drops.
+func (r *rig) stall(t *testing.T, stalled func(*testing.T) (event, Object)) (release func()) {
 	t.Helper()
-	held, blocked := make(chan struct{}), make(chan struct{})
+	e, held := stalled(t)
+	unblock, blocked := make(chan struct{}), make(chan struct{})
 	r.reader.OnChange(func(o Object) {
-		if o == (Object{Repo: "acme/stall", Kind: KindRun, ID: "1"}) {
+		if o == held {
 			close(blocked)
-			<-held
+			<-unblock
 		}
 	})
-	r.publish(t, lane(t, contracts.GithubWorkflowRun, runBody("acme/stall", 1, 1, "requested", base)))
+	r.publish(t, e)
 	testwait.Receive(t, "the stalled delivery", blocked)
 	var once sync.Once
-	release = func() { once.Do(func() { close(held) }) }
+	release = func() { once.Do(func() { close(unblock) }) }
 	t.Cleanup(release)
 	return release
 }
 
-// flood publishes n workflow_run deliveries of acme/flood on the CI lane, runs 1 to n.
-func (r *rig) flood(t *testing.T, n int) {
+// stalledRun is a workflow_run on the CI lane, the event a stall of that subscription holds, and
+// the run it moves.
+func stalledRun(t *testing.T) (event, Object) {
 	t.Helper()
-	for id := int64(1); id <= int64(n); id++ {
-		e := lane(t, contracts.GithubWorkflowRun, runBody("acme/flood", id, 1, "requested", base))
+	return lane(t, contracts.GithubWorkflowRun, runBody("acme/stall", 1, 1, "requested", base)), Object{Repo: "acme/stall", Kind: KindRun, ID: "1"}
+}
+
+// stalledStatus is a status copy on GitHub's lane, the event a stall of that subscription holds,
+// and the commit it moves.
+func stalledStatus(t *testing.T) (event, Object) {
+	t.Helper()
+	return copyOf(t, "status", "success", statusBody("acme/stall", sha, "success", base)), Object{Repo: "acme/stall", Kind: KindCommit, ID: sha}
+}
+
+// flood publishes n deliveries, the i-th of them nth(t, i) for i from 1 to n.
+func (r *rig) flood(t *testing.T, n int, nth func(*testing.T, int64) event) {
+	t.Helper()
+	for i := int64(1); i <= int64(n); i++ {
+		e := nth(t, i)
 		data, err := json.Marshal(e.item)
 		require.NoError(t, err)
 		require.NoError(t, r.admin.Publish(e.subject, data))
 	}
 	require.NoError(t, r.admin.Flush())
+}
+
+// floodRun is a workflow_run of run i of acme/flood on the CI lane, and floodStatus a status copy
+// of acme/flood's i-th commit on GitHub's lane.
+func floodRun(t *testing.T, i int64) event {
+	return lane(t, contracts.GithubWorkflowRun, runBody("acme/flood", i, 1, "requested", base))
+}
+
+func floodStatus(t *testing.T, i int64) event {
+	return copyOf(t, "status", "success", statusBody("acme/flood", fmt.Sprintf("%040x", i), "success", base))
+}
+
+// dropped is how many messages nats.go has dropped on the reader's subscription to subject, read
+// from that subscription alone.
+func (r *rig) dropped(t *testing.T, subject string) int {
+	t.Helper()
+	for _, sub := range r.reader.subs {
+		if sub.Subject == subject {
+			n, err := sub.Dropped()
+			require.NoError(t, err)
+			return n
+		}
+	}
+	t.Fatalf("the reader holds no subscription to %s", subject)
+	return 0
 }
 
 // samples is each sample of the series named name in the rig's exposition text, by the label text
@@ -509,9 +390,9 @@ func (r *rig) samples(t *testing.T, name string) map[string]float64 {
 // admitted it as and the subjects it subscribes.
 func (r *rig) connection(t *testing.T) (user string, subscriptions []string) {
 	t.Helper()
-	cid, err := r.reader.Conn().GetClientID()
+	cid, err := r.reader.nc.GetClientID()
 	require.NoError(t, err)
-	response, err := http.Get(r.server.MonitorURL() + "/connz?auth=1&subs=1&cid=" + strconv.FormatUint(cid, 10))
+	response, err := http.Get(r.hub.MonitorURL() + "/connz?auth=1&subs=1&cid=" + strconv.FormatUint(cid, 10))
 	require.NoError(t, err)
 	defer response.Body.Close()
 	require.Equal(t, http.StatusOK, response.StatusCode, "the hub's /connz")
