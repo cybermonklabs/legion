@@ -184,6 +184,7 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 				client:    rig.harness.client,
 				lane:      roleLane{forwards: newRoleForwarder(cfg), stopWatch: func() {}},
 				handovers: guards,
+				metrics:   rig.harness.metrics,
 			}, listenerLoops{})
 		}()
 		select {
