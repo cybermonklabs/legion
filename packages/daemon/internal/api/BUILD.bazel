@@ -191,6 +191,7 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/nulbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "//packages/envoy/steprecord",

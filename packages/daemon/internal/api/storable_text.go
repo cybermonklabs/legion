@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/nulbody"
 )
 
 // PostgreSQL's text and jsonb cannot hold U+0000, so the daemon's store keeps U+FFFD in its place
@@ -21,11 +21,11 @@ import (
 // unstorableJSON refuses the first string of the JSON value body holds - a member name or a
 // value, read in the order the body writes them, a repeated member's every copy among them - that
 // holds U+0000, naming it by its place in the body: planReason, tasks[0].text, or "body" for a
-// bare string. The walk is Dispatch's own (dispatchbody.NulInJSON), so the daemon and Dispatch
+// bare string. The walk is Dispatch's own (nulbody.NulInJSON), so the daemon and Dispatch
 // read a body's strings one way. It names the place and never the string, since a body can carry a
 // secret (refuseBadBody). The body decoded already (decodeJSON), so the walk reads it whole.
 func unstorableJSON(body []byte) error {
-	place, value, found := dispatchbody.NulInJSON(body)
+	place, value, found := nulbody.NulInJSON(body)
 	if !found {
 		return nil
 	}

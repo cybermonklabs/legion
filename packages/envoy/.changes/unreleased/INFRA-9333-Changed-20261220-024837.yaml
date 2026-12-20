@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatchbody.NulInJSON` moves to the new public package
+  `github.com/sjawhar/envoy/dispatchbody/nulbody`, with the same signature and the same answers. A
+  caller outside this module imports it from there; `dispatchbody` keeps `Check`, `IsDecisionBlock`
+  and its other declarations.
+time: 2026-12-20T02:48:37Z
+custom:
+  Issue: INFRA-9333

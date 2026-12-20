@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "nulbody",
+    srcs = ["nulbody.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchbody/nulbody",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/dispatch/text/nuljson"],
+)

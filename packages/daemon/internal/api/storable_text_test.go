@@ -24,7 +24,7 @@ func nulError(place string, at int) string {
 
 // The decoder of every request body refuses a string holding a NUL character, in strict mode and
 // in lenient, with the daemon's own refusal: the string's place in the body, as Dispatch's walk
-// finds it (dispatchbody.NulInJSON, whose own test holds every place it reads), and where in the
+// finds it (nulbody.NulInJSON, whose walk's own test holds every place it reads), and where in the
 // string the NUL stands, counted in code points as the daemon's caps count, never the string
 // itself. A character past the Basic Multilingual Plane counts once, where Dispatch's UTF-16 count
 // would count two. Lenient mode reads a member it ignores, and a member's name, the name written

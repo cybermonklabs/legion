@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,8 +85,8 @@ func finishesWithoutWaiting(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-func routeDeploy(program string, commit int) displaymodel.Deploy {
-	return displaymodel.Deploy{
+func routeDeploy(program string, commit int) Deploy {
+	return Deploy{
 		Repo: "acme/widgets", Program: program, Commit: fmt.Sprintf("%040d", commit),
 		DeployedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC).Add(time.Duration(commit) * time.Minute),
 		Source:     "route", RecordedBy: model.Actor{Kind: "system", ID: "deploy-test"},

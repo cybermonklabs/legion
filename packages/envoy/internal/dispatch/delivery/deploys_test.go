@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -143,7 +144,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if (got == nil) != (test.want == nil) || test.want != nil && *got != *test.want {
 				t.Fatalf("deploy attempt = %v, want %v", got, test.want)
 			}
-			wire, err := json.Marshal(deploys[0])
+			wire, err := json.Marshal(displaymodel.Deploy(deploys[0]))
 			if err != nil {
 				t.Fatal(err)
 			}

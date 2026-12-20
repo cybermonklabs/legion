@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -11,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -48,7 +48,9 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // FirstLineTree is the display tree of FirstLine, which this package never fills: the API fills
 // it for a caller that sends `Dispatch-Trees: 1`, beside the first line of every candidate but a
 // document's, whose first line is its file's name (api.writeAmbiguousID). It is absent wherever
-// FirstLine is.
+// FirstLine is. It holds the bytes as json.RawMessage, which displaymodel.DisplayTree is declared
+// as, so that this package does not import displaymodel and a change there does not reach the
+// tests of every package that reaches refs.
 //
 // FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
 // starts with being its first character, rather than as the whole text it starts, whose leading
@@ -64,17 +66,17 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind           string                   `json:"kind"`
-	ID             string                   `json:"id"`
-	Ref            string                   `json:"ref"`
-	IssueKey       string                   `json:"issue_key,omitempty"`
-	Document       string                   `json:"document,omitempty"`
-	FirstLine      string                   `json:"first_line,omitempty"`
-	FirstLinePiece bool                     `json:"-"`
-	FirstLineTree  displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
-	EditedAt       *time.Time               `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
-	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
+	Kind           string          `json:"kind"`
+	ID             string          `json:"id"`
+	Ref            string          `json:"ref"`
+	IssueKey       string          `json:"issue_key,omitempty"`
+	Document       string          `json:"document,omitempty"`
+	FirstLine      string          `json:"first_line,omitempty"`
+	FirstLinePiece bool            `json:"-"`
+	FirstLineTree  json.RawMessage `json:"first_line_tree,omitempty"`
+	EditedAt       *time.Time      `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time      `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor    `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {

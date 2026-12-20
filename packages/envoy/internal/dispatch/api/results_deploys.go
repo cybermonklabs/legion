@@ -182,7 +182,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return displaymodel.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, displaymodel.Deploy{
+	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, delivery.Deploy{
 		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
@@ -197,7 +197,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 		// and owes no event.
 		partialWriteRecipients(ctx)
 	}
-	return deploy, created, err
+	return displaymodel.Deploy(deploy), created, err
 }
 
 // listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=
@@ -239,16 +239,25 @@ func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
-	return repo, deploys, err
+	current, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
+	if err != nil {
+		return "", nil, err
+	}
+	// Made with its length rather than appended from nil, so that a repository with no deploy
+	// answers an empty list and not null.
+	deploys := make([]displaymodel.Deploy, len(current))
+	for index, deploy := range current {
+		deploys[index] = displaymodel.Deploy(deploy)
+	}
+	return repo, deploys, nil
 }
 
 type currentDeploysAnswer struct {
-	deploys []displaymodel.Deploy
+	deploys []delivery.Deploy
 	err     error
 }
 
-func programOf(check displaymodel.CheckBlock, deploys []displaymodel.Deploy) (string, string) {
+func programOf(check displaymodel.CheckBlock, deploys []delivery.Deploy) (string, string) {
 	if check.Program != "" {
 		return check.Program, ""
 	}
