@@ -282,8 +282,15 @@ func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return parseRequestSeries(t, recorder.Body.String())
+}
+
+// parseRequestSeries reads envoy_listener_requests_total from a /metrics exposition, keyed by its
+// credential and path labels.
+func parseRequestSeries(t *testing.T, exposition string) map[[2]string]int64 {
+	t.Helper()
 	series := map[[2]string]int64{}
-	scanner := bufio.NewScanner(strings.NewReader(recorder.Body.String()))
+	scanner := bufio.NewScanner(strings.NewReader(exposition))
 	for scanner.Scan() {
 		labels, ok := strings.CutPrefix(scanner.Text(), "envoy_listener_requests_total{")
 		if !ok {

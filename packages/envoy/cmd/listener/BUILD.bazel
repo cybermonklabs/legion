@@ -451,6 +451,7 @@ go_test(
         "heartbeat_writes_test.go",
         "held_answer_test.go",
         "host_stream_test.go",
+        "hub_entrance_test.go",
         "infra_stop_budget_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
