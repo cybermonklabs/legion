@@ -127,6 +127,9 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.readIssueCreate": {
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
+	"api.server.createIssueFrom": {
+		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
+	},
 	"api.FindNodeUnderIssue": {
 		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers an address that decodes to no node, a missing node and one the caller may not see alike"},
 	},
@@ -352,9 +355,9 @@ var runOnlyWrites = map[string]RouteStop{
 const runOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans, which writes nothing for a call made for no going run"
 
 // issuePatchStops are the run-only graph writes of PATCH /api/v2/issues/{key} (runOnlyWrites),
-// and the entries and rules of its close, its reopen and the marked status write it shares a core
-// with that no input of a step and no row a write of this server stores can make refuse, or whose
-// refusal is no answer of the call.
+// and the entries and rules of its close, its reopen, the marked status write and the outage
+// route's end it shares a core with that no input of a step and no row a write of this server
+// stores can make refuse, or whose refusal is no answer of the call.
 var issuePatchStops = withStops(runOnlyWrites, map[string]RouteStop{
 	"docs.Service.SettleIssueDocuments": {Reason: "the settlement a close runs before its transaction (settleIssueBeforeClose): one still short is logged and the close goes on, so no refusal of it is the call's answer"},
 	"docs.WriteAskResolution":           {Reason: askTransitionReason},
@@ -370,6 +373,8 @@ var issuePatchStops = withStops(runOnlyWrites, map[string]RouteStop{
 	"specform.ExtractDocument":       {Reason: reopenSpecFormReason},
 	"api.writeIDTaken": {Reason: "the unique index of event_write_ids, which only a marked status write (POST /api/v2/issues/{key}/status-writes) gives a write id: " +
 		"a PATCH carries none, so the index never refuses it"},
+	"api.outageEndWrite.prepare": {Reason: "the outage route's end, whose effect and recovery point the issue write checks only where the end sets them (issueWriteCall.outageEnd): " +
+		"a PATCH sets none, so no step reaches it"},
 })
 
 // reopenSpecFormReason is why the census does not count the form of The Spec on the PATCH: its
@@ -381,8 +386,9 @@ const reopenSpecFormReason = "a reopen's judgment of each withdrawn approval req
 // issueCreateStops are the entries and rules of POST /api/v2/issues that no input of a step and no
 // row a write of this server stores can make refuse: the nodes the server builds for the issue and
 // its spec, the spec's document work, which a create with no spec runs over an empty document and
-// a create with one reaches only past SeedText, which the judge names at-call, and the existence
-// read of the issue its advances name, which the create inserted before.
+// a create with one reaches only past SeedText, which the judge names at-call, the existence
+// read of the issue its advances name, which the create inserted before, and the outage route's
+// join, which only the hooks of an outage create reach.
 var issueCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes": {Reason: issueCreateNodesReason},
 	"graphstore.QueueCaused": {Reason: issueCreateNodesReason + "; and the spec's block index, which holds no block for a create with no spec, " +
@@ -390,6 +396,7 @@ var issueCreateStops = map[string]RouteStop{
 	"docs.Ledger.Commit":                   {Reason: "it commits the spec's version, an empty document for a create with no spec, which it cannot refuse; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
 	"docs.Service.IndexDocumentReferences": {Reason: "it indexes the spec's references, none for a create with no spec; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
 	"api.requireIssueForAdvances":          {Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
+	"api.server.outageJoin":                {Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
 }
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"

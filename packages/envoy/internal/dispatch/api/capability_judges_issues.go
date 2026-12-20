@@ -378,7 +378,7 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
-	create, err := s.readIssueCreate(ctx, q, writer, input)
+	create, err := s.readIssueCreate(ctx, q, writer, input, false)
 	if err != nil || create.existing != "" {
 		return nil, err
 	}
