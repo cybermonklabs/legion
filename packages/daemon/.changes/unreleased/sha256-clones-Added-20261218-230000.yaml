@@ -9,7 +9,10 @@ body: >-
   bound of the GitHub delta it shares. The workspace's bookmark, merged-head and
   root-commit reads and the leak guard take a 64-digit commit id, and a push from a SHA-256 clone
   with no public fork parent no longer warns that the parent was not read. `StreamCache` refuses a
-  git directory that is not there rather than making a SHA-1 one.
+  git directory that is not there rather than making a SHA-1 one. The read of origin's branches and
+  tags reads origin's capability advertisement first and sends its `ls-refs` request in the object
+  format origin advertises, since origin answers a request in no format with nothing for a SHA-256
+  repository.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: sha256-clones
