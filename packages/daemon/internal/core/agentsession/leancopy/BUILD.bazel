@@ -22,6 +22,7 @@ go_library(
 go_test(
     name = "leancopy_test",
     srcs = [
+        "compact_pairs_test.go",
         "copy_test.go",
         "gen_test.go",
         "lean_test.go",

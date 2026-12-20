@@ -5,8 +5,6 @@ package leancopy_test
 import (
 	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
-)
-
-// The fixed seeds TestStepAgreesWithLean compares, so each run compares the same events.
-const (
-	seedBase  uint64 = 9156
-	seedCount        = 600
-	runLength        = 80
 )
 
 // requireLean stops a comparison where no copy is linked. This file builds only with the tag
@@ -125,31 +116,6 @@ func runs() []run {
 	return out
 }
 
-// schedules are the saved schedules of testdata/schedules, by file name.
-func schedules(t testing.TB) map[string]run {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("testdata", "schedules", "*.sched"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) == 0 {
-		t.Fatal("UNKNOWN: testdata/schedules holds no saved schedule, so no saved schedule was compared")
-	}
-	out := map[string]run{}
-	for _, file := range files {
-		text, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		start, events, err := leancopy.ParseSchedule(string(text))
-		if err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
-		out[filepath.Base(file)] = run{start: start, events: events}
-	}
-	return out
-}
-
 // Each event and effect type, which the comparison must have seen answered alike at least once: a
 // comparison that never reached a branch of Step says nothing of it.
 var stepTypes = []any{
@@ -157,9 +123,10 @@ var stepTypes = []any{
 	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
 	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
 	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
-	agentsession.CompactFailed{},
+	agentsession.CompactFailed{}, agentsession.CloseRequested{}, agentsession.LimitReached{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
+	agentsession.CompactSkipped{},
 	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
 }
 

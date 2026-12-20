@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -49,21 +47,29 @@ func (s *session) callModel(e core.CallModel) error {
 	if err := s.compactIfFull(); err != nil {
 		return err
 	}
-	first := s.routes[0]
-	current := reqctx.WindowHead(s.reqHead, tools.Specs(s.allowed))
-	req, err := reqctx.Build(current, s.window, reqctx.Target{API: first.Model.Endpoint.Kind, Model: first.Model.ID})
-	if err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
-	}
-	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+	// Every route's request is built from the window as it stands now, so the one request_seq
+	// recorded on each attempt names what each was sent.
+	window, requestSeq := s.window, s.fed
+	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	req.OnText = func(text string) error {
-		live.Delta(sid, turn, step, false, text)
-		return nil
+	build := func(route modelcall.Route) (modelcall.Request, error) {
+		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+		if err != nil {
+			return req, err
+		}
+		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+		req.OnText = func(text string) error {
+			live.Delta(sid, turn, step, false, text)
+			return nil
+		}
+		req.OnWait = func(until time.Time) {
+			live.Wait(sid, turn, until, "the provider's rate limit")
+		}
+		return req, nil
 	}
-	req.OnWait = func(until time.Time) {
-		live.Wait(sid, turn, until, "the provider's rate limit")
+	if _, err := build(s.routes[0]); err != nil {
+		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
@@ -73,12 +79,12 @@ func (s *session) callModel(e core.CallModel) error {
 	go func() {
 		defer cancel()
 		var written []int64
-		out, err := client.Call(ctx, routes, req, func(a modelcall.Attempt) error {
+		out, err := client.Call(ctx, routes, build, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
 				return nil
 			}
 			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step)
-			ev, err := modelcall.ReplyEvent(turn, step, a)
+			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
 			if err != nil {
 				return err
 			}
@@ -121,7 +127,7 @@ func (s *session) failReply(e core.CallModel, cause error) error {
 	if len(s.routes) > 0 {
 		a.Route = s.routes[0]
 	}
-	ev, err := modelcall.ReplyEvent(int(e.Turn), int(e.Step), a)
+	ev, err := modelcall.ReplyEvent(int(e.Turn), int(e.Step), s.fed, a)
 	if err != nil {
 		return err
 	}
@@ -144,7 +150,7 @@ func (s *session) compactIfFull() error {
 	if s.d.cfg.CompactAt <= 0 || s.state.Compacting || s.estimate() <= s.d.cfg.CompactAt {
 		return nil
 	}
-	effects := s.apply(core.ContextFull{Method: string(compactOrder[0])})
+	effects := s.apply(core.ContextFull{})
 	for _, eff := range effects {
 		if err := s.do(eff); err != nil {
 			return err
@@ -171,64 +177,88 @@ func (s *session) estimate() int {
 }
 
 // compact writes the checkpoint Step asked for: the items that open the next window, by the
-// method asked for or, when it is not run here or fails, the next of the order, ending with shake,
-// which calls no model; and the core's state after the event at CoversTo. When no method produced
-// a checkpoint, Step learns it, and ends a running turn with context_overflow.
+// methods of the definition's compaction order for the request in turn until one produces them,
+// the core's state after the event at CoversTo, the head of the next window, and each method that
+// fell through, with why and what it spent. When none does, it writes one compaction_failed, which
+// tells Step, and so ends a running turn with context_overflow.
 func (s *session) compact(e core.Compact) error {
-	for _, method := range methodsFrom(event.Method(e.Method)) {
-		items, err := s.windowItems(method, e.CoversTo)
+	order := s.def.CompactionOrder(event.Method(e.Method))
+	var attempts []event.Attempt
+	var spent event.Usage
+	for _, method := range order {
+		items, usage, err := s.windowItems(method, e.CoversTo)
+		spent = addUsage(spent, usage)
 		if err != nil {
 			if s.isLost(err) {
 				return err
 			}
-			s.d.cfg.Logger.Warn("driver: compaction method failed; trying the next", "session", s.id, "method", method, "error", err)
+			s.d.cfg.Logger.Warn("driver: compaction method fell through", "session", s.id, "method", method, "error", err)
+			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
 			continue
 		}
 		ev, err := reqctx.Checkpoint(method, e.CoversTo, items, core.EncodeState(s.stateAt(e.CoversTo)), s.newWindowHead())
 		if err != nil {
 			return err
 		}
+		if attempts != nil {
+			cp, err := event.Decode[event.Checkpoint](ev.Body)
+			if err != nil {
+				return err
+			}
+			cp.Attempts = attempts
+			if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
+				return err
+			}
+		}
 		return s.writeEvent(ev)
 	}
-	s.step(core.CompactFailed{})
-	return nil
+	if order == nil {
+		order = []event.Method{}
+	}
+	if attempts == nil {
+		attempts = []event.Attempt{}
+	}
+	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: attempts, Usage: spent,
+		Reason: "no method of the order produced a checkpoint"})
 }
 
-// methodsFrom is the compaction order from method on, with shake last if method comes after it.
-func methodsFrom(method event.Method) []event.Method {
-	i := slices.Index(compactOrder, method)
-	if i < 0 {
-		return compactOrder
-	}
-	out := slices.Clone(compactOrder[i:])
-	if !slices.Contains(out, event.MethodShake) {
-		out = append(out, event.MethodShake)
-	}
-	return out
-}
-
-func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item, error) {
+// windowItems runs one compaction method, and answers what its model calls spent.
+func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 	switch method {
 	case event.MethodShake:
-		return reqctx.Shake(s.window, coversTo, reqctx.ShakeOptions{MinBytes: s.d.cfg.ShakeMinBytes})
+		items, err := reqctx.Shake(s.window, coversTo, reqctx.ShakeOptions{MinBytes: s.d.cfg.ShakeMinBytes})
+		return items, event.Usage{}, err
 	case event.MethodSoft:
-		return reqctx.Soft(s.ctx(), s.window, coversTo, s.summarize)
+		var spent event.Usage
+		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, func(ctx context.Context, req modelcall.Request) (string, error) {
+			summary, usage, err := s.summarize(ctx, req)
+			spent = addUsage(spent, usage)
+			return summary, err
+		})
+		return items, spent, err
 	}
-	return nil, fmt.Errorf("compaction method %q is not run in this release", method)
+	return nil, event.Usage{}, fmt.Errorf("this release does not run the compaction method %q", method)
 }
 
-// summarize asks the session's models for a soft compaction's summary.
-func (s *session) summarize(ctx context.Context, req modelcall.Request) (string, error) {
+// summarize asks the session's models for a soft compaction's summary, and answers what the
+// attempts spent.
+func (s *session) summarize(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
 	if s.setupErr != nil {
-		return "", s.setupErr
+		return "", event.Usage{}, s.setupErr
 	}
 	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, req, nil)
+	out, err := s.client().Call(ctx, s.routes, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+	var spent event.Usage
+	for _, a := range out.Attempts {
+		u := a.Result.Step.Usage
+		spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
+			Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
+	}
 	if err != nil {
-		return "", err
+		return "", spent, err
 	}
 	if out.Answer == nil {
-		return "", fmt.Errorf("no model wrote the summary: %s", out.Code)
+		return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
 	}
 	var b strings.Builder
 	for _, block := range out.Answer.Result.Step.Blocks {
@@ -236,5 +266,5 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 			b.WriteString(block.Text)
 		}
 	}
-	return b.String(), nil
+	return b.String(), spent, nil
 }

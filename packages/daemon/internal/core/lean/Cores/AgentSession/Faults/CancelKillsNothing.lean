@@ -20,19 +20,19 @@ def stepNoKill (s : State) (e : Event) : State × List Effect :=
 def running : State :=
   { (default : State) with
     seq := 5, turn := 1, phase := .running, step := 1, taken := [1],
-    calls := [⟨"a", .executor, 1, .started, 3, 0⟩] }
+    calls := [⟨"a", .executor, 1, .started, 3, 0, false⟩] }
 
 theorem breaks_cancelKillsRunning : ¬ CancelKillsRunning stepNoKill := by
   intro h
   have := (h.1 running 6 (by decide) (by decide) (Or.inr (by decide)) (by decide)).1
-    ⟨"a", .executor, 1, .started, 3, 0⟩ (by decide) (by decide)
+    ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 
 /-- The control: the copy's cancel kills "a" and the fault's does not. -/
 theorem valid :
-    (step running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"], .killTool "a"] ∧
-      (stepNoKill running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"]] := by
+    (step running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"] .cancelled, .killTool "a"] ∧
+      (stepNoKill running (.cancelRequested 6)).2 = [.applyCancel 1 ["a"] .cancelled] := by
   decide
 
 /--

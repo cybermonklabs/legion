@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -37,7 +36,7 @@ func (s *session) do(eff core.Effect) error {
 		for i, id := range e.Kill {
 			killed[i] = string(id)
 		}
-		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed})
+		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
@@ -48,9 +47,12 @@ func (s *session) do(eff core.Effect) error {
 	case core.EndTurn:
 		model, usage := s.turnFacts(int(s.state.Turn))
 		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: logCode(e.Code), Model: model,
-			Usage: usage, InputSeqs: seqs(e.Inputs)})
+			Usage: usage, InputSeqs: seqs(e.Inputs), EndedBy: string(e.EndedBy)})
 	case core.Compact:
 		return s.compact(e)
+	case core.CompactSkipped:
+		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
+			Reason: e.Reason})
 	case core.EndSession:
 		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
 			return err
@@ -100,7 +102,7 @@ func (s *session) planTool(e core.PlanTool) error {
 	if !ok {
 		return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
 	}
-	planned, _ := tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
 	for _, c := range s.state.Calls {
 		if c.ID == e.Call {
 			planned.Turn = int(c.Turn)
@@ -146,24 +148,38 @@ func (s *session) runTool(call core.CallID) error {
 }
 
 // afterFailedRun settles a Run whose failure says nothing of whether the call started, such as a
-// dropped connection to an executor apart. A Run is sent at most once per call and epoch, since a
+// dropped connection to an executor apart, or an executor that restarted and dropped the starting
+// record of a toolwrap that died with it. A Run is sent at most once per call and epoch, since a
 // second one whose first reached toolwrap would start the tool twice, so the driver asks the
-// executor instead, behind the Run in the session's command slot: a call it holds runs or ran, and
-// its result comes; one it does not hold never started, and is answered as such.
+// executor where each of the session's open calls on it stands, behind the Run in the session's
+// command slot: a call it holds runs or ran, and its result comes; one it does not hold is shown
+// to the model as one that may have run.
 func (s *session) afterFailedRun(ex executor.Commander, call core.CallID, runErr error) error {
-	s.d.cfg.Logger.Warn("driver: run failed; asking the executor where the call stands", "session", s.id, "call", call, "error", runErr)
-	rec, err := ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: []string{string(call)}})
+	s.d.cfg.Logger.Warn("driver: run failed; asking the executor where the open calls stand", "session", s.id, "call", call, "error", runErr)
+	open := []string{string(call)}
+	for _, c := range s.state.Calls {
+		if c.ID != call && c.Placement == core.PlaceExecutor && (c.Status == core.Planned || c.Status == core.Started) &&
+			s.startedOn[c.ID] == s.workspace.ExecutorID {
+			open = append(open, string(c.ID))
+		}
+	}
+	rec, err := ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: open})
 	if err != nil {
-		return fmt.Errorf("reconcile call %s after its run failed (%v): %w", call, runErr, err)
+		return fmt.Errorf("reconcile the open calls after call %s's run failed (%v): %w", call, runErr, err)
 	}
 	if err := s.catchUp(); err != nil {
 		return err
 	}
-	if s.callStatus(call) != core.Planned || slices.Contains(rec.Live, string(call)) || slices.Contains(rec.Exited, string(call)) {
-		return nil
+	for _, id := range rec.Missing {
+		if st := s.callStatus(core.CallID(id)); st != core.Planned && st != core.Started {
+			continue
+		}
+		if err := s.write(event.KindToolResult, event.ToolResult{CallID: id, Status: event.StatusMayHaveRun,
+			Result: event.TextResult(mayHaveRunText, true)}); err != nil {
+			return err
+		}
 	}
-	return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-		Result: event.TextResult(fmt.Sprintf("The executor could not start this call: %v", runErr), true)})
+	return nil
 }
 
 func (s *session) callStatus(call core.CallID) core.CallStatus {
@@ -187,15 +203,29 @@ func (s *session) toolEnv() map[string]string {
 }
 
 // runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
-// refused with its reason, and writes the result.
+// refused with its reason, and writes the result. A call that runs is started first by a fenced
+// tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
+// call started with no result, which the next driver shows as may-have-run rather than run again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	var result event.CallToolResult
-	if _, problem := tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
 		result = event.TextResult(problem.Error(), true)
 	} else {
-		s.callID = plan.CallID
-		r, err := tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.Name, plan.Args)
-		s.callID = ""
+		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
+		if err != nil {
+			return err
+		}
+		if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
+			return err
+		}
+		if err := s.catchUp(); err != nil {
+			return err
+		}
+		if s.callStatus(core.CallID(plan.CallID)) != core.Started {
+			// Its turn's cancel closed it first.
+			return nil
+		}
+		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {
 		case errors.As(err, &refused):

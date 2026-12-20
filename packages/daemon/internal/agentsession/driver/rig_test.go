@@ -80,10 +80,14 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	}
 	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, agents: map[string][]byte{},
 		ws: &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
+	registry, err := tools.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.exec, err = executor.New(executor.Config{
 		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(),
 		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1"},
-		Resolve: tools.Resolver(self), Log: l, Start: procgroup.NoReaper,
+		Resolve: registry.Resolver(self), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	})
 	if err != nil {

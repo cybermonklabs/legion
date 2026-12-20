@@ -25,6 +25,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return toolStarted(advance(s, e.Seq), e), nil
 	case ToolResult:
 		return toolResult(advance(s, e.Seq), e)
+	case LimitReached:
+		return limitReached(s, e.Turn)
 	}
 	seq := seqOf(e)
 	if seq <= s.Seq {
@@ -42,6 +44,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return toolPlanned(s, e)
 	case CancelRequested:
 		return cancelRequested(s)
+	case CloseRequested:
+		return closeRequested(s)
 	case CancelApplied:
 		return cancelApplied(s, e)
 	case TurnEnded:
@@ -82,6 +86,8 @@ func seqOf(e Event) int64 {
 	case ToolPlanned:
 		return e.Seq
 	case CancelRequested:
+		return e.Seq
+	case CloseRequested:
 		return e.Seq
 	case CancelApplied:
 		return e.Seq
@@ -133,7 +139,7 @@ func turnStarted(s State, e TurnStarted) (State, []Effect) {
 	}
 	s.Phase = Running
 	if s.Cancel != CancelNone {
-		return endTurn(s, CodeCancelled)
+		return endTurn(s, s.Code)
 	}
 	return callModel(s)
 }
@@ -147,10 +153,16 @@ func callModel(s State) (State, []Effect) {
 }
 
 func endTurn(s State, code TurnCode) (State, []Effect) {
+	return endTurnBy(s, code, "")
+}
+
+// endTurnBy ends the turn with code, by the result of call by, or by nothing where by is "".
+func endTurnBy(s State, code TurnCode, by CallID) (State, []Effect) {
 	s.Phase = Ending
 	s.Code = code
+	s.EndedBy = by
 	s.Calling = false
-	return s, []Effect{EndTurn{Code: code, Inputs: s.Taken}}
+	return s, []Effect{EndTurn{Code: code, Inputs: s.Taken, EndedBy: by}}
 }
 
 func reply(s State, e Reply) (State, []Effect) {
@@ -187,6 +199,7 @@ func toolPlanned(s State, e ToolPlanned) (State, []Effect) {
 	s.Calls = mapCalls(s.Calls, func(c Call) Call {
 		if c.ID == e.Call && c.Status == Planning {
 			c.Status = Planned
+			c.EndsTurn = e.EndsTurn
 		}
 		return c
 	})
@@ -233,58 +246,131 @@ func tombstone(s State, id CallID, seq int64) Call {
 	return Call{ID: id, Turn: s.Turn, Status: Done, Opened: seq, Closed: seq}
 }
 
-// afterClose moves the running turn on once it waits on nothing: its next model call, or its end
-// under a cancel.
+// afterClose moves the running turn on once it waits on nothing: its end under a cancel or a
+// limit, its end by a call that ends the turn, or else its next model call.
 func afterClose(s State) (State, []Effect) {
 	if s.Phase != Running || s.Calling || anyOpen(s.Calls) {
 		return s, nil
 	}
 	if s.Cancel != CancelNone {
-		return endTurn(s, CodeCancelled)
+		return endTurn(s, s.Code)
+	}
+	if by, ok := endsBy(s.Calls, s.Turn); ok {
+		return endTurnBy(s, CodeDone, by)
 	}
 	return callModel(s)
 }
 
-func cancelRequested(s State) (State, []Effect) {
+// endsBy is the first call of the turn whose result is in and ends the turn.
+func endsBy(calls []Call, turn int64) (CallID, bool) {
+	for _, c := range calls {
+		if c.Turn == turn && c.EndsTurn && c.Status == Done {
+			return c.ID, true
+		}
+	}
+	return "", false
+}
+
+// stopTurn stops the starting or running turn with code: it writes cancel_applied with the code,
+// kills each call that may have a process, runs no call after it, and ends the turn with the code
+// once no call is open (at once when none is). A cancel, a cost limit and a failed compaction stop
+// a turn this way, so the log records each and refuses a later tool_started of the turn.
+func stopTurn(s State, code TurnCode) (State, []Effect) {
 	if (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
 	}
 	kill := killList(s.Calls)
 	s.Cancel = Cancelling
+	s.Code = code
 	s.Calling = false
-	effects := []Effect{ApplyCancel{Turn: s.Turn, Kill: kill}}
+	effects := []Effect{ApplyCancel{Turn: s.Turn, Kill: kill, Code: code}}
 	for _, id := range kill {
 		effects = append(effects, KillTool{Call: id})
 	}
 	if s.Phase == Running && !anyOpen(s.Calls) {
 		var end []Effect
-		s, end = endTurn(s, CodeCancelled)
+		s, end = endTurn(s, code)
 		effects = append(effects, end...)
 	}
 	return s, effects
 }
 
+func cancelRequested(s State) (State, []Effect) {
+	return stopTurn(s, CodeCancelled)
+}
+
+// cancelApplied follows a cancel_applied of the current turn, with or without a standing cancel: a
+// replay reads the cancel_applied of a limit or a failed compaction without the driver event that
+// led to it. It closes each call of the turn that never started.
 func cancelApplied(s State, e CancelApplied) (State, []Effect) {
-	if s.Cancel != Cancelling || e.Turn != s.Turn {
+	if s.Phase == Idle || s.Cancel == Cancelled || e.Turn != s.Turn {
 		return s, nil
 	}
 	s.Cancel = Cancelled
-	s.Calls = mapCalls(s.Calls, func(c Call) Call {
-		if c.Status == Planning || c.Status == Planned {
-			c.Status = Done
-			c.Closed = e.Seq
-		}
-		return c
-	})
+	s.Code = e.Code
+	s.Calling = false
+	s.Calls = closeUnstarted(s.Calls, e.Seq)
 	return afterClose(s)
 }
 
-func turnEnded(s State, e TurnEnded) (State, []Effect) {
-	if s.Phase != Ending || e.Turn != s.Turn {
+// closeRequested cancels an open turn as a cancel does and ends the session when the turn ends,
+// at once when no turn is open.
+func closeRequested(s State) (State, []Effect) {
+	if s.Session != SessionOpen {
 		return s, nil
 	}
+	switch s.Phase {
+	case Idle:
+		return endSessionClosed(s)
+	case Ending:
+		s.Session = SessionClosing
+		return s, nil
+	}
+	s.Session = SessionClosing
+	return cancelRequested(s)
+}
+
+func endSessionClosed(s State) (State, []Effect) {
+	s.Session = SessionEnding
+	s.EndCode = CodeClosed
+	s.Waiting = nil
+	return s, []Effect{EndSession{Code: CodeClosed}}
+}
+
+// limitReached stops the turn that reached its cost limit, with cost_limit.
+func limitReached(s State, turn int64) (State, []Effect) {
+	if turn != s.Turn {
+		return s, nil
+	}
+	return stopTurn(s, CodeCostLimit)
+}
+
+// closeUnstarted closes each call that never started, at seq.
+func closeUnstarted(calls []Call, seq int64) []Call {
+	return mapCalls(calls, func(c Call) Call {
+		if c.Status == Planning || c.Status == Planned {
+			c.Status = Done
+			c.Closed = seq
+		}
+		return c
+	})
+}
+
+// turnEnded follows a fenced turn_ended of the current turn whatever the turn's phase: it is an
+// earlier holder's decision, which a replay reads without the driver events that led to it (a
+// limit, a failed compaction). It closes each call of the turn that never started.
+func turnEnded(s State, e TurnEnded) (State, []Effect) {
+	if s.Phase == Idle || e.Turn != s.Turn {
+		return s, nil
+	}
+	s.Calls = closeUnstarted(s.Calls, e.Seq)
+	s.Code = e.Code
+	s.Calling = false
 	s.Phase = Idle
 	s.Taken = nil
+	if s.Session == SessionClosing {
+		return endSessionClosed(s)
+	}
 	if s.Parent != "" && s.Session == SessionOpen {
 		s.Session = SessionEnding
 		s.EndCode = e.Code
@@ -326,16 +412,13 @@ func sessionEnded(s State) (State, []Effect) {
 	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
 }
 
-// compactFailed drops the Compact still owed, and ends a running turn with context_overflow; with
-// none running, the next input tries again.
+// compactFailed drops the Compact still owed, and stops a starting or running turn with
+// context_overflow as a cancel does; with none open, the next input tries again.
 func compactFailed(s State) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
-	if s.Phase == Running {
-		return endTurn(s, CodeContextOverflow)
-	}
-	return s, nil
+	return stopTurn(s, CodeContextOverflow)
 }
 
 func contextFull(s State, method string) (State, []Effect) {
@@ -343,8 +426,8 @@ func contextFull(s State, method string) (State, []Effect) {
 		return s, nil
 	}
 	b := boundary(s)
-	if b <= s.Floor || !validBoundary(s.Calls, b) {
-		return s, nil
+	if b <= s.Floor || b > s.Seq || !validBoundary(s.Calls, b) {
+		return s, []Effect{CompactSkipped{Reason: ReasonNothingToCompact}}
 	}
 	s.Compacting = true
 	s.Method = method
@@ -417,21 +500,21 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	if len(calls) == 0 {
 		calls = nil
 	}
-	keep := s.Compacting && s.Floor < s.CoversTo && validBoundary(s.Calls, s.CoversTo)
+	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect
 	if s.Phase == Starting {
 		effects = append(effects, StartTurn{Turn: s.Turn, Inputs: s.Taken})
 	}
 	if s.Cancel == Cancelling {
-		effects = append(effects, ApplyCancel{Turn: s.Turn, Kill: killList(calls)})
+		effects = append(effects, ApplyCancel{Turn: s.Turn, Kill: killList(calls), Code: s.Code})
 	}
 	effects = append(effects, callEffects...)
 	switch {
 	case s.Phase == Running && s.Calling:
 		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
 	case s.Phase == Ending:
-		effects = append(effects, EndTurn{Code: s.Code, Inputs: s.Taken})
+		effects = append(effects, EndTurn{Code: s.Code, Inputs: s.Taken, EndedBy: s.EndedBy})
 	}
 	if keep {
 		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
