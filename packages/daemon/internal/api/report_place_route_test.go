@@ -516,6 +516,7 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 1)},
 		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
 	f.owes("tester")
+	f.loggedRefusals(key, "step/3", "entry=1")
 }
 
 // routeReturnFlow is LEGION-302: task a walks alpha, beta, gamma and stands at step 3, with
@@ -567,6 +568,7 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 		}
 		f.refusedUnspent("beta's pass of its earlier run of a's step 2 while a waits for its agent there", "beta", routeVerdict("pass", headSHA),
 			"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("beta", 2, f.key))
+		f.loggedRefusals(f.key, "step/2", `run="a step/2#1"`, "entry=1")
 		if owed := f.owes("beta"); owed.Owes {
 			t.Errorf("beta's claim owes %q after the refusal, want nothing", owed.Work)
 		}
@@ -596,4 +598,17 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 				answer.code, answer.body, standingBefore, f.standing("a"))
 		}
 	})
+}
+
+// loggedRefusals holds the log to one completion line for each of the two sends refusedUnspent
+// made, each naming the code HANDOFF_NOT_CURRENT_STEP, the issue key, task a, the place a stands at
+// and each of names: the line a count of the release's refused reports reads.
+func (f *routeFlow) loggedRefusals(key, place string, names ...string) {
+	f.t.Helper()
+	want := append([]string{`msg="api: handoff completion answered"`, "code=HANDOFF_NOT_CURRENT_STEP", "issue=" + key, "task=a",
+		"place=" + place}, names...)
+	if lines := f.h.serverLog.lines(want...); len(lines) != 2 {
+		f.t.Errorf("the log holds %d completion lines naming %q, want 2, one for each send: %q",
+			len(lines), want, f.h.serverLog.lines(`msg="api: handoff completion answered"`))
+	}
 }
