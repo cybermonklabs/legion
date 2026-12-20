@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -57,17 +58,15 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// toolwrapEnv makes this package's test binary `legion harness toolwrap`, as the executor's own
-// tests do: the executor of a world starts the binary with it as its toolwrap. toolwrapEOFEnv names
-// the directory where the test makes a toolwrap read the end of its input (toolwrapStdin).
-const (
-	toolwrapEnv    = "LEGION_SIM_TEST_TOOLWRAP"
-	toolwrapEOFEnv = "LEGION_SIM_TEST_TOOLWRAP_EOF"
-)
+// The executor of a world starts this package's test binary as its toolwrap, through a link named
+// executor.ToolwrapName in a directory of the machine's own: the executor gives toolwrap an empty
+// environment, so the binary knows it is toolwrap by its name, and finds the directory where the
+// test makes a toolwrap read the end of its input (toolwrapStdin) beside the link, as toolwrapEOF.
+const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(toolwrapEnv) == "1" {
-		os.Exit(executor.Toolwrap(&toolwrapStdin{dir: os.Getenv(toolwrapEOFEnv)}, os.Stdout))
+	if filepath.Base(os.Args[0]) == executor.ToolwrapName {
+		os.Exit(toolwrap.Main(&toolwrapStdin{dir: filepath.Join(filepath.Dir(os.Args[0]), toolwrapEOF)}, os.Stdout))
 	}
 	os.Exit(m.Run())
 }
@@ -87,7 +86,7 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 		n, err := os.Stdin.Read(p)
 		r.line = append(r.line, p[:n]...)
 		if i := bytes.IndexByte(r.line, '\n'); i >= 0 {
-			var spec executor.Spec
+			var spec toolwrap.Spec
 			_ = json.Unmarshal(r.line[:i], &spec)
 			r.call = spec.Call + "?"
 		}
@@ -424,10 +423,11 @@ type machine struct {
 	t    *testing.T
 	dir  string
 	work string
-	// eof is where the test makes an orphan toolwrap read the end of its input (toolwrapStdin).
-	eof   string
-	tools *tools
-	log   *execLog
+	// toolwrap is the link to this test binary the executor starts as its toolwrap, and eof the
+	// directory beside it where the test makes an orphan toolwrap read the end of its input.
+	toolwrap, eof string
+	tools         *tools
+	log           *execLog
 
 	// mu holds the executor in service: each driver command holds it read-locked from start to
 	// end, so stop, which takes it to write, waits for the commands in flight, and an executor
@@ -482,7 +482,19 @@ func (m *machine) newest(sid uuid.UUID) (int64, error) {
 
 func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	t.Helper()
-	m := &machine{t: t, dir: t.TempDir(), work: t.TempDir(), eof: t.TempDir(), tools: tl, log: log}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	m := &machine{t: t, dir: t.TempDir(), work: t.TempDir(), toolwrap: filepath.Join(bin, executor.ToolwrapName),
+		eof: filepath.Join(bin, toolwrapEOF), tools: tl, log: log}
+	if err := os.Symlink(self, m.toolwrap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(m.eof, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	m.start()
 	t.Cleanup(func() {
 		if ex := m.stop(); ex != nil {
@@ -496,13 +508,8 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 // start opens an executor over the machine's directory, which resumes every call its records hold.
 func (m *machine) start() {
 	m.t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		m.t.Fatal(err)
-	}
 	ex, err := executor.New(executor.Config{
-		ID: "sim-executor", Dir: m.dir, Workdir: m.work,
-		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1", toolwrapEOFEnv + "=" + m.eof},
+		ID: "sim-executor", Dir: m.dir, Workdir: m.work, Toolwrap: m.toolwrap,
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
@@ -555,8 +562,8 @@ func (m *machine) killAll() {
 }
 
 // records is every record the machine holds.
-func (m *machine) records() []executor.Record {
-	var out []executor.Record
+func (m *machine) records() []toolwrap.Record {
+	var out []toolwrap.Record
 	sessions, _ := os.ReadDir(m.dir)
 	for _, s := range sessions {
 		if !s.IsDir() {
@@ -571,7 +578,7 @@ func (m *machine) records() []executor.Record {
 			if err != nil {
 				continue
 			}
-			var rec executor.Record
+			var rec toolwrap.Record
 			if json.Unmarshal(data, &rec) == nil {
 				out = append(out, rec)
 			}
@@ -581,12 +588,12 @@ func (m *machine) records() []executor.Record {
 }
 
 // record is the machine's record of call, nil for none.
-func (m *machine) record(sid uuid.UUID, call string) *executor.Record {
+func (m *machine) record(sid uuid.UUID, call string) *toolwrap.Record {
 	data, err := os.ReadFile(filepath.Join(m.dir, sid.String(), call+".json"))
 	if err != nil {
 		return nil
 	}
-	var rec executor.Record
+	var rec toolwrap.Record
 	if json.Unmarshal(data, &rec) != nil {
 		return nil
 	}

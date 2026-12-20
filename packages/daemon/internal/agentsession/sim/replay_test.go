@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -373,7 +374,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		return within("the record of "+c+" says its tool exited", func() bool {
 			rec := r.m.record(r.sid, c)
-			return rec != nil && rec.State == executor.StateExited
+			return rec != nil && rec.State == toolwrap.StateExited
 		})
 	case "exCollect":
 		c := str(mustPick(st, "c"))
@@ -447,7 +448,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		return within("the orphan toolwrap of "+c+" to record it not_started", func() bool {
 			rec := r.m.record(r.sid, c)
-			return rec != nil && rec.State == executor.StateExited && rec.Ended == executor.EndedNotStarted
+			return rec != nil && rec.State == toolwrap.StateExited && rec.Ended == toolwrap.EndedNotStarted
 		})
 	case "toolwrapDie":
 		c := str(mustPick(st, "c"))
@@ -467,7 +468,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		// markLost records a call whose toolwrap died before the gate opened not_started.
 		return within("the executor to record "+c+" not_started", func() bool {
 			now := r.m.record(r.sid, c)
-			return now != nil && now.State == executor.StateExited && now.Ended == executor.EndedNotStarted
+			return now != nil && now.State == toolwrap.StateExited && now.Ended == toolwrap.EndedNotStarted
 		})
 	}
 	return fmt.Errorf("no harness step for the model's action %s", st.Action)
@@ -794,19 +795,19 @@ func procAlive(pid int) bool {
 func (r *replayRun) recordState(call, busy string) string {
 	rec := r.m.record(r.sid, call)
 	switch {
-	case rec == nil, rec.State == executor.StateExited && r.forgotten[call]:
+	case rec == nil, rec.State == toolwrap.StateExited && r.forgotten[call]:
 		return "none"
-	case rec.State == executor.StateStarting && (call == busy || procAlive(rec.Supervisor)):
+	case rec.State == toolwrap.StateStarting && (call == busy || procAlive(rec.Supervisor)):
 		return "starting"
-	case rec.State == executor.StateStarting:
+	case rec.State == toolwrap.StateStarting:
 		return "none"
-	case rec.State == executor.StateExited && rec.Ended == executor.EndedNotStarted:
+	case rec.State == toolwrap.StateExited && rec.Ended == toolwrap.EndedNotStarted:
 		return "not_started"
-	case rec.State == executor.StateRunning:
+	case rec.State == toolwrap.StateRunning:
 		return "running"
-	case rec.State == executor.StateExited && rec.Ended == executor.EndedCancelled:
+	case rec.State == toolwrap.StateExited && rec.Ended == toolwrap.EndedCancelled:
 		return "cancelled"
-	case rec.State == executor.StateExited && rec.Ended == "" && rec.ExitCode != nil && *rec.ExitCode == 0:
+	case rec.State == toolwrap.StateExited && rec.Ended == "" && rec.ExitCode != nil && *rec.ExitCode == 0:
 		return "ok"
 	}
 	return fmt.Sprintf("%s(ended %q, exit %v)", rec.State, rec.Ended, rec.ExitCode)

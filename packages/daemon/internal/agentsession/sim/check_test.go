@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
 // observed is what a simulation saw of one session's run besides its log.
@@ -43,7 +44,7 @@ func newObserved() *observed {
 // markView is the executor's record of a call when its may_have_run was written, nil for none,
 // and whether the toolwrap it names lived.
 type markView struct {
-	rec   *executor.Record
+	rec   *toolwrap.Record
 	alive bool
 }
 
@@ -268,7 +269,7 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		// The schedules never mark a call whose starting record's toolwrap lives (the executor runs
 		// in this process and leaves no starting record behind a marking); the replay's comparison
 		// with the model covers that case.
-		if v := o.marked[id]; v.rec != nil && (v.rec.State != executor.StateStarting || v.alive) {
+		if v := o.marked[id]; v.rec != nil && (v.rec.State != toolwrap.StateStarting || v.alive) {
 			add("MayHaveRunOnlyWithoutRecord", "call %s was marked may-have-run while the executor's record said %s (toolwrap alive %t)", id, v.rec.State, v.alive)
 		}
 		if runs[c.token] > 1 {
