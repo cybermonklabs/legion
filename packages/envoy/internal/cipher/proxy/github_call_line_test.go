@@ -130,6 +130,38 @@ func TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute(t *testing.T) {
 	}
 }
 
+// TestAnOwnerLookupLineNamesItsCallerRouteAndRate: an owner lookup the chooser sends for a call
+// (TestAnOwnerLookupWritesItsOwnCallLine) is a call GitHub counts as it counts the call itself,
+// so its line names what the call's line names of it: the caller the proxy user names, the route
+// /repositories/{id}, and the rate resource, remaining and used GitHub answered the lookup with.
+// Here acme's lookup of beta's pull request, answered 404, then beta's, answered 200, sent for an
+// enqueue through a proxy user naming S, M and I. The named revert:
+// proxy-owner-lookup-line-callerless.
+func TestAnOwnerLookupLineNamesItsCallerRouteAndRate(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	const session, machine, invocation = "lookup-session", "lookup-machine", "0123456789abcdef"
+	client := rr.clientAs(rr.addr, cipheraddr.AirlockProxyUserFor(session, machine, invocation), rr.password)
+	enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 1415231272, 4))
+	if answer, body := rr.do(client, http.MethodPost, "https://"+boundHost+"/graphql", enqueue, "Authorization", "token "+rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the enqueue answered %d %q; want 200", answer.StatusCode, body)
+	}
+	for i, lookup := range rr.logs.ownerLookupsAtLeast(t, 2)[:2] {
+		for name, want := range map[string]any{
+			"session": session, "machine": machine, "invocation": invocation,
+			"route": "/repositories/{id}", "ratelimit_resource": "core",
+		} {
+			if got := lookup.fields[name]; got != want {
+				t.Errorf("owner lookup %d's %s = %#v; want %#v (line %v)", i, name, got, want, lookup.fields)
+			}
+		}
+		remaining, counted := lookup.fields["ratelimit_remaining"].(int64)
+		used, _ := lookup.fields["ratelimit_used"].(int64)
+		if !counted || used < 1 || remaining+used != 5000 {
+			t.Errorf("owner lookup %d's ratelimit_remaining %v and ratelimit_used %v; want the stand's count of its installation's calls, which sums to 5000", i, lookup.fields["ratelimit_remaining"], lookup.fields["ratelimit_used"])
+		}
+	}
+}
+
 // TestARefusalLineNamesTheCallersSession: a call the chooser refuses on a decrypted connection, a
 // routed grant's {viewer{login}} that names no account, writes its refusal line with the session,
 // the machine and the invocation the proxy user names, the session in place of the enrollment's;
