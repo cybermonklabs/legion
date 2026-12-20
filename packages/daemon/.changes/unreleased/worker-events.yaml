@@ -1,7 +1,9 @@
 kind: Added
 body: |-
   Publish the launches, prompts, idle releases and ends of the workers of issues on the project's
-  worker event lane. Each event names its issue, role and session; a launch names its requested
+  worker event lane. Each message names the project of its events' issue: a claim the daemon runs
+  of another project's issue is published under that issue's project. Each event names its issue,
+  role and session; a launch names its requested
   model selector and daemon release, and a pod launch also names its worker image where the daemon
   could read it. Each prompt names the reason it is sent, its delivery and its send (the stream
   request id of that send); its result names the same send, with `timeout` when its wait ran out
