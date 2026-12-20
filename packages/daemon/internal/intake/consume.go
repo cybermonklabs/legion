@@ -116,7 +116,8 @@ type ConsumerSpec struct {
 	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
 	// default-branch subject of each event of each entry, also for a repository it hears nothing
 	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
-	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
@@ -129,7 +130,7 @@ type ConsumerSpec struct {
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
-	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// makes the cancelled run quiet (watchedRunNote). None alerts every cancelled run, naming the
 	// read it did not make.
 	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
 	AckWait            time.Duration
@@ -1231,12 +1232,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
 	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
 	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
-	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
+	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
+	if watched && completed.Conclusion == "success" {
+		spec.watched.folds.end(completed, spec.Now)
+	}
+	if watched && completed.failed() {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
 			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()
