@@ -265,6 +265,36 @@ An inactive answer remains `{"active":false}`, and an unavailable hold check rem
 The old response members and token lifetimes do not change, so deployed readers can still read the answer.
 This producer addition does not itself change any reader's admission or cache policy.
 
+`BROKER_EXCHANGE_INTROSPECTORS` binds an exchange entry's tokens to the listed callers that alone
+read them back, as whitespace-separated `<account>=<API account>[,<API account>…]` entries, each
+account written as `BROKER_API_ACCOUNTS` writes one: first the account of a
+`BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS`, `BROKER_EXCHANGE_JOB_ACCOUNTS`,
+`BROKER_VM_EXCHANGE_ACCOUNTS` or `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` entry, then the listed accounts,
+for example:
+
+```sh
+BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener listener=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
+BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
+```
+
+A token of a bound entry reads back live to the accounts its entry names alone. To every other
+listed caller its introspection answers `{"active":false}`, as a token the broker never issued
+does, and the broker logs `broker: introspection answered a token bound to other accounts as not
+live` at WARN, naming the caller's account, the accounts the token is bound to and its session,
+never the token. That is how two Dispatches that share one broker each read back only their own
+deployment's tokens: nothing else in a token names which Dispatch may take it, and its holder
+signs the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since
+a Dispatch and the Envoy listener its sessions call each introspect them. An entry the setting does
+not name mints tokens every listed caller reads back, as before, and the NATS auth service, which
+reads a token inside the broker, is held to no binding. A token records its binding when it is
+minted, so a change reaches the tokens minted after it, and a broker of an earlier build neither
+records nor checks one: the binding holds once every replica runs this release. The boot logs
+`introspection bindings` with the number of bound entries, and one `introspection binding` line
+for each. It refuses to start, naming the entry, on an entry of another form, an account no
+exchange entry lists, an API account `BROKER_API_ACCOUNTS` does not list or lists as
+`access-review`, which reads no token back, an account bound twice, and an API account named twice
+for one account.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
