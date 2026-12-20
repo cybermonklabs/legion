@@ -752,7 +752,7 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production. A path a merge into another issue's join branch strands
+// where the project checks production. A path a merge into a join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
 // change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here

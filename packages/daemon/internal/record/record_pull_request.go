@@ -362,8 +362,9 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
-	// MergedIntoIssueBase records whether the merge went into another Legion issue's branch
-	// (workflow's Engine.OtherIssueBase), whether or not that issue had a pull request then.
+	// MergedIntoIssueBase records whether the merge went into a base that holds no merge of the
+	// issue (workflow's Engine.OtherIssueBase): another Legion issue's branch, whether or not that
+	// issue had a pull request then, or any join branch, the issue's own among them.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its

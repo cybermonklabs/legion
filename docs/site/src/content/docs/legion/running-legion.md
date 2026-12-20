@@ -255,12 +255,15 @@ webhook or a separate read:
   branch that the daemon records as the head of another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A change merged into
-  another issue's join branch, directly or through another base, does not reach its task's branch
-  on its own: nothing Legion records merges the join into that branch again unless the task's join
-  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
-  wait and closes no other task's pull request for this path, including when such a run carries
-  the change on. The notice names the pull request that merged into the join branch. A merge into
+  request yet, and whether or not this daemon's project holds that issue. A merge into any join
+  branch closes nothing and moves no phase in the same way, the issue's own join branch
+  (`legion/<KEY>.join`, or a task's branch of it with `.join`) among them, since its change is not
+  on the issue's base. A change merged into a join branch, directly or through another base, does
+  not reach its task's branch on its own: nothing Legion records merges the join into that branch
+  again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
+  production check, records no wait and closes no other task's pull request for this path,
+  including when such a run carries the change on. The notice names the pull request that merged
+  into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect

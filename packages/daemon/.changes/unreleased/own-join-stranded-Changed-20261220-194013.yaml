@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  A merge of an issue's pull request into the issue's own join branch (`legion/<KEY>.join`, or a
+  task's branch of it with `.join`) is no longer the issue's merge: the change is not on the
+  issue's base, since nothing Legion records merges a join branch into its task's branch again
+  unless that task's join row runs again (a retry, a repair or a later join). The issue stays in
+  `merging`, the open pull requests of its other tasks stay open, and the architect is told in
+  `pr-merged-into-base` that the change is on the join branch, as for a merge into another issue's
+  join branch. Before, such a merge moved the issue to
+  `verifying` and closed the other tasks' pull requests with `Merged in #<n>.`.
+time: 2026-12-20T19:40:13Z
+custom:
+    Issue: own-join-stranded
