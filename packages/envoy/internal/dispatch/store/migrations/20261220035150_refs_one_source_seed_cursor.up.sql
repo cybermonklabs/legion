@@ -18,7 +18,7 @@
 create table refs_one_source_seed_cursor (
   kind text primary key check (kind in ('ask', 'comment', 'message', 'artifact')),
   -- position is the fixed order the four kinds seed in, 1 to 4, read only by `order by position`
-  -- (refs.oneSourceSeedTakeQuery) and never scanned; smallint is deliberate for a value of 1 to 4.
+  -- (refs.oneSourceSeedCursorQuery) and never scanned; smallint is deliberate for a value of 1 to 4.
   -- squawk-ignore prefer-bigint-over-smallint
   position smallint not null unique,
   after_id uuid,
