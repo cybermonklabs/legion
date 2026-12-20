@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,8 +55,21 @@ func newRetroRig(t *testing.T) *retroRig {
 	clock := &checkClock{now: retroOpened}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-		Clock: clock.Now}, nil, testCore)
+		DefaultSteps: serialDefaultSteps(t), Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
+}
+
+// serialDefaultSteps is the project default steps the release before joins ran, the tester and the
+// reviewer one after the other: the retro rig walks an issue through reviewing as its own stand,
+// which the joined default (tester+reviewer, plan.DefaultStepWords) has not. The join tests cover
+// the joined default.
+func serialDefaultSteps(t *testing.T) []plan.Step {
+	t.Helper()
+	steps, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+	if err != nil {
+		t.Fatalf("parse the serial default steps: %v", err)
+	}
+	return steps
 }
 
 // at moves the rig's clock to d past retroOpened.
@@ -106,18 +120,18 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 }
 
 // walkTo moves key on through its stored steps from where it stands until it stands in at:
-// implementing, testing, reviewing, accepting, retro or merging. Each move is the trigger of the
-// phase it stands in, into the next phase of its run's line (Walk.Line), past each step the plan
-// joins to the step it stands at, since a join moves as one: the default steps join the tester and
-// the reviewer, so the walk reports each step of the join, each as its own step's phase reports.
-// Worker completions and the reviewer's own approval record their passing evidence through the
-// engine; the owner's sign-off accepts that work. Each review approves the exact head of the task's
-// own open or merged pull request and each open linked pull request required by the round. Only
-// open pull requests need a clean mergeability read. Queued ancestry reads complete before the next
-// phase is asserted. The owner's sign-off moves a run of today's line into retro, which starts the
-// retro's step row and queues the implementer's start of the retro, and a run of the retro beside
-// the merge into merging, which starts the merger and opens the retro beside it. Planning may
-// finish before a pull request exists; later worker phases require one.
+// implementing, testing, reviewing, accepting, retro or merging. This release's defaults are
+// serial; an explicitly stored join moves as one. Each move is the trigger of the phase it
+// stands in, into the next phase of its run's line (Walk.Line), past each step the plan joins to
+// the step it stands at, since a join moves as one (joinedTable). Worker completions and the
+// reviewer's own approval record their passing evidence through the engine; the owner's sign-off
+// accepts that work. Each review approves the exact head of the task's own open or merged pull
+// request and each open linked pull request required by the round. Only open pull requests need
+// a clean mergeability read. Queued ancestry reads complete before the next phase is asserted.
+// The owner's sign-off moves a run of today's line into retro, which starts the retro's step row
+// and queues the implementer's start of the retro, and a run of the retro beside the merge into
+// merging, which starts the merger and opens the retro beside it. Planning may finish before a
+// pull request exists; later worker phases require one.
 func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
 	triggers := map[phase.Phase]TriggerKind{
@@ -148,92 +162,78 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			id := "retro-walk-sign-off:" + StepID(key, fact.Generation, fact.Entry.Place, fact.Entry.Starts)
 			mustTake(t, "the owner's sign-off", r.apply(id, fact))
 		} else {
-			// The task stands at its line's step of the phase it stands in, and each later step
-			// joined to it reports too (next is past the join's last step).
-			first := slices.Index(line, from)
-			for member := first; member < next; member++ {
-				r.walkReport(t, key, w, member+1, line[member])
+			var run record.Run
+			var pr *record.PullRequest
+			var reviewPulls []record.PullRequest
+			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				var found bool
+				var err error
+				run, found, err = r.engine.store.LatestRun(ctx, tx, key, s.walk.Place.StepPlace(s.walk.Task))
+				if err != nil {
+					return err
+				}
+				if !found || run.Ref.Task() != s.taskID {
+					return fmt.Errorf("the retro walk has no current run of task %s", s.walk.Task)
+				}
+				pr, err = r.engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil || from != phase.Reviewing {
+					return err
+				}
+				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
+				if err != nil {
+					return err
+				}
+				// An own PR's merge does not replace its exact-head approval (pullRound).
+				if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
+					reviewPulls = append(reviewPulls, *pulls.own)
+				}
+				for _, pull := range pulls.others {
+					if pull.State == record.PullRequestOpen {
+						reviewPulls = append(reviewPulls, pull)
+					}
+				}
+				return nil
+			})
+			if pr == nil && from != phase.Planning {
+				t.Fatalf("the retro walk of %s has no task pull request", key)
 			}
+			report := intake.HandoffComplete{Issue: key, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
+				Role: run.Role, Claim: run.Claim, Entry: run.Entry.Entry, Summary: "passed"}
+			if pr != nil {
+				report.Commit = pr.HeadSHA
+			}
+			if _, _, writesHandoff := phase.Handoff(from); writesHandoff {
+				report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
+			}
+			if from == phase.Testing {
+				report.Verdict = "pass"
+			}
+			if from == phase.Reviewing {
+				session := "ses-reviewer-" + key
+				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
+				for _, pull := range reviewPulls {
+					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
+					// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
+					if pull.State == record.PullRequestOpen {
+						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
+							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
+								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+								ReadAt: r.engine.now()}))
+					}
+					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
+						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
+							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
+							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
+				}
+				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
+			}
+			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
 	}
-}
-
-// walkReport reports the step at position of key's task w, whose phase is at, as walkTo walks it:
-// its worker's passing completion, and for a review its reviewed heads' mergeability and the
-// reviewer's own approval of each first.
-func (r *retroRig) walkReport(t *testing.T, key string, w Walk, position int, at phase.Phase) {
-	t.Helper()
-	var run record.Run
-	var pr *record.PullRequest
-	var reviewPulls []record.PullRequest
-	onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		var found bool
-		var err error
-		place := record.TaskPlace{Kind: s.walk.Place.Kind, Position: position}
-		run, found, err = r.engine.store.LatestRun(ctx, tx, key, place.StepPlace(s.walk.Task))
-		if err != nil {
-			return err
-		}
-		if !found || run.Ref.Task() != s.taskID {
-			return fmt.Errorf("the retro walk has no current run of task %s at step %d", s.walk.Task, position)
-		}
-		pr, err = r.engine.scopePullRequestRow(ctx, tx, s)
-		if err != nil || at != phase.Reviewing {
-			return err
-		}
-		pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
-		if err != nil {
-			return err
-		}
-		// An own PR's merge does not replace its exact-head approval (pullRound).
-		if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
-			reviewPulls = append(reviewPulls, *pulls.own)
-		}
-		for _, pull := range pulls.others {
-			if pull.State == record.PullRequestOpen {
-				reviewPulls = append(reviewPulls, pull)
-			}
-		}
-		return nil
-	})
-	if pr == nil && at != phase.Planning {
-		t.Fatalf("the retro walk of %s has no task pull request", key)
-	}
-	report := intake.HandoffComplete{Issue: key, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
-		Role: run.Role, Claim: run.Claim, Entry: run.Entry.Entry, Summary: "passed"}
-	if pr != nil {
-		report.Commit = pr.HeadSHA
-	}
-	if _, _, writesHandoff := phase.Handoff(at); writesHandoff {
-		report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
-	}
-	if at == phase.Testing {
-		report.Verdict = "pass"
-	}
-	if at == phase.Reviewing {
-		session := "ses-reviewer-" + key
-		seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
-		for _, pull := range reviewPulls {
-			id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
-			// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
-			if pull.State == record.PullRequestOpen {
-				mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
-					intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
-						Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
-						ReadAt: r.engine.now()}))
-			}
-			mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
-				intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
-					CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
-					Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
-		}
-		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
-	}
-	mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
 }
 
 // finishRetroWalkAncestry delivers the verified result of the current queued ancestry read.
