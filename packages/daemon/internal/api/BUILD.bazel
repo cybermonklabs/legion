@@ -89,6 +89,7 @@ go_library(
         "contract_20261209015059_step-run-waits.go",
         "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261211012043_pause-stopped-pod-confirmation.go",
         "contract_20261211051455_shown-claims-list.go",
         "contract_20261211120656_retired-activity.go",
         "contract_20261211144214_retired-owed-bridge.go",
