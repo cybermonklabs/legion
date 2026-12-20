@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -28,7 +29,12 @@ func TestHoldSetWaitsAnAuthTimeoutAfterTheRowIsHeld(t *testing.T) {
 	authTimeout := declared.AuthTimeout()
 	read := h.d.ServingBroker
 	h.d.ServingBroker = func(ctx context.Context, sel BrokerSelection) (BrokerReading, error) {
-		time.Sleep(authTimeout + time.Second)
+		// The stand-in read's latency, past the authorization timeout: a span of the wall clock,
+		// since the set times its step-2 wait from the row move on that clock (time.Since), with no
+		// clock a test hands it. It ends early with the read's context, as a real read does.
+		if _, cut := testwait.Within(ctx.Done(), authTimeout+time.Second); cut {
+			return BrokerReading{}, ctx.Err()
+		}
 		return read(ctx, sel)
 	}
 	type asked struct {

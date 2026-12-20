@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -116,7 +117,10 @@ func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
 // Beside the auth service the program runs no keeper and sets no bucket's age: a stream whose
 // age, duplicate window and discard differ from this binary's, which a keeper puts back within one
 // period, is left as the operator made it, and SetKeyValueMaxAge answers the age the bucket
-// carries and writes none.
+// carries and writes none. The keeper's period runs on a clocktest.Fake (WithKeepClock), on which a
+// keeper arms its first period as it starts (keep), and Close returns only once a keeper the start
+// began has ended (awaitKeeper): a fake on which nothing was ever armed once the client has closed
+// shows that no keeper ran.
 func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -129,8 +133,9 @@ func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
 	require.NoError(t, err)
 	writes := testnats.WatchStreamWrites(t, uri)
 
+	keeps := clocktest.New(time.Now())
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade),
-		bus.WithKeepInterval(10*time.Millisecond), bus.WithKeptBuckets(bus.SessionBucket))
+		bus.WithKeepClock(keeps), bus.WithKeptBuckets(bus.SessionBucket))
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -138,7 +143,8 @@ func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
 	age, err := bus.SetKeyValueMaxAge(ctx, client.Conn, client.JS(), bus.SessionBucket, time.Hour)
 	require.NoError(t, err)
 	require.Equal(t, 5*time.Minute, age, "SetKeyValueMaxAge answered an age the bucket does not carry")
-	time.Sleep(50 * 10 * time.Millisecond)
+	client.Close()
+	require.Zero(t, keeps.Arms(), "the program ran a keeper: it armed a period on the keeper's clock")
 	require.Empty(t, writes.Take(t), "the program wrote a stream the operator made")
 	info, err := adminJS.StreamInfo(bus.Stream)
 	require.NoError(t, err)

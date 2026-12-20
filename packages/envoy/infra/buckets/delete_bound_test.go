@@ -17,19 +17,23 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
 // subject. Each such request is counted, and dropRequest keeps it from the hub. Each hub answer to
-// one of them is held for hold before it is passed on, or kept from the client for ever when
-// dropAnswer is set. Every publish the client sends is counted by its subject (sent). The client's
-// side is read a protocol message at a time (CONNECT, SUB, UNSUB, PING, PONG and publishes, each
-// publish followed by its bytes and a CRLF), and so is the hub's (INFO, MSG, HMSG, PING, PONG, +OK,
-// -ERR, each message followed by its bytes and a CRLF).
+// one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
+// the client for ever when dropAnswer is set; holding, which startAnswerRelay makes, is closed when
+// the relay first holds such an answer. Every publish the client sends is counted by its subject
+// (sent). The client's side is read a protocol message at a time (CONNECT, SUB, UNSUB, PING, PONG
+// and publishes, each publish followed by its bytes and a CRLF), and so is the hub's (INFO, MSG,
+// HMSG, PING, PONG, +OK, -ERR, each message followed by its bytes and a CRLF).
 type answerRelay struct {
 	url         string
 	subject     string
-	hold        time.Duration
+	hold        <-chan struct{}
+	holding     chan struct{}
+	holdingOnce sync.Once
 	dropAnswer  bool
 	dropRequest bool
 	requests    atomic.Int32
@@ -56,7 +60,7 @@ func startAnswerRelay(t *testing.T, target string, r *answerRelay) *answerRelay 
 	if err != nil {
 		t.Fatalf("listen for the answer relay: %v", err)
 	}
-	r.url, r.replies, r.published = "nats://"+listener.Addr().String(), map[string]bool{}, map[string]int{}
+	r.url, r.replies, r.published, r.holding = "nats://"+listener.Addr().String(), map[string]bool{}, map[string]int{}, make(chan struct{})
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
@@ -159,7 +163,10 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 			if r.dropAnswer {
 				continue
 			}
-			time.Sleep(r.hold)
+			if r.hold != nil {
+				r.holdingOnce.Do(func() { close(r.holding) })
+				<-r.hold
+			}
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return
@@ -214,30 +221,46 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // A restore's delete waits its own bound, the restore's request bound, for the hub's answer, not
 // nats.go's 5 s default. With the default, at a load where the hub answers late, the delete of a
 // cut run's leftover gets no answer within 5 s, and the restore stops instead of running again
-// (TestHoldTheRestoresOneRerun). Here the hub's answer to each delete is held 7 s, past the default
-// and inside the bound: each delete is waited for, so the cut run's cleanup (deleteLeftover)
-// completes with the stream gone, sending the delete once while the stream was there, and never
-// reads the stream back, which only a delete with no answer within its bound does. The control is
-// the bound set on the JetStream context, which DeleteStream does not read (nats.go's
+// (TestHoldTheRestoresOneRerun). Here the relay holds the hub's answer to the delete of the cut
+// run's cleanup (deleteLeftover), and for 7 s from the moment it holds it, past the default and
+// inside the bound, the cleanup neither returns nor reads the stream back, which only a delete with
+// no answer within its bound does. The answer is then let through, and the cleanup completes with
+// the stream gone, having sent the delete once while the stream was there and never read it back.
+// The control is the bound set on the JetStream context, which DeleteStream does not read (nats.go's
 // getJSContextOpts): the delete gave up at 5 s and the stream was read back.
 func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	saved := leftoverWait
 	leftoverWait = time.Second
 	t.Cleanup(func() { leftoverWait = saved })
 	stream := "KV_delete_bound"
-	relay := &answerRelay{hold: 7 * time.Second}
+	hold := make(chan struct{})
+	var once sync.Once
+	letThrough := func() { once.Do(func() { close(hold) }) }
+	relay := &answerRelay{hold: hold}
 	relayed, direct := relayedStream(t, stream, relay)
+	t.Cleanup(letThrough)
+	readBack := "$JS.API.STREAM.INFO." + stream
 
-	start := time.Now()
-	err := deleteLeftover(context.Background(), relayed, stream)
-	took := time.Since(start)
-	if err != nil {
-		t.Fatalf("the cleanup of a leftover whose delete is answered after 7 s = %v (after %s), want it done", err, took.Round(time.Millisecond))
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- deleteLeftover(context.Background(), relayed, stream) }()
+	testwait.Receive(t, "the hub's answer to the cleanup's delete, held at the relay", relay.holding)
+	testwait.Span(t, 7*time.Second, "the bound under test is nats.go's own request timer, on the wall clock, over a "+
+		"real socket to a real nats-server: no state of the code names the bound it waits, synctest cannot hold "+
+		"the server's sockets, and no later action shows that a timer which has not fired will not; the span "+
+		"outlasts the 5 s default by 2 s")
+	if reads := relay.sent(readBack); reads != 0 {
+		t.Fatalf("the cleanup read %s back %d times while its delete's answer was held 7 s: a delete inside its bound was given up on", stream, reads)
 	}
-	if took < 7*time.Second {
-		t.Fatalf("the cleanup took %s, under the 7 s the answer was held: the hold did not take", took.Round(time.Millisecond))
+	select {
+	case err := <-cleaned:
+		t.Fatalf("the cleanup returned %v while its delete's answer was held 7 s: it did not wait for the answer", err)
+	default:
 	}
-	if reads := relay.sent("$JS.API.STREAM.INFO." + stream); reads != 0 {
+	letThrough()
+	if err := testwait.Receive(t, "the cleanup's return once its delete's answer was let through", cleaned); err != nil {
+		t.Fatalf("the cleanup of a leftover whose delete is answered after 7 s = %v, want it done", err)
+	}
+	if reads := relay.sent(readBack); reads != 0 {
 		t.Fatalf("the cleanup read %s back %d times: a delete answered within its bound was given up on", stream, reads)
 	}
 	if streamThere(t, direct, stream) {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // signalWriter is a command's stdout that closes seen once a line holds mark.
@@ -129,23 +130,25 @@ func excludeOneMember(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext,
 	if err := member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"); err != nil {
 		t.Fatalf("setup: reload with the exclude tag: %v", err)
 	}
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); {
+	var refused error
+	testwait.Eventually(t, "a three-copy create of KV_"+bus.InterestBucket+" refused with code 10005 once the exclude tag took", func() bool {
 		_, err := bus.CreateCopiedBucket(context.Background(), nc, js, bus.InterestBucket, 3)
 		switch {
 		case err == nil:
 			if err := js.DeleteStream("KV_" + bus.InterestBucket); err != nil {
 				t.Fatalf("setup: delete the probe placed before the tag took: %v", err)
 			}
-			time.Sleep(250 * time.Millisecond)
+			return false
 		case writerhold.PlacementRefused(err):
-			t.Logf("setup: a three-copy create is refused: %v", err)
-			return member, config
+			refused = err
+			return true
 		default:
 			t.Fatalf("setup: the probe create: %v", err)
+			return false
 		}
-	}
-	t.Fatal("setup: no three-copy create was refused within a minute of the exclude tag")
-	return nil, ""
+	})
+	t.Logf("setup: a three-copy create is refused: %v", refused)
+	return member, config
 }
 
 // A restore JetStream never places (one member of three out of placement, never put back) runs

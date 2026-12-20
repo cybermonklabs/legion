@@ -708,7 +708,9 @@ func TestForcedOrderHoldBucketBarrierLeaderChange(t *testing.T) {
 }
 
 // stepDown steps stream's leader down, again until another member leads it, within reachWithin.
-// It runs on whatever goroutine asks, so it returns its failure.
+// A stepdown no leader answered is sent again once the stream answers a leader (streamLeader),
+// which a stepdown needs; a leader other than the one before is the change, as where the stepdown
+// took and only its answer was lost. It runs on whatever goroutine asks, so it returns its failure.
 func (f *forcedHub) stepDown(stream string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), reachWithin)
 	defer cancel()
@@ -718,7 +720,13 @@ func (f *forcedHub) stepDown(stream string) error {
 	}
 	for ctx.Err() == nil {
 		if _, err := f.operator.Request(fmt.Sprintf(natsserver.JSApiStreamLeaderStepDownT, stream), nil, noAnswerWithin); err != nil {
-			time.Sleep(restartPoll)
+			now, err := streamLeader(ctx, f.operator, stream, "after an unanswered stepdown")
+			if err != nil {
+				return err
+			}
+			if now != before {
+				return nil
+			}
 			continue
 		}
 		after, err := streamLeader(ctx, f.operator, stream, "after the stepdown")

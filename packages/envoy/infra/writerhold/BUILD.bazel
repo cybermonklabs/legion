@@ -187,6 +187,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
         "//packages/envoy/internal/legionagents",

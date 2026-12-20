@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdBarrierID is the hold id a held command's bucket barrier stores as the plain value of the
@@ -163,11 +164,18 @@ func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
 	}
 
 	// Rewrite the barrier key later and verify pass.newest still does not advance to the barrier's
-	// timestamp.
-	time.Sleep(10 * time.Millisecond)
-	if _, err := rawInterests.Put(kvrecords.HoldBarrierKey, []byte("hold-456")); err != nil {
-		t.Fatalf("rewrite barrier: %v", err)
-	}
+	// timestamp. The rewrite is made again until the server's time of it stands after the live
+	// interest's, so a pass that took the barrier for newest would read a time that differs.
+	testwait.Until(t, "a rewrite of "+kvrecords.HoldBarrierKey+" stored after the live interest", func() (time.Time, bool) {
+		if _, err := rawInterests.Put(kvrecords.HoldBarrierKey, []byte("hold-456")); err != nil {
+			t.Fatalf("rewrite barrier: %v", err)
+		}
+		barrier, err := rawInterests.Get(kvrecords.HoldBarrierKey)
+		if err != nil {
+			t.Fatalf("read the rewritten barrier: %v", err)
+		}
+		return barrier.Created(), barrier.Created().After(liveEntry.Created())
+	})
 	var afterRewrite interestPass
 	if _, err := collector.pass(js, func(p *interestPass) { afterRewrite = *p }); err != nil {
 		t.Fatalf("collector pass with late barrier: %v", err)

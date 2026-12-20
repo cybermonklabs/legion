@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // signalWriter is a command's stdout that closes seen once a line holds mark. With released set,
@@ -111,21 +112,22 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 			conn, err := h.s.ConnectOperator(ctx)
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			planted := false
-			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline) && !planted; {
+			var refused error
+			testwait.Eventually(t, "a three-copy create of "+row.stream.Name+" refused with code 10005 once the exclude tag took", func() bool {
 				err := streamset.Ensure(ctx, conn, js, row.stream)
 				switch {
 				case err == nil:
 					require.NoError(t, js.DeleteStream(row.stream.Name), "setup: delete the probe placed before the tag took")
-					time.Sleep(250 * time.Millisecond)
+					return false
 				case PlacementRefused(err):
-					planted = true
-					t.Logf("setup: a three-copy create is refused: %v", err)
+					refused = err
+					return true
 				default:
 					t.Fatalf("setup: the probe create: %v", err)
+					return false
 				}
-			}
-			require.True(t, planted, "setup: no three-copy create was refused within a minute of the exclude tag")
+			})
+			t.Logf("setup: a three-copy create is refused: %v", refused)
 
 			lifted := make(chan struct{})
 			stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{}), released: lifted}

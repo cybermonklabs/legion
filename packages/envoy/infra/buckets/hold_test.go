@@ -146,14 +146,18 @@ func protected() []string {
 }
 
 // writer is a listener of machine that writes key after key into bucket until stopped, as a
-// listener does, reconnecting; it records each write the hub acknowledged, and when the hub refused
-// its reconnect. It stops at end, or when the test ends.
+// listener does, reconnecting; it records each write the hub acknowledged, each write it finished,
+// acknowledged or not, and when the hub refused its reconnect. It stops at end, or when the test
+// ends.
 type writer struct {
 	nc      *natsgo.Conn
 	refused chan struct{}
 	once    sync.Once
 	acked   atomic.Int64
 	lastAck atomic.Int64 // unix nano of the latest acknowledged write
+	// attempts counts the writes whose publish has returned, acknowledged or refused, each counted
+	// after acked has counted it if it was acknowledged.
+	attempts atomic.Int64
 	// refusedAt is when the hub first refused the writer's reconnect, unix nano.
 	refusedAt atomic.Int64
 	stop      chan struct{}
@@ -183,18 +187,18 @@ func (h *heldBuckets) startWriter(machine, name, bucket string) *writer {
 	go func() {
 		defer close(w.finished)
 		for i := 0; ; i++ {
-			select {
-			case <-w.stop:
-				return
-			default:
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if _, err := js.Publish(ctx, "$KV."+bucket+"."+name+"-"+fmt.Sprint(i), []byte("written")); err == nil {
 				w.acked.Add(1)
 				w.lastAck.Store(time.Now().UnixNano())
 			}
 			cancel()
-			time.Sleep(50 * time.Millisecond)
+			w.attempts.Add(1)
+			// The listener's own pace between two writes, a span of the stand-in's (Within), which
+			// its stop cuts short.
+			if _, stopped := testwait.Within(w.stop, 50*time.Millisecond); stopped {
+				return
+			}
 		}
 	}()
 	h.t.Cleanup(w.end)
@@ -244,8 +248,12 @@ func TestHoldBypassUnlistedMachine(t *testing.T) {
 		t.Fatal("the listener's reconnect during the hold was not refused")
 	}
 	h.noAckAfter(w, w.refusedTime())
+	// The absence of an acknowledgment during the hold, read once the writer has finished a write it
+	// began after the reading of acked: the attempt that ends at attempts+1 may have begun before
+	// that reading, and the one that ends at attempts+2 began after it.
 	acked := w.acked.Load()
-	time.Sleep(time.Second)
+	attempts := w.attempts.Load()
+	testwait.Eventually(t, "a write of the listener's begun and finished during the hold", func() bool { return w.attempts.Load() >= attempts+2 })
 	if w.acked.Load() != acked {
 		t.Fatal("the listener's writes were acknowledged during the hold")
 	}

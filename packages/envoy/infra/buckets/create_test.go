@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -1544,16 +1545,19 @@ func answerTo(replies *natsgo.Subscription, reply string) (string, error) {
 	}
 }
 
-// awaitStream reads stream until the hub answers for it, or 10 s pass.
+// awaitStream reads stream until the hub answers for it. It runs on the racer's goroutine, which
+// may not end the test, so it waits through testwait.InHelper: that gives up where every wait of the
+// test binary does and returns the give-up as its error, with the last read's.
 func awaitStream(js natsgo.JetStreamContext, stream string) (*natsgo.StreamInfo, error) {
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		info, err := js.StreamInfo(stream)
-		if err == nil || time.Now().After(deadline) {
-			return info, err
-		}
-		time.Sleep(25 * time.Millisecond)
+	var info *natsgo.StreamInfo
+	var err error
+	if gaveUp := testwait.InHelper("awaitStream", "the hub's answer for "+stream, func() bool {
+		info, err = js.StreamInfo(stream)
+		return err == nil
+	}); gaveUp != nil {
+		return nil, fmt.Errorf("%w; the last read: %v", gaveUp, err)
 	}
+	return info, nil
 }
 
 // resentRequest is the line the bus logs each time it sends a stream request again because the
