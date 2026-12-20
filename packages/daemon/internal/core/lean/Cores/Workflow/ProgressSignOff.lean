@@ -94,7 +94,7 @@ theorem settleSignOffs_keeps {P : List (String × Int64)} (st : Stepping) (h : P
         (fun _ _ c n w t hK hti _ hcur _ _ hr _ hok => ProgressReport.acceptedMove_keeps
           (ProgressEntry.moveOn_keeps hK hti (Or.inl ⟨by rw [hcur]; exact hr, by rw [hcur]; exact hok⟩)
             (fun _ hx _ => hx) c n w) _ t _)
-        _ _ hN hM hL
+        hN hM hL
 
 /-- What the event `sign_off` answers (`signOff`): its refusal alone, from the state; or the sign-off pass over the
 state with the acceptance's row written, an acceptance that is the task's first step included. -/

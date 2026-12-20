@@ -139,27 +139,13 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
 
 /-- The sign-off pass's loop (`signOffLoop`, INFRA-6532 S4): each task signed off moves on from its acceptance, a step
 of its line that is no merge. -/
-theorem KeepsMain.signOffLoop {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (signOffLoop x) := by
-  unfold Workflow.signOffLoop
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine forIn_range_inv (KeepsMain a) h fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  obtain ⟨-, -, hok, hph⟩ := MergedNeverBack.signedOff_facts hs
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  try dsimp only [ForInStep.value]
-  exact KeepsMain.acceptedMove (KeepsMain.moveOn hb hok (by rw [hph]; decide))
+theorem KeepsMain.signOffLoop {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (signOffLoop x) :=
+  SignOffResettle.signOffLoop_signed (KeepsMain a)
+    (fun b ti t hb _ _ hcur hs => by
+      obtain ⟨-, -, hok, hph⟩ := MergedNeverBack.signedOff_facts (l := b.s.tasks) (i := ti) (by rw [hcur]; exact hs)
+      rw [hcur] at hok hph
+      exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
+    x h.nodup h
 
 /-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4): the loop, then the re-settle of the tasks it moved, which
 rejoins tasks and moves on a task that waits for its attestation, which no task does at a merge. -/
@@ -170,7 +156,7 @@ theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMai
         have hph := (hK.task ti).2.2.2.2.1
         rw [hcur] at hph
         exact KeepsMain.acceptedMove (KeepsMain.moveOn hK (by rw [hcur]; exact hok) (by rw [hcur]; exact hph hw)))
-      _ _ hN hM (KeepsMain.signOffLoop h)
+      hN hM (KeepsMain.signOffLoop h)
 
 namespace DoneKept
 

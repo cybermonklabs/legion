@@ -1010,31 +1010,18 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
 
 /-- The sign-off pass's loop moves tasks on through `moveOn` and writes nothing else a task's done reads (INFRA-6532
 S4). Each moves a task signed off, which runs, so the gate of the walk did not make it done. -/
-theorem KeepsDone.signOffLoop {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (signOffLoop x) := by
-  unfold Workflow.signOffLoop
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine forIn_range_inv (KeepsDone a) h fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  have hr : (b.s.tasks.getD ti default).state = TaskRunning := by
-    unfold signedOff at hs
-    generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs
-    obtain ⟨step, ok⟩ := p
-    simp only [Bool.and_eq_true, beq_iff_eq] at hs
-    exact hs.1.1.1.2
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  exact KeepsDone.acceptedMove (KeepsDone.moveOn hb fun hd => absurd (hr.symm.trans hd) (by decide))
+theorem KeepsDone.signOffLoop {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (signOffLoop x) :=
+  SignOffResettle.signOffLoop_signed (KeepsDone a)
+    (fun b ti t hb _ _ hcur hs => by
+      have hr : t.state = TaskRunning := by
+        unfold signedOff at hs
+        generalize stepAt t t.«at» = p at hs
+        obtain ⟨step, ok⟩ := p
+        simp only [Bool.and_eq_true, beq_iff_eq] at hs
+        exact hs.1.1.1.2
+      exact KeepsDone.acceptedMove (KeepsDone.moveOn hb fun hd =>
+        absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide)))
+    x h.nodup h
 
 /-- The owner's sign-offs: the loop, then the re-settle of the tasks it moved, which rejoins tasks and moves on tasks
 that run (INFRA-6532 S4). -/
@@ -1042,9 +1029,9 @@ theorem KeepsDone.settleSignOffs {a x : Stepping} (h : KeepsDone a x) : KeepsDon
   SignOffResettle.settleSignOffs_induct (KeepsDone a) x h.nodup (KeepsDone.signOffLoop h) fun _ hN hM =>
     SignOffResettle.resettleMoved_induct (KeepsDone a) (signOffLoop x) (fun _ _ hK _ _ => KeepsDone.rejoinAttester hK)
       (fun _ _ _ _ _ _ hK _ _ hcur _ _ hr _ _ =>
-        KeepsDone.acceptedMove (KeepsDone.moveOn hK fun hd => absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd))
-          (by decide)))
-      _ _ hN hM (KeepsDone.signOffLoop h)
+        KeepsDone.acceptedMove (KeepsDone.moveOn hK fun hd =>
+          absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide)))
+      hN hM (KeepsDone.signOffLoop h)
 
 /-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
 task that runs, the sign-off's move marking the effects from the pass's own on (`acceptedMove`, INFRA-6532 S4). -/
