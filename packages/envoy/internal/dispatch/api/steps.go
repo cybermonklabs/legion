@@ -456,7 +456,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 
 // requireStepWriter is the prelude of the step write and the commits write. A credential that
 // holds the person scope writes as the person it acts for (actingPerson), the session it acted
-// through recorded beside it, and only an acceptance of an issue whose assignee that person is,
+// through recorded beside it, the body's actor naming that session where the credential proves
+// none (actSessionFromBody), and only an acceptance of an issue whose assignee that person is,
 // which the write's transaction holds it to (writeIssueStep): assignee answers true. Any other
 // credential writes as requireIssueDaemon admits it, and a writer neither admits is refused 403
 // STEP_WRITER naming both.
@@ -464,6 +465,9 @@ func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, suppl
 	key = r.PathValue("key")
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
+		if ok {
+			person, ok = actSessionFromBody(w, r, person, supplied)
+		}
 		return person, key, true, ok
 	}
 	actor, ok = s.requireActor(w, r, supplied)
