@@ -2438,10 +2438,11 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 // and neither side may be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry
 // and NATS matches case-sensitively, whatever spelling a record keeps for its workspace (a
 // backfilled record keeps its clone's): a record's repository as it keeps GitHub's spelling
-// (record.Issue.GitHubRepo), then a pull request's as its row keeps it, which is GitHub's, then a
-// link's, which keeps Dispatch's lowercase spelling, so a link adds only a repository nothing
-// spelled by GitHub names, and a partner, for a name no record names, as the pair configures it, so
-// a restart subscribes with no read of GitHub.
+// (record.Issue.GitHubRepo), which nothing else replaces; then a link's or an open pull request's,
+// where a spelling with a capital replaces an all-lowercase one, as linkRepositories and
+// republishHeard rule, since a link with no row keeps Dispatch's lowercase spelling and a row
+// keeps GitHub's; and a partner, for a name no record names, as the pair configures it, so a
+// restart subscribes with no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2459,11 +2460,14 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	for _, named := range []map[string]ghrepo.Repository{open, linked} {
-		for name, repo := range named {
-			if _, held := heard[name]; !held {
-				heard[name] = repo
-			}
+	for name, repo := range open {
+		if held, seen := linked[name]; !seen || held.String() == strings.ToLower(held.String()) {
+			linked[name] = repo
+		}
+	}
+	for name, repo := range linked {
+		if _, held := heard[name]; !held {
+			heard[name] = repo
 		}
 	}
 	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is
