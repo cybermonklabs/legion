@@ -153,6 +153,9 @@ type renderer struct {
 	tops     []topRange
 	// memo is the answers one Spell's renders share (spellMemo); nil outside Spell.
 	memo *spellMemo
+	// budget is the spelling's or render's search the renderer writes for, which counts the bytes
+	// it appends (spellBudget); nil for a render outside a speller.
+	budget *spellBudget
 }
 
 // topRange is where a top-level block's bytes stand in the markdown, the separator after it
@@ -190,7 +193,7 @@ func Render(doc *Node) (string, error) {
 // spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
 // the release before wrote it, so a write that leaves one is refused where that release refuses it.
 func renderSpanless(doc *Node) (string, error) {
-	r, err := renderDocumentWith(doc, 0, true, false, renderAsGiven)
+	r, err := renderDocumentWith(doc, 0, true, false, renderAsGiven, nil)
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +282,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 
 // renderDocumentWith is renderDocument writing doc once, the five writers as mode says: a render of
 // a tree as given (renderAsGiven) at the rungs Spell writes its faithful nodes at (asGivenRungs).
-func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode) (r *renderer, err error) {
+// The spelling u, where a spelling's judgement renders doc, counts what the render writes and reads.
+func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {
 		return nil, err
@@ -290,7 +294,7 @@ func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, m
 			return nil, err
 		}
 	}
-	return writeDocument(doc, spanCells, recordLayout, mode, rungs)
+	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true, u)
 }
 
 // checkedDoc refuses a nil or non-doc tree, and an invalid one where validate says so.
@@ -309,13 +313,14 @@ func checkedDoc(doc *Node, validate bool) error {
 
 // writeDocument is one render of doc, whose rungs and writers mode says.
 func writeDocument(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) (*renderer, error) {
-	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true)
+	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true, nil)
 }
 
 // writeDocumentDeciding is writeDocument deciding whether its empty code blocks are written bare
 // (emptyCodeWrittenBare) only where decide says: a caller that reads only blocks holding no such
-// block reads the same bytes for them either way.
-func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, decide bool) (*renderer, error) {
+// block reads the same bytes for them either way. The spelling u, where a spelling makes the render,
+// counts what it writes and reads.
+func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, decide bool, u *spellBudget) (*renderer, error) {
 	// Anchor marks render nothing, but one that starts or ends inside a word splits its text into
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
@@ -337,14 +342,14 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r := renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs)
+	r := renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs, u)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, except in a document holding a shape this parser reads only as the browser editor
 	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
 	// with the fences alone.
-	if decide && r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs)
+	if decide && r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), u) {
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs, u)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -355,8 +360,8 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, mode: mode, rungs: rungs}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, u *spellBudget) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, mode: mode, rungs: rungs, budget: u}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -381,9 +386,11 @@ func (r *renderer) openingRule(doc *Node) {
 	}
 }
 
-func holdsBrowserOnlyShape(markdown []byte) bool {
+// holdsBrowserOnlyShape reports whether markdown holds a shape only the browser editor's parser
+// reads (browserOnlyShape), the empty-code decision's reading, which the spelling u counts.
+func holdsBrowserOnlyShape(markdown []byte, u *spellBudget) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
-	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
+	root, err := blockReader.parse(markdown[rest:], unclosed, u.reading(readBackBudget()), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
 }
 
@@ -1368,7 +1375,7 @@ func (r *renderer) titleLineReadsOn(before, line string) bool {
 	if line == "" || line[0] == ' ' || line[0] == '\t' {
 		return false
 	}
-	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0)
+	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0, r.budget)
 }
 
 // oneLineTitle is title on one line, each line feed its reference, `&#10;`, in the delimiter that

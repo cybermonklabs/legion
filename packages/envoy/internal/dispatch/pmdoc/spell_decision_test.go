@@ -339,7 +339,7 @@ func requireRestoreFixedPoint(t *testing.T, b *blockSpeller) {
 		for next := range stored {
 			n.at = next
 			r, at := renderedRestoreBlock(t, b)
-			verdict, err := b.readAt(r, at)
+			verdict, err := b.readAt(r, at, false)
 			if err != nil {
 				t.Fatal(err)
 			}

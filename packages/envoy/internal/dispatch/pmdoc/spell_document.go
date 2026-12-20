@@ -24,16 +24,22 @@ type documentSpeller struct {
 	fits         bool
 	unbound      *unboundRendering
 	memo         *spellMemo
+	budget       *spellBudget
 }
 
 func newDocumentSpeller(doc *Node, spanCells int, recordLayout bool) *documentSpeller {
+	return newDocumentSpellerIn(doc, spanCells, recordLayout, newSpellBudget(nil))
+}
+
+// newDocumentSpellerIn is a documentSpeller of doc whose renders and readings budget counts.
+func newDocumentSpellerIn(doc *Node, spanCells int, recordLayout bool, budget *spellBudget) *documentSpeller {
 	written := make([]*Node, len(doc.Children))
 	for index, block := range doc.Children {
 		written[index] = asWritten(block)
 	}
 	s := &documentSpeller{doc: doc, spanCells: spanCells, written: written, recordLayout: recordLayout, notes: documentFootnotes(doc), fits: true,
 		labels: definedFootnoteLabels(&Node{Type: "doc", Children: written}), blocks: make([]*blockSpeller, len(doc.Children)), rendered: make([]int, len(doc.Children)),
-		memo: newSpellMemo()}
+		memo: newSpellMemo(), budget: budget}
 	s.newBlocks()
 	return s
 }
@@ -41,9 +47,26 @@ func newDocumentSpeller(doc *Node, spanCells int, recordLayout bool) *documentSp
 func (s *documentSpeller) newBlocks() {
 	for index, block := range s.doc.Children {
 		if HoldsCandidate(block) {
-			s.blocks[index] = newBlockSpeller(block, index == 0)
+			s.blocks[index] = s.newBlock(index)
 		}
 	}
+}
+
+// newBlock is the blockSpeller of the index-th block, in the budget's search: at its first choices
+// where the budget starts every node there (the hold path), and read nothing back where it reads
+// none (the unsearched renders).
+func (s *documentSpeller) newBlock(index int) *blockSpeller {
+	b := newBlockSpellerIn(s.doc.Children[index], index == 0, s.budget)
+	if s.budget.firstChoice {
+		for _, n := range b.nodes {
+			n.at, n.first = 0, 0
+		}
+		b.build()
+	}
+	if s.budget.unread {
+		b.reading.done = true
+	}
+	return b
 }
 
 // spellDocument is a documentSpeller of doc whose blocks each read back or take no more rung.
@@ -58,13 +81,21 @@ func spellDocument(doc *Node, spanCells int, recordLayout bool) (s *documentSpel
 
 // Empty-code spacing depends on a document-wide parser decision, not just its block.
 func (s *documentSpeller) settle() error {
+	return s.writeDeciding(true)
+}
+
+// writeDeciding writes the document, making the empty-code decision on its rendering where decide
+// says, and otherwise keeping the one made (the hold path's passes).
+func (s *documentSpeller) writeDeciding(decide bool) error {
 	r, written, err := s.write()
 	if err != nil {
 		return err
 	}
 	blank := r.wroteBlankEmptyCode
 	s.blankCode = blank
-	s.browserOnly = blank && holdsBrowserOnlyShape(r.b.Bytes())
+	if decide {
+		s.browserOnly = blank && holdsBrowserOnlyShape(r.b.Bytes(), s.budget)
+	}
 	s.contextParts = slices.Clone(s.parts)
 	s.r = r
 	if s.browserOnly {
@@ -78,7 +109,7 @@ func (s *documentSpeller) settle() error {
 
 // writeBare writes the document again with each empty code block bare, spelling again only the
 // blocks that wrote one with a line between its fences (blank): the bare decision changes no other
-// block's bytes or reading.
+// block's bytes or reading. A block of a budget that reads none keeps its rungs.
 func (s *documentSpeller) writeBare() error {
 	t := newBoundRendering(s)
 	t.bare = true
@@ -86,8 +117,8 @@ func (s *documentSpeller) writeBare() error {
 		if !part.blank || part.removed {
 			continue
 		}
-		if s.blocks[index] != nil {
-			s.blocks[index] = newBlockSpeller(s.doc.Children[index], index == 0)
+		if s.blocks[index] != nil && !s.budget.isUnread() {
+			s.blocks[index] = s.newBlock(index)
 		}
 		if err := t.refresh(index); err != nil {
 			return err
@@ -98,7 +129,7 @@ func (s *documentSpeller) writeBare() error {
 }
 
 func (s *documentSpeller) write() (*renderer, *Node, error) {
-	r := &renderer{footnoteLabels: s.labels, spanBudget: s.spanCells, mode: renderSpelled, memo: s.memo}
+	r := &renderer{footnoteLabels: s.labels, spanBudget: s.spanCells, mode: renderSpelled, memo: s.memo, budget: s.budget}
 	if s.recordLayout {
 		r.layout = newLayout(len(s.doc.Children))
 	}
@@ -163,8 +194,13 @@ func (s *documentSpeller) place(r *renderer, index, rank int, before listMarkers
 	start := r.mark()
 	r.wroteBlankEmptyCode = false
 	if b == nil {
+		first := s.budget.firstSeen(s.doc.Children[index])
+		mark := s.budget.mark()
 		r.rungs = nil
 		r.topLevel(s.doc.Children[index], w)
+		if first {
+			s.budget.exclude(mark)
+		}
 	} else {
 		at := blockPlace{index: rank, first: rank == 0, last: index == len(s.doc.Children)-1, notes: s.notes, start: start}
 		if err := b.spellAt(r, at); err != nil {
@@ -218,7 +254,7 @@ func (s *documentSpeller) losses() []Loss {
 		losses = append(losses, b.deleted...)
 		for _, n := range b.nodes {
 			for _, shape := range n.shapes() {
-				losses = append(losses, Loss{BlockID: n.blockID, Writer: n.kind.writer(), Shape: shape, Cause: n.cause()})
+				losses = append(losses, Loss{BlockID: n.blockID, Writer: n.kind.writer(), Shape: shape, Cause: b.cause(n)})
 			}
 		}
 	}
@@ -300,7 +336,7 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 			for _, n := range b.nodes {
 				for _, shape := range n.shapes() {
 					slog.Error("pmdoc: a block whose bytes read otherwise is stored as its nodes' rungs write it",
-						"block", b.written.ID(), "writer", n.kind.writer(), "shape", shape, "cause", n.cause())
+						"block", b.written.ID(), "writer", n.kind.writer(), "shape", shape, "cause", b.cause(n))
 				}
 			}
 		case miss:

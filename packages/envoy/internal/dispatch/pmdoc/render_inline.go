@@ -22,6 +22,9 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// spelling is the spelling the run is written for, which counts what an image's alt reads back
+	// (altReadsBack).
+	spelling *spellBudget
 }
 
 // setextInline writes a setext heading's children, each line of which may open a block.
@@ -482,7 +485,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if linked {
 				r.writeSyntax("[")
 			}
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes))
+			altContext := context
+			altContext.spelling = r.budget
+			r.writeSyntax("![" + imageAlt(alt, altContext) + "](" + escapeImageSource(src, escapePipes))
 			r.writeTitle(title, context)
 			r.writeSyntax(")")
 			if linked {
@@ -574,7 +579,7 @@ func (r *renderer) endLine(continues bool) {
 			key := lineKey{before: head, judged: judged, rewritten: rewritten, afterHTML: true}
 			held := false
 			if reads, held = r.memo.lineReads(key); !held {
-				reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
+				reads = slices.Equal(blockKindsIn(head+judged, r.budget), blockKindsIn(head+rewritten, r.budget))
 				r.memo.keepLine(key, reads)
 			}
 		default:
@@ -591,7 +596,7 @@ func (r *renderer) endLine(continues bool) {
 			key := lineKey{before: before, judged: judged, rewritten: rewritten, prefix: candidate.prefix, footnote: footnote}
 			held := false
 			if reads, held = r.memo.lineReads(key); !held {
-				reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
+				reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote, r.budget)
 				r.memo.keepLine(key, reads)
 			}
 		}
@@ -766,6 +771,7 @@ func codeLineOpensHTML(rest string) bool {
 func (r *renderer) writeSyntax(value string) {
 	r.b.WriteString(value)
 	spellRenderWork.Add(uint64(len(value)))
+	r.budget.count(len(value))
 }
 
 func (r *renderer) endsWith(char byte) bool {
@@ -776,6 +782,7 @@ func (r *renderer) endsWith(char byte) bool {
 func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 	spellRenderWork.Add(uint64(len(value)))
+	r.budget.count(len(value))
 }
 
 // leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the

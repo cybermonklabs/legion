@@ -360,11 +360,27 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read)
+	spliced, err := l.splice(markdown, offsets, runs, read, &spellBudget{})
 	if err != nil || spliced == nil {
 		return "", nil, nil, false
 	}
 	return spliced.markdown, spliced.offsets, spliced.layout, true
+}
+
+// SpliceUnsearched is Splice running no search: each block runs change or insert is written at its
+// nodes' seeds or first choices, as RenderUnsearched writes it, and read back at its first reading.
+// ok is Splice's, but for a block that does not read back, which it writes still; readsBack is
+// false where a block it wrote does not read back, and the bytes are still those written: what
+// RenderUnsearched writes for the new document.
+func (l *Layout) SpliceUnsearched(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced string, out []BlockOffset, layout *Layout, ok, readsBack bool) {
+	if l != nil && keepsEvery(runs, len(l.ends)) {
+		return markdown, offsets, l, true, true
+	}
+	made, err := l.splice(markdown, offsets, runs, read, &spellBudget{unread: true})
+	if err != nil || made == nil {
+		return "", nil, nil, false, false
+	}
+	return made.markdown, made.offsets, made.layout, true, made.readsBack
 }
 
 // keepsEvery reports whether runs keep each of blocks old blocks and do nothing else.
@@ -405,12 +421,15 @@ func newBlocks(runs []BlockRun, old int) (blocks int, ok bool) {
 }
 
 type splicedRendering struct {
-	markdown string
-	offsets  []BlockOffset
-	layout   *Layout
+	markdown  string
+	offsets   []BlockOffset
+	layout    *Layout
+	readsBack bool
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
+// splice is Splice, its blocks spelled in budget: one that reads nothing back writes each changed
+// and inserted block at its nodes' starting rungs and reads it back once (SpliceUnsearched).
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), budget *spellBudget) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, nil
@@ -426,14 +445,16 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
 	s := &splicer{
-		l:        l,
-		markdown: markdown,
-		offsets:  offsets,
-		read:     read,
-		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, memo: newSpellMemo()},
-		next:     next,
-		blocks:   blocks,
-		notes:    footnoteContext{defined: labels},
+		l:         l,
+		markdown:  markdown,
+		offsets:   offsets,
+		read:      read,
+		r:         &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, memo: newSpellMemo()},
+		next:      next,
+		blocks:    blocks,
+		notes:     footnoteContext{defined: labels},
+		budget:    budget,
+		readsBack: true,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {
@@ -471,7 +492,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		// A render that identifies no block answers none (RenderWithLayout).
 		answered = nil
 	}
-	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next}, nil
+	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next, readsBack: s.readsBack}, nil
 }
 
 // movesALeadingMark reports whether runs, a change to the document l records, move a kept block
@@ -557,17 +578,20 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 // splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
 // taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
 // far, the list markers of the new blocks so far, and how many blocks the new document holds and
-// the footnotes a block spelled in place reads around it (blockSpeller.check).
+// the footnotes a block spelled in place reads around it (blockSpeller.check); the search its
+// blocks are spelled in, and whether each block it wrote read back.
 type splicer struct {
-	l        *Layout
-	markdown string
-	offsets  []BlockOffset
-	read     func(index int) (*Node, error)
-	r        *renderer
-	next     *Layout
-	markers  listMarkers
-	blocks   int
-	notes    footnoteContext
+	l         *Layout
+	markdown  string
+	offsets   []BlockOffset
+	read      func(index int) (*Node, error)
+	r         *renderer
+	next      *Layout
+	markers   listMarkers
+	blocks    int
+	notes     footnoteContext
+	budget    *spellBudget
+	readsBack bool
 }
 
 // separate writes the separator before the next new block, where a block stands before it.
@@ -629,7 +653,9 @@ func (s *splicer) keep(from, to int) bool {
 // the blocks it identifies as it writes them. A block holding a ladder node (HoldsCandidate) is
 // spelled in place as the whole render spells it (blockSpeller.spellAt), each rung a function of
 // the block alone; one whose reading runs past its bytes, that takes its last rung, that is taken
-// out or that changes its list marker class declines, and the document is rendered whole.
+// out or that changes its list marker class declines, and the document is rendered whole. A
+// splice that reads nothing back writes such a block at its nodes' starting rungs and reads it
+// once, recording whether it read back (unreadReadsBack).
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -643,7 +669,7 @@ func (s *splicer) render(old int) bool {
 	var spelled *blockSpeller
 	var written *Node
 	if HoldsCandidate(node) {
-		if spelled = newBlockSpeller(node, index == 0); spelled.removed {
+		if spelled = newBlockSpellerIn(node, index == 0, s.budget); spelled.removed {
 			return false
 		}
 		written = spelled.want
@@ -668,10 +694,20 @@ func (s *splicer) render(old int) bool {
 		r.topBlock, r.rungs = index, nil
 		r.topLevel(node, written)
 	} else {
-		if err := spelled.spellAt(r, blockPlace{index: index, first: index == 0, last: index == s.blocks-1, notes: s.notes, start: start}); err != nil {
+		place := blockPlace{index: index, first: index == 0, last: index == s.blocks-1, notes: s.notes, start: start}
+		if err := spelled.spellAt(r, place); err != nil {
 			return false
 		}
-		if spelled.removed || !spelled.reading.readsBack || markerClass(spelled.want) != class {
+		if spelled.removed || markerClass(spelled.want) != class {
+			return false
+		}
+		if s.budget.isUnread() {
+			readsBack, err := unreadReadsBack(spelled, string(r.b.Bytes()[start.length:]), place.first, place.last, s.notes)
+			if err != nil {
+				return false
+			}
+			s.readsBack = s.readsBack && readsBack
+		} else if !spelled.reading.readsBack {
 			return false
 		}
 	}
@@ -694,6 +730,17 @@ func (s *splicer) render(old int) bool {
 	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
 	s.next.flags = append(s.next.flags, flags)
 	return true
+}
+
+// unreadReadsBack reports whether b, whose bytes at its nodes' starting rungs are markdown, reads
+// back at that first reading: as written, or otherwise only where none of its nodes stands
+// (innocent), which a spelling keeps as it is.
+func unreadReadsBack(b *blockSpeller, markdown string, first, last bool, notes footnoteContext) (bool, error) {
+	if err := b.budget.firstReading(); err != nil {
+		return false, err
+	}
+	verdict, err := b.check(markdown, first, last, notes)
+	return err == nil && (verdict.readsBack || b.innocent(verdict)), err
 }
 
 // listMarkers is otherListMarkers over a container's blocks one block at a time, from each block's

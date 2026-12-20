@@ -137,6 +137,9 @@ func appendBlock(touched []int, index int) []int {
 // readBound writes again each touched block whose nodes the bound moved, shortens it to the
 // release before's bytes for it (shorten), and writes it again for its next reading.
 func (s *documentSpeller) readBound(trial *boundRendering, touched []int, base map[int]int) error {
+	if err := s.budget.atDeadline(); err != nil {
+		return err
+	}
 	for _, index := range touched {
 		s.blocks[index].build()
 		if err := trial.refresh(index); err != nil {
@@ -195,7 +198,7 @@ func (s *documentSpeller) pastFallbacks(trial *boundRendering, later *[]fitCandi
 		return false, err
 	}
 	if over <= 0 {
-		err = fewestThatFit(len(steps), func(count int) (bool, error) {
+		err = s.fewestThatFit(len(steps), func(count int) (bool, error) {
 			over, err := apply(count)
 			return over <= 0, err
 		})
@@ -234,6 +237,9 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 		}
 		shortest, best := len(s.parts[index].bytes), b.rungs()
 		for len(s.parts[index].bytes) > span {
+			if err := s.budget.atDeadline(); err != nil {
+				return err
+			}
 			start := b.rungs()
 			var steps []int
 			for over := len(s.parts[index].bytes) - span; over > 0; {
@@ -256,7 +262,7 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 				}
 				continue
 			}
-			err := fewestThatFit(len(steps), func(count int) (bool, error) {
+			err := s.fewestThatFit(len(steps), func(count int) (bool, error) {
 				b.setRungs(start)
 				for _, at := range steps[:count] {
 					b.nodes[at].at++
@@ -280,10 +286,14 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 }
 
 // fewestThatFit leaves applied the fewest of all steps, in their order, that fit, found by halves,
-// where all of them, applied, fit: apply applies the first count and reports whether they fit.
-func fewestThatFit(all int, apply func(count int) (bool, error)) error {
+// where all of them, applied, fit: apply applies the first count and reports whether they fit. Once
+// the work bound stopped the spelling it halves no further, leaving applied the fewest it found.
+func (s *documentSpeller) fewestThatFit(all int, apply func(count int) (bool, error)) error {
 	fewer, enough, last := 0, all, all
-	for enough-fewer > 1 {
+	for enough-fewer > 1 && !s.budget.over() {
+		if err := s.budget.atDeadline(); err != nil {
+			return err
+		}
 		last = (fewer + enough) / 2
 		fits, err := apply(last)
 		if err != nil {
@@ -347,7 +357,7 @@ func (s *documentSpeller) baseBytes(blankCandidates bool) (map[int]int, error) {
 	if err := checkedDoc(tree, true); err != nil {
 		return nil, err
 	}
-	r, err := writeDocumentDeciding(tree, maxSpanCells, false, renderBase, nil, blankCandidates)
+	r, err := writeDocumentDeciding(tree, maxSpanCells, false, renderBase, nil, blankCandidates, s.budget)
 	if err != nil {
 		return nil, err
 	}

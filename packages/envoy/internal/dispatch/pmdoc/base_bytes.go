@@ -14,7 +14,7 @@ func BaseBytes(tree *Node) (string, error) {
 // BaseBytesWithOffsets is BaseBytes with the span its render writes for each block that carries an
 // id: the release before's bytes for that block, which a block's fallback (Spell) is no longer than.
 func BaseBytesWithOffsets(tree *Node) (string, []BlockOffset, error) {
-	r, err := renderDocumentWith(BaseForm.Tree(tree), maxSpanCells, true, false, renderBase)
+	r, err := renderDocumentWith(BaseForm.Tree(tree), maxSpanCells, true, false, renderBase, nil)
 	if err != nil {
 		return "", nil, err
 	}

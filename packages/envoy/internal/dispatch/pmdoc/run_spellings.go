@@ -96,7 +96,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	firstReads := r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.budget)
 	if firstReads == readBackReaderCount {
 		return
 	}
@@ -107,7 +107,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	var segments *runSegments
 	if firstReads == 0 {
 		if segments = newRunSegments(nodes, prefix); segments != nil {
-			segments.memo = r.memo
+			segments.memo, segments.budget = r.memo, r.budget
 		}
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
@@ -139,7 +139,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+					count = r.memo.readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.budget)
 				}
 				if count == readBackReaderCount {
 					return true
@@ -657,6 +657,12 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 // label's `~` is the source's own: the run writes every label it refers to as `[^label]`, and
 // escapeFootnoteLabel escapes no `~`.
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
+	return readsBackUnderIn(written, prefix, labels, signature, nil)
+}
+
+// readsBackUnderIn is readsBackUnder made for the spelling u, which counts the bytes its parses
+// read.
+func readsBackUnderIn(written []byte, prefix string, labels, signature []string, u *spellBudget) int {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -670,7 +676,7 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
 		}
-		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
+		parsed, diverged, err := parseInlineWithDefinitionsIn(source, labels, reader, u)
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)

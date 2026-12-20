@@ -89,6 +89,9 @@ var ErrTablePadding = fmt.Errorf("%w: table padding", ErrSchema)
 var (
 	tablePaddingErrorKey = parser.NewContextKey()
 	writeBudgetKey       = parser.NewContextKey()
+	// spellingKey holds the spelling (spellBudget) whose work a parse counts (readSource), where a
+	// spelling makes the parse.
+	spellingKey = parser.NewContextKey()
 )
 
 type tablePadding struct {
@@ -105,12 +108,15 @@ func (p tablePadding) cells() int {
 // takes one (NewWriteBudget) and spends it on every parse of the markdown it sends and every table
 // it pads, so the elements and cells it costs are bounded however many operations carry them.
 // Reading back a rendering spends a budget of its own (readBackBudget), which counts no elements.
+// spelling is the spelling a parse on the budget is made for, which counts the bytes it parses
+// (spellBudget.reading).
 type WriteBudget struct {
 	cells    int
 	tables   int
 	limit    int
 	scope    string
 	elements elementCount
+	spelling *spellBudget
 }
 
 func NewWriteBudget() *WriteBudget {

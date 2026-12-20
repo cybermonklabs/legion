@@ -22,8 +22,8 @@ func (b *blockSpeller) restoreChecked(r *renderer, at blockPlace, rawTitles bool
 		maxRungs = max(maxRungs, len(n.ladder))
 	}
 	moves := make([]restoreMove, 0, len(b.nodes))
-	changed, rendered := true, true
-	for changed {
+	changed, rendered, halted := true, true, false
+	for changed && !halted {
 		changed = false
 		for next := range maxRungs {
 			moves = moves[:0]
@@ -49,6 +49,9 @@ func (b *blockSpeller) restoreChecked(r *renderer, at blockPlace, rawTitles bool
 			if len(moves) == 0 {
 				continue
 			}
+			if halted = b.halted(); halted {
+				break
+			}
 			moved, current, err := b.restoreTogether(r, at, moves)
 			if err != nil {
 				return err
@@ -64,12 +67,24 @@ func (b *blockSpeller) restoreChecked(r *renderer, at blockPlace, rawTitles bool
 	return r.err
 }
 
+// halted reports whether the restore may read no more: the work bound stopped its budget, which
+// cuts the block short, or its budget reads nothing back. Each move the restore has taken read
+// back, so the block halts where it last read back.
+func (b *blockSpeller) halted() bool {
+	if b.budget.over() {
+		b.cut = true
+		return true
+	}
+	return b.budget.isUnread()
+}
+
 // restoreTogether takes back each move of a batch that reads back. Where a reading of the block
 // misreads only inside textblocks and keeps its blocks in their places (local), each textblock reads
 // as its own lines do, so the moves of the textblocks that read back stay, and the moves of the
 // misread textblocks are halved together, one reading for all of them at each step. A last reading
 // confirms what was taken; a reading that is not local, or a confirmation that misreads, puts the
-// batch back and leaves it to halveBatch.
+// batch back and leaves it to halveBatch. A restore that halts before a confirmation puts the batch
+// back.
 func (b *blockSpeller) restoreTogether(r *renderer, at blockPlace, moves []restoreMove) (bool, bool, error) {
 	taken, current, local, err := b.takeLocal(r, at, textblockGroups(moves))
 	if err != nil {
@@ -77,6 +92,12 @@ func (b *blockSpeller) restoreTogether(r *renderer, at blockPlace, moves []resto
 	}
 	if local && (!taken || current) {
 		return taken, current, nil
+	}
+	if b.halted() {
+		for _, move := range moves {
+			move.node.at = move.before
+		}
+		return false, false, nil
 	}
 	if local {
 		verdict, err := b.reread(r, at)
@@ -117,7 +138,7 @@ func textblockGroups(moves []restoreMove) [][]restoreMove {
 // took a move, whether its last reading was of the rungs it leaves and read back (current), and
 // false for local where a reading was not local, after which its caller puts the moves back.
 func (b *blockSpeller) takeLocal(r *renderer, at blockPlace, groups [][]restoreMove) (taken, current, local bool, err error) {
-	if len(groups) == 0 {
+	if len(groups) == 0 || b.halted() {
 		return false, false, true, nil
 	}
 	for _, group := range groups {
@@ -214,12 +235,15 @@ func (b *blockSpeller) reread(r *renderer, at blockPlace) (blockVerdict, error) 
 	if r.err != nil {
 		return blockVerdict{}, r.err
 	}
-	return b.readAt(r, at)
+	return b.readAt(r, at, false)
 }
 
 // halveBatch reads moves together and takes them where the block reads back; otherwise it puts
 // them back and, holding more than one, takes each half in turn.
 func (b *blockSpeller) halveBatch(r *renderer, at blockPlace, moves []restoreMove) (bool, bool, error) {
+	if b.halted() {
+		return false, false, nil
+	}
 	for _, move := range moves {
 		move.node.at = move.next
 	}

@@ -77,10 +77,11 @@ func (m *spellMemo) keepLine(key lineKey, reads bool) {
 }
 
 // readsBackUnder is readsBackUnder's answer for written read with prefix, labels and signature,
-// read once per Spell: its key is the digest of all four, each part behind its length.
-func (m *spellMemo) readsBackUnder(written []byte, prefix string, labels, signature []string) int {
+// read once per Spell: its key is the digest of all four, each part behind its length. The
+// spelling u, where a spelling's render asks, counts what it reads.
+func (m *spellMemo) readsBackUnder(written []byte, prefix string, labels, signature []string, u *spellBudget) int {
 	if m == nil {
-		return readsBackUnder(written, prefix, labels, signature)
+		return readsBackUnderIn(written, prefix, labels, signature, u)
 	}
 	digest := sha256.New()
 	var size [binary.MaxVarintLen64]byte
@@ -108,7 +109,7 @@ func (m *spellMemo) readsBackUnder(written []byte, prefix string, labels, signat
 	if depth, held := m.reads[key]; held {
 		return depth
 	}
-	depth := readsBackUnder(written, prefix, labels, signature)
+	depth := readsBackUnderIn(written, prefix, labels, signature, u)
 	if m.reads == nil {
 		m.reads = map[[sha256.Size]byte]int{}
 	}

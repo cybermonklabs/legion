@@ -411,8 +411,8 @@ func typedFenceReach(typed, prefix string) bool {
 // label, as written, of the footnote definition the read begins with, or empty: its opener stands
 // in the columns its later lines are indented, so the lines are read as its content with the
 // opener written as those columns' spaces, and a quote opening its first line is read as the one
-// its later lines carry.
-func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
+// its later lines carry. The spelling u, where a spelling judges the line, counts what it reads.
+func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string, u *spellBudget) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
 		if before != "" {
@@ -425,7 +425,7 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool 
 	quote, indentation := splitPrefix(prefix)
 	written := dedent(unquote(before+line, quote), indentation)
 	rewritten := dedent(unquote(before+rewrittenLine, quote), indentation)
-	return slices.Equal(blockKinds(written), blockKinds(rewritten))
+	return slices.Equal(blockKindsIn(written, u), blockKindsIn(rewritten, u))
 }
 
 const definitionIndent = "    "
@@ -478,18 +478,23 @@ func quotedBy(line, quote string) bool {
 // goldmark reads them, as the document's parse does (parseMarkdown), so a line it read before lone
 // carriage returns ended lines is read as it was then.
 func blockKinds(markdown string) []ast.NodeKind {
-	source := []byte(markdown)
-	if !loneCRsAsLineFeeds(source) {
-		return sourceBlockKinds(source)
-	}
-	if kinds := sourceBlockKinds(source); kinds != nil {
-		return kinds
-	}
-	return sourceBlockKinds([]byte(markdown))
+	return blockKindsIn(markdown, nil)
 }
 
-func sourceBlockKinds(source []byte) []ast.NodeKind {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+// blockKindsIn is blockKinds read for the spelling u, which counts what it reads.
+func blockKindsIn(markdown string, u *spellBudget) []ast.NodeKind {
+	source := []byte(markdown)
+	if !loneCRsAsLineFeeds(source) {
+		return sourceBlockKinds(source, u)
+	}
+	if kinds := sourceBlockKinds(source, u); kinds != nil {
+		return kinds
+	}
+	return sourceBlockKinds([]byte(markdown), u)
+}
+
+func sourceBlockKinds(source []byte, u *spellBudget) []ast.NodeKind {
+	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
 	if err != nil {
 		return nil
 	}
@@ -934,7 +939,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	default:
 		markdown = image + "\n"
 	}
-	doc, err := Parse(markdown)
+	doc, err := parseStamped(markdown, dropLeadingMark, context.spelling.reading(NewWriteBudget()))
 	if err != nil || len(doc.Children) != 1 {
 		return 0
 	}
@@ -948,7 +953,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, withSpelling(parser.NewContext(), context.spelling), nil); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1

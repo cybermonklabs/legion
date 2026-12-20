@@ -42,6 +42,8 @@ type spellWalk struct {
 	// index in each of the child the walk stands in.
 	containers []*Node
 	indexes    []int
+	// spelling is the spelling the walk judges for, which counts what its probes render and read.
+	spelling *spellBudget
 }
 
 // htmlPlace is where an HTML value stands in its textblock, as htmlReadsBack judges it: at a
@@ -76,12 +78,14 @@ type htmlLine struct {
 // blockContext is where a block stands: among the document's blocks, the first of them, and inside
 // which containers; blockID is the id of the nearest block around it that carries one. checkbox
 // says the blocks are a task item's, whose checkbox the render writes ahead of the first one's
-// first line (renderer.list), and afterCheckbox that the block is that first one.
+// first line (renderer.list), and afterCheckbox that the block is that first one. spelling is the
+// spelling the block is judged for, which counts what its line judgements render and read.
 type blockContext struct {
 	topLevel, first                               bool
 	blockID                                       string
 	inList, inQuote, inTyped, inTable, inFootnote bool
 	checkbox, afterCheckbox                       bool
+	spelling                                      *spellBudget
 }
 
 // blocks is nodes spelled, or nil where none changed.
@@ -479,7 +483,7 @@ func codeFeedsKept(children []*Node, span codeSpan, context blockContext) []bool
 		written := ""
 		if from == 0 {
 			if !headWritten {
-				head, headWritten = appendToLine(renderedLineBefore(children, span.from), fence), true
+				head, headWritten = appendToLine(renderedLineBefore(children, span.from, context.spelling), fence), true
 			}
 			written = head
 		}
@@ -586,11 +590,12 @@ func lineNodesBefore(children []*Node, index int) []*Node {
 // renderedLineBefore is the line the render writes before the code span at index of a textblock's
 // children: lineNodesBefore rendered in a paragraph of their own ahead of a code span. Written so, it
 // reads as a paragraph's line whatever its source (`# ` is written `\# `), with the pipes of a
-// link's address, an image and an HTML value, which the source's text does not hold.
-func renderedLineBefore(children []*Node, index int) string {
+// link's address, an image and an HTML value, which the source's text does not hold. The spelling
+// u counts what the render writes and reads.
+func renderedLineBefore(children []*Node, index int, u *spellBudget) string {
 	marker := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "inlineCode"}}}
 	probe := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: append(lineNodesBefore(children, index), marker)}}}
-	r, err := renderDocumentWith(probe, maxSpanCells, false, false, renderSpelled)
+	r, err := renderDocumentWith(probe, maxSpanCells, false, false, renderSpelled, u)
 	if err != nil {
 		return ""
 	}
@@ -782,7 +787,7 @@ func (w *spellWalk) htmlReadsBack(value string, place htmlPlace, line htmlLine) 
 	if verdict, held := w.html[key]; held {
 		return verdict
 	}
-	verdict := htmlProbeReadsBack(value, place, line.before, w.containers, w.indexes)
+	verdict := htmlProbeReadsBack(value, place, line.before, w.containers, w.indexes, w.spelling)
 	if w.html == nil {
 		w.html = make(map[htmlKey]bool)
 	}
@@ -794,8 +799,9 @@ func (w *spellWalk) htmlReadsBack(value string, place htmlPlace, line htmlLine) 
 // spells nothing of the probe's tree), in a paragraph standing where place says - not at a line's
 // start after before, the nodes before it on its line, or `x ` where before is empty - inside the
 // containers around it (htmlProbeBlock), and reports whether the rendering reads back as those
-// blocks around one paragraph holding one HTML node of that very value.
-func htmlProbeReadsBack(value string, place htmlPlace, before []*Node, containers []*Node, indexes []int) bool {
+// blocks around one paragraph holding one HTML node of that very value. The spelling u counts what
+// the probe renders and reads.
+func htmlProbeReadsBack(value string, place htmlPlace, before []*Node, containers []*Node, indexes []int, u *spellBudget) bool {
 	html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
 	var children []*Node
 	switch {
@@ -814,12 +820,12 @@ func htmlProbeReadsBack(value string, place htmlPlace, before []*Node, container
 		children = append(children, &Node{Type: "text", Text: " y"})
 	}
 	probe := &Node{Type: "doc", Children: []*Node{htmlProbeBlock(&Node{Type: "paragraph", Children: children}, containers, indexes)}}
-	r, err := renderDocumentWith(probe, maxSpanCells, false, false, renderSpelled)
+	r, err := renderDocumentWith(probe, maxSpanCells, false, false, renderSpelled, u)
 	if err != nil {
 		return false
 	}
 	spellCopyWork.Add(uint64(r.b.Len()))
-	read, err := parseMarkdown(renderingReader, r.b.String(), fromStart, dropLeadingMark, false, "", readBackBudget(), nil)
+	read, err := parseMarkdown(renderingReader, r.b.String(), fromStart, dropLeadingMark, false, "", u.reading(readBackBudget()), nil)
 	if err != nil {
 		return false
 	}
@@ -924,7 +930,7 @@ func codeLineReadsOn(before func() string, line string, context blockContext) bo
 	if columnOf([]byte(line[:len(line)-len(trimmed)])) >= 4 {
 		return true
 	}
-	return !paragraphLineOpens(before, trimmed, context.inList || context.inQuote || context.inTyped || context.inFootnote)
+	return !paragraphLineOpens(before, trimmed, context.inList || context.inQuote || context.inTyped || context.inFootnote, context.spelling)
 }
 
 // paragraphLineOpens reports whether line, a line of markdown written raw (lazily) after before, a
@@ -935,8 +941,8 @@ func codeLineReadsOn(before func() string, line string, context blockContext) bo
 // opens there (htmlBlockStart), or any block the parser reads after before - a heading, a fence, a
 // rule, a setext underline, a table's delimiter row of before's cells, a footnote definition. A
 // parse that refuses either reading opens something too. A line opening with a letter opens
-// nothing, so before is read only for a line that may.
-func paragraphLineOpens(before func() string, line string, inContainer bool) bool {
+// nothing, so before is read only for a line that may. The spelling u counts what it reads.
+func paragraphLineOpens(before func() string, line string, inContainer bool, u *spellBudget) bool {
 	switch {
 	case line == "":
 		return true
@@ -956,12 +962,12 @@ func paragraphLineOpens(before func() string, line string, inContainer bool) boo
 	}
 	written := before()
 	spellCopyWork.Add(uint64(len(written) + len("\nx")))
-	want := blockKinds(written + "\nx")
+	want := blockKindsIn(written+"\nx", u)
 	if want == nil {
 		return true
 	}
 	spellCopyWork.Add(uint64(len(written) + 1 + len(line)))
-	return !slices.Equal(want, blockKinds(written+"\n"+line))
+	return !slices.Equal(want, blockKindsIn(written+"\n"+line, u))
 }
 
 // opensListItem reports whether line opens with a list item's marker: a bullet, or one to nine

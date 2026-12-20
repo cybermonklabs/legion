@@ -263,7 +263,7 @@ func (t *boundRendering) render(index int, rawTitles bool) (boundBlock, error) {
 	if rank > 0 {
 		before = s.parts[t.totals.block(rank-1)].after
 	}
-	r := &renderer{footnoteLabels: s.labels, bareEmptyCode: t.bare, spanBudget: s.spanCells - boundPrefix(t.totals.spans, index), mode: renderSpelled, memo: s.memo}
+	r := &renderer{footnoteLabels: s.labels, bareEmptyCode: t.bare, spanBudget: s.spanCells - boundPrefix(t.totals.spans, index), mode: renderSpelled, memo: s.memo, budget: s.budget}
 	if rank > 0 {
 		r.writeSyntax("\n\n")
 	}
@@ -344,7 +344,8 @@ func (t *boundRendering) emptyCodeBetween() error {
 }
 
 // The parser's empty-code decision can change when a fallback changes another block.
-// Only this global decision needs trial bytes assembled before the final result.
+// Only this global decision needs trial bytes assembled before the final result. The hold path
+// keeps the decision it made on its first-choice rendering.
 func (t *boundRendering) emptyCode() error {
 	if !t.dirty || !t.s.blankCode {
 		return nil
@@ -358,9 +359,9 @@ func (t *boundRendering) emptyCode() error {
 		}
 	}
 	key := boundContextKey(t.s.parts)
-	if t.differences > 0 || key != t.contextKey {
+	if (t.differences > 0 || key != t.contextKey) && !t.s.budget.hold {
 		r, _ := t.rendering(false)
-		t.browserOnly = holdsBrowserOnlyShape(r.b.Bytes())
+		t.browserOnly = holdsBrowserOnlyShape(r.b.Bytes(), t.s.budget)
 		for _, index := range t.pending {
 			t.context[index] = t.s.parts[index]
 			t.different[index] = false
@@ -391,7 +392,7 @@ func (t *boundRendering) emptyCode() error {
 
 func (t *boundRendering) rendering(final bool) (*renderer, []int) {
 	s := t.s
-	r := &renderer{footnoteLabels: s.labels, bareEmptyCode: t.bare, spanBudget: s.spanCells, mode: renderSpelled}
+	r := &renderer{footnoteLabels: s.labels, bareEmptyCode: t.bare, spanBudget: s.spanCells, mode: renderSpelled, budget: s.budget}
 	if s.recordLayout && final {
 		r.layout = newLayout(len(s.parts))
 	}

@@ -23,11 +23,7 @@ func spelledWith(t testing.TB, tree *Node, room int) (DocumentSpelling, *documen
 		}
 		return spelling, nil, nil
 	}
-	s, err := spellWithinRoom(valid.Node(), room)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spelling, missed, err := s.spelling()
+	spelling, s, missed, err := spellWithBudget(valid.Node(), room, newSpellBudget(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

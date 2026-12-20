@@ -143,7 +143,13 @@ func ParseRendering(markdown string) (*Node, error) {
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
 // under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
+	return parseRenderingOn(markdown, mint, readBackBudget())
+}
+
+// parseRenderingOn is parseRenderingWithBlockIDs spending budget, a read-back's: the hold path's,
+// whose spelling counts the bytes it reads.
+func parseRenderingOn(markdown string, mint func() string, budget *WriteBudget) (*Node, error) {
+	doc, err := parseMarkdown(renderingReader, markdown, fromStart, dropLeadingMark, true, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +392,15 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 // one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
 // for a document's (validateWithin).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
+	return parseForWriteReading(markdown, live, held, readFrontmatter, within, leading, budget, nil)
+}
+
+// parseForWriteReading is parseForWriteHolding handing read what parseMarkdown hands it, before the
+// write's own refusals judge the tree: the hold path reads where each top-level block starts.
+func parseForWriteReading(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
+) (*Node, error) {
+	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, read)
 	if err != nil {
 		return nil, err
 	}
@@ -873,7 +887,13 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 // run that could open or close otherwise under flankingRules (flankingDivergenceKey); where it did
 // not, flankingMarkdown reads the same source as storedMarkdown does, to the same nodes and error.
 func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
-	context := parser.NewContext()
+	return parseInlineWithDefinitionsIn(markdown, labels, reader, nil)
+}
+
+// parseInlineWithDefinitionsIn is parseInlineWithDefinitions made for the spelling u, which counts
+// the bytes it reads.
+func parseInlineWithDefinitionsIn(markdown string, labels []string, reader inlineReader, u *spellBudget) (nodes []*Node, diverged bool, err error) {
+	context := withSpelling(parser.NewContext(), u)
 	if len(labels) == 0 {
 		nodes, err = readInline(markdown, reader.run, context, nil)
 		return nodes, context.Get(flankingDivergenceKey) != nil, err

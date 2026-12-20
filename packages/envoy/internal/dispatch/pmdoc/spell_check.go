@@ -39,6 +39,12 @@ type blockSpeller struct {
 	// with the textblocks it misread where that reading was local (localMisreads), nil otherwise:
 	// the same rungs write the same bytes there, so no later reading there renders them again.
 	misreads map[string]map[string]bool
+	// budget is the search the block is spelled in (spellBudget), nil for a block a test reads
+	// alone. stopping is whether the work bound stopped the block as it was read (stop), and cut
+	// whether the bound cut its spelling short, its step, its restore or its first reading, so that
+	// each node it leaves lossy is lost with CauseWorkBound.
+	budget        *spellBudget
+	stopping, cut bool
 }
 
 // blockReading is where a block's reading of itself stands: how many forward rounds it read; done,
@@ -60,9 +66,15 @@ type nodeSpan struct {
 const spellRounds = 8
 
 func newBlockSpeller(block *Node, first bool) *blockSpeller {
-	w := spellWalk{origin: map[*Node]*Node{}, shapes: map[*Node][]string{}}
-	spelled := w.block(block, blockContext{topLevel: true, first: first})
-	b := &blockSpeller{written: block, spelled: spelled, first: first, deleted: w.deleted, nodes: ladderNodes(spelled, &w)}
+	return newBlockSpellerIn(block, first, nil)
+}
+
+// newBlockSpellerIn is the blockSpeller of block spelled in budget, which counts what its walk and
+// its ladders judge as it is built and every render and reading of it after.
+func newBlockSpellerIn(block *Node, first bool, budget *spellBudget) *blockSpeller {
+	w := spellWalk{origin: map[*Node]*Node{}, shapes: map[*Node][]string{}, spelling: budget}
+	spelled := w.block(block, blockContext{topLevel: true, first: first, spelling: budget})
+	b := &blockSpeller{written: block, spelled: spelled, first: first, deleted: w.deleted, nodes: ladderNodes(spelled, &w), budget: budget}
 	startShared(b.nodes)
 	b.build()
 	return b
@@ -599,7 +611,7 @@ func (b *blockSpeller) check(markdown string, first, last bool, notes footnoteCo
 				}
 			}
 		}
-		doc, starts, err := readBlockSource(reader, read, budget)
+		doc, starts, err := readBlockSource(reader, read, b.budget.reading(budget))
 		if err != nil {
 			if !errors.Is(err, ErrSchema) && !errors.Is(err, ErrTooManyElements) {
 				return blockVerdict{}, err
@@ -632,16 +644,32 @@ type blockPlace struct {
 // spellAt writes the block at the end of r, as the top-level block at names, reads it back on its
 // own and steps it down its ladders until it reads back or takes no more rung, restores its nodes
 // where it reads back (restore), and leaves its last rendering in r. A block done already is
-// written at its rungs and read nothing back. A block that is taken out is left for the caller to
-// write as nothing.
+// written at its rungs and read nothing back, and so is every block of a budget that reads none. A
+// block the work bound reaches before its first reading is left unread (leaveUnread). A block that
+// is taken out is left for the caller to write as nothing. Its first write and first reading are
+// no part of its budget's unit.
 func (b *blockSpeller) spellAt(r *renderer, at blockPlace) error {
 	b.misreads = nil
+	if !b.reading.done && b.budget.isUnread() {
+		b.reading.done = true
+	}
+	if !b.reading.done && !b.stopping && b.budget.over() {
+		b.leaveUnread()
+	}
 	for {
+		first := b.budget.firstSeen(b.written)
+		mark := b.budget.mark()
 		b.writeAt(r, at.index)
 		if r.err != nil || b.reading.done {
+			if first {
+				b.budget.exclude(mark)
+			}
 			return r.err
 		}
-		verdict, err := b.readAt(r, at)
+		verdict, err := b.readAt(r, at, first)
+		if first {
+			b.budget.exclude(mark)
+		}
 		if err != nil {
 			return err
 		}
@@ -667,8 +695,18 @@ func (b *blockSpeller) writeAt(r *renderer, index int) {
 	r.topLevel(b.tree, b.want)
 }
 
-// readAt reads the block back on its own (check) from the bytes r wrote for it.
-func (b *blockSpeller) readAt(r *renderer, at blockPlace) (blockVerdict, error) {
+// readAt reads the block back on its own (check) from the bytes r wrote for it: its first reading
+// where first says, and otherwise a search.
+func (b *blockSpeller) readAt(r *renderer, at blockPlace, first bool) (blockVerdict, error) {
+	var err error
+	if first {
+		err = b.budget.firstReading()
+	} else {
+		err = b.budget.searching()
+	}
+	if err != nil {
+		return blockVerdict{}, err
+	}
 	spellCopyWork.Add(uint64(r.b.Len() - at.start.length))
 	verdict, err := b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
 	if err == nil && !verdict.readsBack {
@@ -748,7 +786,8 @@ func judgeReading(want, doc *Node, starts []int, from, to, sentinel int) blockVe
 // the block reads otherwise, the nodes the misread names step one rung, until the block's eighth
 // reading, after which every node steps to its removal; a block whose nodes all stand at their
 // removal and that still reads back otherwise takes its last rung, the block the parse gives,
-// only where a parse gives one and its reading runs past none of its bytes.
+// only where a parse gives one and its reading runs past none of its bytes. Where the reading
+// takes the work past its budget's bound, the block stops (stop).
 func (b *blockSpeller) step(verdict blockVerdict) bool {
 	b.reading.rounds++
 	switch {
@@ -758,6 +797,11 @@ func (b *blockSpeller) step(verdict blockVerdict) bool {
 	case b.innocent(verdict):
 		b.reading.done = true
 		return false
+	case b.stopping || b.budget.over():
+		if !b.stop(verdict) {
+			b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
+			return false
+		}
 	case b.reading.rounds < spellRounds && b.stepNodes(b.culprits(verdict)):
 	case !b.allRemoved():
 		for _, n := range b.nodes {
@@ -769,6 +813,58 @@ func (b *blockSpeller) step(verdict blockVerdict) bool {
 	}
 	b.build()
 	return true
+}
+
+// stop is the step of a block the work bound stopped, which reads as no other block: the nodes the
+// misread names take their nearest spelling (nearestLossy) and are read again, and while the block
+// still reads otherwise they step on one rung at a time, as step steps them, never all of them
+// straight to their removal and never another node. It reports whether a node moved; one that
+// moves none leaves the block the parse gives (step).
+func (b *blockSpeller) stop(verdict blockVerdict) bool {
+	b.cut = true
+	culprits := b.culprits(verdict)
+	moved := false
+	if !b.stopping {
+		b.stopping = true
+		for _, index := range culprits {
+			if n := b.nodes[index]; n.at < n.nearestLossy() {
+				n.at, moved = n.nearestLossy(), true
+			}
+		}
+	}
+	if moved {
+		return true
+	}
+	for _, index := range culprits {
+		if n := b.nodes[index]; n.at < len(n.ladder)-1 {
+			n.at++
+			moved = true
+		}
+	}
+	return moved
+}
+
+// leaveUnread is a block the work bound reached before its first reading: each node takes its
+// nearest spelling (nearestLossy) and the block is read nothing back, the parse of its bytes being
+// the block stored (spelling).
+func (b *blockSpeller) leaveUnread() {
+	b.cut = true
+	for _, n := range b.nodes {
+		n.at = max(n.at, n.nearestLossy())
+	}
+	b.build()
+	b.reading.done, b.reading.parsed = true, true
+}
+
+// cause is the cause of node n of the block standing lossy (Loss).
+func (b *blockSpeller) cause(n *ladderNode) string {
+	switch {
+	case n.bound:
+		return CauseBound
+	case b.cut:
+		return CauseWorkBound
+	}
+	return CauseNearestSpelling
 }
 
 // innocent reports whether the block reads back otherwise only where none of its nodes stands:

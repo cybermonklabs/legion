@@ -192,15 +192,15 @@ func (n *ladderNode) startUntried(untried bool) {
 // after it cannot make it one node of the same value, so a value that is not reads back as other
 // nodes wherever it stands. A value holding a carriage return or a U+0000, which a read changes,
 // and one whose read is refused, such as a later line a directive's syntax opens, are not judged
-// here: holdsUnkeptLine judges their lines.
-func oneHTMLConstruct(value string) bool {
+// here: holdsUnkeptLine judges their lines. The spelling u counts what it reads.
+func oneHTMLConstruct(value string, u *spellBudget) bool {
 	spellScanWork.Add(2 * uint64(len(value)))
 	if strings.ContainsAny(value, "\r\x00") {
 		return true
 	}
 	source := "x " + value
 	spellCopyWork.Add(uint64(len(source)))
-	nodes, err := readInline(source, inlineMarkdown.run, parser.NewContext(), nil)
+	nodes, err := readInline(source, inlineMarkdown.run, withSpelling(parser.NewContext(), u), nil)
 	return err != nil || len(nodes) == 2 && nodes[1].Type == "html" && attrsOf[HTMLAttrs](nodes[1].Attrs.Core).Value.Value() == value
 }
 
@@ -299,11 +299,10 @@ func (n *ladderNode) shapes() []string {
 	return nil
 }
 
-func (n *ladderNode) cause() string {
-	if n.bound {
-		return CauseBound
-	}
-	return CauseNearestSpelling
+// nearestLossy is the place in the node's ladder of its nearest spelling that loses it, its first
+// rung from rungNearest on, which every ladder holds: the spelling the work bound leaves it at.
+func (n *ladderNode) nearestLossy() int {
+	return slices.IndexFunc(n.ladder, func(r rung) bool { return r >= rungNearest })
 }
 
 // fallback is the place in the node's ladder of its fallback, or of its removal where it has none,
@@ -498,7 +497,7 @@ func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 			visit(child, append(at, index), blockID, prefix, context)
 		}
 	}
-	visit(spelled, nil, "", 0, blockContext{})
+	visit(spelled, nil, "", 0, blockContext{spelling: w.spelling})
 	return nodes
 }
 
@@ -623,7 +622,7 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 		n.ladder = append(n.ladder, rungNearest)
 	}
 	n.ladder = append(n.ladder, rungFallback)
-	n.startUntried(holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value))
+	n.startUntried(holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling))
 	return n
 }
 

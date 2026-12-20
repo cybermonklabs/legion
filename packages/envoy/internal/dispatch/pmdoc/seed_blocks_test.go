@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -149,7 +150,9 @@ func TestABlockBetweenTwoInsertsKeepsItsStoredSpelling(t *testing.T) {
 // A room's read of a spelling stored near its room holds no seed, and spelled again from its
 // first choice it loses where the stored spelling lost nothing: a generated paragraph whose
 // spelling one byte under its first choice reads back as a tree that first choice does not reach
-// within that room. Seeded from the stored version, it is spelled again as stored.
+// within that room. Seeded from the stored version, it is spelled again as stored. The row's
+// spelling in that room passes its work bound, which stops it short of the loss this test guards,
+// so each spelling here runs with no bound.
 func TestARoomReadOfASpellingStoredNearItsRoomIsSpelledAgainAsStored(t *testing.T) {
 	t.Parallel()
 	var tree *Node
@@ -160,11 +163,11 @@ func TestARoomReadOfASpellingStoredNearItsRoomIsSpelledAgainAsStored(t *testing.
 	}
 	EnsureBlockIDs(tree)
 	room := firstChoiceSize(t, tree) - 1
-	stored, _, _ := spelledWith(t, tree, room)
+	stored := spelledWithNoBound(t, tree, room)
 	if !stored.Fits {
 		t.Fatalf("Spell() within %d bytes does not fit", room)
 	}
-	if again, _, _ := spelledWith(t, roomTreeOf(t, stored.Markdown), room); len(again.Losses) == 0 {
+	if again := spelledWithNoBound(t, roomTreeOf(t, stored.Markdown), room); len(again.Losses) == 0 {
 		t.Fatalf("the unseeded read of %q loses nothing within %d bytes, want the loss this row guards", stored.Markdown, room)
 	}
 	seeds, err := StoredSeeds(stored.Markdown)
@@ -173,10 +176,27 @@ func TestARoomReadOfASpellingStoredNearItsRoomIsSpelledAgainAsStored(t *testing.
 	}
 	read := roomTreeOf(t, stored.Markdown)
 	seeds.Seed(read)
-	again, _, _ := spelledWith(t, read, room)
+	again := spelledWithNoBound(t, read, room)
 	if len(again.Losses) != 0 || again.Markdown != stored.Markdown {
 		t.Fatalf("Spell() of the seeded read within %d bytes writes %q and loses %v, want %q and nothing", room, again.Markdown, again.Losses, stored.Markdown)
 	}
+}
+
+// spelledWithNoBound is Spell of tree within room with no work bound.
+func spelledWithNoBound(t *testing.T, tree *Node, room int) DocumentSpelling {
+	t.Helper()
+	valid, err := ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spelling, _, _, err := spellWithBudget(valid.Node(), room, &spellBudget{bound: math.MaxUint64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spelling.Stopped {
+		t.Fatalf("Spell() within %d bytes with no bound stopped at Work=%d", room, spelling.Work)
+	}
+	return spelling
 }
 
 // A typed block takes the stored block's seeds only under the stored block's id: stored markdown

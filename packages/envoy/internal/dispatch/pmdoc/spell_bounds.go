@@ -2,7 +2,10 @@ package pmdoc
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
+
+	"github.com/yuin/goldmark/parser"
 )
 
 // A search for spellings is every reading of a block beyond its first, of a block alone or of the
@@ -17,8 +20,9 @@ import (
 // Place is the place a spelling runs within, which its caller holds from before the spelling's
 // first search to its end: its deadline, the hold bound H counted from the moment the place was
 // taken, at which the spelling stops searching and takes the hold path (HeldSpelling); and the
-// path-wide check's hook, Searching, which a spelling calls as each search starts and whose error
-// it returns. A nil Place has no deadline.
+// path-wide check's hook, Searching, which a spelling calls as each search starts, the hold path's
+// readings among them, and whose error the spellguard build records (SearchViolations). A nil
+// Place has no deadline.
 type Place interface {
 	Deadline() time.Time
 	Searching() error
@@ -52,6 +56,25 @@ func WorkBound(firstChoice int) uint64 {
 	return workBoundFactor*uint64(max(firstChoice, 0)) + workBoundMargin
 }
 
+// FirstChoice is d's rendering with every node of the five writers at its first choice, the
+// empty-code form decided on it, reading nothing back: the base of a spelling's work bound
+// (WorkBound), whose length a test sizes a document near the byte bound by.
+func (d ValidDocument) FirstChoice() (string, error) {
+	r, err := firstChoice(d.doc)
+	if err != nil {
+		return "", err
+	}
+	return r.b.String(), nil
+}
+
+func firstChoice(doc *Node) (r *renderer, err error) {
+	defer recoverPanic(&r, &err, "rendering a document")
+	if err := checkedDoc(doc, false); err != nil {
+		return nil, err
+	}
+	return writeDocument(doc, maxSpanCells, false, renderSpelled, &spellRungs{})
+}
+
 // HeldSpelling is what the hold path stored of a spelling that reached its place's deadline: the
 // top-level blocks whose stored parse differs from the written block, by block id (the block's
 // index among the document's top-level blocks, in decimal, where it carries none), and the
@@ -67,56 +90,205 @@ var ErrHoldUnreadable = errors.New("pmdoc: no rendering of the hold path reads b
 
 // BaseOutcome is what the release before this change stores for a write of tree, or its refusal of
 // that write, in that release's words: the write's outcome where the hold path finds no rendering
-// that reads back (ErrHoldUnreadable).
+// that reads back (ErrHoldUnreadable). That release stored its bytes (BaseBytes) and refused a
+// whole document whose bytes its read-back refuses or reads as another document, as an upload's
+// parse refused it (RefuseMisreadDocument's words, ErrRenderingRefused and ErrMisreadRendering). A
+// settlement, which that release versioned with no such read-back, stores BaseBytes whatever this
+// answers.
 func BaseOutcome(tree *Node) (string, error) {
-	return BaseBytes(tree)
+	markdown, err := BaseBytes(tree)
+	if err != nil {
+		return "", err
+	}
+	reading, refused, err := storedMisread(BaseForm.Tree(tree), markdown)
+	if err := refuseMisread(reading.misread(), refused, err); err != nil {
+		return "", err
+	}
+	return markdown, nil
 }
-
-// RenderUnsearched is doc's rendering with each node of the five writers at its seed (the rung its
-// stored bytes wrote it at, source) or its first choice, reading nothing back: it runs no search.
-// It validates doc first.
-func RenderUnsearched(doc *Node) (string, []BlockOffset, error) {
-	return RenderWithBlockOffsets(doc)
-}
-
-// RenderUnsearched is RenderUnsearched of d's tree, with its layout, without validating it again.
-func (d ValidDocument) RenderUnsearched() (string, []BlockOffset, *Layout, error) {
-	return d.RenderWithLayout()
-}
-
-// RenderUnsearchedReading is d's RenderUnsearched that reads back, at its first reading, each
-// top-level block of d that read names (by its index among d's top-level blocks; nil reads none):
-// readsBack is false where one of them does not, and the bytes are still those written. A room's
-// load and a socket's admission read every block; a commit's note reads the blocks it changed or
-// inserted.
-func (d ValidDocument) RenderUnsearchedReading(read func(index int) bool) (markdown string, offsets []BlockOffset, layout *Layout, readsBack bool, err error) {
-	markdown, offsets, layout, err = d.RenderWithLayout()
-	return markdown, offsets, layout, err == nil, err
-}
-
-// SpliceUnsearched is Splice running no search: each block runs change or insert is written at its
-// nodes' seeds or first choices and read back at its first reading. ok is Splice's; readsBack is
-// false where a block it wrote does not read back, and the bytes are still those written.
-func (l *Layout) SpliceUnsearched(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced string, out []BlockOffset, layout *Layout, ok, readsBack bool) {
-	spliced, out, layout, ok = l.Splice(markdown, offsets, runs, read)
-	return spliced, out, layout, ok, ok
-}
-
-// RenderUnsearched is b's Render running no search (RenderUnsearched), spending b's cells as Render
-// does.
-func (b *SpanBudget) RenderUnsearched(doc *Node) (string, error) {
-	return b.Render(doc)
-}
-
-// SearchViolations returns the searches the spellguard build recorded since the last call, each
-// with the stack that started it, and forgets them: each search that ran without a place, or whose
-// place's Searching refused it. Outside that build it returns none. A test's own render, which
-// builds its expected text, is not recorded.
-func SearchViolations() []string { return nil }
 
 // SlowSpellingsForTest makes each spelling within a place (Form.In) wait d before its first search,
 // so a test can bring it past its place's deadline or hold a lock for longer; restore puts the
-// spellings back to no wait. It is a test switch: no server path calls it.
+// spellings back to the wait they had. The wait ends at the place's deadline. A spelling with no
+// place does not wait. It is a test switch: no server path calls it.
 func SlowSpellingsForTest(d time.Duration) (restore func()) {
-	return func() {}
+	previous := slowSpellings.Swap(int64(d))
+	return func() { slowSpellings.Store(previous) }
+}
+
+// slowSpellings is the wait SlowSpellingsForTest set, in nanoseconds.
+var slowSpellings atomic.Int64
+
+// errHoldBound unwinds a spelling whose place reached its deadline, which then takes the hold path
+// (holdSpelling).
+var errHoldBound = errors.New("pmdoc: the spelling's place reached its deadline")
+
+// spellBudget is one spelling's search as it goes, or one render's: the place it runs within and
+// that place's deadline, its work bound and the work counted against it, and how far it may still
+// search. Every render of its speller counts into it (renderer.budget), and so does every reading
+// of a block or of the whole document. The work is the bytes those renders append, the escape
+// spellings they write and take back among them, and the bytes those readings parse; excluded is
+// each block's first write and first reading in it, which seen marks.
+type spellBudget struct {
+	place    Place
+	deadline time.Time
+	// bound is the work bound, 0 for none (a render's); stopped is whether the work passed it,
+	// which stops the search for good, atStop the work counted when it did, and under the work
+	// counted at the last check that found it within the bound, so that what passed it is the one
+	// step between the two.
+	bound, work, excluded, atStop, under uint64
+	stopped                              bool
+	seen                                 map[*Node]bool
+	// unread writes each block at the rungs its nodes start at and reads none back; firstChoice
+	// starts every node at its first choice. The unsearched renders read nothing, and the hold
+	// path, past its place's deadline (hold), only its own whole readings.
+	unread, firstChoice, hold bool
+	// readings is every reading of a block or of the document, its blocks' first readings among
+	// them, and searches those beyond the first; guarded is whether the path-wide check recorded
+	// this search already.
+	readings, searches int
+	guarded            bool
+}
+
+// newSpellBudget is the budget of one spelling within place (nil for none), with no bound until
+// the spelling measures its first choice.
+func newSpellBudget(place Place) *spellBudget {
+	u := &spellBudget{place: place}
+	if place != nil {
+		u.deadline = place.Deadline()
+	}
+	return u
+}
+
+// unit is the work counted against the bound.
+func (u *spellBudget) unit() uint64 { return u.work - u.excluded }
+
+// reported is the work a spelling reports: what was counted when the bound stopped it, and
+// otherwise all of it.
+func (u *spellBudget) reported() uint64 {
+	if u.stopped {
+		return u.atStop
+	}
+	return u.unit()
+}
+
+func (u *spellBudget) count(bytes int) {
+	if u != nil {
+		u.work += uint64(bytes)
+	}
+}
+
+// firstSeen reports whether block's first write in this budget is the one about to be made, and
+// marks it made.
+func (u *spellBudget) firstSeen(block *Node) bool {
+	if u == nil || u.seen[block] {
+		return false
+	}
+	if u.seen == nil {
+		u.seen = make(map[*Node]bool)
+	}
+	u.seen[block] = true
+	return true
+}
+
+func (u *spellBudget) mark() uint64 {
+	if u == nil {
+		return 0
+	}
+	return u.work
+}
+
+// exclude takes the work counted since mark out of the unit: a block's first write and reading.
+func (u *spellBudget) exclude(mark uint64) {
+	if u != nil {
+		u.excluded += u.work - mark
+	}
+}
+
+// over reports whether the work passed the bound.
+func (u *spellBudget) over() bool {
+	if u == nil {
+		return false
+	}
+	if !u.stopped && u.bound > 0 {
+		if unit := u.unit(); unit > u.bound {
+			u.stopped, u.atStop = true, unit
+		} else {
+			u.under = unit
+		}
+	}
+	return u.stopped
+}
+
+func (u *spellBudget) isUnread() bool { return u != nil && u.unread }
+
+// atDeadline is errHoldBound where the place's deadline has passed and the hold path has not begun.
+func (u *spellBudget) atDeadline() error {
+	if u != nil && !u.hold && !u.deadline.IsZero() && !time.Now().Before(u.deadline) {
+		return errHoldBound
+	}
+	return nil
+}
+
+// reading is budget, a parse's, made for the spelling u, which then counts the bytes the parse
+// reads (spellingKey).
+func (u *spellBudget) reading(budget *WriteBudget) *WriteBudget {
+	budget.spelling = u
+	return budget
+}
+
+// withSpelling is context, a parse's, counting the bytes the parse reads into u where u is a
+// spelling's (spellingKey).
+func withSpelling(context parser.Context, u *spellBudget) parser.Context {
+	if u != nil {
+		context.Set(spellingKey, u)
+	}
+	return context
+}
+
+// firstReading comes before a block's first reading, which is no search: the spelling still stops
+// there where its place's deadline has passed.
+func (u *spellBudget) firstReading() error {
+	if u == nil {
+		return nil
+	}
+	if err := u.atDeadline(); err != nil {
+		return err
+	}
+	u.readings++
+	return nil
+}
+
+// searching comes before each search, past the place's deadline the hold path's readings alone:
+// it stops a spelling whose deadline has passed, and runs the path-wide check of the search.
+func (u *spellBudget) searching() error {
+	if u == nil {
+		return nil
+	}
+	if err := u.atDeadline(); err != nil {
+		return err
+	}
+	u.readings++
+	u.searches++
+	if u.place == nil {
+		u.guardWithoutPlace()
+	} else if err := u.place.Searching(); err != nil {
+		u.recordRefusal(err)
+	}
+	return nil
+}
+
+// waitIfSlowed is the wait SlowSpellingsForTest set, of a spelling within a place, ended at its
+// deadline.
+func (u *spellBudget) waitIfSlowed() {
+	wait := time.Duration(slowSpellings.Load())
+	if wait <= 0 || u.place == nil {
+		return
+	}
+	if !u.deadline.IsZero() {
+		wait = min(wait, time.Until(u.deadline))
+	}
+	if wait > 0 {
+		time.Sleep(wait)
+	}
 }

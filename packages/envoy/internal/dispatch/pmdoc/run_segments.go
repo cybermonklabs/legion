@@ -110,9 +110,11 @@ func runeAfter(nodes []*Node, index, offset int) (rune, bool) {
 type runSegments struct {
 	nodes  []*Node
 	prefix string
-	// memo is the Spell's memo, which reads each group's markdown once across the Spell's renders.
-	memo *spellMemo
-	cuts []runCut
+	// memo is the Spell's memo, which reads each group's markdown once across the Spell's renders,
+	// and budget the spelling that counts what those readings read.
+	memo   *spellMemo
+	budget *spellBudget
+	cuts   []runCut
 	// spellings, while the run is written by segments, is the spelling each segment is written in;
 	// nil while every segment is written in the run's one spelling.
 	spellings []runSpelling
@@ -397,7 +399,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 				depth, read = whole[sha256.Sum256(written)]
 			}
 			if !read {
-				depth = s.memo.readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group])
+				depth = s.memo.readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group], s.budget)
 			}
 			reading := segmentReading{depth: depth}
 			if depth < readBackReaderCount {
@@ -493,7 +495,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		}
 	}
 	if !read {
-		depth = s.memo.readsBackUnder(written, s.prefix, labels, signature)
+		depth = s.memo.readsBackUnder(written, s.prefix, labels, signature, s.budget)
 	}
 	return depth > 0
 }
@@ -547,7 +549,7 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		nodes = s.nodesOf(segment, segment+1)
 		s.segmentNodes[segment] = nodes
 	}
-	depth := s.memo.readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes))
+	depth := s.memo.readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes), s.budget)
 	s.segmentReads[key] = depth
 	return depth
 }

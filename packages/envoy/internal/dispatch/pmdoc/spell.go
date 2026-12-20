@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"slices"
 	"strings"
 )
@@ -83,35 +84,56 @@ type DocumentSpelling struct {
 // own fallback, each block that took one no longer than the release before's bytes for it
 // (BaseBytes) where a later rung makes it so, until the rendering fits (documentSpeller.fit); each
 // node that took one is lost with CauseBound. Where every fallback still does not fit, it returns
-// the spelling with no fallback, and Fits false.
+// the spelling with no fallback, and Fits false. The spelling stops at its work bound
+// (spellWithBudget).
 func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	tree := doc.Node()
 	if tree == nil || !HoldsCandidate(tree) {
 		return DocumentSpelling{Tree: tree, Fits: true}, nil
 	}
-	return spellWithin(tree, room)
-}
-
-// spellWithin is tree spelled within room, as Spell spells it.
-func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
-	defer recoverPanic(&spelling, &err, "spelling a document")
-	s, err := spellWithinRoom(tree, room)
-	if err != nil {
-		return DocumentSpelling{}, err
-	}
-	spelling, _, err = s.spelling()
-	if s.fits && s.unbound != nil {
-		spelling.Fitted, spelling.Unbound, spelling.UnboundOffsets = true, s.unbound.markdown, s.unbound.offsets
-	}
+	spelling, _, _, err := spellWithBudget(tree, room, newSpellBudget(nil))
 	return spelling, err
 }
 
-// spellWithinRoom is the documentSpeller of tree spelled within room, with fits set on its
-// spelling's speller and, where its rendering with no room passes room, that rendering on it
+// spellWithBudget is tree spelled within room, as Spell spells it, its search counted in budget:
+// stopped at the work bound of tree's first choice (WorkBound), where budget holds no bound of its
+// own, and at budget's place's deadline, past which the hold path stores it (holdSpelling). It
+// answers the speller that spelled it, and the blocks that read back on their own but not in the
+// document's whole reading (documentSpeller.spelling).
+func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling DocumentSpelling, s *documentSpeller, missed []int, err error) {
+	defer recoverPanic(&spelling, &err, "spelling a document")
+	budget.waitIfSlowed()
+	if budget.bound == 0 {
+		first, err := firstChoice(tree)
+		if err != nil {
+			return DocumentSpelling{}, nil, nil, err
+		}
+		budget.bound = WorkBound(first.b.Len())
+	}
+	s, err = spellWithinRoom(tree, room, budget)
+	if err == nil {
+		spelling, missed, err = s.spelling()
+	}
+	if errors.Is(err, errHoldBound) {
+		missed = nil
+		spelling, s, err = holdSpelling(tree, room, budget)
+	}
+	if err != nil {
+		return DocumentSpelling{}, nil, nil, err
+	}
+	if s.fits && s.unbound != nil {
+		spelling.Fitted, spelling.Unbound, spelling.UnboundOffsets = true, s.unbound.markdown, s.unbound.offsets
+	}
+	spelling.Work, spelling.Bound, spelling.Stopped = budget.reported(), budget.bound, budget.stopped
+	return spelling, s, missed, nil
+}
+
+// spellWithinRoom is the documentSpeller of tree spelled within room in budget, with fits set on
+// its spelling's speller and, where its rendering with no room passes room, that rendering on it
 // (unbound) before the fit: where the fit still does not bring it within room, its nodes stand
 // where they did before the fit.
-func spellWithinRoom(tree *Node, room int) (*documentSpeller, error) {
-	s := newDocumentSpeller(tree, maxSpanCells, true)
+func spellWithinRoom(tree *Node, room int, budget *spellBudget) (*documentSpeller, error) {
+	s := newDocumentSpellerIn(tree, maxSpanCells, true, budget)
 	if err := s.settle(); err != nil {
 		return nil, err
 	}
@@ -180,21 +202,19 @@ func (f Form) Unspelled() Form {
 func (f Form) IsUnspelled() bool { return f.unspelled }
 
 // Spell is Spell of f's tree of tree (Form.Tree) within f's room, or where f is Unspelled the tree
-// as written beside that rendering. It validates the tree first.
+// as written beside that rendering. It validates the tree first. It spells within f's place (In):
+// past the place's deadline the hold path stores the tree (HeldSpelling).
 func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
-	if !f.unspelled {
-		return Spell(valid, f.room)
-	}
 	if !HoldsCandidate(valid.doc) {
 		return DocumentSpelling{Tree: valid.doc, Fits: true}, nil
 	}
-	spelling, err := spellWithin(valid.doc, f.room)
-	if err != nil {
-		return DocumentSpelling{}, err
+	spelling, _, _, err := spellWithBudget(valid.doc, f.room, newSpellBudget(f.place))
+	if err != nil || !f.unspelled {
+		return spelling, err
 	}
 	for index := range spelling.Losses {
 		switch spelling.Losses[index].Cause {
@@ -218,7 +238,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 // of an edit), never stored: a write that leaves a node no markdown spells is refused where, and in
 // the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven)
+	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven, nil)
 	if err != nil {
 		return "", err
 	}

@@ -58,7 +58,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
-	kinds := blockKinds(head)
+	kinds := blockKindsIn(head, r.budget)
 	indented := prefix + pastAnyBlock
 	var probe []byte
 	// continues reports whether line, written at form after above, reads as the last line of the
@@ -66,7 +66,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	// paragraph's last line, so the line is compared without them.
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
+		root, err := blockReader.parse(probe, false, r.budget.reading(readBackBudget()), fromStart)
 		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
 		}
@@ -227,7 +227,7 @@ func (r *renderer) indentHTMLLine() {
 	}
 	const before = "x\\\n"
 	probe := make([]byte, 0, len(before)+len(line))
-	if !refusesBlockHTML(append(append(probe, before...), line...)) {
+	if !refusesBlockHTML(append(append(probe, before...), line...), r.budget) {
 		return
 	}
 	r.writeSyntax(pastAnyBlock)
@@ -242,9 +242,10 @@ func (r *renderer) indentHTMLLine() {
 // refusesBlockHTML reports whether Go's reader refuses source for a block of HTML (ErrBlockHTML):
 // one that goldmark's block parser, which the reader keeps, opens, or one that the browser
 // editor's parser opens on a line goldmark gives a paragraph (htmlFlowRefusal). It reads source
-// with the reader Parse reads with and refuses its blocks as Parse does (refuseBlocks).
-func refusesBlockHTML(source []byte) bool {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+// with the reader Parse reads with and refuses its blocks as Parse does (refuseBlocks). The
+// spelling u counts what it reads.
+func refusesBlockHTML(source []byte, u *spellBudget) bool {
+	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
 	if err == nil {
 		err = refuseBlocks(root, source, fromStart.line)
 	}

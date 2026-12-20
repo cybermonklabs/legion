@@ -8,34 +8,36 @@ import (
 	"time"
 )
 
-// manyCandidateTrees are textblocks holding many candidates each, from a fixed seed: titles that
-// misread at their first choice, code spans and HTML values whose lines conflict (a fence one
-// opens runs into the next, a raw delimiter row inside a code span, a backtick fence run an HTML
-// value's last line opens), each beside text, in a paragraph, a list item, a quote, a level-two
-// heading and a heading's code spans that want different forms; and a list of code blocks whose
-// languages misread.
-func manyCandidateTrees() []seededTree {
-	source := seededSource{state: 11}
+// craftedInline is count candidates drawn from source, each a title that misreads at its first
+// choice, a code span or an HTML value whose lines conflict (a fence one opens runs into the next, a
+// raw delimiter row inside a code span, a backtick fence run an HTML value's last line opens), each
+// after a text, and a text after the last.
+func craftedInline(source *seededSource, count int) []*Node {
 	titles := []string{"a\n<span>\n+ b", "a\n# b", "a\n10. b", "a\n```\nb", "a\n|-|-|\nb", "a\n- b"}
 	codes := []string{"&\n``", "a\n```\nb", "x\n|-|-|\ny", "a``b", "a\n~~~", "```", "x\n|-|\ny\nz", "a | b\n|-|-|\nc"}
 	htmls := []string{"<span>", "<b>\n</b>", "<pre title=\"a\n```\">", "<x\n# b>", "<a\n|-|-|\nb=\"c\">", "#\n", "<br>", "~~~"}
 	texts := []string{" w ", " a | b ", " ", "x", " \\` ", "!", " *a* "}
-	candidate := func() *Node {
+	var nodes []*Node
+	for range count {
+		nodes = append(nodes, seededText(seededPick(source, texts)))
 		switch source.intn(3) {
 		case 0:
-			return seededLink("x", seededPick(&source, titles))
+			nodes = append(nodes, seededLink("x", seededPick(source, titles)))
 		case 1:
-			return seededCodeSpan(seededPick(&source, codes))
+			nodes = append(nodes, seededCodeSpan(seededPick(source, codes)))
+		default:
+			nodes = append(nodes, seededHTML(seededPick(source, htmls)))
 		}
-		return seededHTML(seededPick(&source, htmls))
 	}
-	inline := func(count int) []*Node {
-		var nodes []*Node
-		for range count {
-			nodes = append(nodes, seededText(seededPick(&source, texts)), candidate())
-		}
-		return append(nodes, seededText(" end"))
-	}
+	return append(nodes, seededText(" end"))
+}
+
+// manyCandidateTrees are textblocks holding many candidates each (craftedInline), from a fixed
+// seed, in a paragraph, a list item, a quote, a level-two heading and a heading's code spans that
+// want different forms; and a list of code blocks whose languages misread.
+func manyCandidateTrees() []seededTree {
+	source := seededSource{state: 11}
+	inline := func(count int) []*Node { return craftedInline(&source, count) }
 	var trees []seededTree
 	for variant := range 8 {
 		count := 12 + source.intn(28)

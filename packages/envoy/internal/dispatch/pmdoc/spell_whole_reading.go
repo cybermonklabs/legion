@@ -18,6 +18,9 @@ type wholeReading struct {
 }
 
 func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
+	if err := s.budget.searching(); err != nil {
+		return nil, err
+	}
 	reading := &wholeReading{tops: s.r.tops, lineFeedTops: s.r.tops}
 	reading.nextNonempty = make([]int, len(s.r.tops))
 	next := -1
@@ -42,7 +45,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 		children = []*Node{{Type: "paragraph"}}
 	}
 	reading.written = &Node{Type: "doc", Children: children}
-	tree, starts, err := readBlockSource(renderingReader, markdown, readBackBudget())
+	tree, starts, err := readBlockSource(renderingReader, markdown, s.budget.reading(readBackBudget()))
 	switch {
 	case errors.Is(err, ErrSchema):
 		return reading, nil
@@ -60,7 +63,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 		spellScanWork.Add(uint64(2 * len(markdown)))
 		spellCopyWork.Add(uint64(len(lineFed)))
 	}
-	read, lineFeeds, err := readBlockSource(writtenReader, lineFed, NewWriteBudget())
+	read, lineFeeds, err := readBlockSource(writtenReader, lineFed, s.budget.reading(NewWriteBudget()))
 	switch {
 	case errors.Is(err, ErrSchema):
 		reading.tree = nil

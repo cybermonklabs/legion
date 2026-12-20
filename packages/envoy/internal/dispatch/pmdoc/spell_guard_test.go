@@ -1,0 +1,78 @@
+//go:build spellguard
+
+package pmdoc
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// misreadingTitle is a document whose block misreads at its first reading, so that its render
+// searches: the first of the crafted rows (manyCandidateTrees).
+func misreadingTitle() *Node {
+	doc := manyCandidateTrees()[0].tree
+	EnsureBlockIDs(doc)
+	return doc
+}
+
+// callFromOutsideTheTests calls f with args from reflect's own code, a caller that is neither a
+// test's file nor this package's: as a server's code calls the renderer.
+func callFromOutsideTheTests(f any, args ...any) {
+	values := make([]reflect.Value, len(args))
+	for index, arg := range args {
+		values[index] = reflect.ValueOf(arg)
+	}
+	reflect.ValueOf(f).Call(values)
+}
+
+// The spellguard build records a search with no place started from code outside the tests, with
+// its stack, and records no test's own render, no unsearched render and no spelling within a place
+// that refuses nothing; it records the refusal of a place's hook.
+//
+// Not parallel: SearchViolations is the process's, which a test beside it could add to or read.
+func TestThePathWideCheckRecordsASearchWithNoPlaceFromOutsideTheTests(t *testing.T) {
+	SearchViolations()
+	doc := misreadingTitle()
+	if _, err := Render(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := SearchViolations(); len(got) != 0 {
+		t.Fatalf("a test's own render was recorded: %q", got)
+	}
+	callFromOutsideTheTests(Render, doc)
+	got := SearchViolations()
+	if len(got) != 1 || !strings.Contains(got[0], "with no place") || !strings.Contains(got[0], "reflect.Value.call") || !strings.Contains(got[0], "pmdoc.Render") {
+		t.Fatalf("a search from outside the tests recorded %q, want one violation with its stack", got)
+	}
+	callFromOutsideTheTests(RenderUnsearched, doc)
+	callFromOutsideTheTests(Form{}.In(&testPlace{deadline: time.Now().Add(time.Hour)}).Spell, doc)
+	if got := SearchViolations(); len(got) != 0 {
+		t.Fatalf("an unsearched render or a spelling within a place was recorded: %q", got)
+	}
+	refusing := &testPlace{deadline: time.Now().Add(time.Hour), refusal: errors.New("an owner lock is held")}
+	if _, err := (Form{}).In(refusing).Spell(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := SearchViolations(); len(got) != 1 || !strings.Contains(got[0], "an owner lock is held") {
+		t.Fatalf("a search its place refused recorded %q, want its refusal", got)
+	}
+}
+
+// The census, which counts the spellings that stop at the work bound over the stored documents, is
+// exempt by name.
+func TestThePathWideCheckExemptsTheCensusByName(t *testing.T) {
+	t.Parallel()
+	for function, census := range map[string]bool{
+		"github.com/sjawhar/envoy/internal/dispatch/docs.stopCensusTree":      true,
+		"github.com/sjawhar/envoy/cmd/spellcensus.(*run).SpellingCensus":      true,
+		"github.com/sjawhar/envoy/internal/dispatch/graphcensus.placeVersion": false,
+		"github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).read":     false,
+	} {
+		if censusFunction(function) != census {
+			t.Errorf("censusFunction(%q) = %v, want %v", function, !census, census)
+		}
+	}
+}

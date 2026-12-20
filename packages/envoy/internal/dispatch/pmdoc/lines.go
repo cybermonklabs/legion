@@ -139,6 +139,7 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 		pc.Set(inlineReferenceLinksKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
+	withSpelling(pc, budget.spelling)
 	return pc, budget.elements.countParse(pc, server)
 }
 
@@ -753,9 +754,12 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 // footnote definition back where it is written (definitionsInPlace), and the lines
 // lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
 // read it, before any bound is held against it, which a reader that answers no refusal reads
-// instead of the refusal (FindDecisionCard).
+// instead of the refusal (FindDecisionCard). A spelling that makes the parse counts its bytes
+// (spellingKey).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	spellParseWork.Add(uint64(len(source)))
+	spelling, _ := context.Get(spellingKey).(*spellBudget)
+	spelling.count(len(source))
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
 	context.Set(tabFreeKey, tab < 0)

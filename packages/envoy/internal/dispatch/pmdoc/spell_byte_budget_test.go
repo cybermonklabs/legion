@@ -44,34 +44,49 @@ func requireWorkGrowsLinearly(t testing.TB, name string, small, large float64) {
 	}
 }
 
+// Each generated tree is spelled within the byte work budget (requireSpellByteBudget), with no
+// room and with its room one byte under its first choice. The crafted rows (manyCandidateTrees)
+// are held to the work bound instead, in its own unit: a crafted row the
+// bound stops reaches it by no more than one block's write and reading (requireStoppedAtTheBound),
+// naming each node it leaves lossy with cause=work-bound, and one it does not stop stays within it.
 func TestGeneratedSpellingsKeepTheirByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_GENERATED_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
 		alonetest.Run(t, child, 1)
 		return
 	}
-	trees := seededTrees(t)
-	trees = append(trees, manyCandidateTrees()...)
+	generated, crafted := seededTrees(t), manyCandidateTrees()
 	attempts := 0
 	var total uint64
-	for _, row := range trees {
+	for index, row := range append(generated, crafted...) {
 		EnsureBlockIDs(row.tree)
 		first := firstChoiceSize(t, row.tree)
 		for _, room := range []int{0, max(1, first-1)} {
+			name := fmt.Sprintf("%s/room=%d", row.name, room)
 			before := spellWorkSnapshot()
-			spelling, _, missed := spelledWith(t, row.tree, room)
+			spelling, s, missed := spelledWith(t, row.tree, room)
 			work := spellWorkSnapshot().minus(before)
-			requireSpellByteBudget(t, fmt.Sprintf("%s/room=%d", row.name, room), first, len(spelling.Markdown), work)
+			switch {
+			case index < len(generated):
+				requireSpellByteBudget(t, name, first, len(spelling.Markdown), work)
+			case spelling.Stopped:
+				requireStoppedAtTheBound(t, name, spelling, s, first)
+			case spelling.Work > spelling.Bound:
+				t.Errorf("%s: Work=%d past Bound=%d, and not stopped", name, spelling.Work, spelling.Bound)
+			}
+			if index >= len(generated) {
+				t.Logf("%s: first=%d Work=%d Bound=%d Stopped=%v step=%d total=%d", name, first, spelling.Work, spelling.Bound, spelling.Stopped, spelling.Work-s.budget.under, work.total())
+			}
 			stored, _ := seededStored(t, row.tree, spelling)
 			requireReadsBack(t, stored, spelling.Tree)
 			if len(missed) != 0 {
-				t.Fatalf("%s/room=%d: whole reading misread blocks %v", row.name, room, missed)
+				t.Fatalf("%s: whole reading misread blocks %v", name, missed)
 			}
 			total += work.total()
 			attempts++
 		}
 	}
-	alonetest.Measured(t, "%d generated trees, %d ordinary/near-bound spells, %d byte visits", len(trees), attempts, total)
+	alonetest.Measured(t, "%d generated trees, %d ordinary/near-bound spells, %d byte visits", len(generated)+len(crafted), attempts, total)
 }
 
 func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
