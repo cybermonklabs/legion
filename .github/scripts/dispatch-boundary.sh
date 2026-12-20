@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The check "Dispatch reaches Envoy through public packages", as a script its Bazel target runs
+# The check "Dispatch reaches Envoy through public packages", the program of its Bazel target
 # (//.github/scripts:dispatch_boundary, in a test leg of ci.yaml), in packages/envoy.
 #
 # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
@@ -12,34 +12,88 @@
 # and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the three version reads, the build and the mode script fail it at once.
+# when any failed; the version reads, the history and the mode script fail it at once.
 #
-# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
-# the first parent of the commit the run checked out from the checkout, which the leg's step
-# "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
-# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
-# whose go.mod and go.sum hold its version and its modules; the check refuses that module where
-# its release is not GolangciVersion.
+# The target builds golangci-lint from tools/pinned/golangci-lint, whose go.mod and go.sum hold its
+# version and its modules (bazel/tools/go_module_command.bzl), and names the binary in
+# LEGION_GOLANGCI_LINT and the release `go list -m` read of that module in
+# LEGION_GOLANGCI_MODULE_VERSION; the check refuses that module where its release is not
+# GolangciVersion.
 #
-# Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
+# It runs in the target's copy of its declared files (bazel/sh/harness.sh), which has no history.
+# The mode script reads CI_COMPARISON_KIND and GITHUB_EVENT_NAME, which the target inherits, and on
+# a pull request with a base the change from the first parent of the commit the run checked out:
+# the files it adds under tools/moves/registry/<id>/manifest.json and whether it changes
+# packages/envoy/.golangci-boundaries.yml or packages/envoy/internal/dispatch/tables/lint-packages.txt.
+# The run's change base, LEGION_BASE_SHA, is that first parent on a pull request
+# (edited-migrations-base.sh), and the target holds the base's bytes at those paths
+# (@dispatch_boundary_base, bazel/change_base.bzl), named in LEGION_DISPATCH_BOUNDARY_BASE. So this
+# script first makes the copy a git repository whose HEAD holds the declared files, and whose
+# HEAD's first parent holds the same files but the base's bytes at those paths: the mode script
+# reads the same change there as in the checkout. With no base (CI_COMPARISON_KIND=none) or none
+# named, HEAD has no parent, which the mode script refuses on a pull request as it refuses a
+# checkout without history.
+#
+# Run it with `bazel test //.github/scripts:dispatch_boundary`, with GITHUB_EVENT_NAME set, and
+# LEGION_BASE_SHA set to the base on a pull request.
 set -euo pipefail
 
-cd "$(dirname "$0")/../../packages/envoy"
+fail() {
+  echo "::error::dispatch-boundary.sh: $1" >&2
+  exit 1
+}
+
+runfiles=${TEST_SRCDIR:?dispatch-boundary.sh runs under bazel test, which sets TEST_SRCDIR}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+config=packages/envoy/.golangci-boundaries.yml
+list=packages/envoy/internal/dispatch/tables/lint-packages.txt
+
+# The history the mode script reads. The fixed identity and dates make each commit a function of
+# its files alone.
+base_state=$runfiles/${LEGION_DISPATCH_BOUNDARY_BASE:?the target names the change base repository in LEGION_DISPATCH_BOUNDARY_BASE}
+state=$(<"$base_state") || fail "cannot read the change base's state at $base_state"
+base_files=$(dirname "$base_state")/files
+case "$state:${CI_COMPARISON_KIND-unset}" in
+  base:unset | unset:unset | none:none) ;;
+  *) fail "the change base repository says '$state' and this run's CI_COMPARISON_KIND is '${CI_COMPARISON_KIND-unset}': a run reads one base, so Bazel's repository environment and the test's must agree" ;;
+esac
+(
+  cd "$root"
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=dispatch-boundary \
+    GIT_AUTHOR_EMAIL=dispatch-boundary@example.invalid GIT_COMMITTER_NAME=dispatch-boundary \
+    GIT_COMMITTER_EMAIL=dispatch-boundary@example.invalid GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' \
+    GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
+  git init -q -b main .
+  # Every declared file is tracked, as in the checkout, an ignored one too.
+  git add -A --force
+  head_tree=$(git write-tree)
+  parent=()
+  if [ "$state" = base ]; then
+    export GIT_INDEX_FILE=$root/.git/index-base
+    git read-tree "$head_tree"
+    git rm -q --cached --ignore-unmatch -- "$config" "$list" ':(glob)tools/moves/registry/*/manifest.json'
+    for file in "$base_files/$config" "$base_files/$list" "$base_files"/tools/moves/registry/*/manifest.json; do
+      [ -f "$file" ] || continue
+      git update-index --add --cacheinfo "100644,$(git hash-object -w -- "$file"),${file#"$base_files"/}"
+    done
+    base_tree=$(git write-tree)
+    unset GIT_INDEX_FILE
+    rm -f "$root/.git/index-base"
+    parent=(-p "$(git commit-tree -m 'the change base at the paths the mode reads' "$base_tree")")
+  fi
+  head=$(git commit-tree "${parent[@]}" -m 'the declared files' "$head_tree")
+  git update-ref refs/heads/main "$head"
+) || fail "could not make the declared files a git repository with the change base's history"
+
+cd "$root/packages/envoy"
 
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this check reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-quality_cache=$(mktemp -d)
-trap 'rm -rf "$quality_cache"' EXIT
-golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
-pinned_module=../../tools/pinned/golangci-lint
-go_version=$(cd "$golangci_staging" && GOWORK=off GOFLAGS='' go env GOVERSION) || true
-[ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
-pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
+pinned=$(<"$runfiles/${LEGION_GOLANGCI_MODULE_VERSION:?the target names the module's golangci-lint release in LEGION_GOLANGCI_MODULE_VERSION}") || true
 [ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
-golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci_staging/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-mv "$golangci_staging" "$golangci_dir"
-golangci="$golangci_dir/golangci-lint"
+golangci=$runfiles/${LEGION_GOLANGCI_LINT:?the target names the golangci-lint it built in LEGION_GOLANGCI_LINT}
+[ -x "$golangci" ] || fail "no golangci-lint at $golangci"
 mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 status=0
 # shellcheck disable=SC2086 # the mode is `check` or `check --exact`, split on purpose

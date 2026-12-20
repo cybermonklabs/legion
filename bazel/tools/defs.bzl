@@ -62,13 +62,23 @@ TOOLS = {
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "curl": struct(path = ["//bazel/tools:curl"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    "flock": struct(path = ["//bazel/tools:flock"]),
+    "git": struct(path = ["//bazel/tools:git"]),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
+    ),
+    # The workspace and go-licenses' pinned module, without adding the tool's modules to every
+    # other Go test's proxy.
+    "go_notices": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy_notices//:proxy"},
+        data = ["//:go_work", "//.github/scripts:go_licenses_proxy_inputs"],
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
@@ -91,6 +101,7 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    "openssl": struct(path = ["//bazel/tools:openssl"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and

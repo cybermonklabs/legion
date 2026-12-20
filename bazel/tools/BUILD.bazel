@@ -10,6 +10,7 @@ load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 # the cc tool's C compiler, the pinned `zig cc`.
 exports_files(
     [
+        "alpine-tools.lock.json",
         "bun-checkout.sh",
         "go-module-pinned.sh",
         "with-tools.sh",
@@ -237,6 +238,12 @@ linux_tool(
     target = "lib",
 )
 
+# Alpine's pinned binaries and their musl runtime, for tests that cannot use host tools.
+[
+    linux_tool(name = name, repository = "alpine_tools", row = False, target = name)
+    for name in ["curl", "flock", "git", "openssl"]
+]
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
@@ -252,7 +259,7 @@ linux_tool(
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
-        size = "medium" if tool == "go" else "small",
+        size = "medium" if tool in ["go", "go_notices"] else "small",
         src = "tools.test.sh",
         args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
         data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
@@ -267,8 +274,12 @@ linux_tool(
         "claude": ["claude"],
         "codex": ["codex"],
         "crane": ["crane"],
+        "curl": [],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "flock": [],
+        "git": [],
         "go": [],
+        "go_notices": [],
         "gofmt": [],
         "helm": ["helm"],
         "jj": ["jj"],
@@ -276,6 +287,7 @@ linux_tool(
         "lean": ["lean"],
         "nats_servers": [],
         "omp": ["omp"],
+        "openssl": [],
         "pulumi": ["pulumi"],
         "pyyaml": ["pyyaml"],
         "quint": [

@@ -19,6 +19,15 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
+# - for git, curl, openssl and flock: each is the pinned Alpine release, run by the repository's
+#   musl loader, and does the work the repository's tests ask of it: git initializes a repository
+#   from its own templates, commits, applies a patch, lists tracked and untracked files, reads a
+#   commit's parent and diffs two commits, starts its own helper programs from its declared exec
+#   path (git-remote-https, which loads libcurl and OpenSSL), and reads no system configuration;
+#   curl reads a file URL and reaches TLS; openssl writes random bytes, a SHA-256 and an RSA key;
+#   flock takes, refuses and releases an exclusive lock;
+# - for go_notices: the same workspace modules and the pinned go-licenses module download from the
+#   notices proxy, while a module absent from that proxy fails;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
@@ -260,7 +269,76 @@ case $tool in
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
-  go)
+  git)
+    found=$(declared git)
+    prints 2.49.1 git --version
+    exec_path=$(git --exec-path)
+    case $exec_path in *alpine_tools_linux_*/exec) ;; *) fail "git --exec-path is $exec_path, not the declared repository's exec" ;; esac
+    [ -x "$exec_path/git-remote-https" ] || fail "the declared exec path $exec_path holds no git-remote-https"
+    [ -z "$(git config --system --list 2>/dev/null)" ] || fail "git read a system configuration: $(git config --system --list --show-origin)"
+    repo=$TEST_TMPDIR/repo
+    git init -q -b main "$repo"
+    [ -f "$repo/.git/hooks/pre-commit.sample" ] || fail "git init did not copy the pinned templates (no hooks/pre-commit.sample)"
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+    printf 'before\n' > "$repo/file"
+    git -C "$repo" add file
+    git -C "$repo" commit -q -m before
+    base=$(git -C "$repo" rev-parse HEAD)
+    printf '%s\n' '--- a/file' '+++ b/file' '@@ -1 +1 @@' '-before' '+after' > "$TEST_TMPDIR/change.patch"
+    git -C "$repo" apply --check "$TEST_TMPDIR/change.patch"
+    git -C "$repo" apply "$TEST_TMPDIR/change.patch"
+    [ "$(<"$repo/file")" = after ] || fail "git apply did not change the file"
+    printf 'new\n' > "$repo/untracked"
+    [ "$(git -C "$repo" ls-files --cached --others --exclude-standard | LC_ALL=C sort | tr '\n' ' ')" = "file untracked " ] ||
+      fail "git ls-files --cached --others did not list the tracked and the untracked file"
+    git -C "$repo" commit -q -am after
+    [ "$(git -C "$repo" rev-parse --verify 'HEAD^1^{commit}')" = "$base" ] || fail "git rev-parse did not read HEAD's first parent"
+    [ "$(git -C "$repo" diff --name-only --no-renames "$base" HEAD -- file)" = file ] || fail "git diff did not name the changed file"
+    [ "$(git -C "$repo" ls-tree --name-only HEAD -- file)" = file ] || fail "git ls-tree did not name the file"
+    # A helper Git starts from its exec path: git-remote-https, with libcurl and OpenSSL. Nothing
+    # listens on port 1, so it reaches curl's connect and fails there, not at its loader.
+    if out=$(git ls-remote https://127.0.0.1:1/none.git 2>&1); then fail "git ls-remote reached a server on port 1: $out"; fi
+    case $out in
+      *"Failed to connect"* | *"Could not connect"* | *"Couldn't connect"*) echo "tools.test.sh git: git-remote-https ran and failed to connect: $out" ;;
+      *) fail "git-remote-https did not reach its connect: $out" ;;
+    esac
+    echo "tools.test.sh git: $found ran init, commit, apply, ls-files, rev-parse, diff and ls-tree"
+    ;;
+  curl)
+    found=$(declared curl)
+    prints 8.14.1 curl --version
+    printf 'declared curl\n' > "$TEST_TMPDIR/curl-source"
+    [ "$(curl -fsS "file://$TEST_TMPDIR/curl-source")" = "declared curl" ] ||
+      fail "curl did not read the file URL"
+    # TLS: nothing listens on port 1, so curl fails to connect (exit 7), past its library load.
+    status=0
+    curl -fsS --max-time 10 https://127.0.0.1:1/ 2>/dev/null || status=$?
+    [ "$status" = 7 ] || fail "curl https://127.0.0.1:1/ exited $status, not 7 (failed to connect)"
+    echo "tools.test.sh curl: $found read a file URL and reached a TLS connect"
+    ;;
+  openssl)
+    found=$(declared openssl)
+    prints 3.5.10 openssl version
+    random=$(openssl rand -hex 16)
+    [[ $random =~ ^[0-9a-f]{32}$ ]] || fail "openssl rand did not return 16 bytes of hex"
+    digest=$(printf 'abc' | openssl dgst -sha256 -r)
+    [ "${digest%% *}" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || fail "openssl dgst -sha256 of abc gave $digest"
+    key=$(openssl genrsa 2048 2>/dev/null) || fail "openssl genrsa 2048 failed"
+    [[ $key == "-----BEGIN PRIVATE KEY-----"* ]] || fail "openssl genrsa did not write a private key"
+    printf '%s\n' "$key" | openssl rsa -check -noout >/dev/null 2>&1 || fail "the key openssl genrsa wrote does not check"
+    echo "tools.test.sh openssl: $found wrote random bytes, a SHA-256 and an RSA key"
+    ;;
+  flock)
+    found=$(declared flock)
+    prints 2.41.6 flock --version
+    exec 9>"$TEST_TMPDIR/lock"
+    flock -n 9 || fail "flock could not take an unlocked file"
+    if flock -n "$TEST_TMPDIR/lock" true; then fail "flock took an already held lock"; fi
+    flock -u 9
+    flock -n "$TEST_TMPDIR/lock" true || fail "flock could not take a released lock"
+    echo "tools.test.sh flock: $found took, refused and released a lock"
+    ;;
+  go | go_notices)
     declared go >/dev/null
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
@@ -274,12 +352,16 @@ case $tool in
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
     (cd packages/envoy && GOWORK=off go mod download) || fail "go mod download of packages/envoy alone failed against the declared tree"
-    # The release forced-order.sh builds a hooked copy of that no module links, downloaded as it
-    # downloads it: from a directory with no go.mod, with no workspace.
-    for release in v2.10.29; do
-      (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
-        fail "nats-server $release did not download from the declared tree"
-    done
+    if [ "$tool" = go_notices ]; then
+      (cd tools/pinned/go-licenses && GOWORK=off go mod download) ||
+        fail "go-licenses did not download from the declared tree"
+    else
+      # The release forced-order.sh builds a hooked copy of that no module links.
+      for release in v2.10.29; do
+        (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
+          fail "nats-server $release did not download from the declared tree"
+      done
+    fi
     zips=$(find "$(go env GOMODCACHE)/cache/download" -name '*.zip' | wc -l)
     [ "$zips" -gt 0 ] || fail "go mod download left no module zip in $(go env GOMODCACHE): it read nothing"
     echo "tools.test.sh $tool: the workspace's modules downloaded from the declared tree: $zips zips"
