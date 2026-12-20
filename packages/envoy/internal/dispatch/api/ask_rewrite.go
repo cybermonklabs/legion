@@ -442,6 +442,8 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 func rewriteTrouble(askID string, rewritten reviewer.Rewritten, err error) (reason, outcome string) {
 	var failed *reviewer.ModelError
 	switch {
+	case errors.As(err, &failed) && failed.QuotaFull:
+		return quotaFull(failed), "failed"
 	case errors.As(err, &failed):
 		return "the model gave no rewrite: " + modelFailure(failed), "failed"
 	case err != nil:
@@ -520,6 +522,18 @@ func modelFailure(failed *reviewer.ModelError) string {
 		return "the call failed"
 	}
 	return string(failed.Fault)
+}
+
+// quotaFull is the reason a Rewrite or a Define gives where its model call made no try because
+// the group's share of its deployment could not serve one in time (reviewer.ModelError.QuotaFull):
+// the call never ran, so the reason says the quota is full, and when a press can be served, in
+// the whole seconds the share named, or in a minute, the share's refill, where it named none.
+func quotaFull(failed *reviewer.ModelError) string {
+	again := "in a minute"
+	if failed.RetryIn > 0 {
+		again = fmt.Sprintf("in %d s", (failed.RetryIn+time.Second-1)/time.Second)
+	}
+	return "Dispatch's model quota is full; try again " + again
 }
 
 // sideAnswer is the asking session's answer to a run's side question, the zero Answer where none

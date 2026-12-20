@@ -376,12 +376,16 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 }
 
 // defineFailure says why Define's model call gave no definition, as the definition keeps it and
-// its reader reads it. A call the provider answered with an error status is named by that status,
-// its number and its words in HTTP (429 Too Many Requests), never by the provider's body or the
-// endpoint's address, which ModelError.Detail may hold and which are kept for a log alone; any
-// other failure is named as a failed rewrite's reason names it (modelFailure).
+// its reader reads it. A call the group's share of its deployment refused before any try says the
+// quota is full (quotaFull). A call the provider answered with an error status is named by that
+// status, its number and its words in HTTP (429 Too Many Requests), never by the provider's body
+// or the endpoint's address, which ModelError.Detail may hold and which are kept for a log alone;
+// any other failure is named as a failed rewrite's reason names it (modelFailure).
 func defineFailure(failed *reviewer.ModelError) string {
-	if failed.Status == 0 {
+	switch {
+	case failed.QuotaFull:
+		return quotaFull(failed)
+	case failed.Status == 0:
 		return "the model gave no definition: " + modelFailure(failed)
 	}
 	answered := strconv.Itoa(failed.Status)

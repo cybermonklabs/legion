@@ -31,6 +31,7 @@ Each model call of Rewrite and Define has one bound, its wait for the pacer and 
 An `anthropic` group is how a deployment reaches the operator's model gateway, which can hold a request through a rate limit's retry-after, up to 60.75 s (`reviewer.GatewayHold`), and sends nothing while it holds it.
 So an `anthropic` group's call has 270 s (`reviewer.GatewayTimeout`), and its pacer serves a try only while the call has that hold and the longest reply of its purpose left after the wait: 70 s for a rewrite, 30 s for a definition (`reviewer.Model.Hold`).
 A try it cannot serve by then is refused at once, and no request is sent.
+A call the pacer refuses before any try, on either kind, fails with the reason `Dispatch's model quota is full; try again in <n> s`, the wait the pacer named in whole seconds (`in a minute` where it named none), as a Rewrite's tooltip and as a Define's failure; a call that was made and ran out of time says `it did not answer in time`.
 An `azure` group's call has 120 s (`reviewer.DefaultTimeout`) and its pacer serves a try until the call's end.
 
 A Define's call ends 120 s after the Define's start (`api.DefineCallBound`), its reads before the call included: a fifth of the Define's own 150 s before it ends, so a call that runs out of time leaves the Define the time to record its failure and answer it.
@@ -61,6 +62,7 @@ A repeat under the same key whose first answer was lost, its process stopped aft
 A repeat of a Define whose answer the key kept is answered that answer.
 Once Define has called its model, a `5xx` it answers is its key's answer: a repeat under the key is answered that `5xx`, replayed (`Idempotency-Replayed: ?1`), or the definition where it committed before the `5xx`, and the model is not called again.
 
+A model call the pacer refused before any try gives the failure `Dispatch's model quota is full; try again in <n> s` (above).
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
 Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
 A reply with any definition whose words or meaning is empty or holds only white space defines nothing, not even its other definitions.

@@ -5,7 +5,9 @@ body: |-
   included, in place of 120 s. The gateway can hold a request through a rate limit's retry-after,
   up to 60.75 s, and sends nothing meanwhile. The group's pacer now serves a call only while that
   hold and the longest reply are left (70 s for a rewrite, 30 s for a definition), and refuses it
-  at once otherwise, so no request is sent that a hold would leave no time to answer. A Define's
+  at once otherwise, so no request is sent that a hold would leave no time to answer. A call the
+  pacer refuses before any try, on either kind, now fails with the reason `Dispatch's model quota
+  is full; try again in <n> s` rather than `it did not answer in time`. A Define's
   call now ends 120 s after the Define's start, its reads included, in place of 120 s after the
   call's own start, and a test process's shorter `DISPATCH_TEST_DEFINE_BOUND` keeps the same
   share. A Rewrite's first call ends 4 minutes 30 s after the Rewrite's start, its reads

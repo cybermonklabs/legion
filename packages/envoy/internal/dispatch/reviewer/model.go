@@ -175,6 +175,12 @@ type ModelError struct {
 	// Err is the error that ended the call before an answer: the pacer's, the run's or the
 	// context's.
 	Err error
+	// QuotaFull is whether the pacer refused the try before it was made because the caller's
+	// share of the deployment could not serve it in time (modelpace.ErrPastDeadline), as distinct
+	// from a call that was made and ran out of time; RetryIn is how much longer the share needed
+	// to serve it then, zero where it named no wait.
+	QuotaFull bool
+	RetryIn   time.Duration
 }
 
 func (e *ModelError) Error() string {
@@ -255,11 +261,13 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		reservation, err = m.Pace.Reserve(paced, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
 		cancel()
 		if err != nil {
+			failed := &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", err)}
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
 				c.Queued += refused.Waited
+				failed.QuotaFull, failed.RetryIn = errors.Is(refused, modelpace.ErrPastDeadline), refused.Needed
 			}
-			return nil, false, &ModelError{Purpose: c.Purpose, Err: fmt.Errorf("pace the call: %w", err)}
+			return nil, false, failed
 		}
 		c.Queued += reservation.Waited()
 	}

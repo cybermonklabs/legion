@@ -177,20 +177,20 @@ func (p *Pacer) Join(share Share) *Caller {
 // with ErrPastDeadline when it asks, or later if a settlement's debt makes its wait longer, rather
 // than waited on, since waiting would spend the caller's whole window to make no call; a ctx that
 // ends during the wait ends it with ctx's error. Every refusal is a *ReserveError, which says how
-// long the call waited first. A refused or abandoned call gives back the tokens it took and
-// leaves the lines.
+// long the call waited first and, for a call refused past its deadline, how much longer the
+// limiters needed. A refused or abandoned call gives back the tokens it took and leaves the lines.
 func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Reservation, error) {
 	p := c.pacer
 	tokens := Charge(promptRunes, replyBound)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	start := p.now()
-	refuse := func(err error) (*Reservation, error) {
-		return nil, &ReserveError{Waited: p.now().Sub(start), Err: err}
+	refuse := func(err error, needed time.Duration) (*Reservation, error) {
+		return nil, &ReserveError{Waited: p.now().Sub(start), Needed: needed, Err: err}
 	}
 	for _, b := range c.buckets {
 		if b.paced() && tokens > b.perMinute {
-			return refuse(ErrPastDeadline)
+			return refuse(ErrPastDeadline, 0)
 		}
 	}
 	w := &waiter{tokens: tokens, owed: slices.Clone(c.buckets)}
@@ -221,11 +221,11 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 		}
 		if deadline, ok := ctx.Deadline(); ok && now.Add(longest).After(deadline) {
 			c.leave(w)
-			return refuse(ErrPastDeadline)
+			return refuse(ErrPastDeadline, longest)
 		}
 		if err := p.sleepLocked(ctx, w, soonest); err != nil {
 			c.leave(w)
-			return refuse(err)
+			return refuse(err, 0)
 		}
 	}
 }
@@ -245,10 +245,12 @@ func (c *Caller) PerMinute() int {
 	return tokens
 }
 
-// ReserveError is a call Reserve refused: why (Err, which it unwraps to) and how long the call
-// waited first, on the pacer's clock.
+// ReserveError is a call Reserve refused: why (Err, which it unwraps to), how long the call waited
+// first, on the pacer's clock, and how much longer the limiters needed to serve it as they stood
+// when they refused it (Needed), zero where no wait could serve it or ctx ended the wait.
 type ReserveError struct {
 	Waited time.Duration
+	Needed time.Duration
 	Err    error
 }
 
