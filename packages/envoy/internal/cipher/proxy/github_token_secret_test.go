@@ -13,11 +13,13 @@ package proxy
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // tokenGrantRig is a routed rig of an App over acme and beta and a stored token serving
@@ -30,23 +32,20 @@ func tokenGrantRig(t *testing.T) *routedRig {
 		tokenRouted(routedPublic, []string{"upstream/*"}, "upstream"))
 }
 
-// checkTokenCarried checks that a call went out under the stored token: the stand saw its path,
-// and the proxy wrote its call line, the calls'th, naming the token secret, its value slot, the
-// account upstream and source, where the chooser read it.
+// checkTokenCarried checks that a call went out under the stored token: the proxy refused nothing
+// of it, the stand saw its path, whatever it answered, and the proxy wrote its call line, the
+// calls'th, naming the token secret, no slot (a value slot is named by none), the account upstream
+// and source, where the chooser read it.
 func checkTokenCarried(t *testing.T, rr *routedRig, what string, calls, seen int, path, source string, answer *http.Response, body string) {
 	t.Helper()
-	if answer.StatusCode == http.StatusForbidden || answer.StatusCode == http.StatusBadRequest {
-		t.Errorf("%s: answered %d %s; want it carried to GitHub", what, answer.StatusCode, body)
+	if strings.HasPrefix(body, "airlock:") {
+		t.Errorf("%s: the proxy answered %d %s; want it carried to GitHub", what, answer.StatusCode, body)
 		return
 	}
-	went := false
-	for _, call := range rr.standCalls(seen) {
-		went = went || call.Path == path
-	}
-	if !went {
-		t.Errorf("%s: the stand saw %+v; want a call of %s", what, rr.standCalls(seen), path)
-	}
-	checkAccountLine(t, what, rr.logs.callsAtLeast(t, calls+1)[calls], routedPublic, requests.SlotValue, "upstream", source, 0)
+	testwait.Until(t, what+": the stand to see a call of "+path, func() (bool, bool) {
+		return true, slices.ContainsFunc(rr.standCalls(seen), func(call proxyrulestest.GitHubCall) bool { return call.Path == path })
+	})
+	checkAccountLine(t, what, rr.logs.callsAtLeast(t, calls+1)[calls], routedPublic, "", "upstream", source, 0)
 }
 
 // checkTokenRefused checks that a call the token rule refused was answered 403
@@ -229,8 +228,10 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 	}
 	seen := len(plain.standCalls(0))
 	answer, body := plain.call(http.MethodPost, "/graphql", graphQL(`query{`+repository+`}`, `{}`), plain.holder(routedPublic, ""))
-	if answer.StatusCode == http.StatusForbidden || len(plain.standCalls(seen)) != 1 {
-		t.Errorf("an unrouted query of upstream/u answered %d %s, and the stand saw %+v; want it carried", answer.StatusCode, body, plain.standCalls(seen))
+	if strings.HasPrefix(body, "airlock:") {
+		t.Errorf("an unrouted query of upstream/u: the proxy answered %d %s; want it carried", answer.StatusCode, body)
+	} else {
+		testwait.Until(t, "the stand to see the unrouted query", func() (bool, bool) { return true, len(plain.standCalls(seen)) == 1 })
 	}
 	for _, row := range []struct {
 		rig                            *routedRig
