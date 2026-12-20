@@ -4,7 +4,10 @@ package xidwindowtest
 
 import (
 	"context"
+	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,9 +19,8 @@ import (
 
 // These tests are of the rig's judgment of gaps, which the race build does not make, so they are
 // out of it: //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_alone_test runs them,
-// the package without the race detector, and xidwindowtest_host_test and xidwindowtest_quota_test,
-// also plain, the host and quota rows among them (go_name_lists.py holds that a plain target runs
-// each).
+// the package without the race detector, and xidwindowtest_host_test, also plain, the host rows
+// among them (go_name_lists.py holds that a plain target runs each).
 
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
 // nor /proc/thread-self/schedstat. Nor does it promise that a thread, or the process's memory, can
@@ -185,4 +187,30 @@ func openEmpty(t testing.TB) *store.Store {
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	return database
+}
+
+// stoppingTB is a testing.TB whose Fatal, Fatalf and FailNow record why and stop the goroutine that
+// calls them (runtime.Goexit), as a test's own do, without failing the test it wraps.
+type stoppingTB struct {
+	testing.TB
+	mu      sync.Mutex
+	stopped string
+}
+
+func (s *stoppingTB) Fatalf(format string, args ...any) {
+	s.mu.Lock()
+	s.stopped = fmt.Sprintf(format, args...)
+	s.mu.Unlock()
+	runtime.Goexit()
+}
+
+func (s *stoppingTB) Fatal(args ...any) { s.Fatalf("%s", fmt.Sprint(args...)) }
+
+func (s *stoppingTB) FailNow() { s.Fatalf("FailNow") }
+
+// stop is why the TB was stopped, empty when it was not.
+func (s *stoppingTB) stop() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
 }

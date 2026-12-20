@@ -16,8 +16,7 @@ import "time"
 //
 // No judgment reads the cgroup's cpu.stat, and none needs it. A CPU quota (cpu.max) that throttles
 // the thread keeps it runnable but off a CPU, and the kernel counts that time in the thread's
-// run_delay, so it is in Runnable and comes out of the gap as the machine's
-// (TestAQuotasThrottlingReadsAsAWaitForACPU holds that on the kernel it runs on). On a kernel that
+// run_delay, so it is in Runnable and comes out of the gap as the machine's. On a kernel that
 // counted throttled time anywhere else, the thread's clocks would show it as time asleep, which
 // Made counts as the code's: such a window would fail D6, never pass it.
 type XidGap struct {

@@ -116,9 +116,9 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 	// The capture ends however operation leaves: a t.Fatalf inside it exits through the deferred
 	// calls alone. Left running, the poller would query a connection Measure's defer closes, the
 	// tracer would go on recording, and the execution tracer would stay on, so the next Measure in
-	// the process could not start its own (TestAStoppedMeasureLeavesTheNextItsOwnTrace). A
-	// transaction the stop left open leaves its thread's clock open too, which dropOpenClocks
-	// drops (xidDropThreadClock), so that no later thread the kernel gives the same id reads it.
+	// the process could not start its own. A transaction the stop left open leaves its thread's
+	// clock open too, which dropOpenClocks drops (xidDropThreadClock), so that no later thread the
+	// kernel gives the same id reads it.
 	// dropOpenClocks is deferred after conn.Close and endCapture after dropOpenClocks, so on such
 	// an exit endCapture runs first and dropOpenClocks next; the execution tracer's stop is
 	// deferred after endCapture, so it runs before both.
@@ -175,9 +175,6 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 			// judges (xidPastTraceProblem); a statement still in flight is left out, and its
 			// transaction unjudged, as one that begins after the capture is.
 			endCapture()
-			if xidCaptureEnded != nil {
-				xidCaptureEnded()
-			}
 			statements = x.doneStatements()
 			if traced != nil {
 				trace.Log(context.Background(), "xid", "the rig copied the capture's statements")
@@ -261,10 +258,6 @@ func (x *XidTracer) doneStatements() []XidStatement {
 	}
 	return statements
 }
-
-// xidCaptureEnded, where set, runs right after the capture ends and before its statements are
-// copied: the test of a COMMIT that ends there sets it (TestACommitThatEndsAfterTheCaptureIsInsideTheTrace).
-var xidCaptureEnded func()
 
 // xidMeasuring makes Measures run one at a time. A Measure changes the whole process's GOMAXPROCS
 // and collector for its operation, so two at once would put each other's settings back early. A
