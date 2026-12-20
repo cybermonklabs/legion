@@ -255,8 +255,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
 			default:
 				unreadCase := ciCaseReadFailed
-				if at.undecided != "" {
-					unreadCase = at.undecided
+				if gate != nil {
+					unreadCase = ciCaseRecordUndecided
 				}
 				answer, result := ciAnswerOfSelection(*p.check, p.name, head, at.answers[p.name], at.runs, words, unreadCase)
 				atHead[key] = answer
@@ -273,18 +273,25 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 }
 
 // ciAtHead is how the read decides the checks at one head: skipped, a head a gate's read does not
-// read (readCIRecordAt); mapErr, why the CI checks maps of the read's repositories could not be
-// read; recordErr, why Dispatch's CI record of the head could not be read; else answers, the
-// selection's answer for each name the checks write, by name, and runs, the record's runs by id
-// with the parts a derived result is made of. undecided, where set, is the case a read_failed
-// answer of the selection reads instead: at a gate's read, record_undecided.
+// read (ciGate.skips); mapErr, why the CI checks maps of the read's repositories could not be read;
+// recordErr, why Dispatch's CI record of the head could not be read; else answers, the selection's
+// answer for each name the checks write, by name, and runs, the record's runs by id with the parts
+// a derived result is made of.
 type ciAtHead struct {
 	skipped   bool
 	mapErr    error
 	recordErr error
 	answers   map[string]cichecks.Answer
 	runs      map[int64]*ciRun
-	undecided string
+}
+
+// skips says the gate's read decides nothing at head: at a commit (at), a head at another commit;
+// on the ordinary read, which names none, every head but the judged pull request's.
+func (g *ciGate) skips(at string, head delivery.NewestHead) bool {
+	if at != noCommitNamed {
+		return head.HeadSHA != at
+	}
+	return head.HeadSHA != g.judged.commit || !strings.EqualFold(head.Repo, g.judged.repo)
 }
 
 // readCIRecordAt is the one read of names, the names the checks CI proves write in `ci_check`, at
@@ -298,10 +305,9 @@ type ciAtHead struct {
 // one of the issue's open pull requests is at it. Where the record of a head cannot be read, each
 // name reads read_failed there. It sends GitHub nothing and writes nothing.
 //
-// The gate's read (gate set) lists no check run either, and decides only the heads it takes: at a
-// commit, a head at another commit is skipped, since the gate reads the pass of a check at the
-// named commit alone (namedCommitStands); the ordinary read, which names none, skips every head but
-// the head of the pull request the gate judges, since the gate takes no other head's subject
+// The gate's read (gate set) lists no check run either, and decides only the heads it takes
+// (ciGate.skips), since the gate reads the pass of a check at the named commit alone
+// (namedCommitStands) and takes no other head's subject than the judged pull request's
 // (gateResultsOf). A name the record cannot decide reads record_undecided there, which the gate
 // takes for no pass and not for a failed read (logRecordCannotDecide).
 //
@@ -311,8 +317,7 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	for index, head := range heads {
-		if gate != nil && (reader.at != noCommitNamed && head.HeadSHA != reader.at ||
-			reader.at == noCommitNamed && (head.HeadSHA != gate.judged.commit || !strings.EqualFold(head.Repo, gate.judged.repo))) {
+		if gate != nil && gate.skips(reader.at, head) {
 			atHeads[index].skipped = true
 		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
 			repos = append(repos, key)
@@ -338,12 +343,13 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		return nil, err
 	}
 	asked := slices.Sorted(maps.Keys(names))
+	evidence := s.deps.ciEvidence()
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)
+		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
 		switch {
 		case err != nil:
 			at.recordErr = err
@@ -358,7 +364,6 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		}
 		at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
 		if gate != nil {
-			at.undecided = ciCaseRecordUndecided
 			s.logRecordCannotDecide(issueKey, head, at.answers)
 		}
 	}

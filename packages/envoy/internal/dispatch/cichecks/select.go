@@ -66,8 +66,8 @@ type Suite struct {
 type Head struct {
 	// Map is the version of the CI checks map that the head row of the head's repository names.
 	Map Map
-	// Runs are the head's check runs of each asked name and of each name the map maps one to
-	// (Map.RunNames), of every App and suite, in any order.
+	// Runs are every check run of the head, of every App and suite, in any order, as Dispatch's CI
+	// record holds them (cievents.SelectionInput), but the runs Dispatch writes itself.
 	Runs []Run
 	// Suites are the facts of the GitHub Actions suites of Runs, by suite id.
 	Suites map[int64]Suite
@@ -117,19 +117,6 @@ type Answer struct {
 	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
 	// before the record kept them: a new head decides.
 	AttemptsUnrecorded bool
-}
-
-// RunNames is each name whose runs Select reads for names: each of them, and each name the map
-// maps one of them to.
-func (m Map) RunNames(names []string) map[string]struct{} {
-	runNames := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		runNames[name] = struct{}{}
-		for _, mapped := range m.Checks[name] {
-			runNames[mapped] = struct{}{}
-		}
-	}
-	return runNames
 }
 
 // Select decides each of names at head, by name.

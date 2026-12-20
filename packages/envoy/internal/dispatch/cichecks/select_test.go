@@ -127,17 +127,9 @@ type selectRow struct {
 	want answerWant
 }
 
-// selectOne asks Select for ask at head, given only the runs a caller keeps for it
-// (Map.RunNames).
+// selectOne asks Select for ask at head, given every run of the head, as cievents.SelectionInput
+// gives it.
 func selectOne(head Head, ask string) Answer {
-	names := head.Map.RunNames([]string{ask})
-	var kept []Run
-	for _, run := range head.Runs {
-		if _, held := names[run.Name]; held {
-			kept = append(kept, run)
-		}
-	}
-	head.Runs = kept
 	return Select(head, []string{ask})[ask]
 }
 

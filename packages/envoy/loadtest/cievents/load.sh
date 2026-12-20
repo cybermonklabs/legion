@@ -5,8 +5,9 @@
 #
 # It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
 # check reads (UNKNOWN), or on a usage error. --retention names the stream's retention the run
-# measures: interest (the default), with the listener's keeper, or limits, which production runs
-# until a NATS release passes the drain and restart gate, with no keeper.
+# measures and checks for: interest (the default), with the listener's keeper, or limits, which
+# production runs until a NATS release passes the drain and restart gate, with no keeper. It sets
+# nothing: the listener build given must already run the stream on that retention.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
