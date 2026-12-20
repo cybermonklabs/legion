@@ -244,7 +244,8 @@ theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Re
   have hx := hf st.s.tasks ids st (if b = true then r.key else "") b
   cases b
   · exact hx
-  · rw [Workflow.tellFailStands_tasks]
+  · simp only [↓reduceIte]
+    rw [Workflow.tellFailStands_tasks]
     exact hx
 
 section

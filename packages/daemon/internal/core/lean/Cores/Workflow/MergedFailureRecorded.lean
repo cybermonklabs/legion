@@ -279,8 +279,8 @@ theorem defectsOf_base (h : Prem s r) :
 
 theorem names_base (h : Prem s r) :
     namedFailed (baseSt s t r).s (Case.task s r) (completedRow s t r) = reportedFailureNames s r := by
-  obtain ⟨a1, a2, -, -⟩ := baseSt_reads (t := t) h.current
-  exact names_on (readsFailure_of h.named) a1 a2
+  obtain ⟨a1, a2, -, a4⟩ := baseSt_reads (t := t) h.current
+  exact names_on (readsFailure_of h.named) a1 a2 a4
 
 theorem onMain_base (h : Prem s r) (id : String) :
     onMain (taskOf (baseSt s t r).s.tasks id).1 = onMain (taskOf s.tasks id).1 := by
@@ -461,7 +461,8 @@ theorem failSt_effect (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).eff
       have e' := congrArg Effect.kind e
       exact e'.symm.trans this
     · exact Or.inr (Or.inl ⟨g, hd, e⟩)
-  · exact Or.inr (Or.inr ((congrArg Effect.kind e).symm.trans (failTells_kind ht)))
+  · exact Or.inr (Or.inr ((congrArg Effect.kind e).symm.trans
+      (show (unId g).kind = EffectRoleMessage from failTells_kind ht)))
 
 theorem failSt_kind (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).effects) :
     f.kind = EffectClose ∨ f.kind = EffectRecordDefect ∨ f.kind = EffectRoleMessage := by
@@ -552,8 +553,10 @@ theorem defect_fields (h : Prem s r) {id : String} {f : Effect}
   obtain ⟨l, hl, hkl⟩ := effects_split (s := s) (t := t) (r := r)
   rw [hl] at hf
   rcases List.mem_append.1 hf with hf | hf
-  · rcases failSt_effect h hf with hc | ⟨g, hg, e⟩
+  · rcases failSt_effect h hf with hc | ⟨g, hg, e⟩ | hm
     · rw [hk] at hc; exact absurd hc (by decide)
+    rotate_left
+    · rw [hk] at hm; exact absurd hm (by decide)
     · rw [defects_eq h] at hg
       obtain ⟨-, -, d1, d2, d3, d4, d5, d6, d7, d8⟩ := mem_defectEffects hg
       have ed : f.defect = g.defect := (congrArg Effect.defect e).symm
