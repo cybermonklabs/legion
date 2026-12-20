@@ -226,7 +226,7 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 		if err != nil {
 			return DecisionIssue{Issue: issue}, err
 		}
-		prepared.dry = dryRun
+		prepared.Release()
 		defer prepared.Release()
 		for {
 			result, err := s.restoreIssueOnce(prepared.Context(WithCarryTry(ctx)), issue, work, convert, dryRun)
