@@ -3667,6 +3667,17 @@ for, `account_source`, where the request named it (`header`, `path`, `graphql`, 
 `node-id`, `resource_url`, `subscription` or `only-installation`), and `installation`, the
 installation the slot's token is of, which a stored token's call leaves out.
 
+The line also names who the call was made for, where the proxy credential's user says:
+`agent-secrets gh` writes the user `agent-secrets+<session>+<machine>+<invocation>`
+(`cipheraddr.AirlockProxyUserFor`), and the line names `session`, `machine` and `invocation`
+from it. A grant cannot say this, since every session of a box spends its enrollment's grant. The
+user is the caller's own claim and decides nothing; a user of any other form names none of the
+three. A refusal line names that `session` in place of the enrollment's. A call to the GitHub API
+host also names its `route`: the path with each owner, repository, number, commit and file path
+made a placeholder (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`), or `graphql <operation>
+<field>` for a GraphQL call (`graphql mutation addComment`). A call whose answer carried GitHub's
+rate headers names `ratelimit_resource`, `ratelimit_remaining` and `ratelimit_used` from them.
+
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
 carrying the call while its answer streamed. Its `status` is the status the command was sent and
