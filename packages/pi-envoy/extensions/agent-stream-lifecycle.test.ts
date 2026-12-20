@@ -219,6 +219,42 @@ class Binding {
     });
   }
 
+  /** A call's result as the release writes it: its `tool_execution_end`, then the result's
+   *  `message_start` and `message_end`, which the host appends to the session only after the
+   *  extensions heard both, behind the session's earlier writes (`packages/agent/src/
+   *  agent-loop.ts:4344-4351`, `session/agent-session.ts:7148-7153`, `:7205`): the result lands
+   *  on the branch when `append` is called. */
+  async resultHeld(
+    toolCallId: string,
+    toolName: string,
+    output: string
+  ): Promise<{ readonly append: () => void }> {
+    const content = [{ text: output, type: "text" }];
+    await this.hook("tool_execution_end", {
+      isError: false,
+      result: { content, details: {} },
+      toolCallId,
+      toolName,
+    });
+    this.#stamped = Math.max(Date.now(), this.#stamped + 1);
+    const message = {
+      content,
+      details: {},
+      isError: false,
+      role: "toolResult",
+      timestamp: this.#stamped,
+      toolCallId,
+      toolName,
+    };
+    await this.hook("message_start", { message });
+    await this.hook("message_end", { message });
+    return {
+      append: () => {
+        this.journal().add({ message, type: "message" }, message.timestamp);
+      },
+    };
+  }
+
   /** A `bash` call whose command the release moved to the background as the job `job`. */
   async background(toolCallId: string, job: string): Promise<void> {
     await this.call(toolCallId, "bash", { command: "sleep 900" });
@@ -592,16 +628,29 @@ function cardCalls(at: View, id: string): (string | undefined)[] | undefined {
   return card(at, id)?.recentCalls?.map(({ status }) => status);
 }
 
-/** The status the page of `id`'s own rows gives its call `toolCallId`. */
-async function pageStatus(host: Host, at: View, id: string, toolCallId: string) {
+/** The page of `id`'s own rows, as a viewer asks for it from `id`'s card. */
+async function pageOf(host: Host, at: View, id: string): Promise<View | undefined> {
   const cursor = card(at, id)?.transcript;
-  if (cursor === undefined) return "no page";
+  if (cursor === undefined) return undefined;
   const inbox = `inbox-lifecycle-${++inboxes}`;
   natsState.controls
     .get(agentStreamControlSubject(host.current))
     ?.push(JSON.stringify({ before: cursor, type: "history", v: AGENT_STREAM_PROTOCOL }), inbox);
-  const page = (await answerOn(inbox)) as AgentStreamHistoryPage;
-  return statusOf(viewOf(page.frames), toolCallId) ?? "absent";
+  return viewOf(((await answerOn(inbox)) as AgentStreamHistoryPage).frames);
+}
+
+/** The status the page of `id`'s own rows gives its call `toolCallId`. */
+async function pageStatus(host: Host, at: View, id: string, toolCallId: string) {
+  const page = await pageOf(host, at, id);
+  return page === undefined ? "no page" : (statusOf(page, toolCallId) ?? "absent");
+}
+
+/** The output the result row of the call `toolCallId` shows, where `at` holds one. */
+function outputOf(at: View, toolCallId: string): string | undefined {
+  const result = at.frames.findLast(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
+  );
+  return result?.kind === "tool-result" ? result.result.output : undefined;
 }
 
 /** Whether `time` lies in `[from, to]`. */
@@ -2149,6 +2198,70 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
     const ended = ["completed", ["completed", "completed"], "completed"];
     expect(seen).toEqual([ended, [...ended, "completed"], ended]);
+  });
+
+  test("a child's call whose result the host appends only after a queued write reads completed, live, from the result's message_end, with no later hook of the child", async () => {
+    const host = await omp("result-heard", "ses_lc_heard");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.call("c1", "bash", { command: "date" });
+      await settle();
+      seen.push(cardCalls(liveView(host), "C"));
+      const held = await child.resultHeld("c1", "bash", "Sat Dec 19");
+      // The write waits behind the session's earlier writes, each a transaction under SQL storage
+      // (`session/agent-session.ts:6512-6531`, `:6662-6672`), past many turns of the event loop.
+      await settle();
+      const live = liveView(host);
+      seen.push(cardCalls(live, "C"), await pageStatus(host, live, "C", "c1"));
+      held.append();
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([["in_progress"], ["completed"], "completed"]);
+  });
+
+  test("a read of a child's branch that comes between its call's result message_end and the host's append leaves the call completed, and its page shows the result's output once the append lands", async () => {
+    const host = await omp("result-between", "ses_lc_between");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.call("c1", "bash", { command: "date" });
+      const held = await child.resultHeld("c1", "bash", "Sat Dec 19");
+      // The child's next call has its branch read before the host appended c1's result.
+      await child.call("c2", "bash", { command: "sleep 60" });
+      await settle();
+      const before = liveView(host);
+      const pageBefore = await pageOf(host, before, "C");
+      seen.push([
+        cardCalls(before, "C"),
+        pageBefore && statusOf(pageBefore, "c1"),
+        pageBefore && outputOf(pageBefore, "c1"),
+      ]);
+      held.append();
+      await settle();
+      const after = liveView(host);
+      const pageAfter = await pageOf(host, after, "C");
+      seen.push([
+        cardCalls(after, "C"),
+        pageAfter && statusOf(pageAfter, "c1"),
+        pageAfter && outputOf(pageAfter, "c1"),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      [["completed", "in_progress"], "completed", undefined],
+      [["completed", "in_progress"], "completed", "Sat Dec 19"],
+    ]);
   });
 
   test("a worker grandchild that its in-thread parent's task call starts runs and ends by the frames on that parent's bus alone", async () => {

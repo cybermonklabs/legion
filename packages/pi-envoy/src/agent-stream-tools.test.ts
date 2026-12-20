@@ -107,6 +107,7 @@ function session(
       owned,
       progress: () => [],
       reported: () => false,
+      results: () => [],
       runs: () => undefined,
     },
     mint: (body) => publisher.mintCursor(body),
@@ -1675,7 +1676,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     const reader = new SessionFileCalls(
       file,
-      { live: () => undefined, storage: () => fileSessionStorage },
+      { live: () => undefined, results: () => [], storage: () => fileSessionStorage },
       new AgentWork<ChildTimes>(),
       { make: (_id, _record, since) => ({ since }) },
       ["Kid"]

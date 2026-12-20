@@ -8,7 +8,7 @@
 // subagent only within the session that holds it (`sdk.ts:3202`, `task/output-manager.ts:135-146`),
 // so two sessions this process serves can each have a subagent of one name.
 import type { AgentWorkEnd } from "@legion/pi-shared/agent-work";
-import { rememberBounded } from "@legion/pi-shared/bounded-set";
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The channel of the session's bus the release sends each subagent run's start and end on
@@ -48,6 +48,10 @@ const REMEMBERED = 4_096;
 
 /** How many of a subagent's newest runs are kept: one per wake turn would grow for good. */
 const RUNS_KEPT = 8;
+
+/** How many of a subagent's newest call results its binding heard are kept: one is needed only
+ *  until the host appends it to the subagent's session, behind that session's earlier writes. */
+const RESULTS_KEPT = 16;
 
 /** One run of a subagent as this process's events gave it. */
 export interface OmpLiveRun {
@@ -106,6 +110,9 @@ interface Agent {
   readonly progress: Map<string, OmpLiveProgress>;
   /** Its own session's active branch, read off its binding's session manager. */
   entries?: () => readonly unknown[] | undefined;
+  /** The newest results of its calls its binding heard end, each as the entry its session will
+   *  record of it, by call id (`messageEnded`). */
+  readonly results: Map<string, unknown>;
 }
 
 /** One serving of a session by this process: from its `session_start` or `session_switch` on. */
@@ -173,6 +180,12 @@ export interface OmpLiveBinding {
   ): void;
   /** A frame on the binding's own bus (`TASK_SUBAGENT_LIFECYCLE`), at `at`. */
   frame(data: unknown, at: number): void;
+  /** Its `message_end` of `message`. The host appends a call's result to the session after the
+   *  extensions hear both its `message_end` and the call's `tool_execution_end`, behind the
+   *  session's earlier writes (`packages/agent/src/agent-loop.ts:4344-4351`,
+   *  `session/agent-session.ts:7148-7153`, `:7205`), so a subagent's call takes its result from
+   *  here, and its session's branch only confirms it. */
+  messageEnded(agent: OmpLiveAgent | undefined, message: unknown): void;
   /** The binding stopped: every serving it began goes, with its subagents' facts. */
   stop(): void;
 }
@@ -273,6 +286,31 @@ export class OmpLiveRuns {
         const own = served();
         if (role === "sub" && own !== undefined) this.#frame(own, data, at);
       },
+      messageEnded: (agent, message) => {
+        const result = fields(message);
+        const facts = mainOf(agent) === undefined ? subFacts() : undefined;
+        const own = served();
+        const id = text(result?.toolCallId);
+        if (result?.role !== "toolResult" || facts === undefined || own === undefined) return;
+        if (id === undefined) return;
+        const { details, isError, timestamp, toolName } = result;
+        const at = typeof timestamp === "number" ? timestamp : Date.now();
+        // The entry without the result's output, which only the page draws, from the branch.
+        const entry = {
+          message: {
+            details,
+            isError,
+            role: "toolResult",
+            timestamp: at,
+            toolCallId: id,
+            toolName,
+          },
+          timestamp: new Date(at).toISOString(),
+          type: "message",
+        };
+        rememberBoundedEntry(facts.results, id, entry, RESULTS_KEPT);
+        this.#notify(own.session, own.id);
+      },
       served: (agent, session) => {
         const main = mainOf(agent);
         if (main !== undefined && leaving === undefined) this.#serving(session, main, owner);
@@ -372,6 +410,12 @@ export class OmpLiveRuns {
    *  undefined where no binding here reported it. */
   entries(session: string, id: string): readonly unknown[] | undefined {
     return this.#sessions.get(session)?.agents.get(id)?.entries?.();
+  }
+
+  /** The newest call results the binding of the subagent `id` of `session` heard end, each as
+   *  the entry its session will record of it (`OmpLiveBinding.messageEnded`). */
+  results(session: string, id: string): Iterable<unknown> {
+    return this.#sessions.get(session)?.agents.get(id)?.results.values() ?? [];
   }
 
   /** Whether a binding of this process reports the subagent `id`'s own session (`entries`). */
@@ -618,6 +662,7 @@ export class OmpLiveRuns {
       calls: new Set(),
       dropped: 0,
       progress: new Map(),
+      results: new Map(),
       runs: [],
       spawner,
     };

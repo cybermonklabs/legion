@@ -547,6 +547,16 @@ export class BranchCalls<T extends ChildTimes> {
     }
   }
 
+  /** A call's result, `raw` the entry the session will record of it, that the session's binding
+   *  heard end before the branch holds it: added as that entry is, unless the branch gave the call
+   *  its result already, so a read of a branch without it yet leaves the call with this result. */
+  heard(raw: unknown): void {
+    const record = jobRecord(raw);
+    if (record?.kind !== "call" || this.#byId.get(record.toolCallId)?.returned !== undefined)
+      return;
+    this.add(raw);
+  }
+
   /** Gives a child's own session's dated record to the work as that child's (`seen`), and a
    *  message that runs it as such (`prompted`): a prompt, or an incoming IRC message, for which
    *  the release wakes an idle session (`wakeForIrc`, `session/irc-bridge.ts:299-351`). */

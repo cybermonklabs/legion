@@ -4352,6 +4352,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           owned: (ids, rootCall) => liveRuns.owned(session, ids, rootCall),
           progress: (agent) => liveRuns.progress(session, agent),
           reported: (id) => liveRuns.reported(session, id),
+          results: (id) => liveRuns.results(session, id),
           runs: (id) => liveRuns.runs(session, id),
         },
         mint: (body) => created.mintCursor(body),
@@ -5638,6 +5639,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`../src/card-age`). A card the host appended also arms the wake's check (`../src/card-wake`).
   pi.on("message_end", async (event, context) => {
     const { message } = event;
+    liveFacts.messageEnded(context.agent, message);
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
     const userTurn = nativeUserTurn(message) ? message : undefined;

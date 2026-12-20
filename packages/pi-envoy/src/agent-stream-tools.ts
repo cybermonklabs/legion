@@ -208,6 +208,9 @@ export interface OmpLiveSource {
   /** Whether a binding of this process reports the child `id`'s own session (`entries`), asked
    *  without reading its branch. */
   readonly reported: (id: string) => boolean;
+  /** The newest call results the binding of the child `id` heard end, each as the entry its
+   *  session will record of it, which its branch may not hold yet. */
+  readonly results: (id: string) => Iterable<unknown>;
   /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
    *  serving process saw start. */
   readonly owned: AgentWorkOwned;
@@ -670,9 +673,14 @@ export class OmpAgentStreamTools {
     }
   }
 
-  /** Where the child `id`'s own session is read: its binding's live branch, else the storage. */
+  /** Where the child `id`'s own session is read: its binding's live branch, with the call results
+   *  that binding heard, else the storage. */
   #sourceOf(id: string): SessionSource {
-    return { live: () => this.#host.live.entries(id), storage: () => this.#host.storage() };
+    return {
+      live: () => this.#host.live.entries(id),
+      results: () => this.#host.live.results(id),
+      storage: () => this.#host.storage(),
+    };
   }
 
   /** The child `id`'s own session at `path`, read on from where its last read ended. */

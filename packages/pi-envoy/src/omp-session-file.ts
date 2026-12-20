@@ -73,9 +73,11 @@ export function childSessionKey(sessionKey: string, id: string): string | undefi
 }
 
 /** Where a child's own session is read: the active branch its own binding in this process holds
- *  (`live`), while one reports it, else the session's storage at the child's key. */
+ *  (`live`), while one reports it, with the call results that binding heard end, which the branch
+ *  may not hold yet (`results`), else the session's storage at the child's key. */
 export interface SessionSource {
   readonly live: () => readonly unknown[] | undefined;
+  readonly results: () => Iterable<unknown>;
   readonly storage: () => HostSessionStorage | undefined;
 }
 
@@ -93,14 +95,15 @@ export async function readSessionBranch(
 
 /**
  * The calls of a session's active branch (`BranchCalls`), each read reading only what the branch
- * gained since the last: off the live session of its binding while one reports it, else through
- * the storage at its key, where an entry that follows the branch's newest goes on the branch. An
- * entry that starts another branch, a transcript that shrank, or a move between the two sources
- * has the whole branch read again, and the work the old reading recorded is forgotten first
- * (`AgentWork.clear` of the session's child). The records are events on `work` under `scope`, the
- * session's own scope, root first and its child last; each child they start is kept as `keeper`
- * keeps it, and its first record, the child's start, is an event too (`noteWork`'s `opened`).
- * Reads run one at a time, in the order asked.
+ * gained since the last: off the live session of its binding while one reports it, each call
+ * result that binding heard end added where the branch holds none of it yet (`BranchCalls.heard`),
+ * else through the storage at its key, where an entry that follows the branch's newest goes on
+ * the branch. An entry that starts another branch, a transcript that shrank, or a move between
+ * the two sources has the whole branch read again, and the work the old reading recorded is
+ * forgotten first (`AgentWork.clear` of the session's child). The records are events on `work`
+ * under `scope`, the session's own scope, root first and its child last; each child they start is
+ * kept as `keeper` keeps it, and its first record, the child's start, is an event too
+ * (`noteWork`'s `opened`). Reads run one at a time, in the order asked.
  */
 export class SessionFileCalls<T extends ChildTimes> {
   readonly #key: string;
@@ -156,6 +159,7 @@ export class SessionFileCalls<T extends ChildTimes> {
     if (live !== undefined) {
       if (!current()) return undefined;
       this.#readLive(live);
+      for (const result of this.#source.results()) this.#walk.heard(result);
       return this.#walk.calls(count);
     }
     const offset = this.#offset;
