@@ -34,8 +34,11 @@ go_test(
         "refusals_test.go",
         "routes_test.go",
     ],
+    # Its tests parse the broker's source from the module's root: the non-test Go files of the
+    # packages it documents and of those they import (parseDir, registryIDs, hasGoSource), every one
+    # of them under packages/envoy outside its infra module, which go_tree holds.
     data = [
-        "//packages/envoy:tree",  # keep
+        "//packages/envoy:go_tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],
 )
