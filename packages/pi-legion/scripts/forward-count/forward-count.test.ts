@@ -1864,6 +1864,8 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   end_commit: null,
   fix_check: null,
   start_commit: null,
+  repo: null,
+  pull_request: null,
   ...parts,
 });
 
