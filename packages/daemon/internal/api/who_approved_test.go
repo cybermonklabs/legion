@@ -78,16 +78,19 @@ func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]strin
 }
 
 // register_gate takes the root's approval from its one read of the root's document
-// (documentOfIssue's, which intake.ReadApproval and registrationBasis both take) by the one rule of
-// who approved: a session's approval, or a person's plan review, reads as no approval, so the
-// registration records no approval and no reviewer and the step stays closed, and the daemon logs
-// the approval it passed over, with the actor and the kind that read showed, once, with read
+// (documentOfIssue's, which intake.ReadApproval, olderReview and registrationBasis take) by the one
+// rule of who approved: a session's approval, or a person's plan review, reads as no approval, so
+// the registration records no approval and no reviewer and the step stays closed, and the daemon
+// logs the approval it passed over, with the actor and the kind that read showed, once, with read
 // approval, before any refusal: a call that names a version above Dispatch's latest is refused
 // VERSION_NOT_IN_DISPATCH with that one line. A registration on a basis that a person's standing
 // approval of the ancestor satisfies goes on to read the root's reviews, whose newest review is the
 // same session's approval: that read logs it too, with read reviews, since the two reads share no
-// review id, so two lines name it, one for each read. A person's approval of the root's document
-// opens the step and logs no such line.
+// review id, so two lines name it, one for each read. A registration with no basis whose approval
+// read shows an open request behind the person's review of an older version reads the root's
+// reviews too (olderReview): where the newest review is that person's plan review, that read logs
+// it, with read reviews, and the registration carries no older approval. A person's approval of
+// the root's document opens the step and logs no such line.
 func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 	outsider := dispatch.Actor{Kind: "session", ID: "ses-outsider"}
 	// approvedBy is the root's document at its latest version 4 approved by by, of kind, as both
@@ -134,6 +137,12 @@ func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 			lines: []map[string]string{lineOf("approval", outsider, "person")}},
 		{name: "a session's approval, the call naming a basis a person's approval of the ancestor satisfies", change: approvedBy(outsider, "person"),
 			body: basisBody, then: opensOnTheBasis, lines: []map[string]string{lineOf("approval", outsider, "person"), lineOf("reviews", outsider, "person")}},
+		{name: "a person's plan review of an older version behind an open request, the call naming no basis", change: func(world *statusRecorder) {
+			world.approvals[rSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 9, At: basisApprovedAt,
+				AskID: "ask-r4", WaitingOn: "human"}
+			world.reviews[rSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt, Kind: new("plan_review"), CarryKnown: true}}
+		}, body: noBasis, then: staysClosed, lines: []map[string]string{{"issue": basisR, "artifact": rSpec, "version": "3", "actor": basisAlice.Name(),
+			"review_kind": "plan_review", "read": "reviews"}}},
 		// The control: the read's approval is a person's.
 		{name: "a person's approval of the root's document", change: approvedBy(basisAlice, "person"), body: noBasis, then: opensOnThePerson},
 	} {
