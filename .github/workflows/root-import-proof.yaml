@@ -1,0 +1,97 @@
+name: Root import-cut target proofs
+
+on:
+  push:
+    branches:
+      - scratch/root-module-target-proof
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: target-proof-${{ matrix.pr }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - pr: 10971
+            head: 515ae606af0fa9e0d57a76afa2bb079c31679b6a
+            targets: //packages/daemon:worker_image
+          - pr: 10974
+            head: d8a55bff0f271e3b61e62d3427dbd8bbeb630367
+            targets: >-
+              //packages/daemon:worker_image
+              //packages/envoy/loadtest:vm_test
+          - pr: 10976
+            head: 2bdcb06416b80ede25727650df28475f5eb36d0b
+            targets: //packages/daemon:worker_image
+          - pr: 10990
+            head: 83a1cd2578c75b1805bbc68974f6cd3435826dcf
+            targets: //packages/daemon:worker_image
+    env:
+      TESTED_HEAD: ${{ matrix.head }}
+      TESTED_PR: ${{ matrix.pr }}
+      PROOF_TARGETS: ${{ matrix.targets }}
+      PI_LEGION_VERSION: ""
+      PI_ENVOY_VERSION: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.head }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Fetch HEAD and main history
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - name: Bind evidence to the tested head and comparison base
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_HEAD"
+          base=$(git merge-base HEAD refs/remotes/origin/main)
+          git update-ref refs/remotes/origin/main "$base"
+          mkdir -p "$RUNNER_TEMP/root-import-proof"
+          {
+            printf 'pr=%s\n' "$TESTED_PR"
+            printf 'tested_head=%s\n' "$TESTED_HEAD"
+            printf 'workflow_head=%s\n' "$GITHUB_SHA"
+            printf 'comparison_base=%s\n' "$base"
+            printf 'targets=%s\n' "$PROOF_TARGETS"
+          } | tee "$RUNNER_TEMP/root-import-proof/identity.txt"
+      - name: Require hosted runtime prerequisites
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml'
+          command -v jq
+          command -v ssh-keygen
+          sudo -n true
+          docker info
+      - uses: ./.github/actions/setup-bun
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: ./.github/actions/setup-bazel
+      - name: Test only the measured targets
+        timeout-minutes: 75
+        run: |
+          set -euo pipefail
+          read -r -a targets <<< "$PROOF_TARGETS"
+          bazel test --config=ci --nocache_test_results \
+            --test_output=all \
+            --build_event_json_file="$RUNNER_TEMP/root-import-proof/bep.json" \
+            "${targets[@]}"
+      - name: Retain target evidence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: target-proof-${{ matrix.pr }}-${{ matrix.head }}
+          path: ${{ runner.temp }}/root-import-proof
+          if-no-files-found: error
+          retention-days: 90
