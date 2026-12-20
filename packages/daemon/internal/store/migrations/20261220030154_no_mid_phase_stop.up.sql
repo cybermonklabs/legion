@@ -8,6 +8,13 @@
 -- attempt. The older outbox_pause_due index also names phase_ended; its predicate still serves
 -- the remaining rows.
 --
--- It carries no way back: the rows it deletes are messages and retirements of a stop of a worker
--- that the release before had already ended, and that release runs without them.
+-- The rows it deletes are messages and retirements of a stop of a worker that the release before
+-- had already ended, and that release runs without them, so its way back restores none: it deletes
+-- this migration's version row, so the release before records no version it does not know and the
+-- roll-forward's Migrate runs this file again. Run it as 20261220030152's way back says, in its
+-- place among the ways back the store's recorded application order determines.
+--
+-- begin;
+-- delete from schema_version where version = 20261220030154;
+-- commit;
 delete from outbox where kind = 'phase_ended' or (kind = 'supervise' and payload->>'op' = 'retire_task');
