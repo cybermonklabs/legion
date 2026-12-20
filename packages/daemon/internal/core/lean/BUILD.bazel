@@ -1,6 +1,8 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":cores.bzl", "lean_cores")
+load(":modules.bzl", "MODULES")
 
 # The Lean copies of the daemon's pure cores (README.md). all_files, context_files and go_files
 # (bazel/go/defs.bzl): all_files holds every file of the package.
@@ -53,4 +55,30 @@ harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+)
+
+# Diagnostic probes classify each relocated module independently by its compiled artifact.
+[
+    sh_test(
+        name = "progress_overlay_" + module.replace(".", "_"),
+        srcs = ["progress-overlay-module-probe.sh"],
+        args = [module],
+        data = [":" + module],
+    )
+    for module in MODULES
+    if module.startswith("Cores.ProgressLine.")
+]
+
+sh_test(
+    name = "progress_overlay_control_present",
+    srcs = ["progress-overlay-module-probe.sh"],
+    args = ["Cores.Workflow.Step"],
+    data = [":Cores.Workflow.Step"],
+)
+
+sh_test(
+    name = "progress_overlay_control_missing",
+    srcs = ["progress-overlay-module-probe.sh"],
+    args = ["Cores.Workflow.DoesNotExist"],
+    data = [":Cores.Workflow.Step"],
 )

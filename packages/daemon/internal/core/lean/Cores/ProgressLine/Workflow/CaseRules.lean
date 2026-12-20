@@ -1368,7 +1368,7 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms id_bind
 /-- info: 'ProgressLine.Workflow.CaseRules.forIn_findIdx' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_findIdx
-/-- info: 'Workflow.CaseRules.find?_congr' does not depend on any axioms -/
+/-- info: 'ProgressLine.Workflow.CaseRules.find?_congr' does not depend on any axioms -/
 #guard_msgs in #print axioms find?_congr
 /-- info: 'ProgressLine.Workflow.CaseRules.topOf_skip' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms topOf_skip
@@ -1396,7 +1396,7 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms standing_rule
 /-- info: 'ProgressLine.Workflow.CaseRules.stoodAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stoodAt_rule
-/-- info: 'Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
+/-- info: 'ProgressLine.Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
 #guard_msgs in #print axioms find?_isSome_any
 /-- info: 'ProgressLine.Workflow.CaseRules.runsCond' depends on axioms: [propext] -/
 #guard_msgs in #print axioms runsCond
@@ -1424,7 +1424,7 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms roleEntryRun_rule
 /-- info: 'ProgressLine.Workflow.CaseRules.rowAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowAt_rule
-/-- info: 'Workflow.CaseRules.find?_findIdx?' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'ProgressLine.Workflow.CaseRules.find?_findIdx?' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms find?_findIdx?
 /-- info: 'ProgressLine.Workflow.CaseRules.taskIndex_rule' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms taskIndex_rule
