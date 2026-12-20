@@ -381,7 +381,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 // (retryJudge). Every move enters with fresh false.
 func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
-	if st.holdsStart(t, movedBack, carried, ended) {
+	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}

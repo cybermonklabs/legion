@@ -55,7 +55,7 @@ func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Beneath: []string{"LEG-9"},
 				Tasks: []Task{{ID: "a", Line: line, At: 3, State: TaskRunning}}}
 			st := &stepping{s: s, at: 200}
-			if !st.holdsStart(st.s.Tasks[0], c.movedBack, Handoff{}, Notice{}) {
+			if !st.holdsStart(st.s.Tasks[0], c.movedBack, Handoff{}, "", Notice{}) {
 				t.Fatal("the entry of the retro with LEG-9 beneath the parent did not hold it")
 			}
 			held := st.s

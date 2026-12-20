@@ -346,7 +346,7 @@ func (st *stepping) applyBackward(ti int, target int64, b Backward) {
 		st.emit(Effect{Kind: EffectCarryDefects, Step: StepRecord{Task: t.ID, Place: t.At, Role: here.Role}})
 	}
 	st.moveBack(ti, target, b.Reason, ended, worked)
-	if taskAtIndex(st.s.Tasks, ti).State == TaskHeldForChildren {
+	if taskAtIndex(st.s.Tasks, ti).State == TaskAwaitingChildren {
 		return
 	}
 	st.emit(Effect{Kind: EffectPost, Message: Message{Role: b.Role, Body: BackwardMoveReason(stands, to.Phase, b.Role, b.Reason)}})
@@ -476,7 +476,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 	case restartAwaitChildren:
 		t := taskAtIndex(s.Tasks, r.ti)
 		step := t.Line[t.At-1]
-		st.awaitChildren(r.ti, t, false, Handoff{}, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
+		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
 	}
 	return st.s, st.effects
 }
