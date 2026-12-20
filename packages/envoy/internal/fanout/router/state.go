@@ -12,8 +12,11 @@ type routingChange struct {
 	value []byte
 }
 
-// Each intermediate batch checkpoints its last head. A crash between batches
-// therefore recovers a view at exactly that checkpoint, never a partial future view.
+// commitView advances the router's checkpoint to through with every view change at or below it, in
+// groups of at most 999 keys, the most one state batch carries beside its checkpoint, each group
+// at the sequence of its last change. Owner.Advance commits the pending batch before a group that
+// would not fit beside it, so a committed checkpoint never covers a view change it does not carry
+// and no view change lands above its checkpoint; the periodic checkpoint commits the rest.
 func (r *Router) commitView(ctx context.Context, through uint64, checkpoint listenerwire.FanoutCheckpoint) error {
 	for len(r.viewChanges) > 0 && r.viewChanges[0].seq <= through {
 		changed := map[string][]byte{}
@@ -30,10 +33,6 @@ func (r *Router) commitView(ctx context.Context, through uint64, checkpoint list
 		if err := r.owner.Advance(ctx, checkpoint, changed); err != nil {
 			return err
 		}
-		if err := r.owner.Checkpoint(ctx); err != nil {
-			return err
-		}
-		r.committed = checkpoint.SourceSeq
 		clear(r.viewChanges[:n])
 		r.viewChanges = r.viewChanges[n:]
 	}
