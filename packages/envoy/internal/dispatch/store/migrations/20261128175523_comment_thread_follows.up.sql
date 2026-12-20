@@ -16,7 +16,8 @@
 --
 -- The table is new: the release before this one neither reads nor writes it, so it serves beside
 -- this one while the release rolls, and its threads reach every session that wrote in them, as
--- they always did. The census answers 0.
+-- they always did.
+-- replaces: 20261128175523_comment_thread_follows.up.sql sha256:9eaf74ce2b6fbdf44160a72b58b7b61d2961b87360988372232ed7b07ac17cbd
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every session's choice, so every thread again

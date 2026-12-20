@@ -166,7 +166,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 			"a": done(2), "b": done(3), "c": {state: record.TaskRunning, place: stepPlace(1)}, "d": waiting, "e": waiting,
 		})
 
-		mustTake(t, "the implementer's completion of c", applyFacts(t, pool, engine)("implement-c",
+		mustTake(t, "the implementer's completion of c", complete(t, pool, engine, "implement-c",
 			completedBy(t, root.Key, claim.RoleImplementer, "implementer", "c", "")))
 
 		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)
@@ -336,7 +336,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		})
 		reads := countsPullReads(engine, root.Key)
 
-		mustTake(t, "the implementer's completion of c", applyFacts(t, pool, engine)("implement-c",
+		mustTake(t, "the implementer's completion of c", complete(t, pool, engine, "implement-c",
 			completedBy(t, root.Key, claim.RoleImplementer, "implementer", "c", "")))
 
 		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)

@@ -69,47 +69,38 @@ func ownedBy(codeOwners, decision string, approvals ...mergewindow.Approval) fun
 	}
 }
 
-// approvalBy is reviewer's approval of commit, whose proof stands where proved.
-func approvalBy(reviewer, commit string, proved bool) mergewindow.Approval {
-	a := mergewindow.Approval{Reviewer: reviewer, Commit: commit, At: botPassAt.Add(-30 * time.Minute)}
-	if proved {
-		a.Proof = mergewindow.Readiness{Ready: true}
-	} else {
-		a.Proof = mergewindow.Readiness{Reason: "a commit since " + commit[:7] + " is no merge of main"}
-	}
-	return a
+// approvalBy is reviewer's standing approval of commit.
+func approvalBy(reviewer, commit string) mergewindow.Approval {
+	return mergewindow.Approval{Reviewer: reviewer, Commit: commit, At: botPassAt.Add(-30 * time.Minute)}
 }
 
-// A change to a file the base's CODEOWNERS file gives an owner joins a group only with an
-// approval of one of that file's owners proven at its head: given at its head, or at an earlier
-// head from which only merges of main followed (the window's proof). For a file a team owns, whose
-// members the window does not read, GitHub's review decision at the head answers: APPROVED joins,
-// any other leaves it out, and none read leaves it unread. An unreadable CODEOWNERS file leaves
-// the pull request out, and a required check named Legion merge order, the window's check by its
-// other name, is no head fact.
+// A change to a file the base's CODEOWNERS file gives an owner joins a group only with a standing
+// approval of one of that file's owners, of its head or of an earlier head, whatever commits
+// followed it, as GitHub counts it. For a file a team owns, whose members the window does not
+// read, GitHub's review decision at the head answers: APPROVED joins, any other leaves it out, and
+// none read leaves it unread. An unreadable CODEOWNERS file leaves the pull request out, and a
+// required check named Legion merge order, the window's check by its other name, is no head fact.
 func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
 	const old = "head0000000000000000000000000000000old"
 	const team = "skills/ @cybermonklabs/maintainers\n"
 	head := botHead(7)
 	runReviewsRows(t, []reviewsRow{
-		{"approved at its head by a writer who owns nothing it changes", ownedBy(legionCodeOwners, "APPROVED", approvalBy("alice", head, true)),
+		{"approved at its head by a writer who owns nothing it changes", ownedBy(legionCodeOwners, "APPROVED", approvalBy("alice", head)),
 			mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"approved at its head by its owner", ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head, true)), mergebot.LeftOut{}},
-		{"its owner's approval of an earlier head followed only by a merge of main", ownedBy(legionCodeOwners, "", approvalBy("sjawhar", old, true)),
-			mergebot.LeftOut{}},
+		{"approved at its head by its owner", ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head)), mergebot.LeftOut{}},
 		{"its owner's approval of an earlier head followed by another commit", ownedBy(legionCodeOwners, "",
-			approvalBy("alice", head, true), approvalBy("sjawhar", old, false)), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"a team owner, GitHub's review decision approved", ownedBy(team, "APPROVED", approvalBy("bob", head, true)), mergebot.LeftOut{}},
-		{"a team owner, GitHub's review decision review required", ownedBy(team, "REVIEW_REQUIRED", approvalBy("bob", head, true)),
+			approvalBy("alice", head), approvalBy("sjawhar", old)), mergebot.LeftOut{}},
+		{"a team owner, GitHub's review decision approved", ownedBy(team, "APPROVED", approvalBy("bob", head)), mergebot.LeftOut{}},
+		{"a team owner, GitHub's review decision review required", ownedBy(team, "REVIEW_REQUIRED", approvalBy("bob", head)),
 			mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"a team owner, GitHub's review decision not read", ownedBy(team, "", approvalBy("bob", head, true)), notAdmitted},
+		{"a team owner, GitHub's review decision not read", ownedBy(team, "", approvalBy("bob", head)), notAdmitted},
 		{"an unreadable CODEOWNERS file", func(p *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head, true))(p, s)
+			ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head))(p, s)
 			p.CodeOwners, p.Unread = nil, []string{mergewindow.UnreadCodeOwners}
 		}, notAdmitted},
 		{"its code owners unread and a required check failed", func(p *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head, true))(p, s)
+			ownedBy(legionCodeOwners, "", approvalBy("sjawhar", head))(p, s)
 			p.CodeOwners, p.Unread, p.FailedChecks = nil, []string{mergewindow.UnreadCodeOwners}, []string{"legion-verdict"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 		{"a required check named Legion merge order with no run at its head", func(_ *mergewindow.PullRequest, s *mergewindow.Snapshot) {
@@ -118,11 +109,11 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	})
 }
 
-// The other review rules of the base hold too: as many approvals proven at the head as the rules
-// require, counted by reviewer; no writer's request for changes standing, which GitHub holds until
-// that writer approves; and a parameter Ready does not enforce, which the rules turn on, leaves the
-// pull request out as not read, in review mode the last push and thread rules, in check mode,
-// where Ready reads no review, any review rule.
+// The other review rules of the base hold too: as many standing approvals as the rules require,
+// counted by reviewer, whichever head each approved; no writer's request for changes standing,
+// which GitHub holds until that writer approves; and a parameter Ready does not enforce, which the
+// rules turn on, leaves the pull request out as not read, in review mode the last push and thread
+// rules, in check mode, where Ready reads no review, any review rule.
 func TestMergeBotReadyHoldsEveryReviewRule(t *testing.T) {
 	t.Parallel()
 	head := botHead(7)
@@ -160,9 +151,11 @@ func TestMergeBotReadyHoldsEveryReviewRule(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 		{"required reviewers required", rules(mergewindow.ReviewRules{Approvals: 1, RequiredReviewers: true}), notAdmitted},
 		{"two approvals required and two stand", rules(mergewindow.ReviewRules{Approvals: 2},
-			approvalBy("alice", head, true), approvalBy("bob", head, true)), mergebot.LeftOut{}},
-		{"two approvals required and one of two is unproven", rules(mergewindow.ReviewRules{Approvals: 2},
-			approvalBy("alice", head, true), approvalBy("bob", "head0000000000000000000000000000000old", false)), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
+			approvalBy("alice", head), approvalBy("bob", head)), mergebot.LeftOut{}},
+		{"two approvals required and one of two approved an earlier head", rules(mergewindow.ReviewRules{Approvals: 2},
+			approvalBy("alice", head), approvalBy("bob", "head0000000000000000000000000000000old")), mergebot.LeftOut{}},
+		{"two approvals required and both by one reviewer", rules(mergewindow.ReviewRules{Approvals: 2},
+			approvalBy("alice", head), approvalBy("Alice", "head0000000000000000000000000000000old")), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		{"the last push approval required", rules(mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}), notAdmitted},
 		{"thread resolution required", rules(mergewindow.ReviewRules{Approvals: 1, ThreadResolution: true}), notAdmitted},
 		{"check mode with no review rule", checkMode(mergewindow.ReviewRules{}), mergebot.LeftOut{}},

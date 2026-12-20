@@ -145,6 +145,18 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
+	mergeBaseLogs := 0
+	for line := range strings.Lines(string(output)) {
+		if value, ok := strings.CutPrefix(line, "review preparation: merge-base took "); ok {
+			if _, err := time.ParseDuration(strings.TrimSpace(value)); err != nil {
+				t.Errorf("invalid merge-base duration %q: %v", value, err)
+			}
+			mergeBaseLogs++
+		}
+	}
+	if mergeBaseLogs < 2 {
+		t.Errorf("the two reviewer starts logged %d merge-base durations, want at least two\n%s", mergeBaseLogs, output)
+	}
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}

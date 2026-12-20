@@ -257,8 +257,8 @@ var guardNames = map[string]bool{
 // bundle's default directory, as a pane reads it), routes them by the pick a pane's makes, over
 // the answer's own bundle (ghroute.DirFor), and answers the target, the owner the call runs as
 // and the gh directory it runs with. That directory is the one every repository and owner the
-// command names routes to: the owner's own, whose lease reaches every repository its
-// installation holds, except for a repository a configured rename moved, which is answered from
+// command names routes to: the owner's own, whose lease names the bundle's repositories of that
+// owner, except for a repository a configured rename moved, which is answered from
 // the directory of the owner holding it now. The owner is the one that directory is named for
 // (ghconfig.Dir). The bundle's default, the directory the issue's own repository routes to and
 // the call's GH_CONFIG_DIR, serves a command naming none, and a read naming only owners the
@@ -267,8 +267,8 @@ var guardNames = map[string]bool{
 // `subscription`. The working directory is the answer's empty one, which has no git remotes, so
 // none is ever read for such a read. A command TargetOf refuses is refused: among them one whose
 // repositories route to two directories, every other one naming an owner the bundle holds no
-// directory for (an owner the role's App is not installed on), and one naming a repository a
-// configured rename moved to such an owner.
+// directory for (an owner of no repository of the bundle, or one the role's App is not installed
+// on), and one naming a repository a configured rename moved to such an owner.
 func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, string, string, error) {
 	env := a.env(a.defaultDir)
 	vars := make(map[string]string, len(env))

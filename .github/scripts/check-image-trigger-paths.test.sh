@@ -117,6 +117,17 @@ image_rule() {
     "$1" "${4:-.}" "$2" "$3"
 }
 
+# image_rule_words <label> <directory> <word>...: the line streamed_jsonproto prints for an image
+# target whose command is `docker buildx build` and then the words, run in <directory>, each word
+# quoted as the macro quotes it.
+image_rule_words() {
+  local label=$1 directory=$2 words='' word
+  shift 2
+  for word in docker buildx build "$@"; do words+=",\"'$word'\""; done
+  printf '{"type":"RULE","rule":{"name":"%s","attribute":[{"name":"args","stringListValue":["--in","%s","--"%s]}]}}\n' \
+    "$label" "$directory" "$words"
+}
+
 run_check() {
   local root=$1
   set +e
@@ -2686,20 +2697,44 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
-echo "case: the Bazel pins and the step's runner are no input of the build"
+echo "case: the Bazel pins, the step's runner and a module tree's check are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
-# puts its src there), as every test holds the Bazel pins: the query of the data leaves both out.
+# puts its src there), as every test holds the Bazel pins, and a declared module tree the build
+# reads as a named context brings the check its own action runs: the query of the data leaves the
+# three out.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins and the runner out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh)))')"
+check "  the query leaves the pins, the runner and the module tree's check out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh)))')"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)
 image_rule //image:image Dockerfile . image > "$root/.standin/rules.jsonl"
 run_check "$root"
 check "--in image with --file Dockerfile and the context . passes" "$(is "$status" 0)"
+
+echo "case: a named build context reads from the target's runfiles, or is refused"
+# A runfile is a file or tree the target's data or deps hold, which Bazel keys (the merge window
+# image's module tree); a directory of the checkout is a tree no data declare, so a change to it
+# would start no build of the image.
+root=$(fixture image-target-named-context)
+image_rule_words //image:image image --build-context 'tree=$${TEST_SRCDIR}/$${TREE}' --file Dockerfile . \
+  > "$root/.standin/rules.jsonl"
+run_check "$root"
+check "a context from \$\${TEST_SRCDIR} passes" "$(is "$status" 0)"
+check "  and the target's data are still read" "$(contains "$out" '^//image:image: its data hold')"
+for context in tree=packages/app --build-context=tree=packages/app 'tree=$${TEST_SRCDIR}/../packages/app' \
+  tree=docker-image://ghcr.io/cybermonklabs/legion/ci; do
+  case $context in
+    --build-context=*) words=("$context") ;;
+    *) words=(--build-context "$context") ;;
+  esac
+  image_rule_words //image:image image "${words[@]}" --file Dockerfile . > "$root/.standin/rules.jsonl"
+  run_check "$root"
+  check "${words[*]} fails" "$(is "$status" 1)"
+  check "  naming the context" "$(contains "$out" "::error:://image:image passes \`--build-context ${context#--build-context=}\`, a tree its build reads that is no runfile of the target")"
+done
 
 echo "case: an image target whose data miss a file its build reads"
 root=$(fixture image-target-missing)

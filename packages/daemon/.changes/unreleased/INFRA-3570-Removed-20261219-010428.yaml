@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+    The `controller_only_exchange` setting is gone. It gave only the daemon-launched controller
+    the broker exchange identity while the daemon and issue pods kept the shared Dispatch bearer,
+    and a daemon on the shared bearer no longer boots. A `legion.yaml` that still sets the key
+    loads all the same: the daemon ignores the key, and boot logs one warning that names it, as
+    `legion config check` prints it after its OK line. Under `dispatch_token_broker: true` every
+    session already trades for a Dispatch credential of its own, so the key changes nothing:
+    remove it. Rollback: a release before this one takes the key again.
+time: 2026-12-19T01:04:28Z
+custom:
+    Issue: INFRA-3570
