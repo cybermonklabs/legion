@@ -264,10 +264,7 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
-	}
-	if err := tx.Commit(ctx); takeIdleExpired(err) {
+	if err := tx.Commit(context.WithoutCancel(ctx)); takeIdleExpired(err) {
 		// PostgreSQL ended the idle transaction before the commit. No row landed; a later try
 		// may take the hold, so this is a retryable refusal, not a database error.
 		return false, takeError(name, err)
@@ -281,6 +278,9 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 			return false, fmt.Errorf("take hold %q: %w", name, errors.Join(err, ErrTakeUnsettled, lapseErr))
 		}
 		return false, fmt.Errorf("take hold %q: %w", name, err)
+	}
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
 	}
 	return true, nil
 }
