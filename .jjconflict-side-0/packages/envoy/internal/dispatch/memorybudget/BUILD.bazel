@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "memorybudget",
+    srcs = ["memorybudget.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/memorybudget",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "memorybudget_test",
+    srcs = ["memorybudget_test.go"],
+    embed = [":memorybudget"],
+)

@@ -1,0 +1,8 @@
+Description: a fixture whose source is an upstream report
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/tar/+bug/2166326/comments/5
+Index: tar/README
+--- a/README
++++ b/README
+@@ -1 +1 @@
+-old
++new

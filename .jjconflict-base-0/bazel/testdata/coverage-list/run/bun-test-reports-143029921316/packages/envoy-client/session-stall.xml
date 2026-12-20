@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="3" assertions="68" failures="0" skipped="0" time="89.87662328">
+  <testsuite name="test/session-stall.ts" file="test/session-stall.ts" tests="3" assertions="68" failures="0" skipped="0" time="89.873444231" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="a session its box stalls" file="test/session-stall.ts" line="413" tests="3" assertions="68" failures="0" skipped="0" time="81.618" hostname="runnervmu7lcj">
+      <testcase name="a stopped session reads unresponsive with its last registration, is listed only when the caller asks for it, and SIGCONT returns it to live" classname="a session its box stalls" time="10.037565" file="test/session-stall.ts" line="468" assertions="8" />
+      <testcase name="a stalled session keeps its role claim through any number of lookups, and a send to it is stored and arrives when it answers again" classname="a session its box stalls" time="11.06024" file="test/session-stall.ts" line="524" assertions="17" />
+      <testcase name="a killed session stays unresponsive until the gone horizon, then reads gone, and only then does the reaper release its role claim" classname="a session its box stalls" time="60.521173" file="test/session-stall.ts" line="596" assertions="43" />
+    </testsuite>
+  </testsuite>
+</testsuites>

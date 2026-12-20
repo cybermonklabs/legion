@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The reviewer's prompt says that `dispatch results` prints, for a check CI proves, one line for
+  each required head with the state there, and under each head's line one `Pull request line`,
+  which belongs in that head's pull-request body and no other. It said the command printed one
+  derived CI result for the check.
+time: 2026-11-30T19:50:34Z
+custom:
+    Issue: pr4230

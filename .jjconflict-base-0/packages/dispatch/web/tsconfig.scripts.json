@@ -1,0 +1,25 @@
+{
+  // The scripts and build checks: web/scripts, vite.config.ts, the package's own scripts, and
+  // each `-in-build` file of web/src. It references the app program they import from.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    // vite.config.ts imports the repository's scripts/third-party-notices.ts by relative path,
+    // and a composite program refuses a file outside its rootDir (TS6059) or outside its list
+    // (TS6307), so the root is the repository's and `files` lists that one file.
+    "rootDir": "../../..",
+    "outDir": "../.tsbuild/scripts"
+  },
+  "files": ["../../../scripts/third-party-notices.ts"],
+  // Both extensions in each scripts directory, so a .tsx file there is in a program too.
+  "include": [
+    "scripts/**/*.ts",
+    "scripts/**/*.tsx",
+    "vite.config.ts",
+    "src/**/*-in-build*",
+    "../scripts/**/*.ts",
+    "../scripts/**/*.tsx"
+  ],
+  "references": [{ "path": "./tsconfig.app.json" }]
+}

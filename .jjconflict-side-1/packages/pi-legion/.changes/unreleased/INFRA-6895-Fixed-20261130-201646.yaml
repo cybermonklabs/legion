@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A phase worker whose phase reminder Oh My Pi did not run as the turn's `session_stop`
+    continuation is reminded again after the reminder delay, and its turn-end activity report
+    gives that reminder's time. This holds on each route where the host runs the stop pass but
+    takes no continuation (a successful `yield`, a reply that ends on a tool call, blocked
+    compaction, failed maintenance and a provider abort among them), and, under Oh My Pi
+    `18.18.6-sami.20261130-161159`, where the host took the continuation and its hidden turn then
+    started no run because the cost cap or the usage preflight refused it: that turn keeps the one
+    turn outcome it sent at the end the host went on from, and at the terminal `agent_end` the host
+    now publishes for it the plugin sends a second turn-end activity report. Before, the plugin
+    armed no further reminder for that worker.
+time: 2026-11-30T20:16:46Z
+custom:
+    Issue: INFRA-6895

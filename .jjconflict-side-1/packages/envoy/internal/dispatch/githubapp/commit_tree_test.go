@@ -1,0 +1,32 @@
+package githubapp
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+)
+
+func TestCommitTreeReadsTheRootTree(t *testing.T) {
+	tree := "abcdef0123456789abcdef0123456789abcdef01"
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, checkRunCommit, tree)
+	})
+	got, err := client.CommitTree(t.Context(), "token", "acme", "web", checkRunCommit)
+	if err != nil || got != tree {
+		t.Fatalf("tree = %q, %v, want %q", got, err, tree)
+	}
+	if sent := fake.last(t); sent.path != "/repos/acme/web/git/commits/"+checkRunCommit {
+		t.Fatalf("read %+v", sent)
+	}
+}
+
+func TestCommitTreeRefusesMissingOrWrongCommitAndTree(t *testing.T) {
+	for _, answer := range []string{`{}`, `{"sha":"wrong","tree":{"sha":"abcdef0123456789abcdef0123456789abcdef01"}}`, `{"sha":"0123456789abcdef0123456789abcdef01234567","tree":{"sha":"short"}}`} {
+		t.Run(answer, func(t *testing.T) {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, answer) })
+			if got, err := client.CommitTree(t.Context(), "token", "acme", "web", checkRunCommit); err == nil || got != "" {
+				t.Fatalf("tree = %q, %v", got, err)
+			}
+		})
+	}
+}

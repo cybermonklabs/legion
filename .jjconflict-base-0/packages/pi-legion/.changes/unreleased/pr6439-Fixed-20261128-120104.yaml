@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  A turn Oh My Pi closes without calling the plugin's `session_stop` handler (an abort in
+  progress, a disposed session, a newer prompt; Oh My Pi from `18.18.6-sami.20261128-225428` on
+  calls it for a reply that ended on tool calls and a compaction that blocked its own continuation
+  too) still sends the session's `claims/activity` report: the turn's `agent_end` sends it, so the
+  daemon sees the turn end and can release the pod. A phase worker settles its reminder there
+  first, so the report carries the wake that settle armed. It settles on the run's own reply, and
+  on no reply where the run added none, since that end carries an earlier run's reply. A turn whose
+  `session_stop` pass sent the report gets no second one, except where that pass gave the phase
+  reminder as the turn's continuation and the host then ran no turn on it: the turn's terminal
+  `agent_end` then sends one more, which gives the next reminder's time. An end the host goes on
+  from gets none; an aborted pass sends no report, so its turn's `agent_end` sends it. A pass that
+  answered with a cyber_policy rung the host then did not take sends none either, and its turn's
+  `agent_end` sends exactly one. A pass whose run gets no `agent_end` (the deferred pass of a run
+  that waited on a background job, when a wake comes during it) leaves no mark on the next run, so
+  the next turn closed with no pass is still reported. A pass the runner stopped waiting for (on
+  an abort of the pass, or at the runner's timeout) reports nothing once its await returns, so its
+  turn is reported once, and the mark a pass leaves belongs to its own run. At `agent_end` the
+  cyber_policy ladder climbs no rung, and the first reminder of a run, which only `session_stop`
+  can hand the host as the run's continuation, is not sent: a warning says so. That reminder is
+  not counted among the worker's reminders, and the next run's first settle still continues that
+  run. No timer is armed for it either, so the report says no reminder is due, and the daemon's
+  silence repair wakes the worker. The `legion: a turn ended` debug line carries
+  `closedWithNoPass: true` when the activity report's own `agent_end` handler sends the report;
+  when the model fallback's `agent_end` handler sends it, for a cyber_policy rung the host did not
+  take, the field is false.
+time: 2026-11-28T12:01:04Z
+custom:
+    Issue: pr6439

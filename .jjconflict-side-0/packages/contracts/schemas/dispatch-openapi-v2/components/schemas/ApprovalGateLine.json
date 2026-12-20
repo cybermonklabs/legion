@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactApproval"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "step": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "approval"
+  ],
+  "type": "object"
+}

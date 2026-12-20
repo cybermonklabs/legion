@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "browsertype_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/loadtest/browsertype",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs/docspeer",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//sync",
+    ],
+)
+
+go_binary(
+    name = "browsertype",
+    embed = [":browsertype_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "browsertype_test",
+    srcs = [
+        "keystroke_test.go",
+        "main_test.go",
+    ],
+    embed = [":browsertype_lib"],
+    deps = ["@com_github_reearth_ygo//crdt"],
+)

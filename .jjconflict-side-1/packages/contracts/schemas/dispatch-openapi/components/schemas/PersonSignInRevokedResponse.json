@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "state": {
+      "type": "string"
+    },
+    "tokens_ended": {
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "state",
+    "tokens_ended"
+  ],
+  "type": "object"
+}

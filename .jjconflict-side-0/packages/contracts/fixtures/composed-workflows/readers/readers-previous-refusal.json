@@ -1,0 +1,9 @@
+{
+  "body": {
+    "code": "DOC_NEWER_CONTENT",
+    "error": "this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document (outside Proof schema: typed block \"plan_task\" does not declare attribute \"issue\")"
+  },
+  "method": "GET",
+  "path": "/api/v1/artifacts/3ac3f1f9-492f-4899-b069-f97a28c11e2c/versions/1?blocks=true",
+  "status": 409
+}

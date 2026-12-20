@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    An issue keeps its admission slot from the effective review approval of its head through
+    `accepting`, `retro` and `merging`, until the merge moves it out of `merging` or it leaves the
+    workflow, and it holds none in `verifying` while its close waits, so work the architect sends
+    back within the same task starts at once on that slot. An approved issue that
+    holds no slot at the approval, because it gave its slot back for a wait, takes one in the same
+    transaction, outside the cap but counted against it, so no new issue starts while the count is
+    at or above the cap. An issue that reaches those phases with no approval, such as a task with no
+    review step or work that stood past its review when this release started, holds no slot there,
+    as before. Migration `20261201135504_slot_binding` adds the `slot_binding_*` columns on
+    `issues`; a rollback first runs that migration's way back for the project that rolls back, with
+    its daemon stopped (docs/kubernetes.md, "Rolling back the release that binds an admission slot
+    to a review approval").
+time: 2026-12-01T14:35:36Z
+custom:
+    Issue: INFRA-7238

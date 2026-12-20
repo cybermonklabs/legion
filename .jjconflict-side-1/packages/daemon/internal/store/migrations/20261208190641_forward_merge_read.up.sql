@@ -1,0 +1,40 @@
+-- 20261208190641_forward_merge_read.up.sql — the newest forward-merge observation and its answer
+-- live independently of the daemon's merge-forward ask.
+--
+-- pull_requests.forward_read is record.PullRequest.ForwardRead, a nullable jsonb, null where no
+-- head was observed in merging, which is every row the table holds now. A synchronize or
+-- changed-head reopen in merging records a pending observation and queues forward_merge_read.
+-- The outbox reads through Dispatch's conflict worker outside the fact transaction, then records
+-- its one answer without moving the workflow or changing the ask in merge_forward.
+--
+-- The outbox kind is the Go constant record.OutboxKindForwardMergeRead alone:
+-- 20261207062440_drop_outbox_kinds removed the registry table and its foreign key.
+-- The release before names each column of pull_requests it reads and writes (record's
+-- pullRequestColumns and PutPullRequest), so it neither reads nor writes forward_read and its
+-- update of a row keeps it. It leaves forward_merge_read rows unrun: none of its outbox lanes
+-- lists the kind (record.LaneKinds), and its sweep starts no lane for a kind in no lane
+-- (record.Store.UnfinishedLanes).
+--
+-- The migration touches none of the six columns that the phase entry's block drops (the way back
+-- of 20261111225552_phase_entry), so that block holds over it.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped and before the earlier image is pinned, in a rollback to a release that does
+-- not hold this migration, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
+-- in its place among the ways back of the rollback ("The ways back a rollback runs" in
+-- docs/kubernetes.md). "Reaching the daemon's database by hand" there gives the password file
+-- and the password-free URL.
+-- It deletes every queued forward_merge_read row across all projects and drops forward_read,
+-- losing the observations and answers. Where the rollback also runs the way back of
+-- 20261207062440_drop_outbox_kinds, run this block before it: that way back restores a foreign key
+-- that refuses any queued forward_merge_read row with SQLSTATE 23503.
+-- It deletes this migration's schema_version row, so a roll forward adds the column again,
+-- null on every row. No ask changes. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'forward_merge_read';
+-- alter table pull_requests drop column if exists forward_read;
+-- delete from schema_version where version = 20261208190641;
+-- commit;
+alter table pull_requests add column forward_read jsonb;

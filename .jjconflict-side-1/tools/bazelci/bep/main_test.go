@@ -1,0 +1,15 @@
+package bep_test
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
+)
+
+// TestMain runs the tests in the checkout's directory of this package, where go test runs them.
+// Under Bazel a test starts in its runfiles tree, where each file under ../testdata is a link, and
+// ReadArtifact refuses a link, as a captured artifact holds none. This file's link resolves to the
+// checkout's copy of the package, beside a ../testdata of regular files.
+func TestMain(m *testing.M) {
+	testcheckout.Main(m, "main_test.go")
+}

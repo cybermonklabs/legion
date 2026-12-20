@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-3",
+  "source": "dispatch",
+  "source_event_id": "3",
+  "topic": "notifications.dispatch.issue.ACME-1.artifact.approved",
+  "dedupe_key": "dispatch-3",
+  "issued_at": 1796124297306,
+  "payload_summary": "ACME-1 artifact approved",
+  "payload": "{\"id\":3,\"issue_key\":\"ACME-1\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":2,\"type\":\"artifact.approved\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\"},\"notify\":true,\"created_at\":\"2026-12-01T11:24:57.306579Z\",\"payload\":{\"actor\":{\"id\":\"smoke\",\"kind\":\"user\"},\"artifact_id\":\"9e1e0e55-c2d0-4fc3-a069-d168ef20e9af\",\"ask_id\":null,\"name\":\"spec.md\",\"reason\":null,\"version\":1},\"quiet\":false}",
+  "trace_id": "dispatch-3"
+}

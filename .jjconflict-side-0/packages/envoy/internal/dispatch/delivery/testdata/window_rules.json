@@ -1,0 +1,100 @@
+{
+  "about": "GitHub's answer to the merge window reconcile's rules read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api repos/cybermonklabs/legion/rules/branches/main?per_page=100&page=1 --include`.",
+  "command": [
+    "gh",
+    "api",
+    "repos/cybermonklabs/legion/rules/branches/main?per_page=100&page=1",
+    "--include"
+  ],
+  "request": null,
+  "response": [
+    {
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "deletion"
+    },
+    {
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "non_fast_forward"
+    },
+    {
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "required_linear_history"
+    },
+    {
+      "parameters": {
+        "allowed_merge_methods": ["squash"],
+        "dismiss_stale_reviews_on_push": false,
+        "dismissal_restriction": {
+          "allowed_actors": [],
+          "enabled": false
+        },
+        "require_code_owner_review": true,
+        "require_extra_approval_for_unattributed_changes": true,
+        "require_last_push_approval": false,
+        "required_approving_review_count": 1,
+        "required_review_thread_resolution": false,
+        "required_reviewers": []
+      },
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "pull_request"
+    },
+    {
+      "parameters": {
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "ci-ok",
+            "integration_id": 15368
+          },
+          {
+            "context": "pr-title",
+            "integration_id": 15368
+          }
+        ],
+        "strict_required_status_checks_policy": false
+      },
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "required_status_checks"
+    },
+    {
+      "parameters": {
+        "check_response_timeout_minutes": 180,
+        "grouping_strategy": "ALLGREEN",
+        "max_entries_to_build": 10,
+        "max_entries_to_merge": 4,
+        "merge_method": "SQUASH",
+        "min_entries_to_merge": 1,
+        "min_entries_to_merge_wait_minutes": 0
+      },
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "merge_queue"
+    },
+    {
+      "parameters": {
+        "code_scanning_tools": [
+          {
+            "alerts_threshold": "none",
+            "security_alerts_threshold": "high_or_higher",
+            "tool": "CodeQL"
+          }
+        ]
+      },
+      "ruleset_id": 12331919,
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source_type": "Repository",
+      "type": "code_scanning"
+    }
+  ]
+}

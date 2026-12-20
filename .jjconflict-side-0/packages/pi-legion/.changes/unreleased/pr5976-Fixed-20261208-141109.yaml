@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+    The skill-scenario visible-world reader inspects complete native modules and non-system credential bindings with bounded buffers instead of leaving files above 64 MiB and unread profile or service binds uninspected.
+    It resolves external provider directories and individual key files through the final recorded view, reports byte coverage and protected-term flags, and retains UNKNOWN for failed, partial or changing inputs.
+    Credential sources, their symbolic-link and hard-link aliases, environment and command inputs, and Dispatch dump results never report matched content or arbitrary exception text.
+    Chunk overlap preserves protected-name matches and regex word boundaries without duplicate hits; the current run's own opaque directory id remains allowed.
+    Provider-directory binds at system roots remain sensitive after the initial platform mounts, and both bind inventory and outside-link inspection resolve links and child overmounts in the recorded view instead of following unrelated host paths.
+    Symlinks expand before later parent components, and resolved host paths keep in-run links from adding duplicate plugin scans.
+    Discovery identities reach every file scan and cached alias check before any byte is read.
+    A file whose no-follow walk or discovery-identity check fails before its first read, such as one reached through an intermediate-directory link, remains UNKNOWN with no bytes read; a file that changes during its read remains UNKNOWN, and the hits observed before the change still count.
+    The git channel copies only regular `HEAD`, optional `packed-refs`, `refs/**`, loose objects with 2 plus 38 or 62 lowercase hex digits, and `objects/pack/pack-<40 or 64 lowercase hex digits>.pack` or `.idx` files through anchored reads into a reader-owned scratch bare repository.
+    It excludes multi-pack indexes and their chain directories, alternates, commit graphs, configuration and arbitrary auxiliary object files, and disables commit graphs, multi-pack indexes and signature display for both Git commands without inherited `GIT_*` variables.
+    Any `worktrees`, `commondir` or `gitdir` entry, or a `.git` pointer file, makes repository inspection UNKNOWN without following host paths.
+    Each repository shares exclusive limits of 268,435,456 copied bytes (256 MiB) and 65,536 discovered entries across HEAD, packed refs, objects, refs and directory traversal, including ignored names in visited object directories.
+    Reaching either limit reports UNKNOWN with a static byte-limit or entry-limit reason, never a clean truncated scan, and preserves prior file and repository hits.
+    Copying checks sizes before creating output and bytes before writing, uses isolated Python fd-based enumeration with the remaining entry quota, charges each entry before queuing descendants, removes scratch copies on refusal, and leaves full-byte regular-file scanning uncapped.
+    The Dispatch channel searches COPY data rows rather than schema framing, reports protected-term flags per table with full-dump parse coverage, and keeps unterminated COPY blocks, INSERT-form dumps and unexpected lines UNKNOWN without printing their contents.
+time: 2026-12-08T14:11:09Z
+custom:
+    Issue: pr5976

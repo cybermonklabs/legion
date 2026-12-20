@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  An upgrade from legacy role prompts reaches a phase worker on Claude Code at its next launch.
+  A resumed Claude Code session keeps the system prompt of its earlier launch whatever file the
+  launch names, so a relaunch whose claim's last launch ran legacy prompts no longer
+  resumes the recorded session: it starts a fresh one in the same launch, under tmux and under
+  Kubernetes, charged nothing, as a launch whose session is gone does. The daemon logs the claim,
+  the generation and both profiles, the issue's architect gets a session-lost notice, the worker's
+  prompt and first task name the session it left behind, and the fresh session is recorded when
+  it registers. A launch recorded before catalog metadata counts as legacy for this comparison.
+  A relaunch whose earlier launch ran rebuilt prompts still resumes its session, and so does
+  a worker on Oh My Pi, which reads its prompt file at every launch. A claim's launchProfile,
+  in the state and on the operator's claim
+  routes, is now the profile of its latest recorded launch, so a claim read back after a launch a
+  daemon stop cut short keeps the profile of the session it records.
+time: 2026-12-06T02:20:08Z
+custom:
+  Issue: pr7332

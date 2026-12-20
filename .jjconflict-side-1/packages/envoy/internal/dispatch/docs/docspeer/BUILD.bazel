@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "docspeer",
+    srcs = ["docspeer.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/docspeer",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
+    ],
+)
+
+go_test(
+    name = "docspeer_test",
+    srcs = ["docspeer_test.go"],
+    embed = [":docspeer"],
+    deps = [
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
+    ],
+)

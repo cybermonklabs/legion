@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The delivery reconcile no longer reads every open pull request from GitHub every five minutes.
+  It reads an open pull request's head row only while no read has decided it. These leave the row
+  unread, and the next pass reads it while it is open or merged: a `pull_request` event that saw
+  less than a read does or did not say the pull request's state; an event no newer than the stored
+  row that says open over closed, closed over open, or another head; a read of the stored row's
+  own second whose head or state differs from the row's, unless it says merged; and an issue write
+  that adds or removes a link to the pull request's URL.
+  GitHub's `pull_request` events carry every other change of an open pull request, and the
+  redelivery sweep sends again a delivery the listener failed. No write, an event's or a read's,
+  un-merges a merged row. A raised attribution rule now offers each open row once, before the
+  merged rows. One migration leaves every open row unread once, so the passes after the upgrade
+  read each open pull request one more time, 200 a pass, and repair any row an earlier release
+  stored wrong.
+
+  Limits: each of these reaches an open pull request's row only at its next event or its merge. A
+  close or a merge whose delivery was lost, which leaves the row open and its issue's checks held
+  back. An outage longer than the 72 hours GitHub and the stream keep events, and a head write
+  Postgres refused on all 30 of its deliveries (an outage of Postgres longer than about five
+  minutes). An issue's move to another repository, a cited GitHub issue's link, and an issue
+  created after a pull request named its key. A read of the stored row's own second that says
+  closed over an open row, which leaves the row closed. The dispatch README points to the full
+  list.
+time: 2026-11-29T20:55:36Z
+custom:
+    Issue: pull-request-heads-event-driven

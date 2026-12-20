@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "cancelled": {
+      "type": "integer"
+    },
+    "concluded": {
+      "type": "integer"
+    },
+    "day": {
+      "type": "string"
+    },
+    "deploys": {
+      "type": "integer"
+    },
+    "partial": {
+      "type": "boolean"
+    },
+    "reached_production": {
+      "type": "integer"
+    },
+    "run_success_rate": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "day",
+    "partial",
+    "deploys",
+    "concluded",
+    "reached_production",
+    "cancelled",
+    "run_success_rate"
+  ],
+  "type": "object"
+}

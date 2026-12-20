@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roleholder",
+    srcs = ["roleholder.go"],
+    importpath = "github.com/sjawhar/envoy/roleholder",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "roleholder_test",
+    srcs = ["roleholder_test.go"],
+    embed = [":roleholder"],
+)

@@ -1,0 +1,11 @@
+# The patches MODULE.bazel applies to Bazel modules, each named by its label in a
+# single_version_override. They are not in patches/, which holds the Bun patches: every file
+# there is an input of the Bun install (bazel/bun/repositories.bzl), and a change there releases
+# the plugins (.github/workflows/release.yaml).
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

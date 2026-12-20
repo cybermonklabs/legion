@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/treelock/treelock.go b/packages/daemon/internal/treelock/treelock.go
+index 425f23b..974855d 100644
+--- a/packages/daemon/internal/treelock/treelock.go
++++ b/packages/daemon/internal/treelock/treelock.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"slices"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgconn"
+@@ -157,6 +158,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
+ 	}
+ 	h.holds = append(h.holds, hold{kind: scope.Kind, roots: roots})
+ 	startFlight(scope.Kind)
++	if scope.Kind == KindTrees && len(roots) != 0 && !slices.Contains(roots, "ACME-1") {
++		// The load rig's commit-delay fault (scripts/e2e/admission-pass-load-commit-delay.patch): a
++		// fact of any tree but c-hot-tree's hot tree, ACME-1, holds its keys 30 s before it commits.
++		time.Sleep(30 * time.Second)
++	}
+ 	return runAfterTake(ctx, scope, roots)
+ }
+ 

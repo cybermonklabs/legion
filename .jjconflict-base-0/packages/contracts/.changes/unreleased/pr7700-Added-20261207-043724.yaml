@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The daemon API schemas say what the daemon API entry `20261207043452_workspace-release-confirmation` adds.
+  `LegionPodReleaseConfirmationRequest` is the controller's request to record a person's confirmation that the workspace of an issue pod no reader can read may go: `grantId`, `issue`, `podUid`, `reason`, `confirmedBy` and `source`, each required.
+  `LegionOperatorPodReleaseConfirmationRequest` is the operator's, where `confirmedBy` and `source` are optional.
+  `LegionPodReleaseRecordsResponse` is the answer of the confirmation and records routes.
+  An issue of the state can carry it as the optional `podReleaseRecords`.
+  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read) describes the records and their fields.
+time: 2026-12-07T04:37:24Z
+custom:
+    Issue: pr7700

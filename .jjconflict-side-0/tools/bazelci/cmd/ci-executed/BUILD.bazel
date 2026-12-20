@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "ci-executed_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-executed",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/bazelci/repositoryinputs"],
+)
+
+go_binary(
+    name = "ci-executed",
+    embed = [":ci-executed_lib"],
+    visibility = ["//visibility:public"],
+)

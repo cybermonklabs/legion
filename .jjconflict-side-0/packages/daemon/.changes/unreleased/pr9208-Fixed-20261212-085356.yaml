@@ -1,0 +1,5 @@
+kind: Fixed
+body: Detect missing fact kinds in each workflow and admission scan.
+time: 2026-12-12T08:53:56Z
+custom:
+    Issue: pr9208

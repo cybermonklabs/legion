@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "nuljson",
+    srcs = ["nuljson.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/text/nuljson",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "nuljson_test",
+    srcs = ["nuljson_test.go"],
+    embed = [":nuljson"],
+)

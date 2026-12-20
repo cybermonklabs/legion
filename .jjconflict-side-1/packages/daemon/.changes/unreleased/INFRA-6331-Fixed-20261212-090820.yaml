@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The implementer's role text still tells it not to wait for CI, and now has it read the CI
+  results already settled at its head before it writes its `implement` handoff, and fix a
+  required job that is red there; a job that goes red later returns through a later step. A
+  check it carries to a new head names the diff range or search that shows the change cannot
+  affect it, and its pull request's **Proven by** line names the command, search or diff range
+  that bounds each claim.
+time: 2026-12-12T09:08:20Z
+custom:
+    Issue: INFRA-6331

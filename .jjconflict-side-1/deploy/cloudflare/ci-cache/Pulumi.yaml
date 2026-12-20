@@ -1,0 +1,75 @@
+# The four Actions secrets that let Legion CI read and write its Bazel remote cache on Cloudflare
+# R2. R2 charges nothing for data sent out, where S3 charged for every byte the runners downloaded.
+# The owner made the bucket and its CI key in the Cloudflare dashboard. README.md in this directory
+# says how to run it.
+name: legion-ci-cache-r2
+runtime: yaml
+description: The Actions secrets of Legion CI's Bazel remote cache on Cloudflare R2.
+
+# State lives in an S3 bucket of the owner's AWS account, named by PULUMI_BACKEND_URL, as for
+# deploy/aws/ci-cache (README.md, "State and secrets").
+
+config:
+  # Values this public repository does not show, each an encrypted leaf of Pulumi.prod.yaml:
+  #   accountId: the owner's Cloudflare account that holds the bucket.
+  #   bucket: the bucket's name.
+  #   ciAccessKeyId, ciSecretAccessKey: the CI key, an R2 S3 key the owner made in the dashboard
+  #     with Object Read & Write on this bucket alone (README.md, "Credentials").
+  unpublished:
+    type: object
+
+variables:
+  repository: legion
+
+resources:
+  github:
+    type: pulumi:providers:github
+    properties:
+      owner: cybermonklabs
+    options:
+      version: 6.15.1
+
+  # The Actions secrets that .github/actions/setup-bazel reads. bazel-remote's --s3.endpoint takes a
+  # host, so the endpoint has no scheme; the region is the literal `auto` in CI. Every job of this
+  # repository reads and writes with the one CI key; a run from a fork gets no secret.
+  secret-endpoint:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_ENDPOINT
+      value: ${unpublished.accountId}.r2.cloudflarestorage.com
+    options:
+      provider: ${github}
+
+  secret-bucket:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_BUCKET
+      value: ${unpublished.bucket}
+    options:
+      provider: ${github}
+
+  secret-access-key-id:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_ACCESS_KEY_ID
+      value: ${unpublished.ciAccessKeyId}
+    options:
+      provider: ${github}
+
+  secret-secret-access-key:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_SECRET_ACCESS_KEY
+      value: ${unpublished.ciSecretAccessKey}
+    options:
+      provider: ${github}
+
+outputs:
+  bucket:
+    fn::secret: ${unpublished.bucket}
+  endpoint:
+    fn::secret: ${unpublished.accountId}.r2.cloudflarestorage.com

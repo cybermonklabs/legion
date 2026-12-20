@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The text of a check, which `dispatch results` and the Verification tab show, and of a
+  requirement, which the Spec tab's Requirements list shows, keeps each `dispatch://` address as
+  written, including a plain mention of the `dispatch://` scheme. Before, every word holding `://` was cut out, so a sentence that named an issue printed
+  with a word missing ("remain until replaces them"). A word that holds a URL with a scheme is
+  still left out, one written straight after an address in the same word too, and a link written
+  `[words](target)` still keeps its words alone. The Spec tab shows such an address as its
+  characters, not as a link. The pull-request body line a result prints still drops the address.
+time: 2026-11-29T15:56:53Z
+custom:
+    Issue: pr6296

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The shared GitHub pull request goldens (`fixtures/github-envelopes/pull-request-*.json`) carry
+  `draft`, GitHub's `true` or `false` for the pull request, and `stack_read`, `true` when the
+  Envoy listener read the pull request's stack, which the listener now sends in every
+  `pull_request` envelope for the merge window.
+time: 2026-11-29T09:08:43Z
+custom:
+    Issue: merge-window-facts

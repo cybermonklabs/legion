@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Dispatch API's file-version routes say that a version stored under a JavaScript type is
+  answered as `text/plain; charset=utf-8`, with the same bytes, so no upload runs as a script on
+  Dispatch's origin, save a copy a browser stored at a version address under a JavaScript type
+  before this release, which it may keep using without a request for up to a year
+  (`Cache-Control: private, max-age=31536000, immutable`); at the download address
+  (`private, no-cache`) it asks again and is answered the text type.
+time: 2026-12-02T05:56:30Z
+custom:
+    Issue: INFRA-7325

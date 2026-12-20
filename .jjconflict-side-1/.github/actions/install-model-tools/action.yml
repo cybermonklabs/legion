@@ -1,0 +1,29 @@
+name: Install model tools
+description: Installs Quint and its Rust evaluator, and optionally Temurin and Apalache.
+inputs:
+  java:
+    description: Install the Java runtime and Apalache for Quint's exhaustive checks.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install pinned model tools
+      shell: bash
+      env:
+        MODEL_TOOLS_JAVA: ${{ inputs.java }}
+      run: |
+        set -euo pipefail
+        args=()
+        case "$MODEL_TOOLS_JAVA" in
+          true) args+=(--java) ;;
+          false) ;;
+          *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
+        esac
+        tools_dir="$RUNNER_TEMP/model-tools"
+        installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir")
+        printf '%s\n' "$installed" >> "$GITHUB_ENV"
+        while IFS='=' read -r name value; do
+          if [[ $name == QUINT ]]; then
+            printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
+          fi
+        done <<< "$installed"

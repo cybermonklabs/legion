@@ -1,0 +1,37 @@
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9427334Z ##[group]Run parts=$(bash infra/scripts/operator-token-minters.test.sh --parts)
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9428077Z ^[[36;1mparts=$(bash infra/scripts/operator-token-minters.test.sh --parts)^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9428591Z ^[[36;1mfor part in $parts; do^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9429558Z ^[[36;1m  ../../.github/scripts/harness-pool.sh start "infra/scripts/operator-token-minters.test.sh $part" \^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9430554Z ^[[36;1m    env OPERATOR_MINTERS_TEST_SLOTS=1 bash infra/scripts/operator-token-minters.test.sh "$part"^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9431190Z ^[[36;1mdone^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9502537Z shell: /usr/bin/bash -e {0}
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9502861Z env:
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9503183Z   GOPROXY: https://proxy.golang.org|direct
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9503572Z   JOB_TIMEOUT_MINUTES: 33
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9503890Z   GOTOOLCHAIN: local
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:08:54.9504166Z ##[endgroup]
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0503807Z ##[group]Run groups=$(bash scripts/daemon-release-gate.test.sh --groups)
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0504496Z ^[[36;1mgroups=$(bash scripts/daemon-release-gate.test.sh --groups)^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0504971Z ^[[36;1m[ -n "$groups" ]^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0505465Z ^[[36;1m# Print this timing because no pool entry counts the CPU of --real-npm.^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0506284Z ^[[36;1mTIMEFORMAT='daemon-release-gate.test.sh --real-npm: %R s of wall, %U s user and %S s system CPU'^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0507198Z ^[[36;1mtime DAEMON_RELEASE_GATE_TEST_REAL_NPM=$(bash scripts/daemon-release-gate.test.sh --real-npm)^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0507872Z ^[[36;1mexport DAEMON_RELEASE_GATE_TEST_REAL_NPM^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0508298Z ^[[36;1mfor group in $groups; do^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0509286Z ^[[36;1m  ../../.github/scripts/harness-pool.sh start "scripts/daemon-release-gate.test.sh $group" bash scripts/daemon-release-gate.test.sh "$group"^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0510151Z ^[[36;1mdone^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0583926Z shell: /usr/bin/bash -e {0}
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0584263Z env:
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0584590Z   GOPROXY: https://proxy.golang.org|direct
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0585002Z   JOB_TIMEOUT_MINUTES: 33
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0585304Z   GOTOOLCHAIN: local
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:08.0585592Z ##[endgroup]
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8042556Z ##[group]Run ../../.github/scripts/harness-pool.sh start scripts/dev-broker.test.sh bash scripts/dev-broker.test.sh
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8043582Z ^[[36;1m../../.github/scripts/harness-pool.sh start scripts/dev-broker.test.sh bash scripts/dev-broker.test.sh^[[0m
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8096777Z shell: /usr/bin/bash -e {0}
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8097103Z env:
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8097405Z   GOPROXY: https://proxy.golang.org|direct
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8097808Z   JOB_TIMEOUT_MINUTES: 33
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8098122Z   GOTOOLCHAIN: local
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8098389Z ##[endgroup]
+envoy-go-checks / envoy-go-checks	UNKNOWN STEP	2026-12-03T19:09:09.8402646Z harness-pool: queued scripts/dev-broker.test.sh (089)

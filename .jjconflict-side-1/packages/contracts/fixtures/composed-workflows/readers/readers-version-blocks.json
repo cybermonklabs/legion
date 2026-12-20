@@ -1,0 +1,51 @@
+{
+  "body": {
+    "authors": [
+      {
+        "id": "composed-reader",
+        "kind": "session",
+        "origin": {
+          "cwd": "\u003cscratch\u003e/TestComposedWorkflowsLivereaders1356961033/006",
+          "host": "omp",
+          "machine": "\u003chost\u003e"
+        },
+        "owner": "smoke"
+      }
+    ],
+    "blocks": [
+      {
+        "attributes": [
+          {
+            "kind": "string",
+            "name": "steps",
+            "value": "implementer"
+          },
+          {
+            "kind": "issue",
+            "name": "issue",
+            "value": "dispatch://ACME-2"
+          }
+        ],
+        "from": 0,
+        "id": "child",
+        "references": {
+          "asks": 0,
+          "comments": 0
+        },
+        "to": 88,
+        "token": "sha256:d7b67e38caebdf89e964945e452f8ee1d1adfc97be8f401464487b4d9c4237ee",
+        "type": "plan_task"
+      }
+    ],
+    "created_at": "2026-12-08T17:46:47.46674Z",
+    "markdown": ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n",
+    "named": false,
+    "number": 1,
+    "sha256": "defde0df86c9ccb588be75eaf5733d0f804d23cf049239670cf17d31d678eb44",
+    "size": 89,
+    "summary": null
+  },
+  "method": "GET",
+  "path": "/api/v1/artifacts/3ac3f1f9-492f-4899-b069-f97a28c11e2c/versions/1?blocks=true",
+  "status": 200
+}

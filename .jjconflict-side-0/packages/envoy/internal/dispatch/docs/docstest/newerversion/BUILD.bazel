@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "newerversion",
+    srcs = ["fixture.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)

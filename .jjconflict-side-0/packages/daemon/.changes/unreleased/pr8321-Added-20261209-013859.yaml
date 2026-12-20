@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Claim-qualified issue records can describe the legacy completion phase and whether the stored claim serves a no-phase retro.
+  Both values come from one snapshot; the retro descriptor does not replace the phase or expose its run number.
+  Entry `20261207105549_completion-phase` admits all fourteen stored phase values and removes both metadata fields for older readers.
+  No pane consumes the new metadata.
+  Non-check completion POSTs now read durable claim state instead of `Machine.Claim`.
+  While confirmation persistence is owed, the durable claim can lag the in-memory claim.
+  A request can then receive a stale-run or entry refusal or lose no-phase retro routing.
+  This is a source-derived limitation, not a reproduced fault.
+time: 2026-12-09T01:38:59Z
+custom:
+    Issue: pr8321

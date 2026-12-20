@@ -1,0 +1,19 @@
+diff --git a/packages/proof-editor/src/lib.ts b/packages/proof-editor/src/lib.ts
+index f52aa4843bac5..659e89a7898c2 100644
+--- a/packages/proof-editor/src/lib.ts
++++ b/packages/proof-editor/src/lib.ts
+@@ -1102,7 +1102,13 @@ async function theConstruction(
+       // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
+       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
+       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
+-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
++      const lenient = markdown
++        .replace(/^([ \t]*- \[[ xX]\])\n[ \t]*(<!-- -->)$/gm, "$1 $2")
++        .replace(
++          /^([ \t]*- \[[ xX]\] <!-- -->)\n(?=[ \t]+(?:[-*+]|\d+\.)[ \t]*$|[ \t]+(?!1\.)\d+\.[ \t])/gm,
++          "$1\n\n"
++        );
++      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(lenient)));
+       if (opts.blockSchema && currentAccess === "edit")
+         assertCreatable(opts.blockSchema, parsed.content);
+       loadDocument(editor.ctx, view, parsed.content, options);

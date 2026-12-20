@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When an owner updates a running task's text, the daemon now sends held parent starts with the new text. The rewrite preserves the instructions for testing against the merged base, the list of children that merged during a wait, and the review round when present.
+time: 2026-11-29T09:06:36Z
+custom:
+    Issue: INFRA-5465

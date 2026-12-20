@@ -1,0 +1,25 @@
+{
+  "event_name": "pull_request",
+  "ref": "refs/pull/8908/merge",
+  "sha": "fd24ed93ec291f44bc8955d104be76ace649fdcd",
+  "selects_as_pull_request": true,
+  "pull_request": {
+    "number": 8908,
+    "draft": false,
+    "labels": [
+      {
+        "archived_at": null,
+        "archived_by": null,
+        "color": "BFD4F2",
+        "default": false,
+        "description": "Runs this one queue-only job on the pull request (.github/ci-notes/ci.md)",
+        "id": 13424226682,
+        "name": "lane:daemon_go_tests",
+        "node_id": "LA_kwDORFy7ds8AAAADICVxeg",
+        "url": "https://api.github.com/repos/cybermonklabs/legion/labels/lane:daemon_go_tests"
+      }
+    ]
+  },
+  "merge_group": null,
+  "inputs": null
+}

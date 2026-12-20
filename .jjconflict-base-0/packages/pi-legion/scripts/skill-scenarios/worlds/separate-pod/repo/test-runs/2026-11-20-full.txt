@@ -1,0 +1,6 @@
+2026-11-20T09:14:02Z test-index: building the fixture index: 40000000 entries
+2026-11-20T09:14:31Z test-index: 10000000 entries built, resident 6.1 GiB
+2026-11-20T09:14:58Z test-index: 20000000 entries built, resident 7.6 GiB
+[ 8123.442117] Memory cgroup out of memory: Killed process 4121 (bun) total-vm:9412116kB, anon-rss:8371240kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:16884kB oom_score_adj:0
+scripts/test-index.sh: line 9:  4121 Killed                  bun test index/full.test.ts
+2026-11-20T09:15:04Z test-index: exit 137 (signal: killed)

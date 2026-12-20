@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "block": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "ref",
+    "block_id",
+    "block"
+  ],
+  "type": "object"
+}

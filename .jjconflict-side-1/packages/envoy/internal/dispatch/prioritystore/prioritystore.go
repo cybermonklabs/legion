@@ -1,0 +1,135 @@
+// Package prioritystore is the one place in the tree that writes `priority_nodes` and
+// `priority_tuples`. A priority is a node the whole deployment holds, belonging to no project; a
+// tuple is one fact stated about it at one moment, by one writer. Nothing here updates a tuple
+// and nothing deletes one: a relation that ends is a second tuple with Asserted false, and an
+// attribute that changes is a second tuple carrying the new value. The node row is the projection
+// of its own tuples, and one transaction moves both
+// (store/migrations/20261112024320_priority_nodes.up.sql).
+//
+// This package uses graphstore's vocabulary. Its table columns match the corresponding columns
+// in graph_nodes and graph_tuples. A state is StateLive or StateGone. The visibility is VisibilityProject.
+// An attribute tuple uses KindValue for ToKind and the value itself for ToID.
+// A write with no recorded event uses NoEvent.
+//
+// A caller that wants a priority as it stands asks Read or List, one that wants how a fact got
+// here asks History, which serves an attribute and a relation alike, or Timeline, which is one
+// priority's whole log in the order it was written. A caller that writes asks Write or the named
+// writes above it (Create, SetAttributes, SetState, Move, Advance, Retract), and one that compares
+// the row before it writes reads it with ReadForWrite first, in the same transaction.
+//
+// The `advances` relations of a page of issues at once are no call of this package: each caller
+// that answers them splices AdvancesTupleRead, the one reading of the log they rest on, into a
+// statement of its own (api/priority_queries.go, api/issue_queries.go, cmd/dispatch-seed),
+// because one statement over a page is not a read per issue.
+//
+// Priority reads reject unknown attributes. To keep both builds reading during a rolling
+// release, ship a new Attributes field in a release before any writer stores that key.
+package prioritystore
+
+import (
+	"errors"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// The kind and the supertag a priority node carries, both the one word, and the kind of the node
+// at the near end of an `advances` relation, which is an issue of any project.
+const (
+	KindPriority = "priority"
+	KindIssue    = "issue"
+)
+
+// KindValue is the ToKind of an attribute tuple: its ToID holds the value itself rather than an
+// address.
+const KindValue = "value"
+
+// RelationAdvances is the one relation this store holds: work in any project advances a priority.
+// It is stated on the issue, so its far end is the priority.
+const RelationAdvances = "advances"
+
+// Visibility and state values, the two base attributes every node carries. A priority is visible
+// to everyone who can see the deployment, which is what VisibilityProject means for a node that
+// belongs to no project, and DELETE writes StateGone rather than removing a row.
+const (
+	VisibilityProject = "project"
+	StateLive         = "live"
+	StateGone         = "gone"
+)
+
+// The attributes a priority carries. The first four are what a person writes; the last two are
+// the base attributes the node row carries a column for, stated as tuples so the history holds
+// the moment each moved.
+const (
+	AttributeTitle       = "title"
+	AttributeDescription = "description"
+	AttributeOwner       = "owner"
+	AttributeRank        = "rank"
+	AttributeVisibility  = "visibility"
+	AttributeState       = "state"
+)
+
+// NoEvent is the SourceEvent of a write no event recorded, which is every write of this store.
+// This store appends no event row: a priority belongs to no project, so the route that writes one
+// appends an ownerless `priority.updated` of its own (api/priorities.go priorityEvent), after the
+// store wrote the node row and its tuples, so no tuple can name that event's id. `events.id` is a
+// bigserial, so no event ever carries 0.
+const NoEvent int64 = 0
+
+// The refusals a caller maps to an answer of its own.
+var (
+	// ErrNoPriority is a write or a read of an id no node row carries, and a write of a
+	// priority whose state is StateGone, which is no priority to write (liveRow, write.go);
+	// the restore that writes StateLive again is the one write it does not refuse.
+	ErrNoPriority = errors.New("no priority of that id")
+	// ErrPriorityExists is a Create of an id a node row already carries.
+	ErrPriorityExists = errors.New("a priority of that id is already written")
+	// ErrRankNeighbor is a move whose before or after names this priority itself, names one the
+	// store does not hold or one whose state is gone, or whose two neighbours are not in that
+	// order. A move that names neither neighbour is no refusal: it is how a priority is put
+	// last.
+	ErrRankNeighbor = errors.New("rank neighbor")
+)
+
+// Node is one priority. Its row is the projection of its own tuples: Attributes holds the current
+// title, description, owner and order, and MadeAt and MadeBy stay as the row's first write left
+// them however often it is written again.
+type Node struct {
+	Kind, ID, Supertag, Visibility, State string
+	Attributes                            Attributes
+	MadeAt                                time.Time
+	MadeBy                                model.Actor
+	SourceEvent                           int64
+}
+
+// Attributes holds the values projected from a priority's attribute tuples.
+type Attributes struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Owner       string `json:"owner"`
+	Rank        string `json:"rank"`
+}
+
+func (Attributes) HasSupertag(name string) bool { return name == KindPriority }
+
+// AttributesPatch leaves a field unchanged when its pointer is nil.
+type AttributesPatch struct {
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Owner       *string `json:"owner,omitempty"`
+	Rank        *string `json:"rank,omitempty"`
+}
+
+// Tuple is one fact stated about a priority. ToKind KindValue makes it an attribute, whose ToID
+// is the value itself; any other ToKind makes it a relation, whose ToKind and ToID address the
+// far end.
+type Tuple struct {
+	Seq              int64 // read-only: the log position a read answers
+	FromKind, FromID string
+	Kind             string
+	ToKind, ToID     string
+	At               time.Time
+	Who              model.Actor
+	SourceEvent      int64
+	Asserted         bool
+}

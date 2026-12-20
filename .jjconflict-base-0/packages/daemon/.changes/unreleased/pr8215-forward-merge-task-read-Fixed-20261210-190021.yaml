@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A pull request reopened at a changed head records its forward-merge read with the task that
+    owns its branch. Runs with plan rows now keep that read owed and record its computed answer
+    instead of discarding it as stale. Same-head reopens keep their existing observation.
+time: 2026-12-10T19:00:21Z
+custom:
+    Issue: pr8215

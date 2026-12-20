@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testenvoy",
+    srcs = [
+        "listener.go",
+        "pinned.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testenvoy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "testenvoy_test",
+    srcs = [
+        "listener_test.go",
+        "pinned_internal_test.go",
+        "pinned_test.go",
+    ],
+    data = [
+        "//packages/envoy/cmd/listener:listener_test_plain",  # keep
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",  # keep
+    ],
+    deadline = 900,  # keep
+    embed = [":testenvoy"],
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    },  # keep
+    # Its listener tests build this checkout's listener (testbuild.EnvoyBinary) and run it on
+    # testnats's in-process pool; they start no nats-server process.
+    tags = [
+        "x86_64",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testnats",
+        "//packages/envoy/testexec",
+    ],
+)

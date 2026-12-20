@@ -1,0 +1,34 @@
+kind: Fixed
+body: |-
+  A role publish through `POST /v1/messages/publish` whose forward was stored late is now judged by
+  the time the stream stored it. A send withdraws only a frame it stored itself, and only when the
+  stream stored it late both for the resolution that chose its holder and for the frame's own
+  `issued_at`; it reads the claim of the role the frame's topic names. A frame another send stored,
+  a retry under the same key among them, is never withdrawn by the send that meets it. Such a
+  duplicate reads the frame back once. A frame stored in time, or one the kept lane's drain or
+  Dispatch's outbox forwarded (it carries `kept_at`), is answered at once, at any age, with no read
+  of the kept lane. For a frame stored late, the listener publishes the frame's takeover copy to
+  the role's kept lane under the id the withdrawal mark takes, and the stream decides: a copy that
+  stores, or a copy already there, stands and reaches the role's holder; a mark means the frame was
+  withdrawn, and the listener forwards the frame again to the holder, under its own event id and a
+  `Nats-Msg-Id` every listener derives from the frame (`<forward id>:past-withdrawn:<sequence>`).
+  So a retry whose holder's relay acknowledged a withdrawn frame is no longer answered `200` for a
+  frame no session reads. The kept lane's drain settles a kept copy whose forward meets such a frame
+  the same way. If the listener cannot confirm delivery of the late forward, it returns `503`
+  with `code: "maybe_stored"` and `Retry-After: 1`, recorded as `forward_unsettled`. If a reused
+  key meets another role's withdrawn frame, the listener returns `409`, recorded as
+  `forward_key_conflict`, and tells the sender to use a new key for a different message.
+  The drain ends the conflicting copy and continues with the next one. If the copy names no
+  sender session and is not Dispatch's, the listener logs the drop at ERROR and counts one
+  failed delivery. During rollout, an older listener that takes over a conflicting copy's
+  terminal claim treats it as an expiry.
+  A dead letter names the kept copy's key and asks the sender to use a new key: a retry under
+  the same key is the same request, answered as the first send was. So a retry that meets a frame
+  whose kept copy ended its hour with no holder is answered `200` while no session receives the
+  message, as before. A holder can be handed the message more than once under one event id, which
+  its host shows once: when its own consumer still holds a frame whose copy stands, and when a
+  later duplicate meets a forward past a withdrawn frame, which keeps the frame's `issued_at` and so
+  is settled through its copy too. No new bucket and no new grant.
+time: 2026-11-28T23:12:19Z
+custom:
+    Issue: late-forward-retry

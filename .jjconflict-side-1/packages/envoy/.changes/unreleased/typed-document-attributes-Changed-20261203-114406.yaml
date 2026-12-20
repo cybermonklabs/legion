@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch uses typed fields for document node and mark attributes. Generated views read and write
+  ask and check attributes. The block schema tells Dispatch which block types wait for a person's
+  answer. The display JSON sent to clients is unchanged.
+
+  Apply the first release that holds migration `20261202010918_pull_request_link_reads` before
+  this release. That migration's `create sequence` takes the census's size exemptions from every
+  later pending migration, so while it is pending the pre-deploy census refuses this release's
+  type migration `20261203111020_graph_supertags_ask_waits_on_person` where `graph_nodes` or
+  `graph_tuples` is above 1 GiB.
+time: 2026-12-03T11:44:06Z
+custom:
+    Issue: typed-document-attributes

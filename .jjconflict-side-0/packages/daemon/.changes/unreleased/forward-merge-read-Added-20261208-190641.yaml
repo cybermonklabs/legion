@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Added record-only forward-merge reads for heads observed while an issue stands in merging.
+  Synchronize and changed-head reopen events record a pending observation keyed by the reviewer's approved head (`Decision.Head`) in the nullable `pull_requests.forward_read` column, independent of any merge-forward ask, and queue one `forward_merge_read` outbox row (migration `20261208190641_forward_merge_read`).
+  The outbox calls Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` with a call-local 6-minute timeout outside the fact transaction and applies `intake.ForwardMergeComputed` with a delivery-scoped event identity.
+  Remote not-read answers (including older Dispatch builds without the route) complete the row with the recorded reason instead of retrying endlessly; `Clean` is true only for a read answer with `forward_merge_only: true` and a complete empty `conflict_merges` inventory, and applying the fact sends no messages and moves no workflow state.
+time: 2026-12-08T19:06:41Z
+custom:
+    Issue: forward-merge-read
