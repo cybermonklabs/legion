@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 import base64
+import fcntl
 import gzip
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import unittest
 
 
@@ -74,6 +79,25 @@ def frame(command):
     return b"\n::" + TOKEN + b"::\n" + command + b"\n::stop-commands::" + TOKEN + b"\n"
 
 
+def unread(fd):
+    return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0" * 4))[0]
+
+
+def blocked_on(session, pipe):
+    """Whether a process of the session holds the pipe open and sleeps, as a write to a full pipe does."""
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            state, _, _, sid = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:4]
+            if int(sid) == session and state == "S" and any(
+                    os.readlink(fd) == pipe for fd in (entry / "fd").iterdir()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 class CommandFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ci-log-command-")
@@ -115,6 +139,7 @@ class WriterTests(CommandFixture):
     def test_embedded_writer_contract_and_execution(self):
         for name, text in TEMPLATES.items():
             with self.subTest(template=name):
+                self.sink.write_bytes(b"earlier line\n")
                 encoded = re.search(r"printf %s ([A-Za-z0-9+/=]+) >\$w;base64 -d", text)
                 self.assertIsNotNone(encoded)
                 decoded = gzip.decompress(base64.b64decode(encoded[1], validate=True))
@@ -126,7 +151,7 @@ class WriterTests(CommandFixture):
                                         input=b"\nvalue%\r\n", env=self.env,
                                         capture_output=True, timeout=15)
                 self.assert_success(result)
-                self.assertEqual(self.sink.read_bytes(), frame(
+                self.assertEqual(self.sink.read_bytes(), b"earlier line\n" + frame(
                     b"::notice title=a%3Ab%2Cc%25%0D%0A::%0Avalue%25%0D%0A"))
 
     def test_exact_frame_and_toolkit_escaping(self):
@@ -144,6 +169,7 @@ class WriterTests(CommandFixture):
             (("remove-matcher", "owner=go"), b"ignored\n", b"::remove-matcher owner=go::"),
         ):
             with self.subTest(command=args[0]):
+                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(args, message))
                 self.assertEqual(self.sink.read_bytes(), frame(command))
 
@@ -151,6 +177,7 @@ class WriterTests(CommandFixture):
         for message, escaped in ((b"", b""), (b"\n", b"%0A"),
                                  (b"\n\nbody\n\n", b"%0A%0Abody%0A%0A")):
             with self.subTest(message=message):
+                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(message=message))
                 self.assertEqual(self.sink.read_bytes(), frame(b"::warning::" + escaped))
 
@@ -233,6 +260,7 @@ os.execv(os.environ["REAL_CAT"], [os.environ["REAL_CAT"], *sys.argv[1:]])
         for shell in ("sh", "bash"):
             with self.subTest(shell=shell):
                 report.write_bytes(b"")
+                self.sink.write_bytes(b"")
                 env = dict(self.env, t="inherited-public-token", REAL_CAT=shutil.which("cat"),
                            CAT_ENV_REPORT=str(report), PATH=f"{tools}:{self.env['PATH']}")
                 result = subprocess.run([shutil.which(shell), str(WRITER), "warning"],
@@ -264,6 +292,7 @@ os.execv(os.environ["REAL_CAT"], [os.environ["REAL_CAT"], *sys.argv[1:]])
         impostor.chmod(0o700)
         for shell in ("bash", "sh"):
             with self.subTest(shell=shell):
+                self.sink.write_bytes(b"")
                 env = dict(self.env, TEST_PATH=str(tools), ci_log_command_dir=str(SCRIPTS))
                 result = self.invoke(shell=shell, env=env, script='''
 . "$1" || exit
@@ -327,6 +356,7 @@ exit "$status"
     def test_byte_limit_and_exact_ascii_cut(self):
         for count in (3995, 3996, 20000):
             with self.subTest(count=count):
+                self.sink.write_bytes(b"")
                 self.assert_success(self.invoke(message=b"x" * count))
                 packet = self.sink.read_bytes()
                 data = self.command_data(packet)
@@ -341,6 +371,7 @@ exit "$status"
         for unit in (b"%", b"\r", b"\n", "é".encode(), "€".encode(), "🙂".encode()):
             for offset in range(5):
                 with self.subTest(unit=unit, offset=offset):
+                    self.sink.write_bytes(b"")
                     original = b"x" * offset + unit * 5000
                     self.assert_success(self.invoke(message=original))
                     data = self.command_data(self.sink.read_bytes())
@@ -363,32 +394,52 @@ exit "$status"
             self.assertEqual(acted, [placeholder.decode()])
 
     def test_concurrent_planted_text_stays_stopped_in_every_read_order(self):
+        # A one-page pipe left one byte short of room for the frame: the writer's one write of the
+        # whole frame waits until the test drains the pipe, but the first part of a split write fits
+        # and lands at once, so a split write fails whatever the timing.
+        command = b"::warning::intended"
+        planted = b"::warning::planted-concurrent\n"
         read_fd, write_fd = os.pipe()
-        sink_path = f"/proc/{os.getpid()}/fd/{write_fd}"
-        env = dict(self.env, CI_LOG_STEP_SINK=sink_path)
-        plant = ("import os,sys\n"
-                 "fd=os.open(sys.argv[1],os.O_WRONLY)\n"
-                 "for i in range(100): os.write(fd,b'::warning::planted-concurrent\\n')\n"
-                 "os.close(fd)\n")
-        with os.fdopen(read_fd, "rb") as log, os.fdopen(write_fd, "wb", buffering=0) as sink:
-            sink.write(b"::stop-commands::" + TOKEN + b"\n")
-            other = subprocess.Popen([sys.executable, "-c", plant, sink_path], env=env,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            try:
-                self.assert_success(self.invoke(message=b"intended", env=env))
-                out, err = other.communicate(timeout=15)
-                self.assertEqual((other.returncode, out, err), (0, b"", b""))
-            finally:
-                if other.poll() is None:
-                    other.kill()
-                    other.communicate()
-            sink.close()
-            rows = self.rows(b"", log.read())
+        self.addCleanup(os.close, read_fd)
+        fcntl.fcntl(write_fd, fcntl.F_SETPIPE_SZ, 4096)
+        size = fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)
+        stop = b"::stop-commands::" + TOKEN + b"\n"
+        filler = stop + b"x" * (size - len(frame(command)) - len(stop)) + b"\n"
+        os.write(write_fd, filler)
+        pipe = f"pipe:[{os.fstat(read_fd).st_ino}]"
+        env = dict(self.env, CI_LOG_STEP_SINK=f"/proc/{os.getpid()}/fd/{write_fd}")
+        message = self.work / "message"
+        message.write_bytes(b"intended")
+        with message.open("rb") as stdin:
+            writer = subprocess.Popen([str(WRITER), "warning"], stdin=stdin, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, env=env, cwd=self.work,
+                                      start_new_session=True)
+        try:
+            deadline = time.monotonic() + 15
+            while not blocked_on(writer.pid, pipe):
+                self.assertEqual(unread(read_fd), len(filler), "a part of the frame was written alone")
+                self.assertLess(time.monotonic(), deadline, "the writer never waited on the sink")
+                time.sleep(0.01)
+            self.assertEqual(unread(read_fd), len(filler), "a part of the frame was written alone")
+            os.write(write_fd, planted)
+            self.assertEqual(os.read(read_fd, size), filler + planted)
+            out, err = writer.communicate(timeout=15)
+            self.assertEqual((writer.returncode, out, err), (0, b"", b""))
+        finally:
+            if writer.poll() is None:
+                os.killpg(writer.pid, signal.SIGKILL)
+                writer.communicate()
+            os.close(write_fd)
+        rest = b""
+        while chunk := os.read(read_fd, size):
+            rest += chunk
+        self.assertEqual(rest, frame(command))
+        rows = self.rows(b"", filler + planted + rest)
         for order in ORDERS:
             acted = [r[3] for r in rows if r[0] == order and r[2] == "warning"]
             self.assertEqual(acted, ["intended"])
             self.assertTrue(any(r[0] == order and r[2] == "STOPPED-AT-END" for r in rows))
-        bare = self.rows(b"::warning::planted-concurrent\n", b"::warning::planted-concurrent\n")
+        bare = self.rows(planted, planted)
         for order in ORDERS:
             self.assertEqual(sum(r[0] == order and r[3] == "planted-concurrent" for r in bare), 2)
 

@@ -41,8 +41,8 @@
 set -euo pipefail
 
 # Credentialed jobs run this script through release-push.sh, which admits no new repository file,
-# so it calls the step's writer itself; with no token file it prints the plain command, escaped as
-# ci-log-command escapes it.
+# so it calls the step's writer itself; with no token file no runner reads the command, so it goes
+# out plain, unescaped.
 bump_error() {
   local message=$1
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
@@ -57,9 +57,7 @@ bump_error() {
     printf '%s' "$message" | "$CI_LOG_STEP_WRITER" error
     return
   fi
-  message=${message//'%'/%25}
-  message=${message//$'\r'/%0D}
-  printf '::error::%s\n' "${message//$'\n'/%0A}" >&2
+  printf '::error::%s\n' "$message" >&2
 }
 
 usage='usage: release-bump.sh <prev-version> <range> [--patch-path <path>]... [-- <paths...>]'

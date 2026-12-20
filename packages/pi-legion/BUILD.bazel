@@ -598,7 +598,7 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],

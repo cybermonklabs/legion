@@ -291,17 +291,13 @@
 # also give the recipe label for the requested platform: rule 10 refuses a status without a
 # label rather than passing over that platform, because a seam that could turn a rule off is a
 # seam that hides what the rule would have said.
-# check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
-# rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
-# case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
-# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing; mirror-ci-images.test.sh
-# drives rule 9 with the seam over the repository's own rows. So no case of either test reaches
-# the network.
+# mirror-ci-images.test.sh drives rule 9 with the seam over the repository's own rows, so no case
+# of it reaches the network.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
 # CI runs the tree mode as the Bazel test //.github/scripts:check_ci_images_tree and the package
-# mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
+# mode as //.github/scripts:check_ci_images_package.
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
@@ -438,7 +434,7 @@ MIRROR = "mirror.gcr.io"
 # `git ls-files` lists nothing of an untracked directory (.git, .jj, node_modules, .venv,
 # .codegraph), so this set holds the one directory the sweep skips by name.
 SWEEP_SKIP_DIRS = {".legion"}
-SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
+SELF = {".github/scripts/check-ci-images.sh"}
 ACCEPT = ",".join(
     (
         "application/vnd.oci.image.index.v1+json",

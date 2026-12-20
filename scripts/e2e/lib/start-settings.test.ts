@@ -1984,8 +1984,9 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
  *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. */
-const assumptions = { programs: ["LEGION_E2E_KIND"] } as const;
+ *  and not `source` of a file named create; CI_LOG_STEP_WRITER names the step's command writer,
+ *  which .github/scripts/ci-log-command.sh runs. */
+const assumptions = { programs: ["LEGION_E2E_KIND", "CI_LOG_STEP_WRITER"] } as const;
 
 /** The source scan of `tree` (`./source-scan`), once per tree: every script of its scripts/e2e and
  *  scripts/e2e/lib, and every file a source in one of them reaches, wherever in the tree, read as

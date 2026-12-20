@@ -225,7 +225,7 @@ Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
-Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
+Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;

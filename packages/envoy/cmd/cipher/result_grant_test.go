@@ -415,7 +415,6 @@ func TestResultGrantRefusesAnUnavailableMaskWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tokenFile, sink, writer := resultMaskGuard(t)
 			dir := filepath.Dir(writer)
-			wantExit := 1
 			switch name {
 			case "unset":
 				writer = ""
@@ -437,7 +436,6 @@ func TestResultGrantRefusesAnUnavailableMaskWriter(t *testing.T) {
 			case "directory":
 				writer = dir
 			case "cannot start":
-				wantExit = 0
 				if err := testexec.WriteFile(writer, []byte("#!/missing/interpreter\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -445,7 +443,6 @@ func TestResultGrantRefusesAnUnavailableMaskWriter(t *testing.T) {
 				if err := testexec.WriteFile(writer, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$MASK_WRITER_ARGS\"\ntee /dev/stderr\nexit 23\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				wantExit = 23
 			case "bad token":
 				if err := os.WriteFile(tokenFile, []byte("not a step token"), 0o600); err != nil {
 					t.Fatal(err)
@@ -463,8 +460,8 @@ func TestResultGrantRefusesAnUnavailableMaskWriter(t *testing.T) {
 				"CI_LOG_STEP_SINK="+sink, "CI_LOG_STEP_WRITER="+writer,
 				"PROTECTED_COMMAND_MARKER="+marker, "MASK_WRITER_ARGS="+argsFile,
 				"XDG_RUNTIME_DIR="+runtimeDir)
-			if exit == 0 || (wantExit != 0 && exit != wantExit) || stdout != "" || !strings.Contains(stderr, "CI_LOG_STEP_WRITER") || strings.Contains(stderr, resultPlaceholder) {
-				t.Errorf("result-grant with %s writer = exit %d, stdout %q, stderr %q; want failure (status %d when specified) without the placeholder", name, exit, stdout, stderr, wantExit)
+			if exit != 1 || stdout != "" || !strings.Contains(stderr, "CI_LOG_STEP_WRITER") || strings.Contains(stderr, resultPlaceholder) {
+				t.Errorf("result-grant with %s writer = exit %d, stdout %q, stderr %q; want exit 1 without the placeholder", name, exit, stdout, stderr)
 			}
 			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the protected command started, or its marker could not be checked: %v", err)

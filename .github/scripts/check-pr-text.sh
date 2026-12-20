@@ -473,17 +473,16 @@ for ((i = 0; i < ${#lists[@]}; i += 2)); do
   write_items "${lists[i]}" "${lists[i + 1]}"
 done
 
-# The guard scans these by their absolute names; the log names each by the part after the
-# temporary directory, and an item as <kind>:<id>.
+# check-private-names.sh names each file below $text as the log does, an item as <kind>:<id>, and
+# records each finding's name: in a step its annotations go to the step's sink, which no pipe here
+# reads, so the guidance below is decided from its exit and that record.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
+: > "$work/findings"
 status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
-  "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-  > "$work/report" || status=$?
-# The report holds check-private-names.sh's own ::error annotations, which go to standard error
-# with the blocks above, where the runner keeps them in order.
-cat "$work/report" >&2
-if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
+PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_TEXT_ROOT=$text PRIVATE_NAME_FINDINGS="$work/findings" \
+  "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+  "${kinds[@]/#/$text/}" || status=$?
+if [ "$status" -ne 0 ] && grep -q -z -x -E "$kind_pattern:[0-9]+" "$work/findings"; then
   {
     echo "  - a comment, review or review comment reported above is public on the pull request's page"
     echo "    now: delete each comment and review comment, since an edit keeps the old text in its"

@@ -40,14 +40,12 @@ def workflow_checks_targets():
     )
 
     # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
-    # controls, which reads the workflows with the declared PyYAML and reads the check's log with
-    # the runner's command rules (ci-log-parse.py).
+    # controls, which reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files_test",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
-            "ci-log-parse.py",
             "test-lib.sh",
         ],
         tools = ["pyyaml"],

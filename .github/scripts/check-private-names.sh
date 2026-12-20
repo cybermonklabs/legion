@@ -96,7 +96,12 @@
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
-# comments, reviews and review comments. The first two
+# comments, reviews and review comments. check-pr-text.sh writes those below a directory of its own
+# and names it PRIVATE_NAME_TEXT_ROOT: a path below it is printed by its part below it, each "/" as
+# ":", so its review comment 302 (`review-comment/302`) prints as `review-comment:302`. It also
+# names a file PRIVATE_NAME_FINDINGS, to which each finding's path, as printed, is appended as a
+# NUL-terminated record before its annotation is written: in a step, the annotation goes to the
+# step's sink, which no pipe of the caller's reads. The first two
 # rules and the fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -107,8 +112,9 @@
 # part an occurrence of a term touches, overlapping occurrences included, a run of such parts as
 # one <name>; a path that still holds a term after that is printed as <name> whole. Every other
 # line that carries a path, a named target or another command's message is masked the same way,
-# so the log repeats no name and no fragment of a term, and each annotation's file and message are
-# escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
+# so the log repeats no name and no fragment of a term. In a step that holds a token file, each
+# annotation goes through the step's writer (CI_LOG_STEP_WRITER), which escapes its file and message
+# as GitHub reads a workflow command; with none, no runner reads it, and it is printed plain. The
 # only non-zero exits are named hits (1), and a target or search that failed, a term list the
 # event requires and the job did not map, or one a public-only run was handed (2).
 #
@@ -150,9 +156,9 @@ set -euo pipefail
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
 
-# With no token file, the plain command, escaped as ci-log-command escapes it.
+# With no token file no runner reads the command, so it goes out plain, unescaped.
 private_names_command() {
-  local name=$1 message=$2 plain property value separator=' '
+  local name=$1 message=$2
   shift 2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
     case ${CI_LOG_STEP_WRITER:-} in
@@ -169,19 +175,8 @@ private_names_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  plain=::$name
-  for property in "$@"; do
-    value=${property#*=}
-    value=${value//'%'/%25}
-    value=${value//$'\r'/%0D}
-    value=${value//$'\n'/%0A}
-    value=${value//:/%3A}
-    plain+=$separator${property%%=*}=${value//,/%2C}
-    separator=,
-  done
-  message=${message//'%'/%25}
-  message=${message//$'\r'/%0D}
-  printf '%s::%s\n' "$plain" "${message//$'\n'/%0A}" >&2
+  local IFS=,
+  printf '::%s%s::%s\n' "$name" "${*:+ $*}" "$message" >&2
 }
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
@@ -270,6 +265,9 @@ case $public_only in
     exit 2
     ;;
 esac
+# check-pr-text.sh's two names (the header says what each is for).
+text_root=${PRIVATE_NAME_TEXT_ROOT:-}
+findings_record=${PRIVATE_NAME_FINDINGS:-}
 
 lockfiles=(bun.lock go.sum go.work.sum)
 targets=("$@")
@@ -433,9 +431,21 @@ mask() {
   printf '%s' "$masked_text"
 }
 
+# display <path>: the path as the log prints it, masked; below PRIVATE_NAME_TEXT_ROOT, its part
+# below that directory, each "/" as ":".
+display() {
+  local path=$1
+  if [ -z "$text_root" ] || [[ $path != "$text_root"/* ]]; then
+    mask "$path"
+    return
+  fi
+  path=$(mask "${path#"$text_root"/}")
+  printf '%s' "${path//\//:}"
+}
+
 for target in "${targets[@]}"; do
   if [ ! -e "$target" ]; then
-    echo "check-private-names: $(mask "$target") does not exist, so there is nothing to scan there" >&2
+    echo "check-private-names: $(display "$target") does not exist, so there is nothing to scan there" >&2
     exit 2
   fi
 done
@@ -460,10 +470,14 @@ elif [ ${#terms[@]} -eq 0 ]; then
   esac
 fi
 
-# masked_errors: each line of $errors, masked, on standard error.
+# masked_errors: each line of $errors, masked and with no PRIVATE_NAME_TEXT_ROOT in it, on
+# standard error.
 masked_errors() {
   local line
-  while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$errors"
+  while IFS= read -r line; do
+    [ -z "$text_root" ] || line=${line//"$text_root/"/}
+    printf '%s\n' "$(mask "$line")" >&2
+  done < "$errors"
 }
 
 # A command's message can carry a path that names something private.
@@ -502,7 +516,7 @@ if [ ${#targets[@]} -eq 0 ]; then
   scanned="$entries files in the repository"
 else
   shown=()
-  for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
+  for target in "${targets[@]}"; do shown+=("$(display "$target")"); done
   scanned="$regular files under ${shown[*]}"
 fi
 
@@ -583,7 +597,8 @@ if [ -s "$hits" ]; then
     line=${hit%%$'\t'*}
     rest=${hit#*$'\t'}
     label=${rest%%$'\t'*}
-    path=$(mask "${rest#*$'\t'}")
+    path=$(display "${rest#*$'\t'}")
+    if [ -n "$findings_record" ]; then printf '%s\0' "$path" >> "$findings_record"; fi
     if [ "$line" = 0 ]; then
       private_names_command error "$path: $label"
     else

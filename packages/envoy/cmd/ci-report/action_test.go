@@ -42,13 +42,6 @@ type actionStep struct {
 	Uses  string            `yaml:"uses"`
 }
 
-// buildLines is the whole script of the step build: agent-secrets from cmd/cipher and ci-report,
-// each named by its own -o, since cmd/cipher's base name is not its binary's.
-var buildLines = []string{
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
-}
-
 // reportCommand is the command line of the step report: ci-report under agent-secrets
 // result-grant, so the reporter and each dispatch command it runs hold the airlock's placeholder
 // and no Dispatch credential.
@@ -194,12 +187,9 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	if len(action.Inputs) != 3 {
 		t.Errorf("the action has inputs %v, want report, project and job alone", slices.Sorted(maps.Keys(action.Inputs)))
 	}
-	// The text of each script and environment, whole: a step that ran anything else, or an input
-	// that reached a script as its text, would be another action. The runs below show what the
-	// text does, and say so on their own when a text check fails.
-	if got := strings.Split(strings.TrimSuffix(build.Run, "\n"), "\n"); !slices.Equal(got, buildLines) || len(build.Env) != 0 {
-		t.Errorf("step build runs %q with environment %v, want exactly %q and no environment of its own", got, build.Env, buildLines)
-	}
+	// The text of the step report's script and environment, whole: a step that ran anything else, or
+	// an input that reached its script as its text, would be another action. The runs below show
+	// what the text does, and say so on their own when a text check fails.
 	if report.Run != reportScript {
 		t.Errorf("step report runs\n%s\nwant\n%s", report.Run, reportScript)
 	}

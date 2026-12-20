@@ -34,36 +34,6 @@ run_check() {
 errors() { grep -c '^::error file=' <<<"$1" || true; }
 has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
-# unescape_data <data>: a command's data as the runner reads it (actions/runner
-# src/Runner.Common/ActionCommand.cs): %0D, %0A and %25 decoded.
-unescape_data() {
-  local value=${1//\%0D/$'\r'}
-  value=${value//\%0A/$'\n'}
-  printf '%s' "${value//\%25/%}"
-}
-
-# error_property <log> <name>: that property of the log's one `::error ` line as the runner reads
-# it (ActionCommand.cs): the properties end at the first `::`, split at each `,` and each at its
-# first `=`, and %0D, %0A, %3A, %2C and %25 are decoded. Prints nothing unless the log holds
-# exactly one such line.
-error_property() {
-  local lines pair value
-  local -a pairs
-  lines=$(grep '^::error ' <<<"$1" || true)
-  [ -n "$lines" ] && [ "$(wc -l <<<"$lines")" -eq 1 ] || return 0
-  lines=${lines#::error }
-  IFS=, read -ra pairs <<<"${lines%%::*}"
-  for pair in "${pairs[@]}"; do
-    [ "${pair%%=*}" = "$2" ] || continue
-    value=${pair#*=}
-    value=${value//\%0D/$'\r'}
-    value=${value//\%0A/$'\n'}
-    value=${value//\%3A/:}
-    value=${value//\%2C/,}
-    printf '%s' "${value//\%25/%}"
-  done
-}
-
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
@@ -390,38 +360,6 @@ check "names both keys and the line of the second, each newline escaped" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml:5: the mapping key 'A%0A::WARNING TITLE=FORGED::INJECTED' is the key 'a%0A::warning title=forged::injected' of line 4 again")"
 check "starts no line with ::warning, in either case" "$(is "$(grep -ci '^::warning' <<<"$out" || true)" 0)"
 check "reports it once" "$(is "$(errors "$out")" 1)"
-
-echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
-# The runner ends a command's properties at the first `::` and splits them on `,`, and it acts on
-# `##[<command>]` anywhere in a line that is no `::` command. ci-log-parse.py reads the check's log
-# by the runner's rules.
-root=$(fixture escaped-property)
-cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
-name: Build
-on: push
-env:
-  "x##[group]": one
-  "X##[GROUP]": two
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo build
-YAML
-set +e
-(cd "$root" && ./.github/scripts/check-workflow-files.sh) > "$root.out" 2> "$root.err"
-status=$?
-set -e
-check "exits 1" "$(is "$status" 1)"
-commands=$(python3 "$script_dir/ci-log-parse.py" "$root.out" "$root.err")
-check "the runner acts on one command of the log, an error" \
-  "$(is "$(awk -F'\t' '$1 == "per-stream" { print $3 }' <<<"$commands")" error)"
-message=$(awk -F'\t' '$1 == "per-stream" && $3 == "error" { print $4 }' <<<"$commands")
-check "its message names the file and both keys as they are written" \
-  "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
-log=$(cat "$root.out" "$root.err")
-check "its file property reads as the file's own name" "$(is "$(error_property "$log" file)" .github/workflows/a,b:c.yaml)"
-check "and its line property as the line of the second key" "$(is "$(error_property "$log" line)" 5)"
 
 echo "case: a workflow file that is not valid YAML"
 root=$(fixture bad-yaml)

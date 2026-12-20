@@ -144,7 +144,7 @@ GH_WAIT_MARGIN=30
 _GH_READ_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 _GH_READ_SOURCE=$_GH_READ_DIR/$(basename "${BASH_SOURCE[0]}")
 
-# With no token file, the plain command, escaped as ci-log-command escapes it.
+# With no token file no runner reads the command, so it goes out plain, unescaped.
 _gh_read_command() {
   local name=$1 message=$2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
@@ -162,9 +162,7 @@ _gh_read_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  message=${message//'%'/%25}
-  message=${message//$'\r'/%0D}
-  printf '::%s::%s\n' "$name" "${message//$'\n'/%0A}" >&2
+  printf '::%s::%s\n' "$name" "$message" >&2
 }
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under

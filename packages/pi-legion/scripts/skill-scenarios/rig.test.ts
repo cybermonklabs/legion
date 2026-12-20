@@ -205,11 +205,17 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
-    // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
-    // replaced by one that only makes the home's .omp.
+    // check, with the log guard it sources by its checkout path, and omp-home.sh for the line that
+    // shuts the setup wizard, whose make_omp_home is then replaced by one that only makes the
+    // home's .omp.
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
       cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
     }
+    mkdirSync(path.join(co, ".github/scripts"), { recursive: true });
+    cpSync(
+      path.join(root, ".github/scripts/ci-log-guard.sh"),
+      path.join(co, ".github/scripts/ci-log-guard.sh")
+    );
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),
       'make_omp_home() { mkdir -p "$1/.omp"; }\n'
@@ -683,7 +689,13 @@ test("services_down frees the NATS address lease after services_up returns", () 
     [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), root, services],
     { PATH: `${bin}:${callerPath}`, FAKE_LOOPBACKHOST: loopbackhost }
   );
-  expect(result).toEqual({ code: 0, stdout: "127.66.10.11\n", stderr: "" });
+  // claim_nats_host builds loopbackhost inside one log-guard block, which the stand-in go leaves
+  // empty.
+  expect(result).toEqual({
+    code: 0,
+    stdout: "127.66.10.11\n",
+    stderr: expect.stringMatching(/^\n::stop-commands::([0-9a-f]{32})\n\n::\1::\n$/),
+  });
   expect(existsSync(lease)).toBe(false);
 });
 

@@ -143,8 +143,7 @@
 # into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,
 # and one without a depth would pull a whole history into a job that reads one file. The
 # checkout's HEAD, refs and files are left as they were, and this repository is public, so the
-# job's checkout needs no credential for the fetch. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which a test leg of ci.yaml runs.
+# job's checkout needs no credential for the fetch.
 set -euo pipefail
 shopt -s inherit_errexit
 

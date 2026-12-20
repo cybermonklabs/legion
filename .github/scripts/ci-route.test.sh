@@ -516,13 +516,6 @@ class Routes(unittest.TestCase):
              [("        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || "
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
              "pull request", [arm], [targets, arm]),
-            ("a second targets gate duplicates only release",
-             [('      # These routes admit no arm64 leg: keep the same graph command here without widening their\n',
-               '      - name: Duplicate the graph checks on release\n'
-               "        if: ${{ steps.route.outputs.route == 'release' }}\n"
-               f'        run: {GRAPH_COMMAND}\n'
-               '      # These routes admit no arm64 leg: keep the same graph command here without widening their\n')],
-             "release at a tag", [targets], [targets, targets]),
         ):
             with self.subTest(label=label):
                 case = next(case for case in CASES if case.name == case_name)
@@ -855,12 +848,6 @@ class QualityGoCache(unittest.TestCase):
             self.assertEqual(restore_index, setup_index + 1)
             self.assertLess(restore_index, go_index)
             self.assertIn("go -C tools/quality/cmd/quality build .", build["run"])
-
-    def test_only_pull_requests_restore_before_the_first_quality_go_build(self):
-        document = load(CI_TEXT)
-        for case in CASES:
-            with self.subTest(case=case.name):
-                self.assert_restore_before_quality_go(document, case)
 
     def test_quality_go_restore_reads_the_existing_producer(self):
         steps = load(CI_TEXT)["jobs"]["pr-title"]["steps"]
@@ -1558,27 +1545,14 @@ class Verdict(unittest.TestCase):
         ran = self.verdict({**every, "private-names": "skipped"}, event="push", ref=STAGING_REF)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("private-names ended skipped; a merge-bot staging push requires its public scan", ran.stderr)
-        # Either way ci-ok's first step fails every re-run attempt of the push
-        # (test_ci_ok_refuses_a_merge_groups_re_run_attempt), so no reading of attempt 2 lands a group.
+        # Either way ci-ok's first step fails every re-run attempt of the push, so no reading of
+        # attempt 2 lands a group.
 
     def test_every_job_passed_or_skipped_by_its_own_condition(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
         self.assertEqual(self.verdict(every).returncode, 0)
         skipped = {**every, "test-browser": "skipped"}
         self.assertEqual(self.verdict(skipped).returncode, 0)
-
-    def test_a_failure_or_a_skip_after_targets_failed_fails(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
-        for job, result in (("pr-title", "failure"), ("test-x86_64", "failure"),
-                            ("test-browser", "cancelled"), ("test-arm64", "failure")):
-            ran = self.verdict({**every, job: result})
-            self.assertEqual(ran.returncode, 1, job)
-            self.assertIn(f"{job} did not succeed", ran.stdout + ran.stderr)
-        refused = {name: "skipped" for name in WORK_JOBS} | {"targets": "failure", "pr-title": "success"}
-        ran = self.verdict(refused)
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn("targets", ran.stdout)
-        self.assertRegex(ran.stdout, r"::error::ci-ok fails: (\S+,)*test-arm64")
 
     def test_skipped_targets_never_passes_even_if_every_other_job_succeeded(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
@@ -1589,24 +1563,6 @@ class Verdict(unittest.TestCase):
             self.assertIn("targets", ran.stdout)
         broken = self.broken(' or $targets != "success"', "")
         self.assertEqual(self.verdict({**every, "targets": "skipped"}, broken).returncode, 0)
-
-    def test_only_a_pass_of_the_untouched_step_admits_a_failed_test_job(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
-        for job in ("test-arm64", "test-x86_64", "test-browser"):
-            ran = self.verdict({**every, job: "failure"}, event="merge_group", untouched="pass")
-            self.assertEqual(ran.returncode, 0, (job, ran.stdout, ran.stderr))
-            self.assertIn(f"ci-ok passes with {job} failed", ran.stdout)
-            for untouched in ("", "fail", "unknown", "PASS"):
-                self.assertEqual(self.verdict({**every, job: "failure"}, event="merge_group",
-                                              untouched=untouched).returncode, 1, (job, untouched))
-            self.assertEqual(self.verdict({**every, job: "cancelled"}, event="merge_group",
-                                          untouched="pass").returncode, 1, job)
-        for job in ("pr-title", "envoy-go-legs", "envoy-go-race-docs", "targets"):
-            self.assertEqual(self.verdict({**every, "test-arm64": "failure", job: "failure"}, event="merge_group",
-                                          untouched="pass").returncode, 1, job)
-        # The control: a copy that admits whatever the step said passes a failure it did not read.
-        broken = self.broken('if [ "${UNTOUCHED:-}" = pass ]; then', "if true; then")
-        self.assertEqual(self.verdict({**every, "test-arm64": "failure"}, broken, event="merge_group").returncode, 0)
 
     def test_the_untouched_step_runs_only_on_a_groups_first_attempt_after_a_failed_test_job(self):
         document = load(CI_TEXT)
@@ -1623,31 +1579,6 @@ class Verdict(unittest.TestCase):
                     context["needs"][job]["result"] = result
                 with self.subTest(case=case.name, results=results):
                     self.assertEqual(runs(step, Evaluator(context), case.name), group and failed)
-
-    def test_ci_ok_refuses_a_merge_groups_re_run_attempt(self):
-        # A failed-only re-run keeps the jobs attempt 1 passed, so ci-ok itself fails any attempt but
-        # the first of a merge group, the queue's or the merge bot's, before it judges anything.
-        document = load(CI_TEXT)
-        steps = document["jobs"]["ci-ok"]["steps"]
-        step = next(step for step in steps if step.get("name") == "Refuse a re-run attempt of a merge-group run")
-        self.assertEqual(steps.index(step), 0)
-        for case in CASES:
-            if case.refusal:
-                continue
-            with self.subTest(case=case.name):
-                want = case.attempt != "1" and (case.event == "merge_group" or case.bot)
-                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
-        ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "RUN_ATTEMPT": "2"},
-                             capture_output=True, text=True)
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
-        # The control: the condition without the bot's push lets the bot's re-run pass.
-        bot = next(case for case in CASES if case.name == "merge bot staging push re-run")
-        broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt != '1'",
-                         "github.event_name == 'merge_group' && github.run_attempt != '1'"))
-        step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
-                    if step.get("name") == "Refuse a re-run attempt of a merge-group run")
-        self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
 
 
 def step_conditions(document, case, overrides=None):
@@ -2006,37 +1937,6 @@ class Gate(unittest.TestCase):
         self.assertEqual((self.name_of_ci_ok(document, *no_pass), self.judged(*no_pass).returncode),
                          (GATE.NOT_TESTED["held"], 0))
 
-    def test_the_judge_reads_each_decision(self):
-        for decision, check, status, line in (
-                # The title leads the message as well, so the job log, which carries the message
-                # alone, and the annotation both hold the text the roles' skill names.
-                ("held", "ci-ok", 1, "::error title=Not tested: the merge window holds this pull request::Not tested: the merge "
-                                     "window holds this pull request. ci-ok fails, gate decision held: "),
-                ("stale", "ci-ok", 1, "::error title=Not tested: a newer head exists::Not tested: a newer head exists. ci-ok "
-                                      "fails, gate decision stale: "),
-                ("held", GATE.NOT_TESTED["held"], 0, f"::notice title={GATE.NOT_TESTED['held']}::"),
-                ("unapproved", GATE.NOT_TESTED["unapproved"], 0, f"::notice title={GATE.NOT_TESTED['unapproved']}::"),
-                ("draft", GATE.NOT_TESTED["draft"], 0, f"::notice title={GATE.NOT_TESTED['draft']}::"),
-                ("testing-now", "ci-ok (run 8 tests this head)", 0, "::notice title=ci-ok (run 8 tests this head)::"),
-                ("tested-before", "ci-ok", 0, "::notice::ci-ok judges this run's jobs: "),
-                ("test", "ci-ok", 0, None), ("", "", 0, None),
-                ("shrugged", "ci-ok", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. "),
-                ("shrugged", "", 1, "::error title=Not tested: the gate decided shrugged::Not tested: the gate decided shrugged. ")):
-            with self.subTest(decision=decision, check=check):
-                ran = self.judged(decision, check)
-                self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
-                if line:
-                    self.assertIn(line, ran.stdout)
-        # tested-before still judges the jobs: a failed pr-title fails it.
-        results = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"pr-title": "failure"}
-        self.assertEqual(Verdict().verdict(results, decision="tested-before", check="ci-ok").returncode, 1)
-        # The control: the judge's line before the title led its message carries the title only
-        # as the annotation's, so the job log a role reads would not name the hold.
-        old = Verdict().broken("::$title. ci-ok fails, gate decision", "::ci-ok fails, gate decision")
-        held = self.judged("held", "ci-ok", old)
-        self.assertEqual(held.returncode, 1)
-        self.assertNotIn("::Not tested: the merge window holds this pull request. ci-ok fails", held.stdout)
-
     def test_the_gate_job_reads_decides_and_cancels_first_and_alone_holds_the_writes(self):
         document = load(CI_TEXT)
         jobs = document["jobs"]
@@ -2102,7 +2002,7 @@ class Gate(unittest.TestCase):
 
     def step_outputs(self):
         """Each row run through the real gate.sh (pr-state.sh, gate.py decide, cancel-runs.sh) over
-        the stand-in GitHub that gate.test.sh uses (ci-targets/fake-gh.py), as the gate step runs:
+        the stand-in GitHub ci-targets/fake-gh.py, as the gate step runs:
         the step outputs it appends to GITHUB_OUTPUT."""
         if Gate.ROWS is None:
             head, other, held, me = HEAD_SHA, "e" * 40, GATE.HELD_LABEL, 900

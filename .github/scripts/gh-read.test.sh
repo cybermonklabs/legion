@@ -168,9 +168,6 @@ spent_until() { cat "$work/state/spent-until"; }
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 errors() { grep -c '^::error::' <<<"$err" || true; }
 warnings() { grep -c '^::warning::' <<<"$err" || true; }
-# last_words: the last line of stderr other than a stop-commands block's markers and the blank line
-# before each, which gh-read.sh writes around gh's words (ci-log-guard.sh).
-last_words() { grep -Ev '^(::stop-commands::[0-9a-f]{32}|::[0-9a-f]{32}::|)$' <<<"$err" | tail -n 1; }
 # refusals: how many requests the stand-in refused for the secondary limit.
 refusals() { [ -f "$work/state/refused" ] && wc -l < "$work/state/refused" | tr -d ' ' || echo 0; }
 # gap_at_least <path> <seconds>: whether the second request for that path came at least that many

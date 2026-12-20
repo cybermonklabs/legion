@@ -170,9 +170,15 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "masks the whole name that holds the term" \
   "$(contains "$out" "^::error::docs/<name>: names a term of the deployment's own list (PRIVATE_NAME_TERMS) in its path\$")"
-check "escapes a clean name's colon and comma in the annotation's file property" \
-  "$(contains "$out" '^::error file=docs/a%3Ab%2Cc.md,line=1::docs/a:b,c.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+# Only the step's writer escapes an annotation, and only in a step that holds a token file: the
+# plain command printed outside one is read by no runner.
+printf '0123456789abcdef0123456789abcdef' > "$work/step-token"
+: > "$work/step-sink"
+CI_LOG_STEP_TOKEN_FILE="$work/step-token" CI_LOG_STEP_WRITER="$script_dir/ci-log-command" \
+  CI_LOG_STEP_SINK="$work/step-sink" run_check "$root" 'docs/a:b,c.md'
+check "in a step, the writer escapes a clean name's colon and comma in the annotation's file property" \
+  "$(contains "$(< "$work/step-sink")" '^::error file=docs/a%3Ab%2Cc.md,line=1::docs/a:b,c.md:1: names a term')"
 
 echo "case: two terms that overlap across a path's parts leave no fragment of either"
 # sorrel/wicket and wicket/tamarind share their middle part. Masking the first occurrence alone

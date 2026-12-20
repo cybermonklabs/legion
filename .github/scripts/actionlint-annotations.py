@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read one actionlint JSON error array from stdin and emit error annotations.
 
-Each error requires filepath, message, kind, and positive line and column values.
+Each error requires filepath, message and kind strings, and line and column integers of 0 or
+more. actionlint gives 0 where it knows no line or column, as for most YAML syntax errors, so the
+annotation leaves out a 0, and a column with no line, which names no place.
 Missing or malformed input and a failed command writer make this command fail.
 """
 
@@ -22,11 +24,14 @@ def main():
             if not isinstance(error.get(key), str):
                 raise ValueError(f"actionlint error {index} has no string {key}")
         for key in ("line", "column"):
-            if type(error.get(key)) is not int or error[key] < 1:
-                raise ValueError(f"actionlint error {index} has no positive integer {key}")
+            if type(error.get(key)) is not int or error[key] < 0:
+                raise ValueError(f"actionlint error {index} has no non-negative integer {key}")
         path, line, column = error["filepath"], error["line"], error["column"]
+        place = {"line": line} if line else {}
+        if line and column:
+            place["col"] = column
         emit("error", f"{path}:{line}:{column}: {error['message']} [{error['kind']}]",
-             file=path, line=str(line), col=str(column), title=f"actionlint ({error['kind']})")
+             file=path, **place, title=f"actionlint ({error['kind']})")
 
 
 if __name__ == "__main__":

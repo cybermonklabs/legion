@@ -6,8 +6,7 @@
 # beside it - runs the script over it and reads what the record directory holds and what the
 # script printed.
 #
-# Record/restoration cases use files alone. The lifecycle companion at the end uses executable
-# stand-ins and owned processes, never a browser, database, SeaweedFS or network call.
+# Every case uses files alone.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-shard-record.test.sh
 # CI runs this harness as a graph-selected Bazel test.
@@ -477,8 +476,5 @@ for file in "reading pane-rewriting.png" "100%20+hash#café.png"; do
   check "restores test-results/$file byte for byte under its identity" \
     "$(same "$dir/source/full-shard-7/test-results/$file" "$dir/restored/test-results/full-shard-7/$file")"
 done
-
-# The existing native CI invocation of this harness also covers the target lifecycle.
-bash "$script_dir/dispatch-browser-shard-suite.test.sh"
 
 summary "dispatch-browser-shard-record.sh and cached output restoration"

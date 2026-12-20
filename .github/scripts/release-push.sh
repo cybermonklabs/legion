@@ -456,9 +456,9 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 KNOWN_HOSTS
 }
 
-# With no token file, the plain command, escaped as ci-log-command escapes it.
+# With no token file no runner reads the command, so it goes out plain, unescaped.
 release_log_command() {
-  local name=$1 message=$2 plain property value separator=' '
+  local name=$1 message=$2
   shift 2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
     case ${CI_LOG_STEP_WRITER:-} in
@@ -475,19 +475,8 @@ release_log_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  plain=::$name
-  for property in "$@"; do
-    value=${property#*=}
-    value=${value//'%'/%25}
-    value=${value//$'\r'/%0D}
-    value=${value//$'\n'/%0A}
-    value=${value//:/%3A}
-    plain+=$separator${property%%=*}=${value//,/%2C}
-    separator=,
-  done
-  message=${message//'%'/%25}
-  message=${message//$'\r'/%0D}
-  printf '%s::%s\n' "$plain" "${message//$'\n'/%0A}" >&2
+  local IFS=,
+  printf '::%s%s::%s\n' "$name" "${*:+ $*}" "$message" >&2
 }
 
 fail_error() {

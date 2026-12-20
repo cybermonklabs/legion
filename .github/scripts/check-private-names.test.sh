@@ -711,6 +711,27 @@ check "names the review comment by its id and line" "$(contains "$out" 'review-c
 check "does not print the host" "$(is "$(contains "$out" "$private_host_suffix")" false)"
 check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
 
+echo "case: in a step that holds a token file, the writer gets a review comment's finding by its id, and the guidance prints"
+# In a step, check-private-names.sh's annotations go to the step's writer, past any pipe
+# check-pr-text.sh could put them through. The writer here is a stand-in that appends one line for
+# each call: its arguments, then its standard input, each ended by "|".
+writer_calls="$work/writer-calls"
+{
+  printf '#!/usr/bin/env bash\nCALLS=%q\n' "$writer_calls"
+  echo '{ printf "%s|" "$@"; printf "%s|\n" "$(cat)"; } >> "$CALLS"'
+} > "$work/step-writer"
+chmod +x "$work/step-writer"
+printf '0123456789abcdef0123456789abcdef' > "$work/step-token"
+clean_pr
+items 302 "$(printf 'Nit.\n\nSee https://listener.%s.%s/x\n' "$internal" "$private_host_suffix")" > "$work/review-comments.1"
+: > "$writer_calls"
+CI_LOG_STEP_TOKEN_FILE="$work/step-token" CI_LOG_STEP_WRITER="$work/step-writer" CI_LOG_STEP_SINK=/dev/null \
+  run_pr_text
+check "the review comment fails" "$(is "$status" 1)"
+check "the writer gets its annotation, naming the review comment by its id and line" \
+  "$(is "$(grep -c -F -x 'error|file=review-comment:302|line=3|review-comment:302:3: names a private internal host|' "$writer_calls")" 1)"
+check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
+
 echo "case: a pull request's own text refuses a host that ends in .internal, which the tree passes"
 # Each form of the ending in the body, one a line: a port, a path, a blank, a quote, a bracket, a
 # sentence's full stop, and the end of the line; and one in the title, a commit message, a comment,

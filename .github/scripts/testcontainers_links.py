@@ -315,7 +315,11 @@ def main(argv: list) -> int:
         try:
             report = check_module(module)
         except Refusal as refusal:
-            emit("error", f"{name}: {refusal}")
+            # The annotation is the refusal's first line; go's own message follows as log lines.
+            first, _, rest = str(refusal).partition("\n")
+            emit("error", f"{name}: {first}")
+            if rest:
+                print(rest, file=sys.stderr)
             refused = True
             continue
         print(f"{name}: {len(report.self_starts)} test binaries start themselves:")
