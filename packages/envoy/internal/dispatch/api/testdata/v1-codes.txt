@@ -347,6 +347,7 @@ NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not 
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
+PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mortem lens away from pre-mortem
