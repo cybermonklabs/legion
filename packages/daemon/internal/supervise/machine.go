@@ -1700,6 +1700,13 @@ type Deps struct {
 	// (pg.BoundAfterAcquire). nil, for a store whose writes queue for no connection, bounds the
 	// whole call by write alone.
 	BoundWrite func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	// BootReconciled is whether this daemon's boot has proven that no process runs for a launch the
+	// previous daemon left unfinished: its orphan reconciliation succeeded (internal/daemon's
+	// reconcileBootOrphans). It is set once, before the boot's first release of such a launch
+	// (ReleaseUnfinishedLaunch), and never cleared in a daemon's run. Until it is set the boot alone
+	// launches such a claim, and a rebuild over a row that names one arms no relaunch (rebuild).
+	// nil reads as set: a machine no boot holds back, a test's among them.
+	BootReconciled func() bool
 }
 
 func (d Deps) check() error {
@@ -1732,6 +1739,11 @@ func (d Deps) check() error {
 		}
 	}
 	return nil
+}
+
+// bootReconciled is Deps.BootReconciled, read as set where the daemon gives none.
+func (m *Machine) bootReconciled() bool {
+	return m.deps.BootReconciled == nil || m.deps.BootReconciled()
 }
 
 // defaultClaimWrite is the claim-write bound a Deps that names none takes, which in production is
@@ -2369,15 +2381,6 @@ type Machine struct {
 	// it (waitingRelaunch.boot, relaunchAgain). It is set as that decision starts and cleared as it
 	// ends (endBootRelaunch).
 	bootRelaunching bool
-	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
-	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
-	// with the place it took for it in the pacing and tries the release again at each orphan
-	// sweep (internal/daemon's launchUnfinished). Until that release stands, the boot alone
-	// launches the claim: a rebuild over its row, which still names a launch no process carries,
-	// arms no relaunch of its own (rebuild), which would launch the claim outside the place the boot
-	// keeps, on a release no restart would find. The release that stands clears it. It is memory
-	// only: a restart restores the claim launching with no process, and the boot takes it up again.
-	bootReleaseRefused bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// an end cancelled one, read once by that end's own row (stoppedAStart). startMu is their own
 	// lock, held only to set, clear or call them, so an end can reach them while the decision
@@ -3137,8 +3140,12 @@ func retriesParkedLaunch(ev Event, dropped *wake) bool {
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
 // true with no error, so its caller launches. A release the rule refuses is undone, the claim left
 // in the state it was restored in, in memory as in the store, and the call answers false with the
-// refusal, so nothing launches on a release no restart would find. A release that stands marks
-// the boot's relaunch of it owed until that relaunch is decided (bootRelaunchOwed).
+// refusal, so the boot launches nothing on a release no restart would find. The machine builds
+// itself again over the row after the refusal, and that rebuild arms the claim's relaunch of its
+// own, since the boot has reconciled before any release (rebuild, Deps.BootReconciled); the
+// boot's next sweep finds that relaunch waiting (launchMet) and leaves the claim to it, so one
+// owner launches it. A release that stands marks the boot's relaunch of it owed until that
+// relaunch is decided (bootRelaunchOwed).
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
 // the window's end (writesHeldUntil) and leaves the claim as it was restored. The boot keeps a
@@ -3161,10 +3168,8 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = restored
-		m.bootReleaseRefused = true
 		return false, err
 	}
-	m.bootReleaseRefused = false
 	m.bootRelaunchOwed = true
 	return true, nil
 }

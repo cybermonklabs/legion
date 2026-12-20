@@ -73,6 +73,11 @@ type supervisor struct {
 	// terminal facts runs before the pump starts, and a mark asked then would hold each replayed
 	// fact to its bound.
 	pumping atomic.Bool
+	// bootReconciled is the boot's proof that no process runs for a launch the previous daemon
+	// left unfinished: set once, when reconcileBootOrphans succeeds, before the boot's first
+	// release of such a launch, and never cleared. Every machine reads it
+	// (supervise.Deps.BootReconciled).
+	bootReconciled atomic.Bool
 
 	mu      sync.RWMutex
 	stopped bool

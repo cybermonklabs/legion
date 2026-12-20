@@ -427,6 +427,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// claim at once through the one pool, and a bound that counted the queue for it cut the
 		// last writes for the writes ahead of them (supervise.Deps.BoundWrite).
 		BoundWrite: pg.BoundAfterAcquire,
+		// The boot's proof that no process of a launch the previous daemon left unfinished runs,
+		// set by its orphan reconciliation (reconcileBootOrphans).
+		BootReconciled: sup.bootReconciled.Load,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,

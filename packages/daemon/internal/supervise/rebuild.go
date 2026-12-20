@@ -346,9 +346,6 @@ func (m *Machine) giveBackHeld() {
 //     row records that launch's process where it names that generation, and that process's task of
 //     that entry is judged by the definition in force at the entry; a row of another generation, or
 //     a task of another entry, is fenced off, and the next decision that asks reads again.
-//   - bootReleaseRefused: whether the boot's release of the claim's unfinished launch met a
-//     refused write, so the boot, not this machine, launches the claim (below); the release that
-//     stands clears it.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
@@ -396,9 +393,12 @@ func (m *Machine) giveBackHeld() {
 // shape a daemon start repairs as unfinished — is left to be launched
 // again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
-// every write starts no process. A claim whose boot release the store refused is the exception
-// (Machine.bootReleaseRefused): the boot holds its place in the pacing and tries the release again
-// at each orphan sweep, and launches it once the release stands, so the rebuild arms nothing.
+// every write starts no process. That relaunch waits for the boot's proof that no process of a
+// launch the previous daemon left unfinished still runs (Deps.BootReconciled): before it, the row
+// may be such a launch, which the boot alone releases and launches once its orphan
+// reconciliation succeeds. The proof is the daemon's, set once and never cleared, so no row the
+// rebuild reads can contradict it, and a boot release the store refused leaves the claim's
+// relaunch to the machine, which the boot's next sweep finds waiting (ReleaseUnfinishedLaunch).
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
@@ -416,7 +416,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
+	if row.UnfinishedLaunch() && m.bootReconciled() {
 		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
 		m.publish()
 	}

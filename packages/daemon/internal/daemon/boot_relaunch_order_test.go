@@ -259,11 +259,15 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	r.wantWaitingAt(n-1, 3)
 }
 
-// A claim whose release the store refuses at the boot keeps the place the boot took for it in the
-// order of the work it is owed, and waits at that place when the sweep that retries it releases
-// it before the place is let out: a transient refusal does not put the claim behind every claim
-// released after it in owed order.
-func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T) {
+// A claim whose release the store refuses at the boot is left to its own machine: the read of its
+// row after the refused write finds a launch no process carries and makes that launch at the probe
+// interval, paced, since the boot has reconciled before any release (supervise's rebuild,
+// Deps.BootReconciled). The sweep that retries the release finds that launch waiting and leaves the
+// claim to it (supervise.Machine.ReleaseUnfinishedLaunch, launchMet), giving back the place the boot
+// took for it. Every claim is launched once: the ones the boot released at their turns, the refused
+// one at the place its own launch joined. The claim loses its owed place in the pacing; it is
+// launched at the probe interval, paced.
+func TestABootRelaunchWhoseReleaseIsRefusedIsLeftToItsMachine(t *testing.T) {
 	t.Parallel()
 	const n = 4
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
@@ -272,68 +276,31 @@ func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T)
 	store.refuse = map[claim.Token]bool{third: true}
 
 	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-
-	if place, kept := refused[third]; len(refused) != 1 || !kept || !place.Estimate().Equal(r.start.Add(2*testWakeInterval)) {
-		t.Fatalf("the relaunch refused %v, want only %s, keeping its place, due two intervals on", refused, third)
+	if _, kept := refused[third]; len(refused) != 1 || !kept {
+		t.Fatalf("the relaunch refused %v, want only %s", refused, third)
 	}
 	r.wantSpawned(n - 1)
-	r.wantWaitingAt(2, 1)
-	r.wantWaitingAt(0, 3)
 
-	// The sweep's retry comes once the window after the refusal is over (bootRigProbe).
+	// The sweep's retry comes once the window after the refusal is over (bootRigProbe), when the
+	// claim's own launch has joined the pacing.
 	r.clock.advance(bootRigProbe)
+	m, _ := r.sup.Machine(third)
+	m.Wait()
 	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
+		t.Fatalf("the retry refused %v, want the claim left to its machine", again)
 	}
-
+	if held := m.View().WakeWaiting; held == nil || held.Kind != supervise.WakeLaunch {
+		t.Fatalf("after the sweep's retry %s holds wake %+v, want its own launch waiting in the pacing", third, held)
+	}
 	r.wantSpawned(n - 1)
-	r.wantWaitingAt(1, 2)
-	r.wantNextTurn(n)
+	r.passTurns(10)
+	r.wantSpawned(0, 1, 2, 3)
 }
 
-// A refusal that outlasts the places it kept leaves no burst behind it: each kept place the pacer
-// let out by the retry, unbound, is joined afresh, in owed order, so the claims a store outage held
-// launch at the pace the operator set rather than all at once.
-func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
-	t.Parallel()
-	const n = 4
-	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
-	r := newBootRig(t, n, store)
-	oldest, second := r.claims[n-1].Token, r.claims[n-2].Token
-	store.refuse = map[claim.Token]bool{oldest: true, second: true}
-
-	refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-	if len(refused) != 2 {
-		t.Fatalf("the relaunch refused %v, want %s and %s", refused, oldest, second)
-	}
-	// Ten turns on, the two released claims have run at their turns, and the pacer has let both
-	// kept places out, with nothing bound to them. The clock moves a turn at a time, as a clock
-	// that moves on its own does: the pacer reads the clock at each turn, and a turn fired ten
-	// intervals late would find the bucket refilled and let out only the turns the refill holds.
-	for range 10 {
-		r.clock.advance(testWakeInterval)
-	}
-	for _, c := range r.claims {
-		m, _ := r.sup.Machine(c.Token)
-		m.Wait()
-	}
-	r.wantSpawned(0, 1)
-
-	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
-	}
-
-	r.wantSpawned(0, 1, n-1)
-	r.wantWaitingAt(n-2, 11)
-	r.wantNextTurn(12)
-}
-
-// The claims owed longest keep the earliest places however a refusal leaves the places they kept:
-// the store refuses all four releases at the boot, and by the retry, an interval and a half on,
-// the pacer has let the two earliest kept places out while the two later still wait. The retry
-// pools the two still waiting with two places joined afresh and hands them out in owed order, so
-// the claim owed longest still launches first, and no more places are joined than were let out.
-func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
+// The store refusing every release at the boot leaves every claim to its own machine, as one
+// refused release does: each machine makes its claim's launch at the probe interval, paced, the
+// sweep's retry leaves all of them to their machines, and each claim is launched once.
+func TestABootRelaunchWhoseEveryReleaseIsRefusedLaunchesEachClaimOnce(t *testing.T) {
 	t.Parallel()
 	const n = 4
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
@@ -347,51 +314,32 @@ func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 	if len(refused) != n {
 		t.Fatalf("the relaunch refused %v, want all %d claims", refused, n)
 	}
-	r.clock.advance(testWakeInterval + testWakeInterval/2)
-
-	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
-		t.Fatalf("the retry refused %v", again)
-	}
-
 	r.wantSpawned()
-	for i := n - 1; i >= 0; i-- {
-		r.wantWaitingAt(i, n+1-i)
+	r.clock.advance(bootRigProbe)
+	for _, c := range r.claims {
+		m, _ := r.sup.Machine(c.Token)
+		m.Wait()
 	}
-	r.wantNextTurn(n + 2)
+	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
+		t.Fatalf("the retry refused %v, want every claim left to its machine", again)
+	}
+	r.passTurns(10)
+	r.wantSpawned(0, 1, 2, 3)
 }
 
-// A refusal that never clears takes no turn of the pacing at every sweep: the claim's one place is
-// let out, and the sweeps after it join it nothing more until its release comes. Where this test
-// once counted the limiter's reservations, it holds the sweeps to handing back the one place the
-// boot took: a place joined at each sweep would take a turn at each.
-func TestABootRelaunchRefusedAtEverySweepTakesOneTurn(t *testing.T) {
-	t.Parallel()
-	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
-	r := newBootRig(t, 1, store)
-	token := r.claims[0].Token
-	refuse := func() {
-		store.mu.Lock()
-		store.refuse = map[claim.Token]bool{token: true}
-		store.mu.Unlock()
+// passTurns moves the clock on turns of the pacing, a turn at a time, as a clock that moves on its
+// own does: the pacer reads the clock at each turn, and a turn fired many intervals late would find
+// the bucket refilled and let out only the turns the refill holds. It waits for every claim's
+// decisions after.
+func (r *bootRig) passTurns(turns int) {
+	r.t.Helper()
+	for range turns {
+		r.clock.advance(testWakeInterval)
 	}
-	refuse()
-	waiting := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims)))
-	kept := waiting[token]
-	if len(waiting) != 1 || kept == nil {
-		t.Fatalf("the boot refused %v, want %s alone, holding the place the boot took for it", waiting, token)
+	for _, c := range r.claims {
+		m, _ := r.sup.Machine(c.Token)
+		m.Wait()
 	}
-	if _, out := kept.Let(); !out {
-		t.Fatalf("the place the boot took for %s waits, want it let out at its join by the fresh pacer", token)
-	}
-	for range 3 {
-		r.clock.advance(time.Minute)
-		refuse()
-		if waiting = r.s.launchUnfinished(context.Background(), waiting); len(waiting) != 1 || waiting[token] != kept {
-			t.Fatalf("the sweep's retry refused %v, want %s again, holding the one place the boot took for it", waiting, token)
-		}
-	}
-
-	r.wantSpawned()
 }
 
 // unfinishedOf is the tokens of claims, in the order the store handed them back.
