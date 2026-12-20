@@ -44,12 +44,14 @@ import (
 // after the move or before it with the consumer applying it after (the end's clock decides nothing),
 // and however many repositories the issue worked on between. An end applied in full while the pull
 // request was the issue's is not applied again by a return, and GitHub's reopen of such an end while
-// the issue is away is left to the issue's own reads. A return asks a read of each row there that
-// stayed open too, so a head it moved while left is followed. A row its issue's record left before
-// it carried that repository is left behind as one a correction left is: its close applies to it,
-// and the start reads it once and no more. A row whose issue's record names no GitHub repository yet
-// is read by no start, which counts it, since no fact or read applies to it until the boot names it.
-// CAPTURE-2's #87, its issue's own, is read at each start throughout.
+// the issue is away is not written: a return reads only open rows, and the start's read of the
+// issue's task branches finds such a pull request. A return, or a link, asks a read of a row that
+// stayed open too, so a head it moved while left is followed. A close GitHub redelivers after the
+// reopen that undid it changes nothing, so the row stays open as GitHub holds it. A row its issue's
+// record left before it carried that repository is left behind as one a correction left is: its
+// close applies to it, and the start reads it once and no more. A row whose issue's record names no
+// GitHub repository yet is read by no start, which counts it, since no fact or read applies to it
+// until the boot names it. CAPTURE-2's #87, its issue's own, is read at each start throughout.
 func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *testing.T) {
 	t.Parallel()
 	// at is GitHub's clock of an end made after the issue moved away, which happens at the
@@ -115,6 +117,10 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			stored: []intake.Fact{closed, intake.PullRequestOpened{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "code", Base: "main",
 				UpdatedAt: at.Add(time.Hour), Reopened: true}},
 			stored86: record.PullRequestOpen, reads86: 2, state86: record.PullRequestOpen, head86: "code"},
+		{name: "a close redelivered after the reopen that undid it leaves the row open", away: away, answer86: openAnswer,
+			stored: []intake.Fact{intake.PullRequestOpened{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "code", Base: "main",
+				UpdatedAt: at.Add(time.Hour), Reopened: true}, closed},
+			stored86: record.PullRequestOpen, reads86: 2, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a reopen older than the close the row holds changes nothing", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed, intake.PullRequestOpened{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "code", Base: "main",
 				UpdatedAt: before, Reopened: true}},
@@ -149,6 +155,9 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			reads86: 1, recovered86: [][]any{{"state"}}, state86: record.PullRequestClosed, head86: "code", full86: 1},
 		{name: "a row that stayed open is read when the issue comes back", away: away, answer86: openAnswer,
 			back: []string{"acme/widgets"}, back86: record.PullRequestOpen, queued86: true,
+			reads86: 2, state86: record.PullRequestOpen, head86: "code"},
+		{name: "a row that stayed open is read when the issue links it", away: away, answer86: openAnswer,
+			linkAfter: true, back86: record.PullRequestOpen, queued86: true,
 			reads86: 2, state86: record.PullRequestOpen, head86: "code"},
 		{name: "a close applied in full before the move is not applied again when the issue comes back", away: away, answer86: closedAnswer,
 			own: []intake.Fact{closed}, own86: record.PullRequestClosed, back: []string{"acme/widgets"}, back86: record.PullRequestClosed,
