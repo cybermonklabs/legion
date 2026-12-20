@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A task that only attests and is joined again to read its inputs' corrected work starts a new
+    round at its step: its reviewer's report, review decision and every linked pull request's
+    decision from before the rejoin are cleared, so a person's approval no longer passes the task on
+    the report its reviewer gave before the rejoin, and a request for changes from before the rejoin
+    no longer rejects the reviewer's new report and sends the inputs back again. A task that waits
+    for attestation while its reviewer's row holds only the completion a rejoin kept is joined
+    again, unless the reviewer's own approval decides it; a person's approval the row held stays
+    there and passes the task once the reviewer reports on the new join at the approved head.
+time: 2026-12-19T14:42:01Z
+custom:
+    Issue: INFRA-3570

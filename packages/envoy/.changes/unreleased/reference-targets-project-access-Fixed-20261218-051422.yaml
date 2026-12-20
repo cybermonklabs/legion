@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` no longer tell a caller
+  anything of a target in a project its credential cannot see. Before, only a document and its
+  blocks were hidden: an issue answered its title and status, an ask, a comment or a message of it
+  and a comment on a project document answered their text and author, and a block of a deleted
+  comment answered the delete's time and deleter. Now every such target is answered as a reference
+  to a target no row holds: `gone`, with only its `ref` and `kind`. A Define's reference names read
+  through the same rule.
+time: 2026-12-18T05:14:22Z
+custom:
+    Issue: reference-targets-project-access

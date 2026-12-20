@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  For a repository whose merge-bot mode is not off, the merge window judges every open pull
+  request that is not a draft, approved or not, and posts its `merge-window` check run. A pull
+  request holds others by its rank only while the merge bot would take it at its current head
+  (every readiness fact holds there, and the bot did not exclude that head), and a member of a
+  group the bot tests or merges holds a conflicting pull request at any rank. A bot fact the
+  window cannot read makes the verdicts it could change unread. Each event that can change a
+  verdict (a GitHub event the intake receives, or a change of rank, issue link, result, design gate
+  or bot group in Dispatch) writes a row of the decision journal, `merge_window_events`, which
+  wakes the evaluator; each pass that judges fills the decision of the rows recorded before its
+  snapshot. `GET /api/v2/merge-window/decisions?repo=&day=` answers a day's rows, and
+  `GET /api/v2/design-gate-changes?day=` a day's changes of issues' design gates, which
+  `design_gate_changes` now records. A push's listener envelope carries GitHub's push time
+  (`pushed_at`), and a queue entry or exit is journalled at the time of its event in the pull
+  request's GitHub timeline, which the intake reads as the envelope arrives; where that read fails,
+  no row is journalled.
+time: 2026-12-17T19:45:54Z
+custom:
+    Issue: pr10277
