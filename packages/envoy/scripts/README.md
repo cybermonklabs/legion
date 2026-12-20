@@ -212,8 +212,9 @@ post-settle answer cannot pass.
   while lacking others it held (a consumer nats.go moved onto the new stream resumes past the
   sequences the old one covered); and once the read and the fill are done the list is exactly the
   new bucket. A listener that finds a recreate only by the self-health tick's `Check` fails both
-  shapes: the longer one shows nothing of the new bucket before the tick, the shorter one part of
-  it. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
+  shapes: in the longer one the finding comes only after the tick; in the shorter one the copy
+  still follows when the old records expire, 8 s after the recreate, and its answers then miss
+  `same` records. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
   read that begins before the fill is done is judged against what the bucket held. NATS can send
   2 MB before the listener acknowledges more (the push consumer's flow-control window); the 9,001
   records exceed that window, so the stop can hold the read back. A shape that is `INVALID` runs

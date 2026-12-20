@@ -756,9 +756,10 @@ live_shape() {
   renewed_from="$(date +%s%N)"
   "$rig" seed -nats "$nats_url" -buckets sessions -sets "hb=1:1" >&2
   renewed_to="$(date +%s%N)"
-  # same and chg are written after hb, so their old records expire live_ttl_seconds - 22 s after
-  # the recreate: past the finding, 1 s after it, from which the copy keeps every record of the old
-  # copy until its read of the new bucket completes, 4 s later.
+  # same and chg are written after hb, so their old records expire live_ttl_seconds - 22 s (8 s)
+  # after the recreate: past the finding, about 1.8 s after it (the recreate lands 200 ms after a
+  # probe), from which the copy keeps every record of the old copy until its read of the new bucket
+  # completes, about 4 s later. A copy that still follows at 8 s loses them: missing rows.
   sleep_until_ms $((recreate_ms - 22000))
   for ((pad = 0; pad <= pads; pad++)); do
     "$rig" seed -nats "$nats_url" -buckets sessions -sets "same=${n}:1,chg=${n}:1" >&2
