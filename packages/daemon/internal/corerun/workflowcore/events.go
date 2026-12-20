@@ -3,6 +3,7 @@ package workflowcore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,6 +158,14 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 // (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
 // step at place on the task's line as the core reads it, its move back and reason the start's. The
 // event's source time is the engine's clock (Engine.Now).
+//
+// A start of a later step of the join the task stands at, at that step's own place (a re-admitted
+// tree's promotion of that step's worker, Engine.StartPromotedWorker), is handed to the core as the
+// start of its group: the core takes a hand-off at the task's own place alone, the group's first
+// step, where it starts each step of the group that it has not started in this round of the group
+// (workflow's awaitAgent, handGroup). The handed place stays the later step's own, so the core's
+// owe_task of that step carries the start the engine made of it, whole (handedOff,
+// Engine.StartHandedStep), and Start answers what the core made of that step's start.
 func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 	begun record.WaitedStart) (record.StartAnswer, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
@@ -171,18 +180,23 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	if !ok || !l.planned {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
 	}
-	start, err := e.core.agentStart(stood, l, l.place(place))
+	at := l.place(place)
+	group := at
+	if stands := l.at(stood); stands < at && slices.Contains(l.groupPlaces(at), stands) {
+		group = stands
+	}
+	start, err := e.core.agentStart(stood, l, group)
 	if err != nil {
 		return record.StartNothing, err
 	}
 	start.MovedBack, start.Reason = movedBack, reason
-	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
+	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: at, begun: begun})
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
 	if err != nil {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
 	for _, f := range result.Effects {
-		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {
+		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != at {
 			continue
 		}
 		switch {
