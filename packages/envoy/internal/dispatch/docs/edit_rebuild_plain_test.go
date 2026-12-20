@@ -469,8 +469,9 @@ func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 		t.Fatalf("parse the document: %v", err)
 	}
 	document := crdt.New(forkOptions(crdt.NewClientID())...)
+	fragment := document.GetXmlFragment(fragmentName)
 	if err := document.TransactE(func(txn *crdt.Transaction) error {
-		return pmdoc.Update(txn, document.GetXmlFragment(fragmentName), tree)
+		return pmdoc.Update(txn, fragment, tree)
 	}); err != nil {
 		t.Fatalf("write the document: %v", err)
 	}
@@ -509,7 +510,11 @@ func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
 	})
 	before := appended.Load()
 	began := time.Now()
-	cause, rebuilt, err := service.rebuildAhead(ctx, artifactID)
+	// Bounded, so a rebuild that waits for a lock or a connection its own process holds fails
+	// below with the wait's error rather than stalling the test binary until its timeout.
+	bounded, cancel := context.WithTimeout(ctx, rebuildAheadBound)
+	cause, rebuilt, err := service.rebuildAhead(bounded, artifactID)
+	cancel()
 	held := time.Since(began)
 	testwait.Until(t, "the writer to append after the rebuild", func() (int64, bool) {
 		n := appended.Load()
