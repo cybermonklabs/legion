@@ -12,7 +12,6 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -29,9 +28,9 @@ import { writerLogins } from "./run-plan";
 import { readStored, sameStored, storedForRecord } from "./shadow";
 import {
   holdDocumentLock,
+  receivedWhileHeld,
   roomAppendsWaiting,
   type StoreGate,
-  UNSTORED_WATCH_MS,
 } from "./store-gate";
 import {
   awaitAdmission,
@@ -183,19 +182,19 @@ export async function runStackControl(
       // room took the word and cannot store it. No observer may receive a word meanwhile.
       const typed = control.typed.map((entry) => entry.word);
       const rooms = new Set(control.typed.map(({ writer }) => pages.get(writer)?.process)).size;
-      await expect
-        .poll(() => roomAppendsWaiting(artifactId), {
+      const received = await receivedWhileHeld(
+        artifactId,
+        rooms,
+        {
           message: "a room append of each process a page typed on waits on the held lock",
           timeout: within(),
-        })
-        .toBeGreaterThanOrEqual(rooms);
-      // No observer may receive a typed word while the lock keeps its append from storage; a
-      // relay nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
-      await sleep(UNSTORED_WATCH_MS);
-      const received = probes.flatMap((probe) =>
-        typed
-          .filter((word) => missingWords(probe.tree(), [word]).length === 0)
-          .map((word) => `${word} on ${probe.process}`)
+        },
+        () =>
+          probes.flatMap((probe) =>
+            typed
+              .filter((word) => missingWords(probe.tree(), [word]).length === 0)
+              .map((word) => `${word} on ${probe.process}`)
+          )
       );
       const locked = await readStored(artifactId);
       const storedAtSeed = sameStored(seed, locked);

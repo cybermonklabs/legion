@@ -33,7 +33,6 @@
  *  `settle.ts`). */
 
 import { execFile } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -79,9 +78,9 @@ import {
 } from "./shadow";
 import {
   holdDocumentLock,
+  receivedWhileHeld,
   roomAppendsWaiting,
   type StoreGate,
-  UNSTORED_WATCH_MS,
 } from "./store-gate";
 import {
   admissionOf,
@@ -307,24 +306,23 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "out");
   const roomA = probeOf(driving, "A");
   const roomB = probeOf(driving, "B");
-  await expect
-    .poll(() => roomAppendsWaiting(driving.artifactId), {
+  const holdsAny = (probe: RoomProbe, updates: readonly Uint8Array[]) =>
+    updates.some((update) => probe.holds(update));
+  const received = await receivedWhileHeld(
+    driving.artifactId,
+    2,
+    {
       intervals: [50, 100, 250, 500],
       message: "each process's room took its writer's updates while the lock held storage",
       timeout: remaining(driving, 30_000),
+    },
+    () => ({
+      aHoldsA: holdsAny(roomA, a),
+      aHoldsB: holdsAny(roomA, b),
+      bHoldsA: holdsAny(roomB, a),
+      bHoldsB: holdsAny(roomB, b),
     })
-    .toBeGreaterThanOrEqual(2);
-  // Neither room may relay its writer's held updates while the lock keeps them from storage; a
-  // relay that nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
-  await sleep(UNSTORED_WATCH_MS);
-  const holdsAny = (probe: RoomProbe, updates: readonly Uint8Array[]) =>
-    updates.some((update) => probe.holds(update));
-  const received = {
-    aHoldsA: holdsAny(roomA, a),
-    aHoldsB: holdsAny(roomA, b),
-    bHoldsA: holdsAny(roomB, a),
-    bHoldsB: holdsAny(roomB, b),
-  };
+  );
   const locked = await readStored(driving.artifactId);
   const storedAtSeed = sameStored(seed, locked);
   note(driving, "observed both rooms under the lock", {
@@ -395,17 +393,16 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
     release(driving, "B", "out");
     const room = probeOf(driving, "B");
     const updates = driving.held.get("B") ?? [];
-    await expect
-      .poll(() => roomAppendsWaiting(driving.artifactId), {
+    const received = await receivedWhileHeld(
+      driving.artifactId,
+      1,
+      {
         intervals: [50, 100, 250, 500],
         message: "the page's room took its updates while the API write was parked",
         timeout: remaining(driving, 30_000),
-      })
-      .toBeGreaterThan(0);
-    // The page's room may not relay its updates while their append waits behind the parked API
-    // write; a relay nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
-    await sleep(UNSTORED_WATCH_MS);
-    const received = updates.filter((update) => room.holds(update)).length;
+      },
+      () => updates.filter((update) => room.holds(update)).length
+    );
     const effect = apiEffect(prepared.step, room.tree());
     note(driving, "observed the page's room before the API write", {
       apiStep: effect,

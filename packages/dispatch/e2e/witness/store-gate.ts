@@ -24,8 +24,10 @@
 
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { spawnPsql, sql } from "../psql";
+import { expect } from "../test";
 import { artifactLiteral } from "./shadow";
 
 /** How long a row watches a socket for an edit the store does not hold yet. A room relays an edit
@@ -51,6 +53,32 @@ export async function roomAppendsWaiting(artifactId: string): Promise<number> {
        and a.application_name = 'dispatch-room-appends'`
   );
   return Number(waiting);
+}
+
+/** How a row waits for the held rooms' appends (`receivedWhileHeld`): the poll's message, its
+ *  timeout and, where the row sets them, its intervals. */
+export interface HeldRoomsWait {
+  readonly intervals?: number[];
+  readonly message: string;
+  readonly timeout: number;
+}
+
+/** The watch of a row that holds `artifactId`'s store: it waits until at least `rooms` appends of
+ *  the document's rooms wait on its lock (`roomAppendsWaiting`), so each of those rooms took an
+ *  edit it cannot store, watches the sockets for `UNSTORED_WATCH_MS`, and answers what `received`
+ *  then reads: what an observer received meanwhile, which a row expects to be nothing, since no
+ *  socket receives an edit the store lacks (INFRA-9179's R4). The row records and judges it. */
+export async function receivedWhileHeld<T>(
+  artifactId: string,
+  rooms: number,
+  wait: HeldRoomsWait,
+  received: () => T
+): Promise<T> {
+  await expect.poll(() => roomAppendsWaiting(artifactId), wait).toBeGreaterThanOrEqual(rooms);
+  // No room may relay an edit while the lock keeps its append from storage; a relay nothing holds
+  // arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
+  await sleep(UNSTORED_WATCH_MS);
+  return received();
 }
 
 /** What the gate did, with when, for the record's order. */
