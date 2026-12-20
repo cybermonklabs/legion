@@ -296,6 +296,29 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
     · exact hp
     · exact hp
 
+theorem mootAgentWaits_tasks (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    (mootAgentWaits st of by_).s.tasks = st.s.tasks := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl ?_
+  intro _ p hp
+  split
+  · exact hp
+  · split
+    · exact hp
+    · exact hp
+
+theorem mootAgentMember_tasks (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    (mootAgentMember st task place by_).s.tasks = st.s.tasks :=
+  mootAgentWaits_tasks st _ by_
+
+/-- A member's wait writes no task: the task waits for nothing and stands where it stood. -/
+theorem waitMember_tasks (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : (waitMember st t place step start since).s.tasks = st.s.tasks :=
+  (rfl : (waitMember st t place step start since).s.tasks =
+    (mootAgentMember st t.id place Core.EntrySuperseded).s.tasks).trans
+    (mootAgentMember_tasks st t.id place Core.EntrySuperseded)
+
 /-! ## The functions that write the task they enter -/
 
 /-- Rewrites a goal's `.s.tasks` through every function above that writes no task, splitting each
@@ -303,8 +326,8 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
 macro "tasks_kept" : tactic =>
   `(tactic| (repeat' (first
     | simp only [emit_tasks, tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks,
-        mootAgentTask_tasks, closeOwed_tasks, forgetRunningAgent_tasks, rememberHeldRetroAgent_tasks, id_pure,
-        id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
+        mootAgentTask_tasks, mootAgentMember_tasks, waitMember_tasks, closeOwed_tasks, forgetRunningAgent_tasks,
+        rememberHeldRetroAgent_tasks, id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
     | split)))
 
 theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
@@ -362,7 +385,8 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
       (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks := by
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks,
-    tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
+    tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, mootAgentMember_tasks,
+    takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
 /-- `enterReady` at a step that is no merge writes no task. -/
@@ -373,7 +397,7 @@ theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
     ↓reduceIte, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks, owe_tasks,
-    rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks]
+    rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, mootAgentMember_tasks]
 
 /-! ## A group's entry -/
 
@@ -421,7 +445,7 @@ theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
       putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } := by
   unfold enterGroup
   dsimp only
-  rw [enterMembers_tasks]
+  rw [enterMembers_tasks, mootAgentTask_tasks]
   intro p hp
   exact mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) ht hp
 

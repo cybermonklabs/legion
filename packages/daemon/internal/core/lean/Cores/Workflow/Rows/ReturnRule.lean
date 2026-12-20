@@ -129,29 +129,33 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
   have htm := fun x => told_takeMerge n id x t step claim hn
   have hmo := fun x m b => count_mootOwed (isTold n id) (moot_not_told n id) x m b
   have hma := fun x i b => count_mootAgentTask (isTold n id) (moot_not_told n id) x i b
+  have hmm := fun x i p b => count_mootAgentMember (isTold n id) (moot_not_told n id) x i p b
   cases fromAgent
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, count_mk, hn,
-      owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, hmm,
+      count_mk, hn, owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ite_self]
     told_kinds
     repeat' split
     all_goals first
       | omega
-      | (refine Nat.lt_of_le_of_lt ?_ (htm _); simp only [hmo, hma, count_mk]; omega)
+      | (refine Nat.lt_of_le_of_lt ?_ (htm _); simp only [hmo, hma, hmm, count_mk, count_ite', ite_self]; omega)
       | (first
           | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge _ _ _ ?_)
           | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge_id _ _ _ ?_)
          all_goals
-           simp only [count_emit, count_tellEnded, count_remember, count_mk, hn, owe, hmo, hma]
+           simp only [count_emit, count_tellEnded, count_remember, count_mk, hn, owe, hmo, hma, hmm, count_ite',
+             ite_self]
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
+theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String)
     (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
+    ((holdsStart st t mb c r n).1 = true ∧
+        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c r n).2) ∨
+      ((holdsStart st t mb c r n).1 = false ∧
+        count (isTold n t.id) (holdsStart st t mb c r n).2 = count (isTold n t.id) st) := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
@@ -168,16 +172,17 @@ set_option maxHeartbeats 2000000 in
 theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
     (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c hn
+  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c reason hn
   rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
   have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hk)
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason n
+    (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks] at hf
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hs hf ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hs hf ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hs hf ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id

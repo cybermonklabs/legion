@@ -58,6 +58,28 @@ theorem count_mootAgentTask (p : Effect → Bool) (hm : ∀ e : Effect, e.kind =
       rw [count_emit, hm _ rfl]
       exact hq
 
+theorem count_mootAgentWaits (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = EffectMoot → p e = false)
+    (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    count p (mootAgentWaits st of by_) = count p st := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => count p q.1 = count p st) rfl ?_
+  intro _ q hq
+  split
+  · exact hq
+  · split
+    · exact hq
+    · show count p (removeAgentWait (emit q.1 _).2 q.2) = _
+      unfold removeAgentWait
+      show count p (emit q.1 _).2 = _
+      rw [count_emit, hm _ rfl]
+      exact hq
+
+theorem count_mootAgentMember (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = EffectMoot → p e = false)
+    (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    count p (mootAgentMember st task place by_) = count p st :=
+  count_mootAgentWaits p hm st _ by_
+
 theorem count_forget (p : Effect → Bool) (st : Stepping) (task : String) :
     count p (forgetRunningAgent st task) = count p st := by
   unfold forgetRunningAgent
@@ -122,6 +144,10 @@ theorem starts_mootOwed (id : String) (st : Stepping) (m : Owed → Bool) (by_ :
 theorem starts_mootAgentTask (id : String) (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     starts id (mootAgentTask st task by_) = starts id st := count_mootAgentTask _ (moot_not_start id) st task by_
 
+theorem starts_mootAgentMember (id : String) (st : Stepping) (task : String) (place : Int64)
+    (by_ : Core.Withdrawal) : starts id (mootAgentMember st task place by_) = starts id st :=
+  count_mootAgentMember _ (moot_not_start id) st task place by_
+
 theorem starts_owe (id : String) (st : Stepping) (o : Owe) :
     starts id (owe st EffectOweTask o) = starts id st + (if o.task == id then 1 else 0) := by
   simp only [starts, count, owe, emit, List.countP_append, List.countP_singleton, isStart]
@@ -149,7 +175,7 @@ theorem starts_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed, starts_mootAgentTask,
-    starts_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    starts_mootAgentMember, starts_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte, ite_self]
   kinds
   repeat' split
   all_goals omega
@@ -284,19 +310,31 @@ theorem starts_enterReady_ge (id : String) (st : Stepping) (t : Task) (step : Li
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed, starts_mootAgentTask,
-    starts_owe, count_mk]
+    starts_mootAgentMember, starts_owe, count_mk, ite_self]
   kinds
   repeat' split
   all_goals first
     | omega
     | (refine Nat.le_trans ?_ (htm _)
-       simp only [count_mootOwed _ (moot_not_start id), count_mootAgentTask _ (moot_not_start id), count_mk]
+       simp only [count_mootOwed _ (moot_not_start id), count_mootAgentTask _ (moot_not_start id),
+         count_mootAgentMember _ (moot_not_start id), count_mk, ite_self]
        omega)
 
 theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
     (since : Core.Time) : starts id (waitAgent st t step start since) = starts id st + (if t.id == id then 1 else 0) := by
   have := starts_mootAgentTask id st t.id Core.EntrySuperseded
   unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, starts, count, emit, List.countP_append,
+    List.countP_singleton, isStart]
+  simp only [starts, count] at this
+  simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, this]
+
+/-- A member's wait holds its start: one `await_agent` of the member's task. -/
+theorem starts_waitMember_eq (id : String) (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) :
+    starts id (waitMember st t place step start since) = starts id st + (if t.id == id then 1 else 0) := by
+  have := starts_mootAgentMember id st t.id place Core.EntrySuperseded
+  unfold waitMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, starts, count, emit, List.countP_append,
     List.countP_singleton, isStart]
   simp only [starts, count] at this
@@ -309,10 +347,11 @@ theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int6
     starts id st ≤ starts id (enterMember st t p mb c reason told fa fd) := by
   have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
   have hmo := fun x m b => starts_mootOwed id x m b
+  have hwm := fun x a b c d e => starts_waitMember_eq id x a b c d e
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [starts] at hr hmo ⊢
-  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo]
+  simp only [starts] at hr hmo hwm ⊢
+  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo, hwm]
   repeat' split
   all_goals first | omega | exact hr _ _ _ _ _ _ _ _ _ _
 
@@ -330,6 +369,7 @@ theorem starts_enterGroup_ge (id : String) (st : Stepping) (t : Task) (mb : Bool
   unfold enterGroup
   dsimp only
   refine Nat.le_trans ?_ (starts_enterMembers_ge id _ _ _ _ _ _ _)
+  rw [starts_mootAgentTask]
   exact Nat.le_refl _
 
 /-- `enter` removes no task's start from the effects. -/
@@ -371,6 +411,9 @@ theorem opens_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawa
 theorem opens_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     opens (mootAgentTask st task by_) = opens st := count_mootAgentTask _ moot_not_open st task by_
 
+theorem opens_mootAgentMember (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    opens (mootAgentMember st task place by_) = opens st := count_mootAgentMember _ moot_not_open st task place by_
+
 /-- The kinds an entry emits, by name, so `simp` can read `(kind == EffectOpen)` of a literal effect. -/
 macro "openKinds" : tactic =>
   `(tactic| simp (config := { decide := true }) only [opens, count_mk, EffectNotice, EffectMoot, EffectOpen,
@@ -403,12 +446,13 @@ theorem opens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
-    opens_owe, count_mk, htm]
+    opens_mootAgentMember, opens_owe, count_mk, htm, ite_self]
   openKinds
   repeat' split
   all_goals first
     | omega
-    | (simp only [htm, count_mootOwed _ moot_not_open, count_mootAgentTask _ moot_not_open, count_mk]; omega)
+    | (simp only [htm, count_mootOwed _ moot_not_open, count_mootAgentTask _ moot_not_open,
+        count_mootAgentMember _ moot_not_open, count_mk, ite_self]; omega)
     | (simp; omega)
     | (exfalso; simp_all)
 
@@ -440,7 +484,8 @@ theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : St
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hmo,
-    count_mootAgentTask _ hmo, count_mk, owes_owe, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    count_mootAgentTask _ hmo, count_mootAgentMember _ hmo, count_mk, owes_owe, hm', Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte, ite_self]
   simp (config := { decide := true }) only [EffectOweTask, EffectNotice, EffectOpen, EffectTellCloseHolds,
     count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
   repeat' split
@@ -459,7 +504,7 @@ theorem opens_enterReady_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
-    opens_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    opens_mootAgentMember, opens_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte, ite_self]
   openKinds
   repeat' split
   all_goals first
@@ -490,14 +535,15 @@ theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
     count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hm,
-    count_mootAgentTask _ hm, count_mk, htm, awaits_owe]
+    count_mootAgentTask _ hm, count_mootAgentMember _ hm, count_mk, htm, awaits_owe, ite_self]
   simp (config := { decide := true }) only [EffectAwaitAgent, EffectNotice, EffectOpen, EffectOweTask,
     EffectTellCloseHolds, count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
   repeat' split
   all_goals first
     | rfl
     | omega
-    | (simp only [htm, count_mootOwed _ hm, count_mootAgentTask _ hm, count_mk]; omega)
+    | (simp only [htm, count_mootOwed _ hm, count_mootAgentTask _ hm, count_mootAgentMember _ hm, count_mk,
+        ite_self]; omega)
     | (simp; omega)
     | (simp_all; done)
 end Workflow.Rows

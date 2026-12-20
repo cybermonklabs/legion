@@ -298,6 +298,34 @@ theorem same_mootAgentTask (a : Stepping) (task : String) (by_ : Core.Withdrawal
 theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask a task by_).s.tasks = a.s.tasks := (same_mootAgentTask a task by_).1
 
+theorem same_mootAgentMember (a : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    Same a (mootAgentMember a task place by_) := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentMember_eq a task place by_
+  rw [h]
+  exact ⟨rfl, rfl, rfl, m, rfl⟩
+
+theorem mootAgentMember_tasks (a : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    (mootAgentMember a task place by_).s.tasks = a.s.tasks := (same_mootAgentMember a task place by_).1
+
+/-- A member's wait moves no task: its withdrawal, its `await_agent` and its open, and its place in the queue. -/
+theorem same_waitMember (a : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : Same a (waitMember a t place step start since) := by
+  obtain ⟨ht, ha, hm, l, he⟩ := same_mootAgentMember a t.id place Core.EntrySuperseded
+  obtain ⟨g1, g2, hw⟩ : ∃ g1 g2, (waitMember a t place step start since).effects =
+      (mootAgentMember a t.id place Core.EntrySuperseded).effects ++ [g1] ++ [g2] := ⟨_, _, rfl⟩
+  exact ⟨ht, ha, hm, l ++ [g1] ++ [g2], by rw [hw, he]; simp only [List.append_assoc]⟩
+
+/-- Either branch of an `if` keeps the tasks, so the `if` does. -/
+theorem same_ite {a A B : Stepping} {c : Prop} {d : Decidable c} (hA : Same a A) (hB : Same a B) :
+    Same a (@ite _ c d A B) := by
+  cases d with
+  | isTrue _ => exact hA
+  | isFalse _ => exact hB
+
+theorem ite_s_tasks {c : Prop} [Decidable c] (A B : Stepping) :
+    (if c then A else B).s.tasks = if c then A.s.tasks else B.s.tasks := by
+  split <;> rfl
+
 theorem same_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Same a (clearRejoinedRound a t place step) := by
   obtain ⟨rows, linked, h⟩ := clearRejoinedRound_frame a t place step
@@ -395,6 +423,9 @@ elab "same_step" : tactic => do
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
     | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
+    | some ``Workflow.mootAgentMember => `(tactic| refine Same.trans ?_ (same_mootAgentMember _ _ _ _))
+    | some ``Workflow.waitMember => `(tactic| refine Same.trans ?_ (same_waitMember _ _ _ _ _ _))
+    | some ``ite => `(tactic| refine same_ite ?_ ?_)
     | some ``Workflow.forgetRunningAgent => `(tactic| refine Same.trans ?_ (same_forgetRunningAgent _ _))
     | some ``Workflow.rememberRunningAgent => `(tactic| refine Same.trans ?_ (same_rememberRunningAgent _ _ _ _))
     | some ``Workflow.rememberHeldRetroAgent => `(tactic| refine Same.trans ?_ (same_rememberHeldRetroAgent _ _))
@@ -713,8 +744,8 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · refine Frame.same ?_ (same_tellEnded _ _)
     exact frame_set _ _ _ hid
 
-theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
-    (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
+theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
+    (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c r n) := by
   unfold awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -723,9 +754,9 @@ theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     refine Frame.same ?_ (same_emit _ _)
     exact frame_of_set { t with state := TaskAwaitingChildren } rfl hid rfl rfl ⟨[], by simp⟩
 
-theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) :
-    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n).2 := by
+    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c r n).2 := by
   have hid := taskIndex_found hf
   unfold holdsStart
   dsimp only [Id.run, pure, bind]
@@ -738,7 +769,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
   repeat' split
   all_goals first
     | exact frame_holdRetro _ _ _ _ _ hid
-    | exact frame_awaitChildren _ _ _ _ _ _ hid
+    | exact frame_awaitChildren _ _ _ _ _ _ _ hid
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
@@ -753,7 +784,7 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   all_goals first
     | (frame_take
        · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _
-       · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
+       · simpa only [mootOwed_tasks, mootAgentTask_tasks, mootAgentMember_tasks, ite_s_tasks, ite_self] using hti)
     | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
 
 theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
@@ -812,20 +843,23 @@ theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   dsimp only
   rw [hti]
   have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
-  exact h1.trans (frame_enterMembers _ mb c reason j _ _ _ (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
+  have h2 := h1.same (same_mootAgentTask _ t.id Core.EntrySuperseded)
+  exact h2.trans (frame_enterMembers _ mb c reason j _ _ _
+    (by rw [mootAgentTask_tasks, taskIndex_of_map h1.1.2.2.1]; exact hti))
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
   have hid := taskIndex_found hf
-  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := by
-    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
+  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := by
+    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c reason n
+      (by rw [forgetRunningAgent_tasks]; exact hf)
     rw [forgetRunningAgent_tasks] at h
     exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢

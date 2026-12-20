@@ -427,6 +427,30 @@ theorem mootAgentTask_eq (q : Stepping) (task : String) (by_ : Core.Withdrawal) 
     ∃ ws L m, mootAgentTask q task by_ = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
   agentMoots_eq_of (mootAgentTask_moots q task by_)
 
+theorem mootAgentWaits_moots (q : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    AgentMoots q (mootAgentWaits q of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
+  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl, rfl, rfl⟩
+  intro _ b hb
+  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := hb
+  split
+  · exact ⟨ws, L, m, hs, he, ha, hg, hc⟩
+  · split
+    · refine ⟨?ws, L, m, ?hs, he, ha, hg, hc⟩
+      case hs => simp only [ForInStep.run, removeAgentWait, hs]; rfl
+    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha, hg, hc⟩
+      case hs => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]; rfl
+      case he => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]; rfl
+
+/-- `mootAgentMember`, the withdrawal of one member's waits, changes only the agent waits, the last effect's id and
+the effects it appends, as `mootAgentTask` does. -/
+theorem mootAgentMember_eq (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    ∃ ws L m, mootAgentMember q task place by_ =
+      { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
+  agentMoots_eq_of (mootAgentWaits_moots q _ by_)
+
 /-- The withdrawals of `task`'s held starts, numbered after `last`: one for each of its waits with an episode, in
 order, by `by_`, or by `RunEnd` for a wait of another generation. -/
 def startWithdrawals (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :

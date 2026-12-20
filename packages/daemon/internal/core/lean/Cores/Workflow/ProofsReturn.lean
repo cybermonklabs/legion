@@ -306,6 +306,23 @@ theorem WriteShape.mootAgentTask {st q : Stepping} {k : Nat} {t : Task} (task : 
   rw [hr]
   exact WriteShape.append _ m h rfl rfl rfl
 
+theorem WriteShape.mootAgentMember {st q : Stepping} {k : Nat} {t : Task} (task : String) (place : Int64)
+    (by_ : Core.Withdrawal) (h : WriteShape st q k t) :
+    WriteShape st (Workflow.mootAgentMember q task place by_) k t := by
+  obtain ⟨ws, L, m, hr⟩ := mootAgentMember_eq q task place by_
+  rw [hr]
+  exact WriteShape.append _ m h rfl rfl rfl
+
+/-- A member's wait writes no task: what `q` kept, it keeps. -/
+theorem WriteShape.waitMember {st q : Stepping} {k : Nat} {t : Task} (u : Task) (place : Int64) (step : LineStep)
+    (start : Owe) (since : Core.Time) (h : WriteShape st q k t) :
+    WriteShape st (Workflow.waitMember q u place step start since) k t := by
+  have hm := WriteShape.mootAgentMember u.id place Core.EntrySuperseded h
+  unfold Workflow.waitMember
+  simp only [Id.run_bind, Id.run_pure]
+  apply WriteShape.emit
+  exact WriteShape.upd _ (hm.emit _) rfl rfl rfl
+
 open Lean Elab Tactic in
 /-- Fails unless the goal is `WriteShape` of a `Stepping.mk` literal. `WriteShape.updOn` unifies with
 any state through structure eta, and would rewrite a state that is not a literal into itself
@@ -331,6 +348,8 @@ macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | with_reducible apply WriteShape.rememberRunningAgent
   | with_reducible apply WriteShape.rememberHeldRetroAgent
   | with_reducible apply WriteShape.mootAgentTask
+  | with_reducible apply WriteShape.mootAgentMember
+  | with_reducible apply WriteShape.waitMember
   | ((with_reducible apply WriteShape.put) <;> rfl)
   | (guard_literal_state; with_reducible refine WriteShape.updOn _ rfl rfl rfl ?_)
   | (refine WriteShape.replace _ ?_ rfl rfl rfl rfl rfl rfl)
@@ -344,23 +363,23 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String)
+    (ended : Notice) : WriteShape st (awaitChildren st ti t mb c r ended) ti t := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice) :
+    WriteShape st (holdsStart st t mb c r ended).2 (taskIndex st.s.tasks t.id).1 t := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
+    | exact awaitChildren_shape _ _ _ _ _ _ _
     | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
@@ -446,7 +465,8 @@ theorem WriteShape.enterGroup (q : Stepping) (u : Task) (mb : Bool) (c : Handoff
     WriteShape q (Workflow.enterGroup q u mb c reason ended) (taskIndex q.s.tasks u.id).1 u := by
   unfold Workflow.enterGroup
   dsimp only
-  refine WriteShape.enterMembers _ mb c reason _ _ _ (WriteShape.put _ rfl rfl rfl rfl rfl rfl)
+  refine WriteShape.enterMembers _ mb c reason _ _ _
+    (WriteShape.mootAgentTask _ _ (WriteShape.put _ rfl rfl rfl rfl rfl rfl))
     (fun p hp => mem_groupOf_isStepPlace (t := { u with groupTaken := [], groupReturnTo := 0 }) hu hp)
 
 /-- `q` kept the task at `k` to `t`'s id, place and line, so does any state written from it. -/
@@ -489,12 +509,13 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2
+      (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
-    exact holdsStart_shape _ t mb c ended
+    exact holdsStart_shape _ t mb c reason ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -579,8 +600,8 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   repeat' split
   all_goals simp only [emit_attests, tellEnded_attests]
 
-theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
+theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice) :
+    (holdsStart st t mb c r ended).2.s.attests = st.s.attests := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -608,10 +629,21 @@ theorem mootAgentTask_attests (q : Stepping) (task : String) (by_ : Core.Withdra
   obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q task by_
   rw [h]
 
+theorem mootAgentMember_attests (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    (mootAgentMember q task place by_).s.attests = q.s.attests := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentMember_eq q task place by_
+  rw [h]
+
 theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent q t step start since).s.attests = q.s.attests := by
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, emit_attests, mootAgentTask_attests]
+
+theorem waitMember_attests (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : (waitMember q t place step start since).s.attests = q.s.attests :=
+  (rfl : (waitMember q t place step start since).s.attests =
+    (mootAgentMember q t.id place Core.EntrySuperseded).s.attests).trans
+    (mootAgentMember_attests q t.id place Core.EntrySuperseded)
 
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -621,7 +653,7 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-    mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
+    mootOwed_attests, mootAgentTask_attests, mootAgentMember_attests, rememberRunningAgent_attests]
 
 set_option backward.split false in
 theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
@@ -630,7 +662,7 @@ theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals simp only [Id.run, pure, bind, tellEnded_attests, mootOwed_attests, enterReady_attests]
+  all_goals simp only [Id.run, pure, bind, tellEnded_attests, mootOwed_attests, waitMember_attests, enterReady_attests]
 
 theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
@@ -644,16 +676,16 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
     (enterGroup q u mb c reason n).s.attests = q.s.attests := by
   unfold enterGroup
   dsimp only
-  rw [enterMembers_attests]
+  rw [enterMembers_attests, mootAgentTask_attests]
 
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
+  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n
   rw [forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]

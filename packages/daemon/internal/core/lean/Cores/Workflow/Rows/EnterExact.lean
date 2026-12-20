@@ -619,6 +619,57 @@ theorem startWithdrawals_length (issue : String) (generation : Int64) (task : St
       simp only [List.length_cons]
       omega
 
+/-- The withdrawals of the held starts `of` names, numbered after `last`: one for each such wait with an episode, in
+order, by `by_`, or by `RunEnd` for a wait of another generation (`mootAgentWaits`). -/
+def waitWithdrawals (issue : String) (generation : Int64) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Core.EffectID → List AgentWaiter → List Effect
+  | _, [] => []
+  | last, w :: ws =>
+    if (of w && w.episode != 0) = true then
+      { (default : Effect) with
+        id := last + 1, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } } ::
+        waitWithdrawals issue generation of by_ (last + 1) ws
+    else waitWithdrawals issue generation of by_ last ws
+
+/-- Each withdrawal of `waitWithdrawals` is the moot of a held start `of` names, with an episode, of the list. -/
+theorem waitWithdrawals_spec (issue : String) (generation : Int64) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    ∀ (last : Core.EffectID) (ws : List AgentWaiter), ∀ x ∈ waitWithdrawals issue generation of by_ last ws,
+      ∃ w ∈ ws, of w = true ∧ w.episode ≠ 0 ∧ x = { (default : Effect) with
+        id := x.id, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } }
+  | _, [] => by simp [waitWithdrawals]
+  | last, w :: ws => by
+    unfold waitWithdrawals
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, bne_iff_ne] at hc
+      intro x hx
+      rcases List.mem_cons.1 hx with rfl | hx
+      · exact ⟨w, List.mem_cons_self, hc.1, hc.2, rfl⟩
+      · obtain ⟨w', hw', h⟩ := waitWithdrawals_spec issue generation of by_ _ ws x hx
+        exact ⟨w', List.mem_cons_of_mem _ hw', h⟩
+    · intro x hx
+      obtain ⟨w', hw', h⟩ := waitWithdrawals_spec issue generation of by_ _ ws x hx
+      exact ⟨w', List.mem_cons_of_mem _ hw', h⟩
+
+theorem waitWithdrawals_length (issue : String) (generation : Int64) (of : AgentWaiter → Bool)
+    (by_ : Core.Withdrawal) :
+    ∀ (last : Core.EffectID) (ws : List AgentWaiter), (waitWithdrawals issue generation of by_ last ws).length ≤
+      ws.length
+  | _, [] => by simp [waitWithdrawals]
+  | last, w :: ws => by
+    unfold waitWithdrawals
+    split
+    · have := waitWithdrawals_length issue generation of by_ (last + 1) ws
+      simp only [List.length_cons]
+      omega
+    · have := waitWithdrawals_length issue generation of by_ last ws
+      simp only [List.length_cons]
+      omega
+
 theorem emit_count {q X : Stepping} {ms : List Effect} (E : Effect) (h1 : X.effects = q.effects ++ ms)
     (h2 : X.s.lastEffect = q.s.lastEffect + Int64.ofNat ms.length) :
     (emit X E).2.effects = q.effects ++ (ms ++ [{ E with id := X.s.lastEffect + 1 }]) ∧
@@ -804,6 +855,104 @@ theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawa
   unfold mootAgentTask
   exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
 
+abbrev agentWaitsStep (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) (_ : AgentWaiter) (p : Stepping × Nat) :
+    Id (ForInStep (Stepping × Nat)) :=
+  let w := p.1.s.agentWaiters.getD p.2 default
+  if (!of w) = true then pure (ForInStep.yield (p.1, p.2 + 1))
+  else if (w.episode == 0) = true then pure (ForInStep.yield (removeAgentWait p.1 p.2, p.2))
+  else pure (ForInStep.yield
+    (mootAgentWait p.1 p.2 (if (w.generation != p.1.s.generation) = true then Core.RunEnd else by_), p.2))
+
+/-- `mootAgentWaits`'s loop, as `mootAgentTask_loop` reads `mootAgentTask`'s. -/
+theorem mootAgentWaits_loop (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    ∀ (rest xs pre : List AgentWaiter) (q : Stepping), xs.length = rest.length → q.s.agentWaiters = pre ++ rest →
+      let ms := waitWithdrawals q.s.issue q.s.generation of by_ q.s.lastEffect rest
+      (forIn (m := Id) xs (q, pre.length) (agentWaitsStep of by_)).1 =
+        { q with
+          s.agentWaiters := pre ++ rest.filter (fun w => !of w),
+          s.lastEffect := q.s.lastEffect + Int64.ofNat ms.length,
+          effects := q.effects ++ ms }
+  | [], xs, pre, q, hl, hq => by
+    obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
+    rcases q with ⟨qs, qe, qa⟩
+    simp only at hq
+    simp [waitWithdrawals, ← hq]
+    rfl
+  | w :: rest, xs, pre, q, hl, hq => by
+    obtain ⟨x, xs, rfl⟩ : ∃ x xs', xs = x :: xs' := List.exists_cons_of_length_eq_add_one hl
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at hl
+    have hw : q.s.agentWaiters.getD pre.length default = w := by simp [hq]
+    have hrm : q.s.agentWaiters.take pre.length ++ q.s.agentWaiters.drop (pre.length + 1) = pre ++ rest := by
+      simp [hq]
+    by_cases ht : (!of w) = true
+    · have hf : of w = false := by simpa using ht
+      have hs : agentWaitsStep of by_ x (q, pre.length) = pure (ForInStep.yield (q, pre.length + 1)) := by
+        simp only [agentWaitsStep, hw, ht, ↓reduceIte]
+      rw [List.forIn_cons, hs]
+      simp only [pure_bind]
+      have ih := mootAgentWaits_loop of by_ rest xs (pre ++ [w]) q hl (by simp [hq])
+      simp only [List.length_append, List.length_singleton] at ih
+      rw [ih]
+      simp [waitWithdrawals, hf]
+    · have ht' : of w = true := by simpa using ht
+      by_cases he : (w.episode == 0) = true
+      · have hs : agentWaitsStep of by_ x (q, pre.length) =
+            pure (ForInStep.yield (removeAgentWait q pre.length, pre.length)) := by
+          simp only [agentWaitsStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentWaits_loop of by_ rest xs pre (removeAgentWait q pre.length) hl
+          (by simp only [removeAgentWait, hrm])
+        rw [ih]
+        have hc : (of w && w.episode != 0) = false := by
+          simp only [beq_iff_eq] at he
+          simp [he]
+        have hsw : waitWithdrawals q.s.issue q.s.generation of by_ q.s.lastEffect (w :: rest) =
+            waitWithdrawals q.s.issue q.s.generation of by_ q.s.lastEffect rest := by
+          rw [waitWithdrawals, ite_eq_right (by simp [hc])]
+        simp [hsw, ht', removeAgentWait]
+      · have hs : agentWaitsStep of by_ x (q, pre.length) =
+            pure (ForInStep.yield (mootAgentWait q pre.length
+              (if (w.generation != q.s.generation) = true then Core.RunEnd else by_), pre.length)) := by
+          simp only [agentWaitsStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := mootAgentWaits_loop of by_ rest xs pre
+          (mootAgentWait q pre.length (if (w.generation != q.s.generation) = true then Core.RunEnd else by_)) hl
+          (by simp only [mootAgentWait, removeAgentWait, emit, hw]; exact hrm)
+        rw [ih]
+        have hc : (of w && w.episode != 0) = true := by
+          simp only [beq_iff_eq] at he
+          simp [he, ht']
+        rw [waitWithdrawals, ite_eq_left hc]
+        simp only [List.length_cons, mootAgentWait, removeAgentWait, emit, hw,
+          List.filter_cons, ht', Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.append_assoc,
+          List.cons_append, List.nil_append, Int64.ofNat_add, Int64.add_assoc]
+        rw [Int64.add_comm 1]
+        rfl
+
+/-- `mootAgentWaits` drops every wait `of` names and withdraws, in order, the held start of each that has one. -/
+theorem mootAgentWaits_spec (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    let ms := waitWithdrawals st.s.issue st.s.generation of by_ st.s.lastEffect st.s.agentWaiters
+    mootAgentWaits st of by_ = { st with
+      s.agentWaiters := st.s.agentWaiters.filter (fun w => !of w),
+      s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
+      effects := st.effects ++ ms } := by
+  intro ms
+  unfold mootAgentWaits
+  exact mootAgentWaits_loop of by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
+
+/-- `mootAgentMember` drops the waits of `task`'s member at `place` alone and withdraws, in order, the held start of
+each that has one. -/
+theorem mootAgentMember_spec (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    let ms := waitWithdrawals st.s.issue st.s.generation (fun w => w.task == task && w.place == place) by_
+      st.s.lastEffect st.s.agentWaiters
+    mootAgentMember st task place by_ = { st with
+      s.agentWaiters := st.s.agentWaiters.filter (fun w => !(w.task == task && w.place == place)),
+      s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
+      effects := st.effects ++ ms } :=
+  mootAgentWaits_spec st (fun w => w.task == task && w.place == place) by_
+
 theorem mem_put {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) :
     v ∈ put l v cmp ∧ ∀ x ∈ put l v cmp, x ∈ l ∨ x = v := by
   unfold put
@@ -913,21 +1062,59 @@ def readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb :
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
     report := c, reason, failed := default, fromAgentWait := false, groupReports := X.carry }) t step claim) ended
 
+/-- `enterReady` from a move (no hand-off), exactly. Its withdrawal of held starts is Go's `enterReady`
+(`core/workflow/step.go:473-479`): for an entry not from a wait, `if grouped(t) { st.mootAgentMember(t.ID, t.At, …) }
+else { st.mootAgentTask(t.ID, …) }`. A task that stands in no group of joined steps loses every held start; a member of
+a group loses only the wait at its own place.
+
+This is not the withdrawal at a group's entry. A move into a group enters through `enterGroup` (`enter`'s group branch,
+`Step.lean`; Go's `group.go:180-192`), which withdraws every held start of the task once (`mootAgentTask`, `group.go:184`)
+and then enters each member in place order (`enterMember`). A member entered ready calls `enterReady` on its member view,
+so it withdraws only its own place's wait: the wait an earlier member of the same loop opened just before (`waitMember`)
+must stay. `rerunMembers` re-enters single members (`rerunEach`, `enterMember`) without `enterGroup`'s withdrawal, so the
+other members' waits, which still stand, stay too.
+
+A wait the member's entry keeps is not a leak. It is of the same task at another place, opened by `waitMember` for a
+member of `groupOf t`, and it stays valid while that member stands, by `invalidAgentWait`'s member branch (Go's
+`agent_wait.go:174`, `Step.lean`'s `invalidAgentWait`; `JoinRules.memberWait_valid`). A wait at a place where no member
+stands is invalid (`EntrySuperseded`): `keptWait_stands_or_stale` below says one of the two holds of every wait of the
+task at another place than its own. The next `agent_available` withdraws an invalid wait in its reconciling pass (the
+first loop of `Step.lean`'s `agentAvailable`; `Proofs.lean`'s `reconciled` and `reconcile_loop`; the stated rule
+`AgentWaitRules.staleWait_eq`). -/
 theorem enterReady_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
     enterReady q t step claim mb c reason ended false default =
-      readyTail (mootOwed (rowsIf (mootAgentTask q t.id Core.EntrySuperseded) t step)
+      readyTail (mootOwed (rowsIf (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
+          else mootAgentTask q t.id Core.EntrySuperseded) t step)
         (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
         t step claim mb c reason ended := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady readyTail rowsIf
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
     ↓reduceIte, Bool.not_false]
-  by_cases h : (enteredRow (mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true
+  by_cases h : (enteredRow (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
+      else mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true
   · simp only [h, ↓reduceIte]
     split <;> rfl
   · simp only [h, Bool.false_eq_true, ↓reduceIte]
     split <;> rfl
+
+/-- Of a wait of a task at another place than the task's own, either the member of the task's group at the wait's
+place stands (`memberStanding`, so `JoinRules.memberWait_valid` reads the wait valid where it names that member's
+start), or the wait is invalid (`invalidAgentWait` is not ""), and the next reconciling pass withdraws it. -/
+theorem keptWait_stands_or_stale (s : State) (w : AgentWaiter) {j : Nat}
+    (hti : taskIndex s.tasks w.task = (j, true)) (hp : w.place ≠ (s.tasks.getD j default).«at») :
+    memberStanding (s.tasks.getD j default) w.place = true ∨ invalidAgentWait s w ≠ "" := by
+  by_cases hms : memberStanding (s.tasks.getD j default) w.place = true
+  · exact Or.inl hms
+  · refine Or.inr ?_
+    have hm' : memberStanding (s.tasks.getD j default) w.place = false := by simpa using hms
+    have hp' : ((s.tasks.getD j default).«at» != w.place) = true := by
+      simpa using fun h => hp h.symm
+    unfold invalidAgentWait
+    simp only [hti, hm', hp', Bool.not_true, Bool.not_false, Bool.or_true, Bool.true_and, Bool.and_true,
+      Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+    split <;> decide
 
 theorem tellEnded_shape (Y : Stepping) (ended : Notice) :
     ∃ tail, (tellEnded Y ended).effects = Y.effects ++ tail ∧ EndedTail ended tail ∧ (tellEnded Y ended).s.tasks = Y.s.tasks ∧
@@ -972,6 +1159,46 @@ theorem readyTail_shape (X : Stepping) (t : Task) (step : LineStep) (claim : Str
   · exact oweTail_shape _ _ t step claim ended
   · exact oweTail_shape _ _ t step claim ended
 
+/-- What a ready entry adds after its withdrawal of held starts, `ws`, which leaves the queue `F`: the moots of the
+tasks owed at its place and role, the owed start with its open, and the move's phase-finished notice. -/
+theorem readyAfter_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (Y : Stepping) (F : List AgentWaiter) (ws : List Effect)
+    (hY : Y = { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
+      effects := q.effects ++ ws })
+    (hws : ∀ x ∈ ws, MootOf q t step x) :
+    let out := readyTail (mootOwed (rowsIf Y t step)
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
+      t step claim mb c reason ended
+    ∃ ms ot op tail, out.effects = q.effects ++ ms ++ [ot] ++ [op] ++ tail ∧ (∀ x ∈ ms, MootOf q t step x) ∧
+      ot.kind = EffectOweTask ∧
+      ot.owe = { (default : Owe) with
+        claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        entry := nextEntry q.s step.role, movedBack := mb, report := c, reason, groupReports := q.carry } ∧
+      OpenRight q.s.issue q.s.owner ot op ∧ EndedTail ended tail ∧
+      out.s.agentWaiters = F ∧ out.s.tasks = q.s.tasks ∧ out.s.childrenWait = q.s.childrenWait := by
+  intro out
+  simp only [out]
+  obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
+  rw [hR]
+  obtain ⟨ow, L, ms2, hM, hms2⟩ := mootOwed_eq { Y with s.rows := rows }
+    (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  rw [hM]
+  subst hY
+  obtain ⟨ot, op, tail, h1, h2, h3, h4, h5, h6, h7, h8⟩ := readyTail_shape
+    { { { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
+          effects := q.effects ++ ws } with s.rows := rows } with
+      s.owed := ow, s.lastEffect := L, effects := q.effects ++ ws ++ ms2 }
+    t step claim mb c reason ended
+  refine ⟨ws ++ ms2, ot, op, tail, h1.trans (by simp only [List.append_assoc]), fun x hx => ?_, h2, h3, h4, h5, h6,
+    h7, h8⟩
+  rcases List.mem_append.1 hx with hx | hx
+  · exact hws x hx
+  · obtain ⟨o, ho, hm, hxe⟩ := hms2 x hx
+    exact mootOf_owed ho hm hxe
+
+/-- `enterReady` from a move, field by field. Its withdrawal is `enterReady_eq`'s: a task in no group loses every held
+start, a member of a group only the wait at its own place (Go's `core/workflow/step.go:473-479`); why that keeps the
+other members' waits, and why each wait it keeps stands or goes at the next reconciling pass, is said there. -/
 theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
     let out := enterReady q t step claim mb c reason ended false default
@@ -981,37 +1208,25 @@ theorem enterReady_shape (q : Stepping) (t : Task) (step : LineStep) (claim : St
         claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         entry := nextEntry q.s step.role, movedBack := mb, report := c, reason, groupReports := q.carry } ∧
       OpenRight q.s.issue q.s.owner ot op ∧ EndedTail ended tail ∧
-      out.s.agentWaiters = q.s.agentWaiters.filter (·.task != t.id) ∧ out.s.tasks = q.s.tasks ∧
+      out.s.agentWaiters = (if grouped t = true then
+          q.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == t.«at»))
+        else q.s.agentWaiters.filter (·.task != t.id)) ∧ out.s.tasks = q.s.tasks ∧
       out.s.childrenWait = q.s.childrenWait := by
   intro out
   simp only [out]
   rw [enterReady_eq q t step claim mb c reason ended hm]
-  have hY := mootAgentTask_spec q t.id Core.EntrySuperseded
-  generalize mootAgentTask q t.id Core.EntrySuperseded = Y at hY ⊢
-  obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
-  rw [hR]
-  obtain ⟨ow, L, ms2, hM, hms2⟩ := mootOwed_eq { Y with s.rows := rows }
-    (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  rw [hM]
-  subst hY
-  obtain ⟨ot, op, tail, h1, h2, h3, h4, h5, h6, h7, h8⟩ := readyTail_shape
-    { { { q with
-      s.agentWaiters := q.s.agentWaiters.filter (·.task != t.id),
-      s.lastEffect := q.s.lastEffect + Int64.ofNat (startWithdrawals q.s.issue q.s.generation t.id
-        Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters).length,
-      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
-        q.s.agentWaiters } with s.rows := rows } with
-      s.owed := ow, s.lastEffect := L,
-      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
-        q.s.agentWaiters ++ ms2 }
-    t step claim mb c reason ended
-  refine ⟨startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters ++ ms2,
-    ot, op, tail, h1.trans (by simp only [List.append_assoc]), fun x hx => ?_, h2, h3, h4, h5, h6, h7, h8⟩
-  rcases List.mem_append.1 hx with hx | hx
-  · obtain ⟨w, hw, ht, he, hxe⟩ := startWithdrawals_spec _ _ _ _ _ _ x hx
+  by_cases hg : grouped t = true
+  · simp only [hg, eq_self_iff_true, ↓reduceIte]
+    rw [mootAgentMember_spec]
+    refine readyAfter_shape q t step claim mb c reason ended _ _ _ rfl (fun x hx => ?_)
+    obtain ⟨w, hw, ht, he, hxe⟩ := waitWithdrawals_spec _ _ _ _ _ _ x hx
+    simp only [Bool.and_eq_true, beq_iff_eq] at ht
+    exact mootOf_wait hw ht.1 he hxe
+  · simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    rw [mootAgentTask_spec]
+    refine readyAfter_shape q t step claim mb c reason ended _ _ _ rfl (fun x hx => ?_)
+    obtain ⟨w, hw, ht, he, hxe⟩ := startWithdrawals_spec _ _ _ _ _ _ x hx
     exact mootOf_wait hw ht he hxe
-  · obtain ⟨o, ho, hm, hxe⟩ := hms2 x hx
-    exact mootOf_owed ho hm hxe
 
 theorem keys_loop : ∀ (l : List OpenChild) (acc : List String),
     Id.run (forIn (m := Id) l acc fun child (r : List String) =>
@@ -1043,8 +1258,9 @@ theorem map_beforeWait (runs : List Run) (h : ¬ (runs.any fun run => !run.befor
   cases r
   simp_all
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    let out := awaitChildren st ti t mb c ended
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String)
+    (ended : Notice) :
+    let out := awaitChildren st ti t mb c r ended
     out.s.tasks = putTask st.s.tasks ti { t with state := TaskAwaitingChildren } ∧
     out.s.childrenWait = { owner := t.id, start := (stepAt t t.«at»).1.phase,
                            reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb)
@@ -1056,7 +1272,8 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     ∃ aw n, out.effects = st.effects ++ [aw] ++ [n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
         claim := claimOf st.s t t.«at», role := (stepAt t t.«at»).1.role, task := t.id, place := t.«at»,
-        phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c } ∧
+        phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c, reason := r,
+        groupReports := st.carry } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner := by
   intro out
   have hk := keys_loop st.s.openChildren []
@@ -1232,6 +1449,11 @@ theorem grows_mootAgentTask (q : Stepping) (task : String) (by_ : Core.Withdrawa
   rw [mootAgentTask_spec]
   exact grows_app rfl rfl
 
+theorem grows_mootAgentMember (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    Grows q (mootAgentMember q task place by_) := by
+  rw [mootAgentMember_spec]
+  exact grows_app rfl rfl
+
 theorem grows_rowsIf (X : Stepping) (t : Task) (step : LineStep) : Grows X (rowsIf X t step) := by
   obtain ⟨rows, h⟩ := rowsIf_eq X t step
   rw [h]
@@ -1287,8 +1509,11 @@ theorem grows_enterReady (q : Stepping) (t : Task) (step : LineStep) (claim : St
     (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
     Grows q (enterReady q t step claim mb c reason ended false default) := by
   rw [enterReady_eq q t step claim mb c reason ended hm]
-  exact grows_trans (grows_mootAgentTask q t.id _) (grows_trans (grows_rowsIf _ t step)
+  refine grows_trans ?_ (grows_trans (grows_rowsIf _ t step)
     (grows_trans (grows_mootOwed _ _ _) (grows_readyTail _ t step claim mb c reason ended)))
+  split
+  · exact grows_mootAgentMember q t.id t.«at» _
+  · exact grows_mootAgentTask q t.id _
 
 theorem length_put {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) :
     (put l v cmp).length ≤ l.length + 1 := by
@@ -1340,6 +1565,53 @@ theorem busyBlock_counts (st : Stepping) (t : Task) (step : LineStep) (c : Hando
     rw [e7]
     exact Nat.le_trans (length_put _ _ _) (Nat.add_le_add_right (List.length_filter_le _ _) 1)
 
+/-- A ready entry's counts after a withdrawal of held starts `ws` that leaves the queue `F`, no longer than it was. -/
+theorem readyAfter_counts (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (Y : Stepping) (F : List AgentWaiter) (ws : List Effect)
+    (hY : Y = { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
+      effects := q.effects ++ ws })
+    (hws : ws.length ≤ q.s.agentWaiters.length) (hF : F.length ≤ q.s.agentWaiters.length) :
+    let out := readyTail (mootOwed (rowsIf Y t step)
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
+      t step claim mb c reason ended
+    Grows q out ∧ out.effects.length ≤ q.effects.length + q.s.owed.length + q.s.agentWaiters.length + 3 ∧
+      out.s.owed.length ≤ q.s.owed.length + 1 ∧ out.s.agentWaiters.length ≤ q.s.agentWaiters.length := by
+  intro out
+  simp only [out]
+  refine ⟨grows_trans ?_ (grows_trans (grows_rowsIf _ t step)
+    (grows_trans (grows_mootOwed _ _ _) (grows_readyTail _ t step claim mb c reason ended))), ?_, ?_, ?_⟩
+  · subst hY
+    exact grows_app rfl rfl
+  · obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
+    rw [hR]
+    obtain ⟨ms, h1, -, h3, -, -⟩ := mootOwed_ids { Y with s.rows := rows }
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+    generalize mootOwed _ _ _ = X at h1
+    obtain ⟨ot, op, tail, r1, -, -, -, r5, -⟩ := readyTail_shape X t step claim mb c reason ended
+    have htl : tail.length ≤ 1 := by
+      rcases r5 with ⟨-, rfl⟩ | ⟨-, n, rfl, -⟩ <;> simp
+    rw [r1, h1]
+    subst hY
+    simp only [List.length_append, List.length_singleton] at h3 ⊢
+    omega
+  · obtain ⟨-, -, -, -, hmo, -⟩ := mootOwed_ids (rowsIf Y t step)
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+    obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
+    have e : (rowsIf Y t step).s.owed = q.s.owed := by rw [hR, hY]
+    rw [readyTail_owed]
+    exact Nat.add_le_add_right (Nat.le_trans hmo (Nat.le_of_eq (congrArg List.length e))) 1
+  · obtain ⟨rows, hR⟩ := rowsIf_eq Y t step
+    rw [hR]
+    obtain ⟨ow, L, ms2, hM, -⟩ := mootOwed_eq { Y with s.rows := rows }
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+    generalize hX : mootOwed { Y with s.rows := rows }
+      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded = X
+    obtain ⟨-, -, -, -, -, -, -, -, h6, -, -⟩ := readyTail_shape X t step claim mb c reason ended
+    rw [h6]
+    have hXw : X.s.agentWaiters = Y.s.agentWaiters := by rw [← hX, hM]
+    rw [hXw, hY]
+    exact hF
+
 /-- A ready entry's counts: ids minted only through `emit`, at most one withdrawal per held start and per task owed,
 then the owed task, its open and the move's phase-finished notice; one task owed more at most, no held start more. -/
 theorem enterReady_counts (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -1348,51 +1620,22 @@ theorem enterReady_counts (q : Stepping) (t : Task) (step : LineStep) (claim : S
     Grows q out ∧ out.effects.length ≤ q.effects.length + q.s.owed.length + q.s.agentWaiters.length + 3 ∧
       out.s.owed.length ≤ q.s.owed.length + 1 ∧ out.s.agentWaiters.length ≤ q.s.agentWaiters.length := by
   intro out
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, hw, -⟩ := enterReady_shape q t step claim mb c reason ended hm
-  refine ⟨grows_enterReady q t step claim mb c reason ended hm, ?_, ?_, ?_⟩
-  · show (enterReady q t step claim mb c reason ended false default).effects.length ≤ _
-    rw [enterReady_eq q t step claim mb c reason ended hm, mootAgentTask_spec]
-    generalize hY : rowsIf _ t step = Y
-    obtain ⟨rows, hR⟩ := rowsIf_eq { q with
-      s.agentWaiters := q.s.agentWaiters.filter (·.task != t.id),
-      s.lastEffect := q.s.lastEffect + Int64.ofNat (startWithdrawals q.s.issue q.s.generation t.id
-        Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters).length,
-      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
-        q.s.agentWaiters } t step
-    rw [hR] at hY
-    subst hY
-    obtain ⟨ms, h1, -, h3, -, -⟩ := mootOwed_ids { { q with
-      s.agentWaiters := q.s.agentWaiters.filter (·.task != t.id),
-      s.lastEffect := q.s.lastEffect + Int64.ofNat (startWithdrawals q.s.issue q.s.generation t.id
-        Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters).length,
-      effects := q.effects ++ startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
-        q.s.agentWaiters } with s.rows := rows }
-      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    generalize mootOwed _ _ _ = X at h1
-    obtain ⟨ot, op, tail, r1, -, -, -, r5, -⟩ := readyTail_shape X t step claim mb c reason ended
-    have htl : tail.length ≤ 1 := by
-      rcases r5 with ⟨-, rfl⟩ | ⟨-, n, rfl, -⟩ <;> simp
-    have hsw := startWithdrawals_length q.s.issue q.s.generation t.id Core.EntrySuperseded q.s.lastEffect
-      q.s.agentWaiters
-    rw [r1, h1]
-    simp only [List.length_append, List.length_singleton] at h3 ⊢
-    omega
-  · show (enterReady q t step claim mb c reason ended false default).s.owed.length ≤ _
-    rw [enterReady_eq q t step claim mb c reason ended hm, readyTail_owed]
-    obtain ⟨-, -, -, -, hmo, -⟩ := mootOwed_ids (rowsIf (mootAgentTask q t.id Core.EntrySuperseded) t step)
-      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    obtain ⟨rows, hR⟩ := rowsIf_eq (mootAgentTask q t.id Core.EntrySuperseded) t step
-    have e : (rowsIf (mootAgentTask q t.id Core.EntrySuperseded) t step).s.owed = q.s.owed := by
-      rw [hR, mootAgentTask_spec]
-    exact Nat.add_le_add_right (Nat.le_trans hmo (Nat.le_of_eq (congrArg List.length e))) 1
-  · show (enterReady q t step claim mb c reason ended false default).s.agentWaiters.length ≤ _
-    rw [hw]
-    exact List.length_filter_le _ _
+  simp only [out]
+  rw [enterReady_eq q t step claim mb c reason ended hm]
+  by_cases hg : grouped t = true
+  · simp only [hg, eq_self_iff_true, ↓reduceIte]
+    rw [mootAgentMember_spec]
+    exact readyAfter_counts q t step claim mb c reason ended _ _ _ rfl
+      (waitWithdrawals_length _ _ _ _ _ _) (List.length_filter_le _ _)
+  · simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    rw [mootAgentTask_spec]
+    exact readyAfter_counts q t step claim mb c reason ended _ _ _ rfl
+      (startWithdrawals_length _ _ _ _ _ _) (List.length_filter_le _ _)
 
-theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
-    holdsStart st t mb c ended = if childrenHold st t ended.phase = true
-      then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended) else (false, st) := by
+    holdsStart st t mb c r ended = if childrenHold st t ended.phase = true
+      then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c r ended) else (false, st) := by
   have hheld : (heldBefore t).2 = false := by
     unfold heldBefore
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
@@ -1411,7 +1654,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     enter st t true c reason ended =
       if childrenHold (forgetRunningAgent st t.id) t ended.phase = true then
-        rememberHeldRetroAgent (awaitChildren (forgetRunningAgent st t.id) k t true c ended) t.id
+        rememberHeldRetroAgent (awaitChildren (forgetRunningAgent st t.id) k t true c reason ended) t.id
       else if agentBusy (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true then
         busyBlock (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 c reason ended
       else enterReady (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim true c reason
@@ -1423,7 +1666,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   have hcl := fun s => claimOf_working s t t.«at» hr
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [holdsStart_working _ t true c ended hr hm, hidx]
+  rw [holdsStart_working _ t true c reason ended hr hm, hidx]
   split
   · rfl
   · simp only [Bool.false_eq_true, ↓reduceIte, hre, hcl, ha', hG, Bool.false_and]
@@ -1515,7 +1758,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       ∃ aw n, out.effects = st.effects ++ [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
         aw.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          movedBack := true, report := c } ∧
+          movedBack := true, report := c, reason, groupReports := st.carry } ∧
         n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
     (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
       out.s.tasks.getD k default = { t with wait := WaitAgent } ∧
@@ -1557,15 +1800,16 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     wrong_enter st t c reason ended hk hG ha hr hm, hfr.1, hfr.2.1, fun hc => ?_, fun hc hb => ?_, fun hc hb => ?_⟩
   · simp only [out]
     rw [hcases, ite_eq_left (hch.1 hc), hra]
-    obtain ⟨rh, hrh⟩ := rememberHeld_eq (awaitChildren { st with s.runningAgents := ra } k t true c ended) t.id
+    obtain ⟨rh, hrh⟩ := rememberHeld_eq (awaitChildren { st with s.runningAgents := ra } k t true c reason ended)
+      t.id
     rw [hrh]
     obtain ⟨a1, a2, a3, a4, a5, a6, aw, n, a7, a8, a9, a10, a11, a12⟩ :=
-      awaitChildren_shape { st with s.runningAgents := ra } k t true c ended
+      awaitChildren_shape { st with s.runningAgents := ra } k t true c reason ended
     refine ⟨?_, ?_, a3, a4, a5, a6, aw, n, by rw [a7]; simp, a8, ?_, a10, a11, a12⟩
-    · show (awaitChildren _ k t true c ended).s.tasks.getD k default = _
+    · show (awaitChildren _ k t true c reason ended).s.tasks.getD k default = _
       rw [a1]
       exact putTask_getD_same hkl
-    · show (awaitChildren _ k t true c ended).s.childrenWait = _
+    · show (awaitChildren _ k t true c reason ended).s.childrenWait = _
       rw [a2, childrenReason_eq]
     · rw [a9, claimOf_working _ _ _ hr]
   · simp only [out]

@@ -46,19 +46,19 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
     ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := true, report := c } ∧
+        movedBack := true, report := c, reason, groupReports := st.carry } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
   (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := true, report := c, reason } ∧
+        movedBack := true, report := c, reason, groupReports := st.carry } ∧
       OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail) ∧
   (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
     ∃ ms ot op tail, A = ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ ot.kind = EffectOweTask ∧
       ot.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        entry := nextEntry st.s step.role, movedBack := true, report := c, reason } ∧
+        entry := nextEntry st.s step.role, movedBack := true, report := c, reason, groupReports := st.carry } ∧
       OpenRight st.s.issue st.s.owner ot op ∧ EndedTail ended tail)
 
 /-! ## The statement -/
@@ -213,6 +213,25 @@ theorem opensSince_mootAgentTask {issue owner : String} {pre : List Effect} (st 
     · show OpensSince issue owner pre (removeAgentWait (emit q.1 _).2 q.2)
       exact opensSince_emit _ _ (by simp [EffectMoot, EffectOweTask, EffectAwaitAgent]) hq
 
+theorem opensSince_mootAgentWaits {issue owner : String} {pre : List Effect} (st : Stepping)
+    (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (mootAgentWaits st of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => OpensSince issue owner pre q.1) h ?_
+  intro _ q hq
+  split
+  · exact hq
+  · split
+    · exact hq
+    · show OpensSince issue owner pre (removeAgentWait (emit q.1 _).2 q.2)
+      exact opensSince_emit _ _ (by simp [EffectMoot, EffectOweTask, EffectAwaitAgent]) hq
+
+theorem opensSince_mootAgentMember {issue owner : String} {pre : List Effect} (st : Stepping) (task : String)
+    (place : Int64) (by_ : Core.Withdrawal) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (mootAgentMember st task place by_) :=
+  opensSince_mootAgentWaits st _ by_ h
+
 theorem opensSince_waitAgent {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (start : Owe) (since : Core.Time) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (waitAgent st t step start since) := by
@@ -220,6 +239,18 @@ theorem opensSince_waitAgent {issue owner : String} {pre : List Effect} (st : St
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize mootAgentTask st t.id Core.EntrySuperseded = q at h1 ⊢
+  obtain ⟨rfl, rfl, hr⟩ := h1
+  exact ⟨rfl, rfl, opensPast_append_open _ _ hr
+    ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
+      fun _ => ⟨rfl, rfl, rfl⟩⟩⟩
+
+theorem opensSince_waitMember {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (place : Int64)
+    (step : LineStep) (start : Owe) (since : Core.Time) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (waitMember st t place step start since) := by
+  have h1 := opensSince_mootAgentMember st t.id place Core.EntrySuperseded h
+  unfold waitMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize mootAgentMember st t.id place Core.EntrySuperseded = q at h1 ⊢
   obtain ⟨rfl, rfl, hr⟩ := h1
   exact ⟨rfl, rfl, opensPast_append_open _ _ hr
     ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
@@ -264,7 +295,9 @@ macro "opens_since" : tactic =>
     | with_reducible refine opensSince_owe _ _ ?_
     | with_reducible refine opensSince_mootOwed _ _ _ ?_
     | with_reducible refine opensSince_mootAgentTask _ _ _ ?_
+    | with_reducible refine opensSince_mootAgentMember _ _ _ _ ?_
     | with_reducible refine opensSince_waitAgent _ _ _ _ _ ?_
+    | with_reducible refine opensSince_waitMember _ _ _ _ _ _ ?_
     | with_reducible refine opensSince_remember _ _ _ _ ?_
     | with_reducible refine opensSince_rememberHeld _ _ ?_
     | dsimp only))
@@ -277,8 +310,8 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (mb : Bool) (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (awaitChildren st ti t mb c ended) := by
+    (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (awaitChildren st ti t mb c reason ended) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
@@ -291,15 +324,15 @@ theorem opensSince_holdRetro {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (holdsStart st t mb c ended).2 := by
+    (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (holdsStart st t mb c reason ended).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals first
     | exact h
     | exact opensSince_holdRetro _ _ _ _ _ h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ h
+    | exact opensSince_awaitChildren _ _ _ _ _ _ _ h
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)
@@ -337,17 +370,17 @@ theorem opensSince_enterGroup {issue owner : String} {pre : List Effect} (st : S
     OpensSince issue owner pre (enterGroup st t mb c reason ended) := by
   unfold enterGroup
   dsimp only
-  exact opensSince_enterMembers _ mb c reason _ _ _ h
+  exact opensSince_enterMembers _ mb c reason _ _ _ (opensSince_mootAgentTask _ _ _ h)
 
 /-- Entering a task keeps the issue, its Owner and the effects before it, and opens each start it adds as doc.go
 words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
-  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensSince_forget _ _ h)
+  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c reason ended (opensSince_forget _ _ h)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_since
@@ -409,13 +442,15 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
 /-! ## The place a return leaves -/
 
 /-- The entry's causes read on a stepping that owes less, the same but for `owed` and `lastEffect`, are its causes on
-the stepping before: no cause reads `owed` but the withdrawals, which only name tasks owed. -/
+the stepping before: no cause reads `owed` but the withdrawals, which only name tasks owed. The start carries the
+stepping's group reports (`Stepping.carry`), which the two share. -/
 theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : String} {ended : Notice}
     {A : List Effect} {ow : List Owed} {L : Core.EffectID} (hS : Y.s = { X.s with owed := ow, lastEffect := L })
-    (hsub : ∀ o ∈ ow, o ∈ X.s.owed) (h : EnteredAs Y t c reason ended A) : EnteredAs X t c reason ended A := by
+    (hcy : Y.carry = X.carry) (hsub : ∀ o ∈ ow, o ∈ X.s.owed) (h : EnteredAs Y t c reason ended A) :
+    EnteredAs X t c reason ended A := by
   unfold EnteredAs at h ⊢
   obtain ⟨hC, hB, hR⟩ := h
-  rw [hS] at hC hB hR
+  rw [hS, hcy] at hC hB hR
   refine ⟨fun hc => hC hc, fun hc hb => ?_, fun hc hb => ?_⟩
   · obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB hc hb
     exact ⟨ms, aa, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩
@@ -514,7 +549,7 @@ theorem return_exact : ReturnExact returnWork := by
     obtain ⟨A, hA, hEA⟩ := entered_exact st1 T2 c reason ended ti hidx hkl hget hG2 ha hr hm
     have hEA' := enteredAs_put L ti T2 { T with «at» := P } c reason ended A
       (by show (st.s.tasks.getD ti default).id = _; rw [hTdef]) rfl rfl rfl hEA
-    have hEA'' := enteredAs_owed_sub (X := st) (Y := L) hLs hsub hEA'
+    have hEA'' := enteredAs_owed_sub (X := st) (Y := L) hLs rfl hsub hEA'
     refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA'', rfl⟩
     show (E.effects ++ [{ endE with id := E.s.lastEffect + 1 }]).drop st.effects.length = _
     rw [hA]
