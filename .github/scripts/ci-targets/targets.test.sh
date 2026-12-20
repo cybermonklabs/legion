@@ -324,12 +324,14 @@ class Graph:
             handle.write(text)
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
-    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair="", extra=None):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
-                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
+                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair,
+                **(extra or {})}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
+               extra=None):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -337,7 +339,7 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
-        return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
+        return self.run(args, event=event, ref=ref, daily_pair=daily_pair, extra=extra)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -1311,7 +1313,7 @@ class Legs(unittest.TestCase):
         own, on a leg of test-arm64 or test-x86_64."""
         work = setup + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15
         base = max(work, math.ceil(deadline_seconds / 60) + setup + 15 + 5 if deadline_seconds else 0)
-        return base + (5 if job in ("test-arm64", "test-x86_64") else 0)
+        return base + (5 if job in ("test-arm64", "test-x86_64", "test-browser") else 0)
 
     def test_time_limits(self):
         graph = Graph()
@@ -1371,7 +1373,7 @@ class Legs(unittest.TestCase):
             for n, leg in legs.items():
                 key = f"{job}-{n}"
                 with self.subTest(leg=key):
-                    results = 5 if job in ("test-arm64", "test-x86_64") else 0
+                    results = 5 if job in ("test-arm64", "test-x86_64", "test-browser") else 0
                     self.assertEqual(steps[key], limits[key] - setup_of(job) - 5 - results)
                     self.assertGreaterEqual(steps[key], 2)
                     self.assertLess(steps[key], limits[key])
@@ -1427,7 +1429,7 @@ class Legs(unittest.TestCase):
                 key = f"{job}-{n}"
                 with self.subTest(leg=key):
                     deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
-                    results = 5 if job in ("test-arm64", "test-x86_64") else 0
+                    results = 5 if job in ("test-arm64", "test-x86_64", "test-browser") else 0
                     ordinary = max(ordinary_limit or self.expected_minutes(leg, job, setup=setup) - results,
                                    60 + setup + 15 + 5 if deadline else 0)
                     daily = max((pair_limit or 0) - ordinary, self.expected_minutes(leg, job, setup=0) - results)
@@ -1764,6 +1766,71 @@ class SlowTag(unittest.TestCase):
         group = Graph(table=table)
         self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
         self.assertIn("//a:slow_test", group.labels("test-arm64"))
+
+
+class SelectionSnapshot(unittest.TestCase):
+    """selection-snapshot.json, the snapshot ci.yaml's selection-report job sends Dispatch: on a pull
+    request's run that selected a test, every test of the whole graph, those the run runs, and the
+    rest as not selected, a group-only test the change reaches among them, so Dispatch reads such a
+    target at the base and never leaves it at no result; none on any other route, on a run that
+    selected nothing, or where the job cannot name its own check run."""
+
+    PRODUCER = {"GITHUB_JOB": "targets", "CHECK_RUN_ID": "97"}
+
+    def snapshot(self, graph):
+        path = graph.out / "selection-snapshot.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_a_pull_requests_snapshot_names_every_test_it_did_not_run(self):
+        graph = Graph()
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"], extra=self.PRODUCER)
+                         .returncode, 0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots), 1, snapshots)
+        snapshot = snapshots[0]
+        universe = {entry["label"]: entry["tags"] for entry in snapshot["universe"]}
+        whole = Graph()
+        self.assertEqual(whole.select("full", event="schedule", ref="refs/heads/main").returncode, 0, whole.stderr)
+        runnable = {label for job in JOBS for label in whole.labels(job)}
+        self.assertEqual(set(universe), runnable | {label for label, rule in GRAPH.items() if "ci-step" in rule.get("tags", [])})
+        self.assertEqual(snapshot["reached"], ["//a:arm_test"])
+        self.assertEqual(snapshot["not_selected"], sorted(set(universe) - {"//a:arm_test"}))
+        # The group-only test the change reaches, and one it does not reach, are both not selected.
+        self.assertIn("//a:slow_test", snapshot["not_selected"])
+        self.assertIn("//x:x86_test", snapshot["not_selected"])
+        self.assertEqual(universe["//a:slow_test"], ["external", "slow"])
+        self.assertEqual((snapshot["commit"], snapshot["tested_tree"], snapshot["base"], snapshot["comparison_head"],
+                          snapshot["configuration"]), ("", SHA, graph.base, "", ""))
+        self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
+
+    def test_a_widened_pull_request_still_names_its_group_only_tests(self):
+        # A change to what a run of ci.yaml executes selects every test a pull request runs, and the
+        # tests only a group runs are still not selected, so they read at the base.
+        graph = Graph()
+        graph.change(EXECUTED[0])
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER).returncode, 0,
+                         graph.stderr)
+        snapshot = self.snapshot(graph)[0]
+        self.assertEqual(snapshot["reached"], sorted(ARM + X86_PR + BROWSER + IMAGE))
+        self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:slow_test", "//x:x86_slow_test"}),
+                         ["//a:slow_test", "//x:x86_slow_test"])
+
+    def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
+        for name, kwargs in (
+                ("group", {"route": "group", "event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                ("full", {"route": "full", "event": "schedule", "ref": "refs/heads/main"}),
+                ("nothing selected", {"route": "pull_request", "impacted": []}),
+        ):
+            with self.subTest(name):
+                graph = Graph()
+                route = kwargs.pop("route")
+                self.assertEqual(graph.select(route, extra=self.PRODUCER, **kwargs).returncode, 0, graph.stderr)
+                self.assertIsNone(self.snapshot(graph))
+        graph = Graph()
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra={"GITHUB_JOB": "targets"}).returncode,
+                         0, graph.stderr)
+        self.assertIsNone(self.snapshot(graph))
+        self.assertIn("::warning::no selection snapshot: CHECK_RUN_ID is ''", graph.stderr)
 
 
 class Impacted(unittest.TestCase):

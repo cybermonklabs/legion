@@ -149,7 +149,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	s := &resultsActionSuite{action: action, bun: bun, dispatchEntry: dispatchEntry, report: report, actionPath: actionPath, specCheck: specCheck, ciReport: ciReport, sh: sh, fakes: fakes, repo: repo}
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", s.writesALegsReport)
-	t.Run("the merge bot's staging push writes each check of its leg at the pushed commit, and joins no tailnet", s.writesAStagingPushsReport)
+	t.Run("the merge bot's staging push writes each check of its leg at the pushed commit, joining the tailnet with the push identity", s.writesAStagingPushsReport)
+	t.Run("a staging push whose config names no push identity writes without the tailnet and says so as an error", s.writesAStagingPushWithNoIdentityLoudly)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from its leg test-arm64 (2) with the inputs ci.yaml gives it, writes each check of test-arm64, which the results route serves", s.writesACILegsReport)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from a leg the runner gives no token, writes nothing, and the results route serves none", s.stopsACILegWithNoToken)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)

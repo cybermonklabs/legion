@@ -44,9 +44,9 @@ description: >-
   is left to report, it stops before it checks `config`, builds ci-report, installs Bun or joins
   the tailnet, whatever `config` holds. Each of these stops writes nothing and succeeds.
   Otherwise it refuses a `config` that is empty or no JSON object, or a field the run's event
-  needs that is missing or empty, naming the field and never its value. A push run of a staging
-  branch needs no tailnet member: no tailnet identity admits a push run, so it joins nothing and
-  writes to `url`. Then it builds ci-report, installs Bun and the workspace, with no lifecycle
+  needs that is missing or empty, naming the field and never its value. A staging push whose config
+  holds no tailnet.push identity yet prints that as an error and still writes to `url`, without
+  the tailnet. Then it builds ci-report, installs Bun and the workspace, with no lifecycle
   script, only where a spec check is due, and tries to join the tailnet as tag:dispatch-results,
   with the federated identity of the run's event. It asks GitHub for a new token of the job for the
   audience `config` names, Dispatch's canonical URL or one of its currently served origins, and
@@ -78,8 +78,8 @@ inputs:
       The job's settings, from the secret DISPATCH_RESULTS, as one JSON object: `project`, the key
       of the Dispatch project the results are for; `url`, Dispatch's URL; `audience`, the audience
       of the token the job asks GitHub for its writes; and `tailnet`, which holds for each of
-      `pull_request`, `merge_group` and `schedule` the `client_id` and the `audience` of the
-      tailnet's federated identity of a run of that event.
+      `pull_request`, `merge_group`, `schedule` and `push` (the merge bot's staging push) the
+      `client_id` and the `audience` of the tailnet's federated identity of a run of that event.
       Each is private, so the action masks every string value of the object before it prints
       anything, and a refused field is named and its value never printed. Only a job with
       something to report needs it, so the action checks it only then.
@@ -127,8 +127,7 @@ inputs:
   join-tailnet:
     description: >-
       'true' to try the tailnet join of the run's event; 'false' for a job in a container, which
-      cannot start tailscaled, and writes to `url` without the tailnet. A push run joins nothing
-      whatever this holds, since no tailnet identity admits one.
+      cannot start tailscaled, and writes to `url` without the tailnet.
     default: 'true'
 
 runs:
@@ -372,9 +371,10 @@ runs:
           fi
         fi
         # Only a job with something due needs the config: each field the run's event needs is
-        # checked by name, and an error names the field and never its value. No tailnet identity
-        # admits a push run (the federated identities are of pull_request, merge_group and
-        # schedule runs), so a staging push joins nothing and writes to url.
+        # checked by name, and an error names the field and never its value. Each event R5 admits,
+        # the merge bot's staging push among them, has a federated tailnet identity of its own
+        # (tailnet.<event>). A staging push whose config names no such identity yet still tries
+        # the writes without the tailnet, and says so as an error, since the url may answer it.
         [ -n "$CONFIG" ] || fail "the input config is empty: the calling job passes no DISPATCH_RESULTS secret"
         jq empty <<<"$CONFIG" >/dev/null 2>&1 || fail "the input config does not read as JSON"
         jq -e 'type == "object"' <<<"$CONFIG" >/dev/null 2>&1 || fail "the input config is no JSON object"
@@ -383,16 +383,18 @@ runs:
         project=$(field .project) url=$(field .url) audience=$(field .audience)
         settings=("project=$project" "url=$url" "audience=$audience")
         tailnet=false client= tailnet_audience=
-        if [ "$GITHUB_EVENT_NAME" = push ]; then
-          printf '::notice title=No tailnet join::%s\n' "no tailnet identity admits a push run, so this staging push writes to the configured url without the tailnet"
-        elif [ "$JOIN_TAILNET" != true ]; then
+        if [ "$JOIN_TAILNET" != true ]; then
           # A job container cannot start tailscaled (test-browser's has no NET_ADMIN, no
           # /dev/net/tun and no sudo), so its caller passes join-tailnet false.
           printf '::notice title=No tailnet join::%s\n' "$(command_text "the calling step joins no tailnet (join-tailnet is $JOIN_TAILNET), so it writes to the configured url without the tailnet")"
         else
           client=$(field '.tailnet[$event].client_id') tailnet_audience=$(field '.tailnet[$event].audience')
-          settings+=("tailnet.$GITHUB_EVENT_NAME.client_id=$client" "tailnet.$GITHUB_EVENT_NAME.audience=$tailnet_audience")
-          tailnet=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && { [ -z "$client" ] || [ -z "$tailnet_audience" ]; }; then
+            printf '::error title=No tailnet identity for the staging push::%s\n' "$(command_text "the input config has no tailnet.push.client_id or tailnet.push.audience, so this staging push cannot join the tailnet; it still writes to the configured url, which may not answer it")"
+          else
+            settings+=("tailnet.$GITHUB_EVENT_NAME.client_id=$client" "tailnet.$GITHUB_EVENT_NAME.audience=$tailnet_audience")
+            tailnet=true
+          fi
         fi
         for setting in "${settings[@]}"; do
           [ -n "${setting#*=}" ] || fail "the input config has no ${setting%%=*}, or it is empty or no string"

@@ -236,6 +236,9 @@ func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 	if want := "ci-report: " + recordedInvocation + ": Bazel posted no result of each test it aborted, so none of them is reported: //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_host_test\n"; !strings.Contains(got.stderr, want) {
 		t.Errorf("stderr does not name the aborted test (%q):\n%s", want, got.stderr)
 	}
+	if want := ", 1 aborted tests not reported\n"; !strings.Contains(got.stderr, want) {
+		t.Errorf("the run's summary line does not count the aborted test (%q):\n%s", want, got.stderr)
+	}
 	requests := stub.requests()
 	if len(requests) != 1 || requests[0].path != "/api/v1/projects/ACME/ci-targets" {
 		t.Fatalf("the reporter made %d requests, %+v; want one POST of ci-targets", len(requests), requests)

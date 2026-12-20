@@ -90,7 +90,7 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 		say(stderr, "%s is empty or not set, so no report can be sent", resultsToken)
 		return 2
 	}
-	entries, ok := bazelEntries(report, stderr)
+	entries, aborted, ok := bazelEntries(report, stderr)
 	if !ok {
 		return 2
 	}
@@ -131,36 +131,40 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	if unsent > 0 {
 		say(stderr, "the reporter's total deadline, %s (--deadline), passed: %d Bazel reports were not sent", report.deadline.UTC().Format(time.RFC3339), unsent)
 	}
-	say(stderr, "%d Bazel reports stored, %d not reported as Dispatch does not serve their route yet, %d failed, %d not sent, %d invocations unknown", stored, skipped, failed, unsent, unknown)
+	// An aborted test holds no row at the head, so it has no result there and is not green; the
+	// line counts them so the run says it reported no result of them (bazelEntries names each).
+	say(stderr, "%d Bazel reports stored, %d not reported as Dispatch does not serve their route yet, %d failed, %d not sent, %d invocations unknown, %d aborted tests not reported", stored, skipped, failed, unsent, unknown, aborted)
 	if failed > 0 || unsent > 0 || unknown > 0 {
 		return 1
 	}
 	return 0
 }
 
-// bazelEntries is each line the run prints, in order: for --bazel-selection, one report of each
+// bazelEntries is each line the run prints, in order, and how many test results Bazel aborted
+// across the run's invocations, which no report holds: for --bazel-selection, one report of each
 // snapshot of the file (readSelectionFile), and false, after the line that says why, for a file
 // it refuses; for --bazel-results, each directory in the order given, as its report batches
 // (readBazelResults), or as one unknown line, which no request follows, where it holds no build
 // events, its capture cannot be read whole or agree with itself, or it holds no test result.
-func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, bool) {
+func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool) {
 	var entries []bazelEntry
 	if report.selection != "" {
 		inputs, err := readSelectionFile(report.selection, report.commit)
 		if err != nil {
 			say(stderr, "%s: %v; no selection report was sent", report.selection, err)
-			return nil, false
+			return nil, 0, false
 		}
 		for _, input := range inputs {
 			body, err := json.Marshal(input)
 			if err != nil {
 				say(stderr, "%s: %v; no selection report was sent", report.selection, err)
-				return nil, false
+				return nil, 0, false
 			}
 			entries = append(entries, bazelEntry{payload: &bazelPayload{check: fmt.Sprintf("Bazel selection configuration %q", input.Configuration), route: "ci-selections", body: body}})
 		}
-		return entries, true
+		return entries, 0, true
 	}
+	abortedTests := 0
 	for _, directory := range report.results {
 		invocation := filepath.Base(filepath.Clean(directory))
 		batches, aborted, err := readBazelResults(directory, report.unit, report.commit)
@@ -174,6 +178,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, bool) {
 			why = fmt.Sprintf("UNKNOWN: %s: the invocation reported no test result, so no target of this invocation is reported", directory)
 		}
 		if err == nil && len(aborted) > 0 {
+			abortedTests += len(aborted)
 			say(stderr, "%s: Bazel posted no result of each test it aborted, so none of them is reported: %s", directory, strings.Join(aborted, ", "))
 		}
 		if why != "" {
@@ -189,7 +194,7 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, bool) {
 			entries = append(entries, bazelEntry{payload: &bazelPayload{check: fmt.Sprintf("Bazel report %d of %s", index+1, invocation), test: report.unit, route: "ci-targets", body: body}})
 		}
 	}
-	return entries, true
+	return entries, abortedTests, true
 }
 
 // dispatchEndpoint is the base URL raw names, a value of DISPATCH_URL, or the problem that keeps

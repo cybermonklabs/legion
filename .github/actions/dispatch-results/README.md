@@ -1,10 +1,11 @@
 # Dispatch results
 
-This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
+This composite action writes a CI job's results to Dispatch, with the job's own GitHub Actions OIDC token.
 It is the one action that does so.
-It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-The legs of `ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` run it as their last step.
-`test-browser` does not: its container cannot start `tailscaled`, and its class holds no Go or models target today.
+It writes two kinds of result.
+For the checks of `.dispatch/spec`, one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec).
+For the job's Bazel tests, Bazel's own record of each test target each of its Bazel runs ran (INFRA-8642 R1 and R2), and for a pull request's run, the selection's snapshot of the targets it did not run (R3).
+The legs of `ci.yaml`'s Bazel test jobs `test-arm64`, `test-x86_64` and `test-browser` run it as their last step, and `ci.yaml`'s `selection-report` job sends the snapshot.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -38,8 +39,8 @@ Once it has masked and read the token, it prints one notice that names the run t
 
 It writes nothing, and succeeds, in these cases:
 
-- **The event is not `pull_request`, `merge_group` or `schedule`.**
-  Dispatch takes results of these runs alone.
+- **The event is not `pull_request`, `merge_group` or `schedule`, nor a `push` of the merge bot's staging branches (`refs/heads/automation/merge-bot/*`).**
+  Dispatch takes results of these runs alone: a staging push tests the group the bot stages, as a merge group's run tests the queue's.
   The action prints a notice and stops before it reads `config`.
 
 - **The pull request is into another branch than the repository's default branch.**
@@ -63,8 +64,14 @@ It writes nothing, and succeeds, in these cases:
   No check names the job, so the action prints the notice that says so and stops before it builds anything, installs Bun or joins the tailnet.
 
 - **No check names the job.**
-  The action prints a notice and stops before it checks `config`, installs Bun or joins the tailnet, whatever `config` holds.
+  The action prints a notice, and where it also has no Bazel invocation to report, stops before it checks `config`, installs Bun or joins the tailnet, whatever `config` holds.
   Where the check run's name maps to no job of its workflow file, as where two jobs of the file can make it, `spec-check` lists no check and says why, and the notice names that refusal rather than a job that no check names.
+
+- **The job started no Bazel test and names no spec report.**
+  A leg whose part held no test runs no Bazel, so its step names no invocation, and the action prints a notice and stops.
+
+- **The selection job wrote no snapshot.**
+  A run that selected nothing, or any run but a pull request's, makes no nonselection claim, and `selection-report` stops with a notice.
 
 Once a check names the job, a `config` that is empty or no JSON object, or that lacks a field the run's event needs or holds it empty, fails the step with an error that names the field, and writes nothing.
 So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job that a check names.
@@ -82,10 +89,14 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
     "tailnet": {
       "pull_request": {"client_id": "<id>", "audience": "<audience>"},
       "merge_group": {"client_id": "<id>", "audience": "<audience>"},
-      "schedule": {"client_id": "<id>", "audience": "<audience>"}
+      "schedule": {"client_id": "<id>", "audience": "<audience>"},
+      "push": {"client_id": "<id>", "audience": "<audience>"}
     }
   }
   ```
+
+  `push` is the federated identity of the merge bot's staging push.
+  A staging push whose config lacks it prints an error annotation, joins no tailnet, and still writes to `url`.
 
   Each value is private, and the repository is public.
   So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
@@ -103,26 +114,56 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Each outcome is classed by the one table of conclusions, `cievidence`'s `Conclusion.Class`: success gives pass, failure and an outcome GitHub does not document give fail, and cancelled and skipped give `could_not_run`.
 
-The action takes `report` or `outcomes`, exactly one.
+- `bazel-results`: the job's Bazel test invocation directories, one a line, with `unit`, the job's id.
+  Each holds the run's `bep.json`, `test-results.jsonl`, `testlogs/`, `configs.json` (the `--config` names the run declared) and, for its Go results, `go-cases.jsonl` and `cases/`, which `.github/scripts/ci-leg.sh` and `.github/scripts/leg-evidence.sh` write.
+  `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v1/projects/{key}/ci-targets`.
+  An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
+  A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
+
+- `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v1/projects/{key}/ci-selections` (below).
+
+- `join-tailnet`: `'false'` for a job in a container, which cannot start `tailscaled`; it then writes to `url` without the tailnet.
+
+The action takes `report` or `outcomes`, at most one, beside `bazel-results`; `bazel-selection` takes no other.
+A step that passes `bazel-results` or `bazel-selection` sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, from which `ci-report`'s total deadline is set, so a slow send ends with `ci-report`'s own line naming the deadline.
+Where Dispatch does not serve a report's route yet, its router answers 404, and `ci-report` writes that report as `not_reported`, which fails nothing; any other refusal fails the step, which `continue-on-error` keeps from failing the job.
+
+## The selection report
+
+On a pull request's run that selected a test, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact: every test of the whole graph a route can run, with its tags; `reached`, the tests this run's legs run; and `not_selected`, the rest, both those the change does not reach and those it reaches that only a group runs.
+It names the run's base, the merge commit the run tested, the configuration every leg declares (`""`, `--config=ci` alone), and its producer, the `targets` job, by its own check run.
+`ci.yaml`'s `selection-report` job, after `targets` in the same run and attempt, downloads it and sends it unchanged with `bazel-selection`.
+`targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
+Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
+A check that names a target this run did not select then reads that target's result at the base, and a target the run selected but did not report has no result: a missing report is never read as a nonselection.
 
 ## How a job calls it
 
 The step runs after the job's test steps, as the job's last step.
 The job names its `go test -json` files in `report`, and the action reads each file a pattern matches and no other.
 Which files hold the job's results is the concern of the steps that write them, the job's producers of `go test -json` events: where a producer keeps the results a build tool reused from its cache apart from those it executed, the job names both in `report`, since such a reuse counts as a run of its test at the commit.
-The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` call it.
-Their evidence steps (`.github/scripts/leg-evidence.sh`) write one spec report for each label the leg's runs hold, executed or reused, to `$RUNNER_TEMP/spec-report/`, and on a run that owes the daily pair, a pass the run from nothing disproved is reported as its failure:
+The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64`, `test-x86_64` and `test-browser` call it.
+Their evidence steps (`.github/scripts/leg-evidence.sh`) write one spec report for each label the leg's runs hold, executed or reused, to `$RUNNER_TEMP/spec-report/`, and on a run that owes the daily pair, a pass the run from nothing disproved is reported as its failure.
+Each run that started Bazel sets its step's output `invoked`, and the step names its invocation directory:
 
 ```yaml
       - name: Report the results of this leg's spec checks
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.DISPATCH_RESULTS }}
           report: ${{ runner.temp }}/spec-report/*.jsonl
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
 ```
+
+`test-browser`'s step passes no `report` and `join-tailnet: 'false'`.
 
 - `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.
   Under a step's default `if: success()`, a test that failed would skip the step, and none of the job's results would be written, its passes among them.

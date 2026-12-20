@@ -118,7 +118,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   record of which legs run and owe a reader of the run's evidence an artifact
   (.github/scripts/leg_selection.py); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
-  which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
+  which ci-ok's browser row accounting reads. On a pull request's run that selected a test, it
+  writes selection-snapshot.json too, the snapshot ci.yaml's selection-report job sends Dispatch:
+  every test of the graph, those this run runs and the rest (write_selection_snapshot). A browser
+  test with neither identity, or both,
   refuses the selection. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
   `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
@@ -882,6 +885,63 @@ def select(args):
               file=sys.stderr)
     print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
           file=sys.stderr)
+    write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
+
+
+def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
+    """selection-snapshot.json: on a pull request's run that selected a test, the one selection
+    snapshot ci.yaml's selection-report job sends Dispatch (POST
+    /api/v1/projects/{key}/ci-selections, through .github/actions/dispatch-results'
+    bazel-selection), so a check that names a test target this run did not run reads that target's
+    result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
+
+    It is a JSON array of one snapshot, of the declared configuration set every leg runs with
+    (`configuration` "", ci-leg.sh's `configs`, --config=ci alone): `tested_tree` the merge commit
+    the run checked out (GITHUB_SHA), `base` the run's base (--base, its first parent), `universe`
+    every test of the whole graph a route can run, with its tags (population and step_tests over
+    //...), `reached` the tests this run's legs run and the ci-step tests it keeps, and
+    `not_selected` the rest: the tests the change does not reach, and those it reaches that only a
+    group runs (left_out). Both lists are explicit, so a missing report is never read as a
+    nonselection. `producer` is the job that writes it, this one, by its own check run
+    (CHECK_RUN_ID, `job.check_run_id`), run and attempt: Dispatch asks GitHub for that check run's
+    job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
+    left empty: ci-report sets it to the check run's head.
+
+    Any other route selects every test a group needs, so it makes no nonselection claim and writes
+    none; so does a run that selected nothing. A run that cannot name its own check run writes
+    none and warns: Dispatch then reads no result for a target it did not run, never a pass."""
+    if args.route != "pull_request":
+        return
+    reached = sorted({label for labels in chosen.values() for label in labels}
+                     | {label for labels in stepped.values() for label in labels})
+    if not reached:
+        return
+    producer = {"job": os.environ.get("GITHUB_JOB", "")}
+    for key, name in (("check_run_id", "CHECK_RUN_ID"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
+        value = os.environ.get(name, "")
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            print(f"::warning::no selection snapshot: {name} is {value!r}, not the positive number of the job that "
+                  f"writes it, so Dispatch reads no result for a test target this run does not run", file=sys.stderr)
+            return
+        producer[key] = int(value)
+    if not producer["job"]:
+        print("::warning::no selection snapshot: GITHUB_JOB names no job that writes it", file=sys.stderr)
+        return
+    every = {**tests, **steps} if universe is None else {**population(None), **step_tests(None)}
+    missing = sorted(set(reached) - set(every))
+    if missing:
+        raise Refusal(f"the selection reaches {', '.join(missing[:5])}, which no test of the whole graph holds")
+    snapshot = {
+        "commit": "", "tested_tree": os.environ.get("GITHUB_SHA", ""), "base": args.base, "comparison_head": "",
+        "configuration": "",
+        "universe": [{"label": label, "tags": sorted(every[label]["tags"])} for label in sorted(every)],
+        "reached": reached,
+        "not_selected": sorted(set(every) - set(reached)),
+        "producer": producer,
+    }
+    (out / "selection-snapshot.json").write_text(json.dumps([snapshot], sort_keys=True, separators=(",", ":")) + "\n")
+    print(f"select: the selection snapshot names {len(reached)} reached and {len(snapshot['not_selected'])} not "
+          f"selected of {len(every)} tests, base {args.base}", file=sys.stderr)
 
 
 def is_seconds(value):

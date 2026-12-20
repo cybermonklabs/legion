@@ -330,6 +330,7 @@ var resultsActionTailnetPairs = map[string]map[string]string{
 	"pull_request": {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
 	"merge_group":  {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
 	"schedule":     {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
+	"push":         {"oauth-client-id": "staging-push-client", "audience": "tailnet.example.test/dispatch-results-staging"},
 }
 
 // configOf is the config a job passes from its DISPATCH_RESULTS secret, for project at the
