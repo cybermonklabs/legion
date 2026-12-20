@@ -45,7 +45,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 | `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
+| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`, less `named-opt-in` unless the dispatch sets the `named-opt-in` input |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
@@ -68,6 +68,7 @@ The run follows the group route's rules: `private-names` runs on its first attem
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
+`-f named-opt-in=true` adds the class's tests tagged `named-opt-in`, which a dispatch that names a job otherwise leaves out.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
@@ -202,6 +203,7 @@ The table never places a test and no step holds the tag to it: the selector read
 `merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+`named-opt-in` keeps a test whose run costs a dispatch more than its class's other tests off a dispatch that names its job, unless the dispatch sets the `named-opt-in` input; group and full routes keep it, and `targets` names each such test it leaves out in a notice.
 The pull-request and references browser shards are selected by graph reach on pull requests whose [gate](#the-pull-request-gate) lets them test and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.

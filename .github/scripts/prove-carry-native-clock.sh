@@ -52,16 +52,16 @@ fi
 : "${TMPDIR:?set TMPDIR to runner scratch}"
 : "${HOME:?preserve the runner HOME and its native Bazel caches}"
 : "${BAZELISK_HOME:?native clock requires BAZELISK_HOME, the Bazelisk launcher cache}"
-: "${CARRY_NATIVE_CLOCK_HEAD_SHA:?pass the exact event head SHA}"
-[[ $CARRY_NATIVE_CLOCK_HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo 'native clock head must be 40 lowercase hex digits' >&2; exit 2; }
-[[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]] || { echo 'native clock requires the Bazel test budget TEST_TIMEOUT in seconds' >&2; exit 2; }
-[[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed deadline in epoch seconds' >&2; exit 2; }
-# TEST_TIMEOUT alone does not count the time spent before the script starts, so the script bounds
-# its own work by the fixed deadline, keeping 60 seconds for its events and receipts.
+: "${TEST_SRCDIR:?run it as the Bazel test //tools/moves/cmd/legion-carry:native_clock_test, whose runfiles hold the source it builds}"
+: "${TEST_TARGET:?run it as the Bazel test whose runfiles hold the source it builds}"
+# The target's deadline (bazel/sh/deadline.sh) stops the whole run at LEGION_DEADLINE_END; the
+# script ends its own work 60 seconds before it, to keep its events and receipts.
+[[ ${LEGION_DEADLINE_END:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires LEGION_DEADLINE_END, the end of its target deadline in epoch seconds' >&2; exit 2; }
+deadline=$LEGION_DEADLINE_END
 # time_left <step> <seconds>: fail by name unless <seconds> still fit before <step>, and leave the
 # seconds that fit in $left.
 time_left() {
-  left=$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s) - 60))
+  left=$((deadline - $(date +%s) - 60))
   [ "$left" -ge "$2" ] || {
     echo "native clock requires remaining job budget before $1: ${left}s left before the fixed deadline after the 60s evidence margin, $2s needed" >&2
     exit 1
@@ -145,7 +145,9 @@ mkdir "$scratch/bin" "$scratch/real-tools" "$scratch/wrappers" "$scratch/source"
 export CARRY_NATIVE_CLOCK_TOOLS="$scratch/real-tools"
 export CARRY_NATIVE_CLOCK_POLICY="$scratch/native.bazelrc"
 export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
-printf 'build --jobs=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
+# Local actions run two CPUs at a time, which bounds a cold run's compiles; --jobs stays the home
+# rc's, so remote cache lookups, which use no local CPU, wait in parallel.
+printf 'build --local_resources=cpu=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
 cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
 cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
 # The runner's HOME remains intact. The scenario requires its repository-cache configuration and
@@ -172,17 +174,26 @@ for tool in git go bazel buildozer buildifier legion-carry native-go sha256sum; 
 done
 export PATH="$scratch/wrappers:$PATH"
 
+# The source is this test's runfiles: the tools module, and the Envoy go.mod that tools/go.mod's
+# replace makes Go read to load the graph. Building what the test declares is what lets a change
+# to any of it reach the test through Bazel's graph.
+runfiles=$TEST_SRCDIR/_main
+cp -RL "$runfiles/tools" "$scratch/source/tools"
+# Bazel also links the test's own executable into its runfiles, at its label's path.
+own=${TEST_TARGET#//}
+rm -- "$scratch/source/${own/://}"
+mkdir -p "$scratch/source/packages/envoy"
+cp -L "$runfiles/packages/envoy/go.mod" "$scratch/source/packages/envoy/go.mod"
 git -C "$scratch/source" init -q
-git -C "$scratch/source" remote add origin https://github.com/cybermonklabs/legion.git
-git -C "$scratch/source" config remote.origin.promisor true
-git -C "$scratch/source" config remote.origin.partialclonefilter blob:none
-# tools/go.mod replaces Envoy with ../packages/envoy, and Go reads that go.mod to load the graph.
-git -C "$scratch/source" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
-bounded 'the head fetch' git -C "$scratch/source" fetch --depth=1 --filter=blob:none --no-tags origin "$CARRY_NATIVE_CLOCK_HEAD_SHA"
-bounded 'the head checkout' git -C "$scratch/source" checkout -q --detach FETCH_HEAD
-git -C "$scratch/source" rev-parse HEAD 'HEAD^{tree}' > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
-[ "$(git -C "$scratch/source" rev-parse HEAD)" = "$CARRY_NATIVE_CLOCK_HEAD_SHA" ]
-git -C "$scratch/source" diff --exit-code "$CARRY_NATIVE_CLOCK_HEAD_SHA" --
+git -C "$scratch/source" add -A
+# Git's object ids of the copied tools tree and Envoy go.mod, the bytes this run builds: where a
+# job's checkout holds a commit unedited, they equal <commit>:tools and <commit>:packages/envoy/go.mod.
+source_tree=$(git -C "$scratch/source" write-tree)
+git -C "$scratch/source" rev-parse "$source_tree:tools" "$source_tree:packages/envoy/go.mod" > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
+# The scenario runs as it runs by hand, outside a Bazel test: with TEST_SRCDIR set, testrepo builds
+# no legion-carry and wants the binary of a go_test's data, and with TEST_TMPDIR set, the nested
+# Bazel puts its output root there.
+unset "${!TEST_@}" "${!RUNFILES_@}" "${!GTEST_@}" TESTBRIDGE_TEST_ONLY XML_OUTPUT_FILE JAVA_RUNFILES PYTHON_RUNFILES
 go version > "$CARRY_NATIVE_CLOCK_OUTPUTS/go-version.txt"
 go env -json GOVERSION GOROOT GOTOOLCHAIN GOOS GOARCH GOFLAGS GOWORK GOPROXY GOSUMDB GOCACHE GOMODCACHE GOPATH \
   > "$CARRY_NATIVE_CLOCK_OUTPUTS/go-policy.json"
@@ -266,14 +277,10 @@ done
 control fixture-source 'native clock requires LEGION_TEST_BAZEL_GRAPH: fixture source is not set' LEGION_TEST_BAZEL_GRAPH=
 control cache-configuration 'native clock requires cache configuration: ' "HOME=$scratch/controls/home"
 # Native Go events must prove the one named scenario executed, rather than accepting a
-# successful package build, an empty selection or a prerequisite skip. Use the smaller of
-# the remaining target budget and the fixed deadline, less 60 seconds for events and
-# receipts.
-remaining=$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))
-budget=$((TEST_TIMEOUT - SECONDS))
-[ "$budget" -le "$remaining" ] || budget=$remaining
-budget=$((budget - 60))
-[ "$budget" -gt 0 ] || { echo 'native clock requires remaining job/target budget: setup and controls left no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
+# successful package build, an empty selection or a prerequisite skip. Its Go timeout is what is
+# left before the deadline, less 60 seconds for events and receipts.
+budget=$((deadline - $(date +%s) - 60))
+[ "$budget" -gt 0 ] || { echo 'native clock requires remaining target budget: setup and controls left no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
 status=0
 # A background subshell is not a process-group leader in this non-interactive shell:
 # setsid runs in place, so the waited PID is also the scenario's process-group ID.
@@ -292,5 +299,6 @@ if [ "$status" -ne 0 ] || ! jq -se '
   echo 'native clock failed: inspect native-clock/native-events.* and commands/ in undeclared outputs' >&2
   exit 1
 fi
-git -C "$scratch/source" diff --exit-code "$CARRY_NATIVE_CLOCK_HEAD_SHA" --
+git -C "$scratch/source" add -A
+[ "$(git -C "$scratch/source" write-tree)" = "$source_tree" ] || { echo 'native clock failed: the scenario changed the source it built' >&2; exit 1; }
 echo 'native clock: TestNativeClockBuild passed; child receipts are in native-clock/'

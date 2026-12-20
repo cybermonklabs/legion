@@ -16,6 +16,7 @@ The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-target
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
 A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it, and the tag alone places it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
+A dispatch that names a job leaves out the tests tagged `named-opt-in` unless it sets the `named-opt-in` input.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A test finds the host's programs on the caller's `PATH` and runs under a `HOME` of its own, as `.bazelrc` sets both.
 A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from below Bazel's output base, which on Linux is by default inside the caller's real `HOME`, refuses the caller's own mise config as untrusted, and a test on a developer's machine that ran one would fail where CI's passes.

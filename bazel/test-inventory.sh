@@ -104,7 +104,7 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
-tools/moves/cmd/legion-carry/nativeclock_test.go no job runs it today: the scenario behind //go:build nativeclock, which .github/scripts/prove-carry-native-clock.sh compiles with go test -c -tags nativeclock and runs by hand (tools/moves/README.md, "Native clock build")
+tools/moves/cmd/legion-carry/nativeclock_test.go the scenario behind //go:build nativeclock, which //tools/moves/cmd/legion-carry:native_clock_test runs: .github/scripts/prove-carry-native-clock.sh compiles it from the runfiles of that target with go test -c -tags nativeclock (tools/moves/README.md, "Native clock build")
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand

@@ -54,7 +54,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
+     keeps only the named job's class, slow and merge-group-placement included, and leaves out the
+     tests tagged named-opt-in unless the dispatch sets ci.yaml's named-opt-in input
+     (CI_NAMED_OPT_IN=true), naming each one it leaves out in a notice. A ci-step test is
      kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
@@ -181,6 +183,9 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 # server built without an extension): it runs only by hand, so no route selects it, and no CI run
 # reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
 CI_EXCLUDED_TAG = "ci-excluded"
+# A test whose run costs a named dispatch more than its class's other tests: the group and full
+# routes keep it, and a named dispatch runs it only when it asks (ci.yaml's named-opt-in input).
+NAMED_OPT_IN_TAG = "named-opt-in"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
@@ -385,7 +390,7 @@ def population(universe):
                      f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
 
 
-def left_out(tags, route, job="", event=None):
+def left_out(tags, route, job="", event=None, opt_in=False):
     """Why the route leaves out a test with these tags, or None where it selects it."""
     for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
@@ -400,6 +405,8 @@ def left_out(tags, route, job="", event=None):
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
         return f"the {class_of(tags)} class, not {job}'s"
+    if route == "named" and NAMED_OPT_IN_TAG in tags and not opt_in:
+        return NAMED_OPT_IN_TAG
     return None
 
 
@@ -820,6 +827,8 @@ def select(args):
     stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
+    asked_for = []
+    opt_in = named_opt_in()
     rules = {**tests, **steps}
     for label in sorted(rules):
         tags = rules[label]["tags"]
@@ -837,7 +846,10 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
+        why = left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME"), opt_in)
+        if why == NAMED_OPT_IN_TAG:
+            asked_for.append(label)
+        if why:
             continue
         if args.route == "release" and klass != "x86_64":
             raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
@@ -857,6 +869,11 @@ def select(args):
             readers.append(label)
         if klass == "browser":
             expected.append(browser_identity(label, tags))
+
+    if asked_for:
+        print(f"::notice::{args.job}: {len(asked_for)} test{'' if len(asked_for) == 1 else 's'} tagged "
+              f"{NAMED_OPT_IN_TAG} {'runs' if len(asked_for) == 1 else 'run'} on a named dispatch only when it sets "
+              f"named-opt-in: {', '.join(asked_for)}", file=sys.stderr)
 
     selected = [label for labels in chosen.values() for label in labels]
     reach, inherited = data_reach(selected, tests)
@@ -1000,6 +1017,14 @@ def select(args):
               file=sys.stderr)
     source = str(TIMES) if table is not None else f"default estimates (no {TIMES})"
     print(f"partition: packed by expected work using {source}", file=sys.stderr)
+
+
+def named_opt_in():
+    """Whether the dispatch asked for its class's named-opt-in tests: ci.yaml's named-opt-in input."""
+    value = os.environ.get("CI_NAMED_OPT_IN", "")
+    if value not in ("", "true", "false"):
+        raise Refusal(f"CI_NAMED_OPT_IN is {value!r}; want true, false or empty")
+    return value == "true"
 
 
 def is_seconds(value):
