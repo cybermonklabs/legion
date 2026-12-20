@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/BlockTokenChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "document": {
+      "$ref": "#/components/schemas/TokenChange"
+    }
+  },
+  "required": [
+    "document",
+    "blocks"
+  ],
+  "type": "object"
+}

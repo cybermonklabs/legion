@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `dispatch reject-suggestion` holds the reject of a suggestion tied to text to the document's
+  token, read just before the write, on `POST /api/v2/comments/{id}/rejections`. Dispatch then
+  writes the document's next version in the reject's own request, refusing kept text a concurrent
+  change removed first (`409 EDIT_LOST_TO_CONCURRENT_CHANGE`), and refuses the reject where the
+  document changed between that read and the write (`409 PRECONDITION_FAILED`). The reject of an
+  unanchored suggestion goes to `POST /api/v1/comments/{id}/reject` as before. The client takes a
+  `404 NO_ROUTE` answer on an `/api/v2` path, as a build without the route gives it, as no route,
+  and sends the request again, as it does a `404 NOT_FOUND` "no route for …" elsewhere.
+time: 2026-12-19T03:35:47Z
+custom:
+  Issue: INFRA-5567
