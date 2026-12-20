@@ -1,11 +1,9 @@
 name: CI (main bypass check)
 
 # The backstop for a commit that reached main without the merge queue: an administrator's merge, a
-# direct push, a ruleset bypass. ci.yaml runs on no push
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why), and its
-# daily scheduled run tests such a commit only when it next runs, and GitHub can start that run
-# hours after its cron time; it tests main's tip then
-# (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names); this check
+# direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
+# before it lands, and its daily scheduled run tests such a commit only when it next runs, and
+# GitHub can start that run hours after its cron time; it tests main's tip then; this check
 # tests it at its push. On every push to main this workflow reads the push's head alone and decides
 # whether the merge queue tested it, it ends a passing merge-train group's landing, it is the
 # squash commit of a pull request the merge bot landed, or it is the squash commit of a member of
@@ -63,11 +61,12 @@ jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
     # The checkout, the decision's reads (two at the push's head, a page of its pull requests for
-    # each hundred and a merge-bot read at each one's head, a page of dispatch runs for each
-    # hundred, a ci-ok read for each run of the head's tree, an artifact download and a history
-    # fetch for each group dispatch, the head's own history, and, for a head whose message names
-    # one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history), and
-    # at most one dispatch.
+    # each hundred, and a merge-bot read and a two-commit fetch at each one's head, a page of
+    # dispatch runs for each hundred, a ci-ok read for each run of the head's tree, an artifact
+    # download and a history fetch for each group dispatch, the head's own history, and, for a head
+    # whose message names one run in a Train-Run trailer, that run's read, its ci-ok read and its
+    # head's history and the push's head's, each fetched as deep as it takes them to meet, at most
+    # six fetches of each up to 3,200 commits without trees), and at most one dispatch.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -110,6 +109,9 @@ jobs:
           # base compare main's tip with it (ci.yaml's migration-base input), so an edit any
           # commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
+          # The most commits the read of a Train-Run run's head's history, and of this push's head's,
+          # goes to; the decision names it when a run's history read to it holds no commit of main's.
+          TRAIN_HISTORY_LIMIT: 3200
         run: |
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
@@ -129,8 +131,9 @@ jobs:
           export CI_OK
           # The pull requests GitHub associates with the head, for the merge bot's route and for a
           # train squash's Train-Member trailer, each with every merge-bot check run at its own
-          # head. The version is named because 2026-03-10 removed merge_commit_sha from pull
-          # requests, which the decision matches to the head.
+          # head and that head's parents, which name the member head of a pin the merge bot's
+          # lander merged from. The version is named because 2026-03-10 removed merge_commit_sha
+          # from pull requests, which the decision matches to the head.
           HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
           head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
           : > "$head_pulls_rows"
@@ -145,14 +148,22 @@ jobs:
               "repos/$GITHUB_REPOSITORY/commits/$pull_head/check-runs?check_name=merge-bot&filter=all&per_page=100" \
               --jq '.check_runs[] | {id, name, conclusion, appId: .app.id}')
             merge_bot=$(jq -sc . <<<"$merge_bot")
-            jq -nc --argjson pull "$pull" --argjson merge_bot "$merge_bot" '$pull + {mergeBot: $merge_bot}' >> "$head_pulls_rows"
+            # Two commits deep, so the head is no shallow edge and git names its parents; a head
+            # GitHub no longer serves has none.
+            head_parents='[]'
+            if git fetch --quiet --no-tags --filter=tree:0 --depth=2 origin "$pull_head" </dev/null; then
+              head_parents=$(git log -1 --format=%P "$pull_head" | jq -Rsc '[splits("\\s+") | select(. != "")]')
+            fi
+            jq -nc --argjson pull "$pull" --argjson merge_bot "$merge_bot" --argjson parents "$head_parents" \
+              '$pull + {mergeBot: $merge_bot, headParents: $parents}' >> "$head_pulls_rows"
           done <<<"$pulls"
           jq -s '.' "$head_pulls_rows" > "$HEAD_PULLS_FILE"
           export HEAD_PULLS_FILE
-          # first_parents <commit>: the commit and the 99 under it, first parents only, by sha and
-          # tree, as JSON; what the commits fetched with --depth=100 hold.
+          # first_parents <commit> [<n>]: the commit and the n - 1 under it, 100 unless given,
+          # first parents only, by sha and tree, as JSON; what the commits fetched with
+          # --depth=<n> hold.
           first_parents() {
-            git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
+            git log --first-parent -n "${2:-100}" --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
           }
           # group_history <commit>: as first_parents, with each commit's parents too, which rule B
           # reads to count the pull requests an octopus merge lands one squash commit each for.
@@ -237,14 +248,40 @@ jobs:
               fi
               train_history='[]'
               train_ci_ok='[]'
+              # train_parents <n>: the run's head and the n - 1 commits under it, first parents
+              # only, each with its parents, as JSON.
+              train_parents() {
+                git log --first-parent -n "$1" --format='%H %P' "$train_head" |
+                  jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]'
+              }
               if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$train_head" </dev/null; then
-                train_history=$(git log --first-parent -n 100 --format='%H %P' "$train_head" |
-                  jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]')
+                # The run's head's history is read down to the first commit the push's head's
+                # history holds, the train's base on main. The merges above that base are the
+                # run's members, one each, and the push's head is a member's squash above the
+                # same base, so the read goes as deep as the run's members are many, not a fixed
+                # 100. From 100, each round doubles both reads, the run's head's and the push's
+                # head's, until they meet, or until TRAIN_HISTORY_LIMIT commits, a train larger
+                # than any landed (a window holds about 220), past which no base is found and the
+                # push gets a run. A deeper fetch of either head also lifts any shallow edge an
+                # earlier fetch left on its line.
+                depth=100
+                train_history=$(train_parents "$depth")
+                while ! jq -e --slurpfile main "$HEAD_HISTORY_FILE" \
+                  '[$main[0][].sha] as $on_main | any(.[]; .sha | IN($on_main[]))' <<<"$train_history" >/dev/null &&
+                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ]; do
+                  depth=$((depth * 2 > TRAIN_HISTORY_LIMIT ? TRAIN_HISTORY_LIMIT : depth * 2))
+                  git fetch --quiet --no-tags --filter=tree:0 --depth="$depth" origin "$train_head" "$HEAD_SHA" </dev/null || break
+                  train_history=$(train_parents "$depth")
+                  first_parents "$HEAD_SHA" "$depth" > "$HEAD_HISTORY_FILE"
+                done
                 train_ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$train_head/check-runs?check_name=$train_ci_ok_name&filter=all&per_page=100" \
                   --jq "[.check_runs[] | select(.check_suite.id == $train_suite) | {name, conclusion}]")
               fi
-              jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson history "$train_history" \
-                '$run + {ciOk: $ci_ok, history: $history} | del(.checkSuiteId)' > "$TRAIN_RUN_FILE"
+              # The history goes through a file: read to the limit it is several hundred KB, over
+              # the 128 KiB Linux takes for one argument.
+              printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
+              jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                '$run + {ciOk: $ci_ok, history: $history[0]} | del(.checkSuiteId)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
             else

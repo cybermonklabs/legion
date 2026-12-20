@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test, tool_step_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -9,9 +9,13 @@ with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages 
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
+with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
-with-tools.sh loads into the test's Docker before it runs the test.
+with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
+memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
+the largest process of its tree passes the cap (race_memory_attributes).
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -33,7 +37,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -79,6 +83,15 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
+    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
+    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
+    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
+    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    "playwright_chromium": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_chromium_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -117,8 +130,9 @@ TOOLS = {
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys.
-    "tmux": struct(path = ["@tmux//:tmux"]),
+    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
+    # pi-envoy's tmux place test reads the tmux it runs from.
+    "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
@@ -126,6 +140,10 @@ TOOLS = {
     # mikefarah's yq (.github/ci-tools.yaml's yq row), which the harnesses that read a workflow's
     # YAML with it run in place of the runner's.
     "yq": struct(path = ["//bazel/tools:yq"]),
+    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
+    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
+    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
+    "watchman": struct(path = ["//bazel/tools:watchman"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -207,13 +225,32 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
+# The sampler of a target's memory cap, which with-tools.sh runs the wrapped test under.
+_RACE_MEMORY = "//bazel/tools:race_memory.py"
+
+def race_memory_attributes(limit_kb):
+    """The data and env with which with-tools.sh runs a test under race_memory.py with the cap
+    limit_kb, in kB: the test fails when the largest process of its tree passes it, also when
+    every test passed. None gives none. The cap is in the test's env, so its key."""
+    if limit_kb == None:
+        return struct(data = [], env = {})
+    if type(limit_kb) != "int" or limit_kb <= 0:
+        fail("race_memory_limit_kb %r: a memory cap is a whole number of kB above 0" % (limit_kb,))
+    return struct(
+        data = [_RACE_MEMORY],
+        env = {
+            "LEGION_RACE_MEMORY": "$(rlocationpath %s)" % _RACE_MEMORY,
+            "RACE_MEM_LIMIT_KB": str(limit_kb),
+        },
+    )
+
 # The script that starts the Docker a requires-docker test gets and closes the network around it
 # (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
 # so a change to the rules or to the daemon's settings reruns every such test, the canary of that
 # contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
@@ -232,13 +269,18 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
     setting), as nothing outlives a test target but what it started, and the reaper's own image
     would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key."""
+    and the daemon's settings are in its key.
+
+    race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
+    (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
-    if not tools and not images:
-        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
+    if not tools and not images and race_memory_limit_kb == None:
+        fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
+    test_env.update(capped.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
@@ -253,22 +295,28 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
         env = test_env,
         tags = tags,
         cacheable = cacheable,
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, checkout = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
-    runfiles' main tree copied into real files, the harness run there by its own path), under
-    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. parts and
-    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
-    src, and the variable each part reads its deadline from. A tool's own repository is not
-    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
-    (with_tools_test), with tools = [] where it runs no tool."""
+    runfiles' main tree copied into real files, the harness run there by its own path), or with
+    checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
+    tools first on PATH and sets their variables before the run.
+    src is a file of this package; data, every file it reads; args, its arguments. checkout,
+    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
+    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
+    list its parts, each one call of src; and the variable each part reads its deadline from. A
+    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
+    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    if checkout and parts:
+        fail("%s: checkout and parts are two runners; a harness takes one" % name)
+    if checkout and "no-sandbox" not in tags:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
@@ -277,10 +325,30 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
-        test = "//bazel/sh:harness.sh",
+        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+    """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
+    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
+    the tools first on PATH and sets their variables before the step. command, directory, data,
+    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
+    bounds the whole run (with_tools_test)."""
+    if "no-sandbox" not in tags:
+        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:checkout.sh",
+        tools = tools,
+        args = step_args(command, directory),
+        data = data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
