@@ -542,7 +542,8 @@ jobs:
       # and the envoy module's command builds: callout_check_stack_test's stack,
       # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
       # Dispatch server. Restored before setup-bazel and any module download, and passed at one
-      # fixed path (GOCACHE in the leg's runtime.bazelrc).
+      # fixed path (GOCACHE in the leg's runtime.bazelrc). All are external, so a pull request's
+      # leg restores none of these (ci-leg.sh restores' host-go says why).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
       - if: steps.restores.outputs.host-go == 'true'
