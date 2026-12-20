@@ -5,6 +5,11 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
+# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: docs_test skips it and docs_measurements_test, tagged manual, runs it by
+# hand, so no CI run reports its skip as a pass.
+MEASUREMENTS = ["TestStatementTimings"]
+
 go_library(
     name = "docs",
     srcs = [
@@ -538,7 +543,7 @@ go_test(
     # docs_block_path_test, since it runs go.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -636,6 +641,22 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "docs_measurements_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The first two groups of the package's tests (test_groups.bzl) under the race and cleanup

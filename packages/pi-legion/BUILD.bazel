@@ -328,8 +328,10 @@ _ROW_PROGRAMS_ENV = dict(
 # test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
 # an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
 # service, a nats-server with no JetStream as CI's job service was, which the panes' Envoy
-# extension and the relay rows read as LEGION_TEST_NATS_URL. Its inputs leave out the daemon's and
-# Envoy's Go and the rig's programs, so a change to those alone serves it from the cache.
+# extension and the relay rows read as LEGION_TEST_NATS_URL, and on a nats_jetstream service, whose
+# server (LEGION_TEST_NATS_URLS) the two stream cases of controller-start-omp.test.ts need and fail
+# under GITHUB_ACTIONS without. Its inputs leave out the daemon's and Envoy's Go and the rig's
+# programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
     timeout = "eternal",
@@ -341,7 +343,10 @@ bun_test(
     git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
-    services = ["nats"],
+    services = [
+        "nats",
+        "nats_jetstream",
+    ],
     tags = [
         "cpu:4",
         "x86_64",
