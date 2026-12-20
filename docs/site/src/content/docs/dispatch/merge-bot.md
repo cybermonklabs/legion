@@ -319,11 +319,26 @@ normalized-error or test-name matching.
 Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
 unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
 targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
+A target that failed to build names no member where the file marks its failure class as
+infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
+Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
+(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
+sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
+adds later. A member's own compile
+error still names that member, and the comment on its issue prints the failing action's log line.
+One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
+leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
+reads every target of the verdict for it, before it leaves out a target whose inputs did not read
+whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
+ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
+that did not test it.
 
 The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
-holds `failed-targets.json`. `ci.yaml` does not upload one yet, so today every red run's cause is
-unknown: the group splits, and a one-unit group ends `unknown`. `leaves` and `lands` start only
-when `ci.yaml`'s legs upload that file (#9728). Flaky-test retries need each failed target's input
+holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
+staging run, after a failed verdict (`.github/ci-notes/ci-job-test-arm64.md`, "The failed
+targets"); a red run with no such file has an unknown cause. Flaky-test retries need each failed target's input
 keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
 and setup-only work runs again without the file, since the job listing alone shows those.
 
