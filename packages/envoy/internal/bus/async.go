@@ -527,9 +527,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			nats.ExpectedStreamHdr: {Stream},
 		},
 	}
-	if err := w.checkPayload(msg); err != nil {
-		return nil, err
-	}
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
 	if err != nil {
