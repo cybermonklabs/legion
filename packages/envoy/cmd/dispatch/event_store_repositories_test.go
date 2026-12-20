@@ -47,27 +47,33 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 			"user": map[string]any{"login": "olga"}, "html_url": "https://github.com/" + repository + "/pull/7#r99",
 			"submitted_at": "2026-12-18T10:00:00Z", "commit_id": sha},
 	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request_review", Delivery: "guid-review-" + tag, EventID: "evt-review-" + tag, Body: review}, "@legion")
+	decode := func(event string, body map[string]any) ([]byte, contracts.GithubEvent) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := contracts.DecodeGithubEvent(event, raw)
+		if err != nil {
+			t.Fatalf("the receiver refuses the %s body: %v", event, err)
+		}
+		return raw, decoded
+	}
+	_, reviewBody := decode("pull_request_review", review)
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "pull_request_review", Delivery: "guid-review-" + tag, EventID: "evt-review-" + tag, Body: reviewBody}, "@legion")
 	if len(envelopes) == 0 {
 		t.Fatalf("contracts.GithubEnvelopes built nothing for a review on %s", repository)
 	}
 	job := map[string]any{"action": "completed", "repository": repo,
 		"workflow_job": map[string]any{"id": 501, "run_id": 77, "run_attempt": 1, "name": "the job of " + repository, "workflow_name": "CI",
 			"head_branch": "a branch of " + repository, "head_sha": sha, "status": "completed", "conclusion": "success"}}
-	raw, err := json.Marshal(job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: job}
-	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: job}
+	raw, jobBody := decode(contracts.GithubWorkflowJob, job)
+	jobInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-job-" + tag, EventID: "evt-job-" + tag, Body: jobBody}
+	markerInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "guid-marker-" + tag, EventID: "evt-marker-" + tag, Body: jobBody}
 	run := map[string]any{"action": "completed", "repository": repo,
 		"workflow_run": map[string]any{"id": 6600, "run_attempt": 1, "workflow_id": 901, "name": "CI", "path": ".github/workflows/ci.yaml",
 			"event": "push", "status": "completed", "conclusion": "success", "head_branch": "a branch of " + repository, "head_sha": sha}}
-	rawRun, err := json.Marshal(run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: "guid-run-" + tag, EventID: "evt-run-" + tag, Body: run}
+	rawRun, runBody := decode(contracts.GithubWorkflowRun, run)
+	runInput := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: "guid-run-" + tag, EventID: "evt-run-" + tag, Body: runBody}
 	var rows []string
 	add := func(stream string, envelope contracts.Envelope) {
 		body, err := json.Marshal(envelope)
