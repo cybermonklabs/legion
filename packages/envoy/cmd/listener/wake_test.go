@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -272,7 +273,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != keyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+		if item.EventID != rolenotice.KeyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
 			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
 				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
 		}

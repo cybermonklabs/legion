@@ -1,6 +1,6 @@
 ---
 title: "Envoy: how events reach Dispatch, Legion and the agents"
-description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
+description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the notices of a role message Envoy did not deliver, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
 sidebar:
   label: Envoy
   order: 9
@@ -857,15 +857,66 @@ Whether a session is delivered to through its own consumer, read from its row: `
 listener registers. It is the empty string for an entry an earlier listener left on the core
 path, and the key is missing altogether on a listener older than the field.
 
+## Notices of a role message Envoy did not deliver
+
+Envoy reserves two subjects under its kept lane, `notifications.envoy.kept.>`, for notices that a
+role message it kept ended undelivered: `notifications.envoy.kept.daemon.<PROJECT>.<role>`, a
+notice to the Legion daemon of project `<PROJECT>` about a message to that role, and
+`notifications.envoy.kept.session.<project>.<sid>`, a notice to a session. The stream stores both,
+as it stores the whole kept lane, and like the rest of the lane they are Envoy's own: no session
+may subscribe to them, the publish route refuses them, and no session's consumer takes them. A
+reader takes a notice's project from the token after `daemon.` or `session.` alone, never from the
+role or the session id. Nothing publishes on either subject yet: both are for a role service this
+release does not include, and nothing reads the session subject. The daemon of each project reads
+its own subject through its fourth durable consumer
+([below](#the-nats-grant-a-legion-daemon-needs)).
+
+Each notice has one id, `role-expired:<publication id>:<nonce>`. The id is opaque: a reader
+applies a notice once by the whole id and parses none of it, so two notices about one message that
+differ only in the nonce are two notices. A notice to the daemon carries the id in its stored
+message's `Nats-Msg-Id` header, and so does such a notice to Dispatch on a role's expiry subject,
+`notifications.envoy.kept.expired.<role>`; the `dedupe_key` of either body stays the key of the
+original message. A notice to a session is a dead letter from source `envoy` on the sender's agent
+subject, as the listener's own are ([above](#topics-and-subscriptions)), with the id as both its
+`event_id` and its `dedupe_key`, so the session's client applies it once by its `event_id`.
+
+A notice names one of three reasons, an open set: `expired`, the message's keep ended with no
+session taking it; `lost`, Envoy lost the message and will not deliver it; and
+`recipient_refused`, the session that held the role took the message and refused it. The daemon
+acts only on a notice whose original message is a notice its own outbox sent to an architect of
+its project, and by the reason alone. For `lost` it queues its notice again, as it does after a
+forward the listener could not make (`delivery_failed`), with the same delays and the same limit
+on copies. For `expired` and `recipient_refused` it queues nothing and ends its notice undelivered
+with one warning, `outbox notice ended undelivered: Envoy reported it <reason>`. A reason it does
+not know is logged once at warning, `outbox notice report of a reason this daemon does not know:
+nothing is queued again and nothing ends`, with the reason and the original message's dedupe key;
+nothing else happens, and the notice is acknowledged, so the next one goes on. An exception on
+`notifications.envoy.exceptions.notifications.role.>` whose reason the daemon does not know is
+logged the same way and changes nothing. The daemon applies each notice in the transaction that
+marks its id applied, and acknowledges it only once that transaction has committed, so a notice
+delivered again after a restart is applied once.
+
+A notice can carry `read_state`, an open string, beside its reason. Present, it says that Envoy
+cannot tell whether the message was read before it ended: `unknown` marks a message Envoy
+imported, or one it recovered whose earlier receipt may be lost. Absent, the notice is the
+ordinary one. Readers keep a present value as it came, the empty string included. It never
+changes an outcome: the daemon acts on the reason whatever `read_state` says, and names the value
+beside the reason on the line it writes. A dead letter that carries it says that Envoy cannot tell
+whether a session read or handled the message, and does not say that no session held the role.
+
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
-consumer per project for each: `legion-go-<project>-dispatch` (filtering
+Legion's daemon reads Dispatch, GitHub and listener events, and Envoy's notices to it, from the
+stream through four durable consumers per project: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
-subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+subject) and
+`legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
+[above](#notices-of-a-role-message-envoy-did-not-deliver)). Each takes explicit
+acknowledgements: the daemon acknowledges a message once it has handled it.
+The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
+role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
@@ -949,9 +1000,10 @@ A release that renames one of the daemon's consumers adds the old name to those 
 delete goes into the grant before that release reaches the daemon.
 
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
+not just the daemon's four: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
+consumers included, so only each daemon's own filter keeps another project's notices from it. It
+can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
@@ -965,8 +1017,9 @@ delete, and `permissions` names the table's entries with that delete; a user set
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
 running the daemon's consumers under exactly that grant, against a real server, and watching for a
-refusal: create them all, restart onto them, have Dispatch and GitHub events
-acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
+refusal: create them all, restart onto them, have Dispatch and GitHub events, a wake report and a
+stored notice acknowledged, and read their lag as `legion state` does. The daemon logs every
+refusal at error as
 `NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
 subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
 proof against the server images the hub runs, and `docs/kubernetes.md` says how the daemon's

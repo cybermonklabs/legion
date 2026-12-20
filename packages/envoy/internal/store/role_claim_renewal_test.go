@@ -39,7 +39,7 @@ func TestAClaimThisBuildWritesNamesItsHoldersProcessAndWhenItLastAnswered(t *tes
 		holder = "ses_claiming_process"
 	)
 	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 
@@ -80,7 +80,7 @@ func TestAClaimIsStampedAtTheRegistrationTimeItsRequestWrote(t *testing.T) {
 	registered := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
 	reg.now = func() time.Time { return registered.Add(stall) }
 	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, RegisteredAt: registered.UnixMilli()}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 
@@ -199,7 +199,7 @@ func renewedRoleClaim(t *testing.T, role, holder string) (*Registry, func(time.D
 	var elapsed atomic.Int64
 	reg.now = func() time.Time { return claimed.Add(time.Duration(elapsed.Load())) }
 	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
@@ -344,7 +344,7 @@ func renewableRoleClaim(t *testing.T, role, holder, instance string) (*Registry,
 		PreviousSessionID: roleClaimPredecessor,
 		Soft:              true,
 	}
-	if _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
@@ -379,7 +379,7 @@ func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 // row a registration's write of that same record returns.
 func renewRoleClaims(t *testing.T, reg *Registry, sessionID, instance string) (RoleRenewal, error) {
 	t.Helper()
-	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil)
+	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil, nil, nil)
 }
 
 // A registration by the very process a claim names moves that claim's renewal to the moment it
@@ -444,7 +444,7 @@ func TestARenewalIsStampedAtTheRegistrationTimeItsEntryWrote(t *testing.T) {
 	row := registeredRow(t, reg, holder)
 	renew := func(registered int64) RoleClaim {
 		t.Helper()
-		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil)
+		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil, nil, nil)
 		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) {
 			t.Fatalf("the renewal of registration time %d renewed %v with %v, want [%s] and no error", registered, renewal.Renewed, err, role)
 		}
@@ -534,7 +534,7 @@ func TestARenewalMovesNoClaimTheRegisteringProcessDoesNotHold(t *testing.T) {
 			advance(beat)
 
 			row := Interest{SessionID: tc.session, Topics: []string{contracts.RoleTopicPrefix + role}}
-			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil)
+			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("a renewal by %s of process %q: %v; want it to pass the claim over, not fail", tc.session, tc.instance, err)
 			}
@@ -569,7 +569,7 @@ func TestARenewalThatLosesItsCompareAndSwapWritesNothingAndIsNotRetried(t *testi
 		// A hard claim retries a conflict until it lands, so it lands under the renewal's read
 		// and the renewal's own update meets the bucket's refusal, not one this hook invented.
 		winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
-		if _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
+		if _, _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
 			t.Errorf("the claim that wins the race: %v", err)
 		}
 	}

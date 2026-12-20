@@ -80,6 +80,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
@@ -183,7 +184,9 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_notice_lanes_test.go",
         "kept_role_lanes_loss_test.go",
+        "kept_session_subject_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
@@ -196,6 +199,7 @@ go_test(
         "kv_keys_live_test.go",
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
+        "kv_marker_test.go",
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
@@ -270,6 +274,7 @@ go_test(
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
+        "role_notice_fixtures_test.go",
         "rooms_connection_test.go",
         "rooms_loss_test.go",
         "rooms_test.go",
@@ -348,6 +353,7 @@ go_test(
         "write_deadline_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
         # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
         "//packages/envoy:go.mod",  # keep
@@ -381,6 +387,7 @@ go_test(
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",

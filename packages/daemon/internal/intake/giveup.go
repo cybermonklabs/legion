@@ -589,7 +589,7 @@ func deliveredCount(metadata *jetstream.MsgMetadata) uint64 {
 // pass is what spares a message just acknowledged: the floor moves at its acknowledgement, and its
 // row's delete follows in the same handling, so by the next pass the row is gone. The lists are
 // kept in memory: a restart starts the count again. A sweep reads the ack floors of the durable
-// consumers names, on stream, and gives up under spec, in pool: the intake's three
+// consumers names, on stream, and gives up under spec, in pool: the intake's four
 // (Consumers.failureSweep), and the answer loop's hand-off consumer, which runs a sweep of its own
 // (Handoffs.Run).
 type failureSweep struct {
@@ -606,14 +606,14 @@ type sweptPass struct {
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
+// failureSweep is the sweep of the four durable consumers.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	return &failureSweep{spec: c.spec, pool: c.pool, stream: c.stream,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), keptConsumerName(project)}}
 }
 
-// sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
+// sweepFailures runs the sweep of the four durable consumers every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	return c.failureSweep().run(ctx, c.sweepEvery)
 }

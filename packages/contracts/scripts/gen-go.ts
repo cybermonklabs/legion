@@ -247,9 +247,11 @@ import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-e
 import { renderEnvoyFanoutGo } from "./gen-go-envoy-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -258,7 +260,10 @@ type ScalarKind = "string" | "integer" | "boolean";
 // The slice of JSON Schema that schemas/envelope.schema.json uses. A property with no `type` is
 // one whose values are not of a single JSON type, such as a mixed literal set; it names the Go
 // type holding it through `x-go-type`, which is hand-written beside the generated file and
-// validates itself.
+// validates itself. An optional string is a Go `string`, whose empty value `omitempty` leaves
+// out; one marked `x-empty-is-present` is one whose empty value its writer sent as a value of its
+// own, apart from leaving the field out, so it is a Go `*string` and a reader that passes the
+// envelope on keeps the difference.
 type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
@@ -269,6 +274,7 @@ type Prop = {
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-empty-is-present"?: boolean;
 };
 
 type Schema = {
@@ -1532,6 +1538,16 @@ function envelopeKind(prop: Prop, req: Set<string>, key: string) {
   // decides what the field reads off the wire and writes back, and validates itself.
   const goType = prop["x-go-type"];
   if (goType) return goType;
+  if (prop["x-empty-is-present"]) {
+    // Only an optional string with no lower bound on its length has an empty value that is
+    // present: a required field is never absent, and a minLength refuses the empty value.
+    if (prop.type !== "string" || req.has(key) || (prop.minLength ?? 0) > 0) {
+      throw new Error(
+        `${key} is x-empty-is-present, which only an optional string with no minLength takes`
+      );
+    }
+    return "*string";
+  }
   if (prop.type === "object") {
     const values = mapValues(prop);
     if (values) {
@@ -2072,6 +2088,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const roleClaimSchema = renderRoleClaimSchema();
 
 const outputs = [
   {
@@ -2133,6 +2150,16 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+    rendered: roleClaimSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+    rendered: renderRoleClaimGo(roleClaimSchema),
+    language: "go",
+  },
+  {
     path: resolve(
       import.meta.dir,
       "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
@@ -2186,6 +2213,11 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/fanout_generated.go"),
     rendered: renderEnvoyFanoutGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
+    rendered: renderEnvoyNativeRolesGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

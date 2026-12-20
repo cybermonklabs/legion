@@ -21,6 +21,12 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
+// KeptSessionSubjectPrefix begins the stored notices to sessions,
+// notifications.envoy.kept.session.<project>.<session>. It is declared here, in a package that
+// links no NATS, so the dead-letter builder (internal/rolenotice) reads it without the bus, and
+// bus.KeptSessionSubjectPrefix is this one.
+const KeptSessionSubjectPrefix = keptPrefix + "session."
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
 // isLiteral reports whether token names one value: it is neither empty nor a wildcard.
@@ -149,8 +155,15 @@ func init() {
 			}
 			return project, repo
 		}},
-		// The listener's kept role messages and their drain cursors, each a role lane's.
+		// The listener's kept role messages and their drain cursors, each a role lane's, and the
+		// stored notices to a project's daemon and to a session, each named under its project as
+		// the token after its kind (notifications.envoy.kept.daemon.<PROJECT>.<role>,
+		// notifications.envoy.kept.session.<PROJECT>.<session>): the project is that token alone,
+		// never read from the role or the session, and a name without both tokens names none.
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if (rest[0] == "daemon" || rest[0] == "session") && len(rest) >= 3 {
+				return projectOfToken(rest[1]), ""
+			}
 			if rest[0] == "for" && len(rest) >= 4 {
 				rest = rest[2:]
 			}

@@ -13,6 +13,9 @@ go_library(
         "legion_project_token_generated.go",
         "listenerwire.go",
         "recovery.go",
+        "role_claim.go",
+        "role_claim_generated.go",
+        "role_lane_exception.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -33,8 +36,11 @@ go_test(
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "notice_bodies_test.go",
         "outage_test.go",
         "recovery_live_test.go",
+        "role_claim_test.go",
+        "role_read_wire_test.go",
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
@@ -47,6 +53,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:all_files",  # keep
     ],
@@ -89,6 +97,7 @@ filegroup(
         "envelope_generated.go",
         "fanout_generated.go",
         "legion_project_token_generated.go",
+        "role_claim_generated.go",
     ] + glob([
         "testdata/catchup/*.json",
         "testdata/fanout/*.json",

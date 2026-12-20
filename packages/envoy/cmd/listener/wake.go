@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -91,7 +92,7 @@ const listenerReadyInterval = 5 * time.Minute
 //
 // Every report is stored under a key, which is its dedupe key and its shared copy's stream message
 // id, its project copy's being that key with the project's subject appended (bus.ForwardMsgID), and
-// its event id is made of that key (keyedEventID), so the stream, which keeps a message id for 72
+// its event id is made of that key (rolenotice.KeyedEventID), so the stream, which keeps a message id for 72
 // hours, stores one copy of a report on each subject however often it is sent and whoever sends
 // it: a retry, a redelivery's report, or another listener's. An agent wake's key names its message
 // by the message's dedupe key (agentWakeID), so the send route, at each of its exits, and every
@@ -455,7 +456,7 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 // wait between two attempts run on clk.
 //
 // Every attempt publishes the one envelope built below (wakeReportEnvelope), under key as its
-// dedupe key and its shared copy's stream message id and an event id made of key (keyedEventID):
+// dedupe key and its shared copy's stream message id and an event id made of key (rolenotice.KeyedEventID):
 // an attempt the stream stored and failed to acknowledge is answered as a duplicate at the next,
 // which stores no second copy, and so is a report whose key another report of the same message
 // stored first, the durable's agent wake of that message (agentWakeID). Either is logged as already
@@ -466,7 +467,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 		return
 	}
 	report.At = contracts.NowMillis()
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return
 	}
@@ -574,16 +575,16 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // the listener's clock, on the shared wake subject and on the wake subject of the project role's
 // token names (roleWakeProject): one attempt, each publish bounded by wakeReportAttemptBound on clk
 // and by lifetime, under the message id and the dedupe key of the interval now falls in
-// (sweptRoleWakeID), and an event id made from that key (keyedEventID), so the stream stores one
-// report for a role in each interval on each subject across every listener. A role of no project
-// is counted on withoutProject. A listener whose report the stream already held logs it as already
-// stored and not as published (logStoredWake). A report the stream did not store both copies of is
-// logged and not retried: the next sweep raises it again while no live session holds the role and
-// its kept lane still holds a copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole), and
-// meets its shared copy, if that was stored, as a duplicate. A report the bus refuses before it
-// sends anything, because the deployed stream does not capture a subject of it, as a read of its
-// subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
-// is such a report.
+// (sweptRoleWakeID), and an event id made from that key (rolenotice.KeyedEventID), so the stream
+// stores one report for a role in each interval on each subject across every listener. A role of
+// no project is counted on withoutProject. A listener whose report the stream already held logs
+// it as already stored and not as published (logStoredWake). A report the stream did not store both
+// copies of is logged and not retried: the next sweep raises it again while no live session holds
+// the role and its kept lane still holds a copy that wakes it (raiseKeptRoleWake,
+// keptLaneWakesItsRole), and meets its shared copy, if that was stored, as a duplicate. A report
+// the bus refuses before it sends anything, because the deployed stream does not capture a
+// subject of it, as a read of its subjects made for the publish confirms
+// (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a report.
 func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
 	if client == nil {
 		return
@@ -604,10 +605,10 @@ var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 // storeKeyedWake attempts once to store report under key on the shared wake subject and, where
 // project names one, on its project's (storeWakeCopies), each publish bounded by
 // wakeReportAttemptBound on clk and by lifetime. It uses key as both the shared copy's message ID
-// and the envelope's dedupe key, and an event id made of key (keyedEventID). The two success lines
-// distinguish a new report from one JetStream already holds (logStoredWake).
+// and the envelope's dedupe key, and an event id made of key (rolenotice.KeyedEventID). The two
+// success lines distinguish a new report from one JetStream already holds (logStoredWake).
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -370,7 +371,7 @@ type aloneException struct {
 // event_id), and "" for data that is none.
 func exceptionEventID(data []byte) string {
 	var exception contracts.Envelope
-	var payload deliveryExceptionPayload
+	var payload listenerwire.RoleLaneException
 	if json.Unmarshal(data, &exception) != nil || json.Unmarshal([]byte(exception.Payload), &payload) != nil {
 		return ""
 	}

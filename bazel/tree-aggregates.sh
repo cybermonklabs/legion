@@ -65,6 +65,7 @@ TREES=(
   packages/envoy/internal/fanout
   packages/envoy/internal/fold
   packages/envoy/modelreplay/fixturelock
+  packages/envoy/modelreplay/roleepoch
   packages/pi-envoy
   packages/pi-legion
   packages/pi-shared

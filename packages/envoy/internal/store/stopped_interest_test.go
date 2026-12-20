@@ -63,7 +63,7 @@ func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream subject captures", uncaptured)
 	}
 	live := upsertOrFail(t, reg, "ses_follower", "notifications.agent.ses_follower", "notifications.agent.ACME.ses_follower", stoppedTestTopic, issue, uncaptured)
-	if _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
+	if _, _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
 		t.Fatalf("claim a role: %v", err)
 	}
 	putInterest(t, kv, Interest{SessionID: "ses_inbox_only", MachineID: "m1", UpdatedAt: live.UpdatedAt, Topics: []string{
@@ -144,9 +144,9 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 
 	remove := func(id string, topics ...string) {
 		t.Helper()
-		removed, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
-		if err != nil || (len(topics) != 0 && !slices.Equal(removed, topics)) {
-			t.Fatalf("remove %v from %s = %v, %v", topics, id, removed, err)
+		removal, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
+		if err != nil || (len(topics) != 0 && !slices.Equal(removal.Removed, topics)) {
+			t.Fatalf("remove %v from %s = %v, %v", topics, id, removal.Removed, err)
 		}
 	}
 	remove("ses_unsubscribes", extra)

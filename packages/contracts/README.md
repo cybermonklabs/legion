@@ -26,7 +26,9 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
-  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
+  `StatedSender` uses), `listenerwire/role_claim_generated.go` (a role claim's request and
+  answer, from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the
+  aliases and shared constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -36,15 +38,16 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `roles_generated.go` and `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`,
+  whose vectors are in `fixtures/envoy-native/`),
   `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
   struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
   whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`),
   `listenerwire/fanout_generated.go` (fan-out's closed lists, bounds and record types, from
   `src/envoy-fanout.ts`, whose vectors are in `packages/envoy/listenerwire/testdata/fanout/`), and
-  here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
+  `schemas/role-claim.schema.json` (from the zod schemas of `src/role-claim.ts`).
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
