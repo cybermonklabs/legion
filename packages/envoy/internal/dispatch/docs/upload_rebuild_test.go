@@ -132,7 +132,15 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	// as it joins the document (flushOtherRooms) waits for the silent member as well, before the
 	// read and before the rebuild asks anything.
 	var started time.Time
-	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() { started = time.Now() })
+	var read atomic.Bool
+	service.roomQueries.waitEach = func() time.Duration {
+		if read.Load() {
+			return 20 * time.Millisecond
+		}
+		return roomQueryWait
+	}
+	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() { read.Store(true); started = time.Now() })
+	t.Logf("TESTER-WAITPROBE-UPLOAD waited %v after the write read", time.Since(started))
 	if waited := time.Since(started); waited < roomQueryWait {
 		t.Fatalf("the rebuild answered %v after the write read the document, want it to wait %v for the silent member's answer", waited, roomQueryWait)
 	}
