@@ -57,7 +57,8 @@ func goesBackWords(t Task) string {
 }
 
 // signOffJoinWaitingWords is the sign-off's SIGNOFF_JOIN_WAITING refusal of task, which stands at
-// its acceptance while its step waits for the join of its needs (main's signOffRefusal words).
+// its acceptance while its step waits for the join of its needs (the words of signoff-joined-head's
+// engine refusal, cybermonklabs/legion#11136).
 func signOffJoinWaitingWords(task, issue string) string {
 	return fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
 		task, issue)

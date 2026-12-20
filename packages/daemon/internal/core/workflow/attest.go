@@ -740,12 +740,12 @@ func stepHead(t Task, step LineStep, row Row) string {
 	return head
 }
 
-// acceptedHead is the head the owner's sign-off of t names, as main's engine sign-off read it before
-// INFRA-3570 S4 (c2d56297 engine_transition.go:141-148): from the row of the step the acceptance
-// accepts (the step before it, the engine's
-// acceptedRoleOn), else the head of t's own pull request; at an acceptance that is t's first step,
-// the pull request's head alone. The acceptance's own row, the sign-off, names no head (the
-// loader's signOffRows). The copy's acceptedHead.
+// acceptedHead is the head the owner's sign-off of t names, as main's engine head rule read it
+// before this core took the sign-off (c2d56297 engine_transition.go:136-162, from
+// cybermonklabs/legion#11136): from the row of the step the acceptance accepts (the step before it,
+// the engine's acceptedRoleOn), else the head of t's own pull request; at an acceptance that is t's
+// first step, the pull request's head alone. The acceptance's own row, the sign-off, names no head
+// (the loader's signOffRows). The copy's acceptedHead.
 func acceptedHead(rows []Row, t Task) string {
 	if t.At > 1 {
 		accepted := t.Line[t.At-2]
@@ -767,8 +767,8 @@ func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 }
 
 // passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
-// acceptance of a task that implements nothing where it names none, the head the task joined
-// (signoff-joined-head's rule; the copy's passHead).
+// acceptance of a task that implements nothing where it names none, the head the task joined (main
+// c2d56297 engine_transition.go:136-162, from cybermonklabs/legion#11136; the copy's passHead).
 func passHead(rows []Row, t Task, step LineStep, row Row) string {
 	head := namedHead(rows, t, step, row)
 	if head == "" && step.Phase == Accepting && !implements(t) {
