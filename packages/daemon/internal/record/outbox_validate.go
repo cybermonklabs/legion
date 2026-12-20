@@ -150,6 +150,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
+		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" || value.Role != claim.RoleTester || value.Phase != phase.Testing) {
+			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does", value.Kind)
+		}
+		if value.StepVerdict != "" && (value.Kind != "phase-finished" || value.Phase != phase.Step || !claim.IsDeploymentRole(value.Role) ||
+			(value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
+			return fmt.Errorf("only a deployment role's phase-finished notice of step carries step_verdict pass or fail")
+		}
 		decision, spec := SpecDecision(value.Kind)
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
 			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)

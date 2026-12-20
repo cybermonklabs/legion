@@ -43,7 +43,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			return PhaseRow{
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
 				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3,
-				BackwardMoves: map[string]int{"reviewing-implementing": 2}, Verdict: "pass",
+				BackwardMoves: map[string]int{"reviewing-implementing": 2}, StatesSerial: new(int64(7)), ReturnTo: 2,
 				Summary: "the summary of " + issue, HandoffReport: `{"of":"` + issue + `"}`, HandoffSession: "ses-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,

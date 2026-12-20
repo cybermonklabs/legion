@@ -146,6 +146,12 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		written.FailedTasks, written.ReturnTo, written.TestedHead = slices.Clone(row.FailedTasks), int(row.ReturnTo), row.TestedHead
+		written.StatesSerial = nil
+		if row.SerialKnown {
+			serial := row.Serial
+			written.StatesSerial = &serial
+		}
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}

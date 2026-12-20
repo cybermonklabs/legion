@@ -771,19 +771,24 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 
 // notice queues n to the architect that owns the issue (the outbox's notice routing reads that
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
-// the phase n names, else those of the place it is of, and its summary, verdict and topic.
+// the phase n names, else those of the place it is of, and its summary, reason and topic. The
+// stored notice keeps a step's verdict only for a deployment role's step (StepVerdict): no tester's
+// verdict is told.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
 		return err
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
-		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
+		Reason: n.Why, Topic: n.Topic}
 	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
 	}
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
+	}
+	if told.Kind == record.NoticeKind(workflow.NoticePhaseFinished) && told.Phase == phase.Step && claim.IsDeploymentRole(told.Role) {
+		told.StepVerdict = n.Verdict
 	}
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }

@@ -715,10 +715,15 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerGrant: {roots: typesOf(GrantResponse{}), bodies: []any{GrantResponse{
 			GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 		}}},
-		// The handoff-completion golden's own value. Contract 86 made the answer an empty
-		// object: READY and the daemon's merge went, and the `note` that reported them with
-		// them, so the body this route writes carries no key at any contract from 86 on.
-		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
+		// Richer than the handoff-completion golden, which is the empty object of a completion
+		// with nothing to note: contract 86 made the answer an empty object (READY and the
+		// daemon's merge went, and the `note` that reported them), and the testing-check-states
+		// entry added `notice`, which a tester's completion on a record with a check states
+		// serial carries (testingCheckStatesContract), so the records from that entry on describe it
+		// and shapeAnswer takes it off every record below.
+		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{
+			Notice: verdictNotTaken("LEGION-208", "handoff-LEGION-208-test-v1", 7, "pass"),
+		}}},
 		// The empty object the fact routes answer. Six Go types write it, and none of them
 		// declares a field, so the record of this answer is an empty set of key paths over a
 		// body that exists.

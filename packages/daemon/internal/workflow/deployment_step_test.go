@@ -164,8 +164,8 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 			assertMergerBesideTheRetro(t, pool, root.Key, root.Generation, mark)
 			finished := noticesOf(t, pool, root.Key, "phase-finished")
-			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.Verdict != "pass" {
-				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
+			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.StepVerdict != "pass" {
+				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its step verdict pass", tc.role, last, tc.role)
 			}
 		})
 	}

@@ -463,8 +463,12 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 			trigger = TriggerReviewRejected
 		}
 	}
+	replaced := record.Notice{}
+	if from == phase.Step && claim.IsDeploymentRole(handoff.Role) {
+		replaced = record.Notice{Role: handoff.Role, StepVerdict: handoff.Verdict}
+	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
+		Cause: heldCause(trigger, from, handoff.Role, replaced, ""), Open: open, Summary: handoff.Summary,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

@@ -1,9 +1,43 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 # The module scripts/red-at-base.test.sh builds (Gazelle leaves it alone: //:BUILD.bazel excludes
 # it), as that harness's data.
 filegroup(
     name = "srcs",
-    srcs = glob(["**/*.go"]) + ["go.mod"],
+    srcs = glob(["**/*.go"]) + [
+        "go.mod",
+        "prebuilt-inputs.sh",
+        "python-verdict.py",
+    ],
     visibility = ["//scripts:__pkg__"],
+)
+
+# The census's tests (scripts/red-at-base/census_test.py): fixture repositories built in a
+# temporary directory, which census.py reads with its Go reader, built with the host go, and its
+# Bun reader, run with the host bun, as //scripts:red_at_base_test builds and runs its own: under
+# the job's build cache (GOCACHE), which the sandbox mounts read-only, so no-sandbox; the typed
+# reading's go list -export writes to that cache as well. The Bun reader's typescript package is the
+# install's (@bun_deps), named by CENSUS_BUN_DEPS_MANIFEST.
+harness_test(
+    name = "census_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/red-at-base",
+        "census_test",
+    ],
+    data = [
+        "census.py",
+        "census_read.py",
+        "census-ts-tests.cjs",
+        "census/go-tests/main.go",
+        "census_test.py",
+        "go.mod",
+        "//:.bun-version",
+        "//packages/daemon:go.mod",
+        "@bun_deps//:package.json",
+    ],
+    env = {"CENSUS_BUN_DEPS_MANIFEST": "$(rlocationpath @bun_deps//:package.json)"},
+    tags = ["no-sandbox"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

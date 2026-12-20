@@ -520,8 +520,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
 // of a phase start, because a Dispatch child of it is open (workflow's awaitChildren):
 // the start it holds, each open child and what ends the wait. It replaces the phase-finished
-// notice that start would have sent, and carries that notice's summary
-// and verdict.
+// notice that start would have sent, and carries that notice's summary.
 //
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
@@ -836,6 +835,46 @@ func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
 	return payload, nil
 }
 
+// releasedNotice is a notice as a build of the release before can write it: a Notice that may
+// name a verdict under the key verdict, which Notice no longer has: the tester's, or a role of the
+// deployment's pass or fail on its phase-finished notice of the phase step, which Notice names
+// StepVerdict. Such a notice is one queued before the upgrade, which migration
+// 20261220145250_phase_verdict_gone rewrites; one a daemon of the release before queues on the
+// database the two share during a roll, after that migration ran; or one a listener reports failed
+// with the payload as it went out. Decoded into this, the key is read as that migration reads it
+// (notice): a step's pass or fail stands as StepVerdict and every other verdict is dropped, so each
+// such notice is sent with the rest of what it says, and every other key Notice does not have is
+// still refused.
+type releasedNotice struct {
+	Notice
+	Verdict json.RawMessage `json:"verdict"`
+}
+
+// notice is n as this release reads it: Notice, with the verdict of a phase-finished notice of the
+// phase step, pass or fail, as its StepVerdict where it names none.
+func (n releasedNotice) notice() Notice {
+	notice := n.Notice
+	var verdict string
+	if notice.StepVerdict == "" && notice.Kind == "phase-finished" && notice.Phase == phase.Step &&
+		json.Unmarshal(n.Verdict, &verdict) == nil && (verdict == "pass" || verdict == "fail") {
+		notice.StepVerdict = verdict
+	}
+	return notice
+}
+
+// DecodeNotice strictly decodes a notice's payload as the outbox decodes a queued one
+// (releasedNotice): the key verdict is read as a step's StepVerdict or dropped, and any other key
+// Notice does not have refuses it.
+func DecodeNotice(payload []byte) (Notice, error) {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var value releasedNotice
+	if err := decoder.Decode(&value); err != nil {
+		return Notice{}, err
+	}
+	return value.notice(), nil
+}
+
 func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
 	decoder.DisallowUnknownFields()
@@ -854,11 +893,11 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := Notice{}
+		value := releasedNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value
+		payload = value.notice()
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
 		if err := decoder.Decode(&value); err != nil {

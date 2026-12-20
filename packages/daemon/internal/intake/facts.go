@@ -1078,20 +1078,25 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // DispatchCheckState is a check.state_changed event of a check's issue, with each field of its
 // payload (Dispatch's model.CheckStateChangedEventPayload): the state of Check, one of the issue's
 // `before_merge` checks at its version CheckVersion, at Head of Repo, an open head or one an open
-// pull request has left, with the head's whole set of checks (Checks).
+// pull request has left, with the head's whole set of checks (Checks): empty for a head with no
+// check, and nil where the payload told no set (no `checks`, or null), which says nothing of the
+// head's set.
 // In the set form, which tells a head's set of checks where no check's own event tells it (a head
 // with no check, a check removed), Check and State are "" and CheckVersion is 0. State is `yes`,
 // `no` or `unknown`; Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`,
 // `read_failed`), "" for yes, the closed list the decoder holds it to; Roles are the roles whose
 // pass counts there; Results are the ids of the results that decide the state; CICase is the
-// `ci.case` of a check CI proves (`not_completed` while its run goes on), one of the closed list
-// github.com/sjawhar/envoy/cicase reads, which the decoder holds it to, and "" for every other
-// check. CheckArtifactID is the issue's Verification document, "" where it has none;
-// PullRequests are the open pull requests at the head, or that were at it; Serial counts the
-// issue's check.state_changed events from 1, 0 for an event Dispatch wrote before it counted
-// them. Mark places the event in the issue's Dispatch event log: the store keeps the state of the
-// newest sequence (record.Store.PutCheckState). The workflow reads Key, Mark, Repo, Head, Checks,
-// Check, State, Reason, Roles and CICase.
+// `ci.case` of a check CI proves (`not_completed` while its run goes on), "" for every other
+// check: one of the closed list github.com/sjawhar/envoy/cicase reads, or a word of that list's
+// form that a later contract added, which the decoder keeps as Dispatch wrote it and names unread.
+// CheckArtifactID is the issue's Verification document, "" where it has none; PullRequests are the
+// open pull requests at the head, or that were at it. Serial counts the issue's
+// check.state_changed events from 1, one counter across all its heads, and Mark places the event
+// in the issue's Dispatch event log: the store keeps the state of the newest sequence
+// (record.Store.PutCheckState), and the tester's move waits for every serial through its
+// handoff's (record.Store.StatesFenceReached).
+// If only the identity reads, Unreadable says why there is no state or set, and only Key, Mark
+// and Serial are set alongside it. The serial still counts toward the tester's fence.
 type DispatchCheckState struct {
 	Key             string
 	Mark            record.EventMark
@@ -1107,6 +1112,7 @@ type DispatchCheckState struct {
 	Results         []string
 	CICase          string
 	Serial          int64
+	Unreadable      string
 }
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
@@ -2045,7 +2051,10 @@ type HandoffComplete struct {
 	// at all, so a fact reaching the workflow always names a run.
 	Generation uint64
 	Summary    string
-	Verdict    string
+	// Verdict is a deployment role's pass or fail at phase.Step, and the pass or fail of a tester
+	// whose test record carries no check states serial (StatesSerial), which the testing move
+	// follows.
+	Verdict string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
@@ -2068,6 +2077,16 @@ type HandoffComplete struct {
 	HandoffVersion int
 	Report         string
 	Session        string
+	// StatesSerial is the check states serial of the test record a tester's completion wrote, as
+	// Dispatch answered it (`check_states_serial`): every check.state_changed event the tester's
+	// results caused has a serial at or below it, so the testing move waits until the daemon holds
+	// each serial through it (record.Store.StatesFenceReached), and a serial of 0, a record written
+	// while the issue had no state event, passes that fence at once. Nil for every other
+	// completion, whose record is no test record or which writes none, and for a tester's whose
+	// test record carries none: such a record comes from a Dispatch that publishes no check
+	// states, so the completion carries the tester's verdict and the move follows that verdict
+	// (api's TESTER_VERDICT_REQUIRED).
+	StatesSerial *int64
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
 	// completion that named none. Only the completion that ends the retro carries one, and which
@@ -2080,11 +2099,14 @@ type HandoffComplete struct {
 	// whose tool takes it. The route reads it from the claim, which no state of the issue changes;
 	// a plugin before that contract sends no rating, and its retro ends with none.
 	MustRate bool
-	// ReturnTo is the step of the issue's running task that a failed step names as the one the
-	// task returns to: the place of that step in the task, 1 for its first. The route takes
-	// it only on a completion whose verdict is fail, and holds it to 1 or above; which step it may
-	// name is the workflow's to judge against the task's steps. 0 on every other completion, which
-	// returns to the step the workflow reads from the steps' types.
+	// ReturnTo is the earlier step of the running task that the completion names: 1 is the first
+	// step. The route takes it on a tester's completion, with its fail where its test record
+	// carries no serial and otherwise whatever verdict a tester below the no-verdict contract sent
+	// beside it, and on a role of the deployment's fail, and holds it to 1 or above; the workflow
+	// refuses a step the task cannot return to (RETURN_REFUSED). A deployment role's fail goes back
+	// to it at once, as a no-serial tester's fail does at a step of its own; any other tester's is
+	// kept on its row with the completion (record.PhaseRow.ReturnTo) and used if the check states
+	// fail the step. With 0 the workflow reads the return step from the steps' types.
 	ReturnTo int
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback). The workflow core judges it on the

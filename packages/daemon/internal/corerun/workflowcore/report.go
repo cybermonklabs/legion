@@ -22,6 +22,9 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 	if fact.PlanRating != nil {
 		r.Rating, r.Reason = int64(fact.PlanRating.Rating), fact.PlanRating.Reason
 	}
+	if fact.StatesSerial != nil {
+		r.Serial, r.SerialKnown = *fact.StatesSerial, true
+	}
 	if read := fact.AttestationRead; read != nil {
 		r.Read = workflow.AttestationRead{Task: read.Task, Position: int64(read.Position), Entry: read.Entry,
 			Attempt: int64(read.Attempt), Head: read.Head, Inputs: inputsOf(read.Inputs)}
