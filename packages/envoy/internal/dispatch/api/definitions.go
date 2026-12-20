@@ -696,7 +696,7 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 // with its title drawn nowhere; any other as the name the server reads for its target, which the
 // page's batched reference read answers too (referenceTargets, refs.TargetNames,
 // useReferenceLabel). The names are read for person, so a target person may not see is no name,
-// and a document of a project caller, the request's credential, does not read is none either. A
+// and a target of a project caller, the request's credential, does not read is none either. A
 // reference with no name keeps the words written: a party's, one the grammar reads as no target
 // (parseRequestRef), one whose target is gone or has no name, and each past the first
 // referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost
