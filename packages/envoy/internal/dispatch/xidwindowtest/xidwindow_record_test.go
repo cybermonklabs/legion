@@ -1,4 +1,4 @@
-package storetest
+package xidwindowtest
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,12 +29,12 @@ import (
 func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := Open(t)
+	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `create table xid_recorded (id int primary key)`); err != nil {
 		t.Fatalf("create the table the transactions write: %v", err)
 	}
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	transaction := func(ctx context.Context, write string, end func(pgx.Tx, context.Context) error, inside func()) {
 		tx, err := traced.Pool.Begin(ctx)
 		if err != nil {
