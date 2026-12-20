@@ -237,13 +237,15 @@ A loaded plan of an issue whose merge is still ahead has one sink (`OneSink`, [P
 state in which a task runs at a place of its line that is no merge (`MergeAhead`), exactly one task is needed by no
 task (`sinks`). Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), but a plan stored
 before intake recorded needs gives every task none, and `CarryPlan` copies such a plan into the next generation. The
-daemon holds such an issue while its merge is still ahead (`record.HoldPlanSinks`, `record.MergeAhead`): the load
-refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`), and so do the boot, the first step and a
-re-admission's carry (`workflow/plan_sinks.go`), until its architect registers a version, which intake holds to one
-such task. [`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) backs the
-contract. An issue at its merge, in verifying or at done loads with such a plan (LEGION, 2026-12-20: in verifying the
-change has merged), so the contract asks one sink only where the merge is still ahead; the case "two merging tasks at
-the merge" of `TestTheLoaderKeepsTheMergeContract` loads one. Its controls (`ProgressStated.lean`):
+daemon holds such an issue while its change has not merged and no one sink takes its merge (`record.HoldPlanSinks`,
+`record.ChangeUnmerged`, `record.MergingTaskOf`), at merging included: the load refuses it (`record.SinksHold`,
+`corerun/workflowcore/load.go`), and so do the boot, the first step and a re-admission's carry
+(`workflow/plan_sinks.go`), until its architect registers a version, which intake holds to one such task.
+[`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) backs the contract.
+The loader gives such a plan only of an issue in verifying or at done (LEGION, 2026-12-20: there the change has
+merged), or of one whose one sink at its merge takes the merge with every other sink done, where no task runs at a place
+that is no merge; the case "two merging tasks at the merge" of `TestTheLoaderKeepsTheMergeContract` loads one. So the
+contract asks one sink only where the merge is still ahead. Its controls (`ProgressStated.lean`):
 `oneSink_refutes_two_sinks` (it fails of two sinks before the merge), `oneSink_one_sink` and
 `oneSink_two_sinks_at_merge`.
 

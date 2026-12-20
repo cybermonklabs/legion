@@ -299,7 +299,8 @@ def sinks (s : State) : List Task :=
 issue at that place's phase or an earlier one, since merging is the last phase of today's order and the issue stands at
 the first phase a task runs at (`issuePhaseOfTasks`, `packages/daemon/internal/workflow/line.go`; a task the record
 holds waiting loads running at place 0, `corerun/workflowcore/line.go`, and is left out), never at merging, verifying or
-done, so `record.MergeAhead` (`packages/daemon/internal/record/record_holds.go`) holds of it. -/
+done, so `record.ChangeUnmerged` (`packages/daemon/internal/record/record_holds.go`) holds of it, and no task of a plan
+of several sinks takes its merge (`record.MergingTaskOf`: one sink at its merge, every other done). -/
 def MergeAhead (s : State) : Prop := ∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging
 
 instance (s : State) : Decidable (MergeAhead s) :=
@@ -308,12 +309,13 @@ instance (s : State) : Decidable (MergeAhead s) :=
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a loaded plan of an issue whose merge
 is still ahead has one sink. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`); a plan
 stored before intake recorded needs, or carried from such a generation (`record.Store.CarryPlan`), holds its issue while
-its merge is still ahead, and the load refuses to give it (`record.SinksHold`, `corerun/workflowcore/load.go`; the boot,
-the first step and a re-admission's carry hold it too, `workflow/plan_sinks.go`). Its Go test is
-`TestTheLoaderRefusesAPlanOfTwoSinks` (`corerun/workflowcore/merge_contract_test.go`). An issue at its merge, in
-verifying or at done loads with such a plan (LEGION, 2026-12-20), so the contract asks one sink only where the merge is
-ahead. Its controls are `oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge`
-(`ProgressStated.lean`). -/
+its change has not merged and no one sink takes its merge, and the load refuses to give it (`record.SinksHold`,
+`corerun/workflowcore/load.go`; the boot, the first step and a re-admission's carry hold it too,
+`workflow/plan_sinks.go`). Its Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`
+(`corerun/workflowcore/merge_contract_test.go`). The loader gives such a plan only of an issue in verifying or at done, or
+one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
+place that is no merge, so the contract asks one sink only where the merge is ahead. Its controls are
+`oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge` (`ProgressStated.lean`). -/
 def OneSink (s : State) : Prop := MergeAhead s → (sinks s).length = 1
 
 instance (s : State) : Decidable (OneSink s) :=

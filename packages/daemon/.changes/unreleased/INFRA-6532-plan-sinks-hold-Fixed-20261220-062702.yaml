@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  An issue whose merge is still ahead, and whose plan of its generation has more or fewer than one
+  An issue whose change has not merged, and whose plan of its generation has more or fewer than one
   task that no task needs, is now held instead of run (contract entry 20261220062702,
   plan-sinks-hold). Intake refuses such a plan, but a plan stored before intake recorded needs gives
   every task none, and no task of it merges: before this, such an issue ended done with no merge, or,
@@ -16,7 +16,10 @@ body: |-
   intake holds to one such task, ends the hold. An issue in verifying or at done is not held. Where
   one such task stands at its merge and every other is done, that task's merged pull request is the
   issue's merge: before this, such an issue stood at merging after GitHub's merge with nothing to
-  move it. A caller below the entry's contract is served the held issue with no `holdReason`.
+  move it. Where two such tasks stand at their merges, or one there while another has work, the
+  issue is held at merging and no merger starts; a merge of one of those pull requests on GitHub
+  anyway moves that task alone on, and the issue stays held until the architect's version. A caller
+  below the entry's contract is served the held issue with no `holdReason`.
 time: 2026-12-20T06:27:02Z
 custom:
   Issue: INFRA-6532

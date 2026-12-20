@@ -44,8 +44,8 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return "", false, err
 	}
-	// Its rows put it at its merge, in verifying or at done, or give one task the merge, past where
-	// the hold stands (record.SinksHold): it is left where they put it.
+	// Its rows put it in verifying or at done, or give one task the merge, past where the hold
+	// stands (record.SinksHold): it is left where they put it.
 	if !record.HeldFor(written, record.HoldPlanSinks) {
 		return "", false, nil
 	}
@@ -70,6 +70,42 @@ func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, versio
 	e.logOnCommit(ctx, planSinksRefusedLine, "issue", issue.Key, "generation", issue.Generation, "version", version.Version)
 }
 
+// takeHeldTaskMerge takes the merge of pr, the own pull request of s's task, which stands at its
+// merge in an issue held for its plan's tasks that no task needs (record.SinksHold: two such tasks
+// at their merges, or one there while another has work). The hold starts no merger, but a person
+// may merge the pull request on GitHub anyway: the merge is that task's alone, so its open runs end
+// and it is done at its merge, and the issue is written where its rows then put it (writeIssue),
+// held still where no one task merges, its held notice standing, until the version its architect
+// registers (LEGION's ruling of 2026-12-20). The issue's merge, its snapshot and its close are no
+// part of it: no one task's merge is the issue's while the plan holds no one task that merges.
+func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.Ref.Generation() == s.issue.Generation && run.Ref.Task() == s.walk.ID {
+			if _, _, err := e.store.EndRun(ctx, tx, run.Ref, pr.HeadSHA); err != nil {
+				return err
+			}
+		}
+	}
+	if err := e.store.MoveTask(ctx, tx, s.walk.ID, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+		return err
+	}
+	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil || issue == nil {
+		return err
+	}
+	written, err := e.writeIssue(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a merged pull request of a task at its merge, in an issue held for its plan's tasks that no task needs, moves that task alone on",
+		"issue", s.issue.Key, "task", s.Task(), "pullRequest", prName(pr.Repo, pr.Number), "phase", written.Phase)
+	return nil
+}
+
 // endSinksHold writes key where its rows put it once a version of its plan is written over the
 // version that held it for its tasks that no task needs (held, the issue as the version's
 // judgement read it): intake holds every version to one such task, so the version ends the hold
@@ -92,8 +128,8 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	return nil
 }
 
-// holdSinksAtBoot holds, at the daemon's boot, each issue of the project whose merge is still ahead
-// and whose plan in force at its generation has other than one task that no task needs
+// holdSinksAtBoot holds, at the daemon's boot, each issue of the project whose change has not
+// merged and whose plan in force at its generation has no one task that merges
 // (HoldForSinks), a parked one among them: a plan stored before intake recorded needs gives every
 // task of it none, and no load of such an issue may come first. Each issue so held logs its line,
 // so the boot counts them all.

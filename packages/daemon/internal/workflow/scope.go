@@ -1154,14 +1154,14 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
 // the next write. The one writer writes what it answers (putStanding).
 //
-// Over every one of those, an issue whose merge is still ahead (record.MergeAhead) and whose plan
-// has no one task that merges stands held for it (record.HoldPlanSinks, sinksHeld): no task of such
-// a plan merges, and the workflow core steps none of its work. The hold ends with the version that
-// leaves one task that no task needs. An issue at its merge, in verifying or at done stands where
-// its tasks put it.
+// Over every one of those, an issue whose change has not merged (record.ChangeUnmerged) and whose
+// plan has no one task that merges stands held for it (record.HoldPlanSinks, sinksHeld), at merging
+// included: no task of such a plan merges, and the workflow core steps none of its work. The hold
+// ends with the version that leaves one task that no task needs. An issue in verifying or at done
+// stands where its tasks put it.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	at, hold := tasksStandingOf(issue, tasks)
-	if !record.MergeAhead(at, hold) || !sinksHeld(tasks) {
+	if !record.ChangeUnmerged(at, hold) || !sinksHeld(tasks) {
 		return at, hold
 	}
 	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}

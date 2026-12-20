@@ -268,12 +268,14 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 }
 
-// The hold of a plan's tasks that no task needs stands only while the issue's merge is still ahead
-// (record.MergeAhead). An issue in verifying has merged its change, and a version registered there
-// is kept as a request rather than written, so a hold there could not end; an issue at its merge has
-// a task the workflow core's line gives that merge. Of a plan of two such tasks, a done and b at its
-// merge, running or done with the issue's own state verifying, neither issue is held: the hold
-// answers no refusal, the issue stands where its tasks put it, nobody is told and no line is logged.
+// The hold of a plan's tasks that no task needs stands only while the issue's change has not
+// merged (record.ChangeUnmerged), and never where one of them takes the issue's merge
+// (record.MergingTaskOf). An issue in verifying has merged its change, and a version registered
+// there is kept as a request rather than written, so a hold there could not end; an issue at its
+// merge whose one such task there has every other done merges that task. Of a plan of two such
+// tasks, a done and b at its merge, running or done with the issue's own state verifying, neither
+// issue is held: the hold answers no refusal, the issue stands where its tasks put it, nobody is
+// told and no line is logged.
 func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -355,6 +357,160 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceMerge}, merger,
 		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
+	mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
+		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying && issue.Phase != phase.Done || issue.Hold != nil {
+		t.Fatalf("%s after the merge of b's pull request stands %s, want verifying or done, unheld", root.Key, sinksSeen(t, pool, engine, root.Key))
+	}
+}
+
+// mergeShape is a plan the merge tests below seed on LEGION-208 at merging: each task one
+// implementer's step, each standing as the shape gives it, and each task at its merge with its own
+// open pull request (seedTaskPRs, numbered from 44 in the order of tasks) and its merger's run open
+// at the merge under a claim of its own. The issue's copy is written at merging with no hold, where
+// the release before the hold left it, so the hold is the boot's to begin; the boot then holds the
+// issue where the plan gives no one task the merge.
+type mergeShape struct {
+	attests bool
+	tasks   []planTask
+}
+
+// seedMergeShape seeds shape and boots over it, and answers the engine, the issue and the merger
+// claim of each task at its merge, by task.
+func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, record.Issue, map[string]claim.Token) {
+	t.Helper()
+	pool := migratedPool(t)
+	if shape.attests {
+		pool = attestationPool(t)
+	}
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Merging)
+	seedTasks(t, pool, root.Key, root.Generation, shape.tasks...)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if shape.attests {
+			if err := records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true); err != nil {
+				return err
+			}
+		}
+		return records.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+	})
+	ids := make([]string, len(shape.tasks))
+	for i, task := range shape.tasks {
+		ids[i] = task.id
+	}
+	seedTaskPRs(t, pool, root.Key, ids...)
+	mergers := map[string]claim.Token{}
+	for i, task := range shape.tasks {
+		if task.place.Kind != record.PlaceMerge || task.state != record.TaskRunning {
+			continue
+		}
+		mergers[task.id] = seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber+i))
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task.id, Kind: record.PlaceMerge}, mergers[task.id],
+			record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s back: %v", root.Key, err)
+		}
+		return records.PutStanding(t.Context(), tx, *issue, record.PhaseCopy{Phase: phase.Merging})
+	})
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+	return pool, engine, root, mergers
+}
+
+// atMerge is task id, one implementer's step of an agent of its own, standing at its merge in state.
+func atMerge(id string, state record.TaskState, needs ...string) planTask {
+	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, needs: needs,
+		state: state, place: record.TaskPlace{Kind: record.PlaceMerge}}
+}
+
+// atStep is task id at its first step in state.
+func atStep(id string, state record.TaskState) planTask {
+	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, state: state, place: stepPlace(1)}
+}
+
+// heldForSinks fails the test unless key stands held for its plan's tasks that no task needs, from
+// from where from names a phase, its architect told once, and no merger started.
+func heldForSinks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when string, from phase.Phase) {
+	t.Helper()
+	seen := sinksSeen(t, pool, engine, key)
+	issue := issueOf(t, pool, engine, key)
+	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != sinksHoldReason || from != "" && issue.Hold.From != from {
+		t.Fatalf("%s %s stands %s, want held for its plan's tasks that no task needs (from %q)", key, when, seen, from)
+	}
+	if held := noticesOf(t, pool, key, "held"); len(held) != 1 || held[0].Reason != sinksHoldReason {
+		t.Fatalf("%s %s: the held notices = %+v, want the one of its plan's tasks that no task needs", key, when, held)
+	}
+	if starts := roleStartsOf(t, pool, key, claim.RoleMerger); len(starts) != 0 {
+		t.Fatalf("%s %s: the merger started %d times, want never while the plan gives no one task the merge: %s", key, when, len(starts), seen)
+	}
+}
+
+// (a) Two tasks that no task needs, each at its merge: neither takes the issue's merge
+// (record.MergingTaskOf), so the issue is held at merging, its architect told, and no merger starts
+// (LEGION's ruling of 2026-12-20). Before, the issue stood at merging unheld, and a merger started
+// for a merge that was not the issue's.
+func TestTwoTasksThatNoTaskNeedsAtTheirMergesStartNoMerger(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
+	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
+}
+
+// (b) One task that no task needs at its merge while another has work: here a's steps passed and a
+// waits, on a run of task attestation, so the issue stands at merging and b does not take its merge
+// (record.MergingTaskOf). The issue is held at merging, its architect told, and no merger starts.
+// Before, it stood at merging unheld.
+func TestOneTaskAtItsMergeWhileAnotherHasWorkStartsNoMerger(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}})
+	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
+}
+
+// (c) A person merges on GitHub the pull request of one of the tasks of a held issue that stands at
+// its merge: the merge read takes the task whose own pull request merged, which is done at its merge
+// with its merger's run ended, so nothing is stranded; the issue stays held, its one notice standing,
+// as no one task takes its merge yet, and no merger starts. It is held from where its tasks then put
+// it: merging while a stands at its merge, and a's step while a's steps passed. Before, the merge of
+// b was read as no task's merge, or as the issue's.
+func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		shape mergeShape
+	}{
+		{name: "two at their merges", shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
+		{name: "one at its merge while another has passed its steps", shape: mergeShape{attests: true,
+			tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, tc.shape)
+			mustSpend(t, "the person's merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
+				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+			for _, run := range openRunsNow(t, pool, root.Key) {
+				if run.Ref.Task().String() == "b" {
+					t.Fatalf("b's run %+v is open after its merge, want it ended", run)
+				}
+			}
+			heldForSinks(t, pool, engine, root.Key, "after the person's merge of b", "")
+		})
+	}
+}
+
+// (d) The control of (a), (b) and (c): a plan of one task that no task needs, b needing a, a done
+// and b at its merge, is not held at the boot, and the merge of b's pull request moves the issue on
+// to verifying or done.
+func TestTheOneTaskThatNoTaskNeedsAtItsMergeIsNotHeld(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Merging || issue.Hold != nil {
+		t.Fatalf("%s after the boot stands %s, want merging, unheld", root.Key, sinksSeen(t, pool, engine, root.Key))
+	}
 	mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
 		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying && issue.Phase != phase.Done || issue.Hold != nil {
