@@ -1,7 +1,6 @@
 name: CI job daily-report
 
 # The steps of `.github/workflows/ci.yaml#daily-report`.
-# why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 on:
   workflow_call:
 

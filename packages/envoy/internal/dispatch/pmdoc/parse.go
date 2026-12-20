@@ -319,16 +319,18 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
 
-// ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
-// that block's last child, as ParseFragmentHolding parses one written between blocks: its blocks
-// are read as that block's children rather than a document's, so a block of a type whose parents
-// name parent - a reading in a decision or an ask (TypedContent) - is read where it is written, as
-// it is nowhere at a document's level. A block's children hold no front matter, so none is read.
-// It carries none of live's block IDs, and an element live already holds need not be creatable by
-// this build, though a `minutes` value outside the bound of an attribute this build creates is
-// refused where the fragment sets or changes it (refuseUncreatable). The tree is a document
-// holding those blocks, as ParseFragment's is; whether they may close the block is InsertInto's to
-// judge, against the children the block holds already.
+// ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, as
+// ParseFragmentHolding parses one written between a document's blocks: after that block's last
+// child (InsertInto), or anywhere among its children, beside the child an insert is anchored on
+// (ValidDocument.BlockBoundary). Its blocks are read as that block's children rather than a
+// document's, so a block of a type whose parents name parent - a reading in a decision or an ask
+// (TypedContent) - is read where it is written, as it is nowhere at a document's level. A block's
+// children hold no front matter, so none is read. It carries none of live's block IDs, and an
+// element live already holds need not be creatable by this build, though a `minutes` value
+// outside the bound of an attribute this build creates is refused where the fragment sets or
+// changes it (refuseUncreatable). The tree is a document holding those blocks, as ParseFragment's
+// is; whether they may stand where they land is judged against the children the block holds
+// already, by InsertInto, and for the anchored insert by docs' insertDoesNotFit.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 }

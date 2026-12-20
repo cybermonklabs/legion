@@ -337,7 +337,7 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 	if !r.recorded86() {
 		t.Fatal("#86 is not recorded by the read after the bound")
 	}
-	if decision, _ := reviewerDecision(t, pool); decision != "" {
+	if decision := reviewerDecision(t, pool); decision != "" {
 		t.Fatalf("the round's decision = %q, want none: the review expired at its bound, counted", decision)
 	}
 }
@@ -418,7 +418,7 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != replayMovedHead {
 		t.Fatalf("#86 = %+v, want it at the followed head %s", pr, replayMovedHead)
 	}
-	if decision, _ := reviewerDecision(t, pool); decision != "approved" {
+	if decision := reviewerDecision(t, pool); decision != "approved" {
 		t.Fatalf("the round's decision = %q, want approved", decision)
 	}
 }
