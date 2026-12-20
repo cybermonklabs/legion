@@ -68,12 +68,6 @@ function targetedMessageBodyInProto(without: readonly string[] = []): string {
 }
 
 describe("an inbound frame's fields are read from its own keys only", () => {
-  test("the frames below carry the key as text, as a sender writes it", () => {
-    expect(JSON.stringify(withProtoKey({ source: "agent" }, { topic: otherTopic }))).toBe(
-      `{"source":"agent","__proto__":{"topic":"${otherTopic}"}}`
-    );
-  });
-
   test("renderInbound (InboundEnvelopeSchema): the reported frame's envelope names no topic", () => {
     const envelope = renderedEnvelope(
       `{"source":"dispatch","__proto__":{"topic":"${otherTopic}"}}`

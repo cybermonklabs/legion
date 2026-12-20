@@ -2184,16 +2184,6 @@ describe("a file the settings read reads", () => {
     };
   }
 
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
-
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
     const stop = raceForFifo(

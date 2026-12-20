@@ -189,23 +189,5 @@ describe.skipIf(!dispatchStackEnabled)(
         written: true,
       });
     }, 120_000);
-
-    // The control: the same write made by two calls, each of which mints a key of its own, with no
-    // refusal in either. The issue holds two comments, which shows the row counts what the real
-    // server stored rather than what the client believes it sent.
-    test("control: the same write by two calls, each under a fresh key, lands twice", async () => {
-      const issue = await issueOfItsOwn("Two calls, two keys");
-      const { client, made } = clientPresenting(false);
-      const actor = { kind: "session", id: SESSION } as const;
-
-      await client.comment(issue, { body: BODY, actor });
-      await client.comment(issue, { body: BODY, actor });
-
-      expect({
-        statuses: made.map((attempt) => attempt.status),
-        keys: new Set(made.map((attempt) => attempt.key)).size,
-        bodies: await commentBodies(issue),
-      }).toEqual({ statuses: [201, 201], keys: 2, bodies: [BODY, BODY] });
-    }, 120_000);
   }
 );

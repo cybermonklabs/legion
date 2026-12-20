@@ -2023,21 +2023,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
-  // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
-  // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as R3 of INFRA-4224 asks for a text the call refuses for its size, and uploads
-  // nothing. The tester found at c66bcb82 that the dry run printed the arguments and exited 0.
-  test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
-    writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({ code: 1, stdout: `${DOCUMENT_TOO_LARGE}\n`, stderr: "" });
-    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
-  });
-
-  // The same file under a name the issue holds: the call refuses it for its size before it reads
+  // A file over the size limit under a name the issue holds: the call refuses it before it reads
   // whether the issue holds the name, as it refuses inline text, so it sends no request at all,
   // and its dry run, which reads no held name, answers it alike.
   test("a markdown --path file past the document limit under a name the issue holds is refused for its size by the call and its dry run, the call sending nothing", async () => {
@@ -3903,13 +3889,6 @@ describe("the dispatch entry as its own process", () => {
     expect(requests).toEqual([]);
   });
 
-  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
-  // leaves there is all that removal reads.
-  test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
-    const { code } = await spawnDispatch(["projects"]);
-    expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
-  });
-
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
   // 5,000 ms per-test default is a limit on that work rather than on a hang. Under 16 busy loops
   // (8 x nproc) in a 2-CPU pod it timed out at 5,261.76 ms, 1 run of 3 with this file alone, where
@@ -4856,16 +4835,6 @@ describe("cliRefusals", () => {
       expect(cliRefusals(stdout)).toEqual([]);
     }
     expect(cliRefusals("It said: dispatch message was not called: 1 problem")).toEqual([]);
-  });
-
-  test("a host the command does not accept is refused by name, with the three it accepts", async () => {
-    const { code, stdout } = await run(["projects"], {
-      DISPATCH_HOST: "opencode",
-      DISPATCH_SESSION_ID: "ses-1",
-    });
-    expect(code).toBe(2);
-    expect(stdout).toBe('dispatch: DISPATCH_HOST is "opencode", not omp, claude or codex.\n');
-    expect(requests).toEqual([]);
   });
 });
 

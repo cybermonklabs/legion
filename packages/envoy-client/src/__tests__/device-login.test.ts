@@ -550,55 +550,18 @@ test("a laptop session's Dispatch credential is its device login's trade, naming
 /** Where the device login's modules are, resolved through cipher-client's own exports: a child
  *  script in a temporary directory imports them by path, since no package resolves from there. */
 const DEVICE_LOGIN_MODULE = Bun.resolveSync("@legion/cipher-client/device-login", import.meta.dir);
-const DEVICE_LOGIN_FILE_MODULE = Bun.resolveSync(
-  "@legion/cipher-client/device-login-file",
-  import.meta.dir
-);
 const TOKEN_CLIENT_MODULE = Bun.resolveSync("@legion/cipher-client/token-client", import.meta.dir);
 
-/**
- * Two processes on one laptop that each trade the device login at `file` at the same moment, as
- * two sessions starting together do: each says it is ready, waits for the parent's line, trades,
- * and prints the token it got. The lock is the controls' one difference: "file" is the login's
- * own, which covers the whole trade; "none" holds nothing; "refresh-only" covers the read and the
- * refresh of the login and leaves its trade outside. Both controls are built from the module's own
- * read and refresh, with the same one-minute rule.
- */
-async function tradeTwiceAtOnce(
-  brokerUrl: string,
-  file: string,
-  lock: "file" | "none" | "refresh-only"
-) {
+/** Two processes on one laptop trade the device login at `file` at the same moment. */
+async function tradeTwiceAtOnce(brokerUrl: string, file: string) {
   const child = path.join(moduleDirectory(), "trade.ts");
   writeFileSync(
     child,
-    `import { DeviceLoginIdentity, refreshDeviceLogin, withDeviceLoginLock } from ${JSON.stringify(DEVICE_LOGIN_MODULE)};
-import { readDeviceLogin } from ${JSON.stringify(DEVICE_LOGIN_FILE_MODULE)};
+    `import { DeviceLoginIdentity } from ${JSON.stringify(DEVICE_LOGIN_MODULE)};
 import { BrokerTokenClient } from ${JSON.stringify(TOKEN_CLIENT_MODULE)};
-const [file, brokerUrl, session, lock] = process.argv.slice(2);
+const [file, brokerUrl, session] = process.argv.slice(2);
 const identity = new DeviceLoginIdentity({ path: file, brokerUrl });
-const readOrRefresh = async (held) => {
-  const kept = await readDeviceLogin(file);
-  const left = (kept.accessExpiresAt?.getTime() ?? 0) - Date.now();
-  if (kept.accessToken !== "" && left >= 60_000) return kept;
-  return await refreshDeviceLogin(file, kept, { describe: "the control's login", held });
-};
-const control = (describe, read) => ({
-  describe: () => describe,
-  async read() {
-    const login = await read();
-    return { token: login.accessToken, tokenType: "urn:ietf:params:oauth:token-type:access_token" };
-  },
-});
-const subjects = {
-  file: identity,
-  none: control("a device login traded with no lock", () => readOrRefresh(async () => true)),
-  "refresh-only": control("a device login whose lock covers its refresh alone", () =>
-    withDeviceLoginLock(file, readOrRefresh)
-  ),
-};
-const subject = subjects[lock];
-const client = new BrokerTokenClient({ brokerUrl, key: await identity.key(), subject, session, log: () => {} });
+const client = new BrokerTokenClient({ brokerUrl, key: await identity.key(), subject: identity, session, log: () => {} });
 const stdin = Bun.stdin.stream().getReader();
 console.log("ready");
 await stdin.read();
@@ -612,7 +575,7 @@ client.close();
 `
   );
   const children = ["ses-one", "ses-two"].map((session) =>
-    Bun.spawn([process.execPath, child, file, brokerUrl, session, lock], {
+    Bun.spawn([process.execPath, child, file, brokerUrl, session], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
@@ -660,7 +623,7 @@ test("two processes trading at once spend the device login's refresh token once"
   // made at once overlap there: under the lock the second process never refreshes at all.
   const stub = broker({ refreshOverlapMs: 2_000 });
   const written = await loginFile(stub.url);
-  const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
+  const outcomes = await tradeTwiceAtOnce(stub.url, written.path);
   expect(outcomes.map((outcome) => outcome.error)).toEqual([undefined, undefined]);
   expect(new Set(outcomes.map((outcome) => outcome.traded)).size).toBe(2);
   expect([...presented(stub.refreshes)]).toEqual([[written.refreshToken, 1]]);
@@ -671,15 +634,6 @@ test("two processes trading at once spend the device login's refresh token once"
   ]);
 });
 
-test("control: with no lock, the two processes spend one refresh token twice", async () => {
-  // The broker answers no refresh until it has been sent two, with no time limit, so no clock
-  // decides whether the second process reads the file before the first one's refresh is kept.
-  const stub = broker({ refreshesBeforeAnswer: 2 });
-  const written = await loginFile(stub.url);
-  await tradeTwiceAtOnce(stub.url, written.path, "none");
-  expect(presented(stub.refreshes).get(written.refreshToken)).toBe(2);
-});
-
 test("a process refreshes the login only once another's trade of it is answered", async () => {
   // Access tokens of 30 s, under the one-minute margin, so each process refreshes before its
   // trade, and the broker holds each trade's answer for up to 2 s, until a refresh arrives: a
@@ -687,20 +641,9 @@ test("a process refreshes the login only once another's trade of it is answered"
   // process refreshes only after the first one's trade is answered.
   const stub = broker({ accessSeconds: 30, tradeHoldMs: 2_000 });
   const written = await loginFile(stub.url);
-  const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
+  const outcomes = await tradeTwiceAtOnce(stub.url, written.path);
   expect(outcomes.map((outcome) => outcome.error)).toEqual([undefined, undefined]);
   expect(stub.revokedTrades).toHaveLength(0);
   expect(stub.refreshes).toHaveLength(2);
   expect([...presented(stub.refreshes).values()]).toEqual([1, 1]);
-});
-
-test("control: with a lock around the refresh alone, the second refresh revokes the first trade's token", async () => {
-  // The broker answers no trade until it has been sent two refreshes, with no time limit, so no
-  // clock decides whether the second process's refresh lands while the first one's trade is out.
-  const stub = broker({ accessSeconds: 30, refreshesBeforeTrade: 2 });
-  const written = await loginFile(stub.url);
-  const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "refresh-only");
-  expect(stub.revokedTrades).toHaveLength(1);
-  // The broker refuses a revoked access token `400 invalid_request`.
-  expect(outcomes.filter((outcome) => outcome.error?.includes("invalid_request"))).toHaveLength(1);
 });

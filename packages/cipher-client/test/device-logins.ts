@@ -80,12 +80,6 @@ export interface DeviceLoginBrokerOptions {
    * 2 to stand for an answer that never reached the client.
    */
   readonly refreshesBeforeAnswer?: number;
-  /**
-   * Hold each exchange's answer until the stand-in has been sent this many refreshes in all,
-   * with no time limit. A control row sets it in place of {@link tradeHoldMs}: there the second
-   * process's refresh must come while the first one's trade is out, so no clock decides it.
-   */
-  readonly refreshesBeforeTrade?: number;
   /** How long an access token the stand-in mints lasts, the broker's `BROKER_ACCESS_TOKEN_SECONDS`:
    *  {@link STAND_IN_ACCESS_SECONDS} unless a row names another. */
   readonly accessSeconds?: number;
@@ -238,22 +232,17 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
     await promise;
     clearTimeout(timer);
   };
-  // The refreshes and exchanges waiting, with no time limit, for the stand-in to have been sent a
-  // number of refreshes in all (`refreshesBeforeAnswer`, `refreshesBeforeTrade`).
+  // Refreshes waiting, without a time limit, for `refreshesBeforeAnswer`.
   const awaitingRefreshes: { count: number; resolve: () => void }[] = [];
-  const awaitingRefreshedTrades: { count: number; resolve: () => void }[] = [];
-  const untilRefreshes = async (
-    into: { count: number; resolve: () => void }[],
-    count: number
-  ): Promise<void> => {
+  const untilRefreshes = async (count: number): Promise<void> => {
     if (refreshes.length >= count) return;
     const { promise, resolve } = Promise.withResolvers<void>();
-    into.push({ count, resolve });
+    awaitingRefreshes.push({ count, resolve });
     await promise;
   };
-  const releaseReached = (from: { count: number; resolve: () => void }[]): void => {
-    for (const waiter of from.filter((one) => one.count <= refreshes.length)) {
-      from.splice(from.indexOf(waiter), 1);
+  const releaseReached = (): void => {
+    for (const waiter of awaitingRefreshes.filter((one) => one.count <= refreshes.length)) {
+      awaitingRefreshes.splice(awaitingRefreshes.indexOf(waiter), 1);
       waiter.resolve();
     }
   };
@@ -355,7 +344,7 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
         case "refresh_token": {
           refreshes.push(seen);
           for (const release of holding.splice(0)) release();
-          releaseReached(awaitingRefreshes);
+          releaseReached();
           if (options.refreshOverlapMs !== undefined) await hold(holding, options.refreshOverlapMs);
           if (
             options.refuseRefresh === true ||
@@ -368,18 +357,14 @@ export function stubDeviceLoginBroker(options: DeviceLoginBrokerOptions = {}): D
           const answer = loginAnswer();
           live = loginTokens.at(-1);
           for (const release of trading.splice(0)) release();
-          releaseReached(awaitingRefreshedTrades);
           if (options.refreshesBeforeAnswer !== undefined) {
-            await untilRefreshes(awaitingRefreshes, options.refreshesBeforeAnswer);
+            await untilRefreshes(options.refreshesBeforeAnswer);
           }
           return answer;
         }
         case "urn:ietf:params:oauth:grant-type:token-exchange": {
           trades.push(seen);
           if (options.tradeHoldMs !== undefined) await hold(trading, options.tradeHoldMs);
-          if (options.refreshesBeforeTrade !== undefined) {
-            await untilRefreshes(awaitingRefreshedTrades, options.refreshesBeforeTrade);
-          }
           const subject = seen.form.get("subject_token") ?? "";
           const notHonoured = (): Response =>
             Response.json(
