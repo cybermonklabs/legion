@@ -200,7 +200,7 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 	var leases bootLeases
 	var err error
 	for id, job := range jobs {
-		if set&job.roles == 0 || len(job.callers) == 0 {
+		if len(job.callers) == 0 {
 			continue
 		}
 		switch jobID(id) {
