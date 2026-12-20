@@ -62,6 +62,19 @@ def putRun (runs : List Run) (run : Run) : List Run :=
     (compare x.task y.task).then <| (compare x.place y.place).then <|
       (compare x.role y.role).then (compare x.entry y.entry)
 
+/-- Go's `putTaken`: `taken` in `reports`, in place order, in place of any report of its place. -/
+def putTaken (reports : List TakenReport) (taken : TakenReport) : List TakenReport :=
+  put reports taken fun x y => compare x.place y.place
+
+/-- Go's `tookReport`: `t`'s group took the report of its member at `place`. -/
+def tookReport (t : Task) (place : Int64) : Bool :=
+  t.groupTaken.any (·.place == place)
+
+/-- Go's `takenReturnTo`: the step the report `t`'s group took of its member at `place` named to return to, 0 for
+none. -/
+def takenReturnTo (t : Task) (place : Int64) : Int64 :=
+  ((t.groupTaken.find? (·.place == place)).map (·.returnTo)).getD 0
+
 /-! ## Lookups -/
 
 def taskIndex (tasks : List Task) (id : String) : Nat × Bool := Id.run do

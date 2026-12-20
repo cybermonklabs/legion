@@ -110,11 +110,11 @@ theorem holdsStart_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : H
   · exact Or.inl ⟨rfl, starts_awaitChildren_le _ _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
 
-/-- Entering `t` at a step place that is neither its retro nor its merge adds at most one start of `t`
-and none of any other task. -/
+/-- Entering `t`, which stands in no group, at a step place that is neither its retro nor its merge adds at most one
+start of `t` and none of any other task. -/
 theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
-    (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    (hG : grouped t = false) (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts i (enter st t mb c reason ended) ≤ starts i st + one t.id i := by
   have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
     (by rw [forgetRunningAgent_tasks]; exact hk)
@@ -130,11 +130,16 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
   have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
     rw [hi, hf.key_eq, hk]
   have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
-  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid ⊢
+  have hat := congrArg (fun k => k.2.1) hkey
+  have hline := congrArg (fun k => k.2.2.2) hkey
+  simp only [key] at hat hline
+  have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
+    rw [grouped_congr hline hat]; exact hG
+  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hgu ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
   · simp only [↓reduceIte, count_rememberHeld]
     exact hc
-  · simp only [Bool.false_eq_true, ↓reduceIte]
+  · simp only [Bool.false_eq_true, ↓reduceIte, hgu, Bool.false_and]
     rw [← hid]
     split
     · simp only [starts, count_tellEnded, count_mk]
@@ -156,17 +161,17 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
         rw [hc] at this
         exact this
 
-/-- Entering `t` at a step place that is neither its acceptance, its retro nor its merge adds exactly one
-start of `t` and none of any other task. -/
+/-- Entering `t`, which stands in no group, at a step place that is neither its acceptance, its retro nor its merge
+adds exactly one start of `t` and none of any other task. -/
 theorem starts_enter_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
-    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
+    (hG : grouped t = false) (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts i (enter st t mb c reason ended) = starts i st + one t.id i := by
-  have hle := starts_enter_le i st t mb c reason ended hk hr hm
+  have hle := starts_enter_le i st t mb c reason ended hk hG hr hm
   by_cases h : t.id = i
   · subst h
-    have hlt := enter_starts st t mb c reason ended hk ha hr hm
+    have hlt := enter_starts st t mb c reason ended hk hG ha hr hm
     simp only [one, ite_true] at hle ⊢
     omega
   · have hge := starts_enter_ge i st t mb c reason ended
@@ -347,10 +352,10 @@ theorem wrong_enterReady (sp : StartSpec) (st : Stepping) (t : Task) (step : Lin
   simp only [hp, hro, hc, hph, hrep, hrea, he]
   wrong_kinds
 
-/-- Entering `t` at a step place that is neither its acceptance, its retro nor its merge, moved back,
-adds no start of `t` that does not carry the spec of the rule. -/
+/-- Entering `t`, which stands in no group, at a step place that is neither its acceptance, its retro nor its merge,
+moved back, adds no start of `t` that does not carry the spec of the rule. -/
 theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
+    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     count (wrongStart (specOf st.s t c reason)) (enter st t true c reason ended) =
@@ -385,7 +390,9 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       congrArg (fun k => k.2.1) hkey
     have hline : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).line = t.line :=
       congrArg (fun k => k.2.2.2) hkey
-    generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hat hline ⊢
+    have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
+      rw [grouped_congr hline hat]; exact hG
+    generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hat hline hgu ⊢
     have hstep : stepAt u u.«at» = stepAt t t.«at» := by
       unfold stepAt
       rw [hat, hline]
@@ -396,7 +403,7 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     have hro : sp.role = (stepAt u u.«at»).1.role := by rw [e2, hstep]
     have hc : sp.claim = claimOf st2.s u u.«at» := by rw [e3, hclaim]
     have hph : sp.phase = (stepAt u u.«at»).1.phase := by rw [e4, hstep]
-    simp only [Bool.false_eq_true, ↓reduceIte, ha']
+    simp only [Bool.false_eq_true, ↓reduceIte, ha', hgu, Bool.false_and]
     split
     · split
       all_goals
@@ -643,6 +650,31 @@ theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (clai
     refine opensAfter_takeMerge _ _ _ _ _ ?_
     opens
 
+theorem opensAfter_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) (h : OpensAfter st.effects) :
+    OpensAfter (enterMember st t p mb c reason told fa fd).effects := by
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  opens
+  all_goals
+    refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+    opens
+
+theorem opensAfter_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), OpensAfter st.effects →
+      OpensAfter (enterMembers st t mb c reason ps told).effects
+  | [], _, _, h => h
+  | p :: ps, st, told, h => by
+    simp only [enterMembers]
+    exact opensAfter_enterMembers t mb c reason ps _ default
+      (opensAfter_enterMember st t p mb c reason told false default h)
+
+theorem opensAfter_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) (h : OpensAfter st.effects) : OpensAfter (enterGroup st t mb c reason ended).effects := by
+  unfold enterGroup
+  dsimp only
+  exact opensAfter_enterMembers _ mb c reason _ _ _ h
+
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by the `open` of its
 obligation. -/
 theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
@@ -654,19 +686,20 @@ theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens
-  refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_
-  opens
+  all_goals first
+    | (refine opensAfter_enterGroup _ _ _ _ _ _ ?_; opens)
+    | (refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_; opens)
 
 /-- info: 'Workflow.Rows.opensAfter_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensAfter_enter
 
 /-! ## The start a return owes, in the rule's words -/
 
-/-- A task with no start before, entered moved back at a step place that is neither its acceptance, its
-retro nor its merge: the effects then hold exactly one start of it, that start carries the spec of the
+/-- A task that stands in no group, with no start before, entered moved back at a step place that is neither its
+acceptance, its retro nor its merge: the effects then hold exactly one start of it, that start carries the spec of the
 rule, and where it is an `owe_task` or an `await_agent` the effect right after it is its `open`. -/
 theorem start_of_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
+    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) (h0 : starts t.id st = 0) (ho : OpensAfter st.effects) :
     starts t.id (enter st t true c reason ended) = 1 ∧
@@ -683,9 +716,9 @@ theorem start_of_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String
         exact he.1
     omega
   refine ⟨?_, fun k e he hs => ⟨?_, opensAfter_enter st t true c reason ended ho k e he⟩⟩
-  · rw [starts_enter_exact t.id st t true c reason ended hk ha hr hm, h0]
+  · rw [starts_enter_exact t.id st t true c reason ended hk hG ha hr hm, h0]
     simp [one]
-  · have hw := wrong_enter st t c reason ended hk ha hr hm
+  · have hw := wrong_enter st t c reason ended hk hG ha hr hm
     rw [hw0] at hw
     have hne := List.countP_eq_zero.1 hw e (List.mem_iff_getElem?.2 ⟨k, he⟩)
     change ¬(isStart t.id e && !goodStart (specOf st.s t c reason) e) = true at hne

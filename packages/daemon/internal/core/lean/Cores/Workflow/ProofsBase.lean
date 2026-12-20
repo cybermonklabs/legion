@@ -834,6 +834,23 @@ theorem report_serial {s : State} {t : Core.Time} {r : Report} (h : grouped (Cas
   unfold report
   simp only [reportMember_serial h, beq_self_eq_true, ↓reduceIte]
 
+/-- `moveOn` under a member's report (`Stepping.group`) only marks the group's take reported. -/
+theorem moveOn_group (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {g : GroupTake}
+    (hg : st.group = some g) : moveOn st ti c n w = { st with group := some { g with reported := true } } := by
+  unfold moveOn
+  simp only [hg]
+  rfl
+
+/-- `returnWork` under a member's report only marks the group's take reported failed, with the step it names and its
+reason. -/
+theorem returnWork_group (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
+    (w : StepRecord) {g : GroupTake} (hg : st.group = some g) :
+    returnWork st ti rt c reason n w =
+      { st with group := some { g with reported := true, failed := true, returnTo := rt, reason } } := by
+  unfold returnWork
+  simp only [hg]
+  rfl
+
 /-- A refusal's output is the refusal's own. -/
 theorem out_fin (st : Stepping) (x : State × List Effect) : (reportOn.fin st x).out = x := rfl
 

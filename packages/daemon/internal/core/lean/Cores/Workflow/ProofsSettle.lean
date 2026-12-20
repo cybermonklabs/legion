@@ -811,7 +811,7 @@ theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   unfold enterGroup
   dsimp only
   rw [hti]
-  have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
+  have h1 := frame_set st j { t with groupTaken := [] } hid
   exact h1.trans (frame_enterMembers _ mb c reason j _ _ _ (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
 
 set_option maxHeartbeats 1000000 in
@@ -889,13 +889,6 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   intro W
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
-
-/-- `moveOn` under a member's report (`Stepping.group`) only marks the group's take reported. -/
-theorem moveOn_group (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {g : GroupTake}
-    (hg : st.group = some g) : moveOn st j c n w = { st with group := some { g with reported := true } } := by
-  unfold moveOn
-  simp only [hg]
-  rfl
 
 theorem moveOn_frame_none (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) (hg : st.group = none) :

@@ -125,14 +125,23 @@ def runEnds (s : State) (before : List Effect) (starting : Option StartPlace) :
 /-- doc.go's run end from the stepping `A`: the runs `runEnds` ends end, and every run that is over leaves
 `OpenRuns`. -/
 def RunsEnded (starting : Option StartPlace) (A B : Stepping) : Prop :=
-  B = { s := { A.s with
+  B = { A with
+        s := { A.s with
           openRuns := A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)),
           owed := (runEnds A.s A.effects starting).2.1,
           lastEffect := (runEnds A.s A.effects starting).2.2 },
-        effects := A.effects ++ (runEnds A.s A.effects starting).1,
-        «at» := A.«at» }
+        effects := A.effects ++ (runEnds A.s A.effects starting).1 }
 
 /-! ### The copy's run end meets the rule -/
+
+theorem memberStanding_iff (t : Task) (place : Int64) : memberStanding t place = true ↔ MemberStands t place := by
+  unfold memberStanding MemberStands
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc]
+  constructor
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨h1, h2, List.mem_of_elem_eq_true h3⟩
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨h1, h2, List.elem_eq_true_of_mem h3⟩
 
 theorem stepStanding_iff (t : Task) (place : Int64) :
     ((stepStanding t).2 = true ∧ (stepStanding t).1 = place) ↔ StandsAt t place := by
@@ -282,11 +291,11 @@ theorem restartsEntry_iff (starting : Option StartPlace) (r : OpenRun) :
 
 /-- The run end's loop, after the runs `done`: the stepping the rule gives, and the runs kept open. -/
 def LoopAt (A : Stepping) (starting : Option StartPlace) (done : List OpenRun) (b : Stepping × List OpenRun) : Prop :=
-  b.1 = { s := { A.s with
+  b.1 = { A with
+          s := { A.s with
             owed := (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).2.1,
             lastEffect := (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).2.2 },
-          effects := A.effects ++ (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).1,
-          «at» := A.«at» } ∧
+          effects := A.effects ++ (done.foldl (stepRun A.s A.effects starting) ([], A.s.owed, A.s.lastEffect)).1 } ∧
     b.2 = done.filter (fun r => !decide (RunOver A.s starting r))
 
 theorem runsEnded_endOverRuns (A : Stepping) (starting : Option StartPlace) :
