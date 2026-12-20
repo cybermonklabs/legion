@@ -406,7 +406,11 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // write of the node, at the start of work and at each later version, carries them whole, so
 // Dispatch holds the attesters of the version in force.
 func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
-	_ = stored
+	attesters := stored.PlanAttesters()
+	for i := range node.Tasks {
+		list := append([]record.PlanAttester{}, attesters[node.Tasks[i].ID]...)
+		node.Tasks[i].Attesters = &list
+	}
 	return node
 }
 

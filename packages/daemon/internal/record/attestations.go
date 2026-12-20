@@ -95,6 +95,13 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	for _, task := range p.Tasks {
 		attesters[task.Task] = []PlanAttester{}
 	}
+	for _, task := range p.Tasks {
+		for _, step := range p.Steps[task.Task] {
+			for _, id := range p.AttestedInputs(task.Task, step.Position) {
+				attesters[id] = append(attesters[id], PlanAttester{Task: task.Task, Place: step.Position})
+			}
+		}
+	}
 	return attesters
 }
 
@@ -314,8 +321,10 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
 	noteRecordWrite(ctx)
-	_ = tag
-	return nil
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	return s.queueAttestationRecord(ctx, tx, a)
 }
 
 // queueAttestationRecord queues the write of attestation a onto Dispatch in tx (AttestationRecord),

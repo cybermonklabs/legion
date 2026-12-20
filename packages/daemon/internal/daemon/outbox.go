@@ -2571,7 +2571,15 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	if r.dispatch == nil {
 		return errors.New("attestation record executor has no Dispatch client")
 	}
-	_, _ = row, payload
+	if payload.Step == "" {
+		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, errAttestationNoStep)
+	}
+	key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
+	write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+		SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+	if err := r.dispatch.PutAttestation(ctx, row.Issue, key, write); err != nil {
+		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, err)
+	}
 	return nil
 }
 
