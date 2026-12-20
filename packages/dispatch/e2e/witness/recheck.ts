@@ -28,7 +28,7 @@ const WINDOWS = 3;
  *  the server's close with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), or, where the page
  *  was too slow to take that frame inside the second the server waits, the end the page reads
  *  with `1006` or with no code. A close the page made, whatever its code, is none. */
-export function endedByRecheck(close: WireClose): boolean {
+function endedByRecheck(close: WireClose): boolean {
   if (close.by !== "server") return false;
   return (
     close.code === undefined ||
@@ -39,6 +39,37 @@ export function endedByRecheck(close: WireClose): boolean {
 
 function revokedSince(closes: readonly WireClose[], since: number): readonly WireClose[] {
   return closes.filter((close) => close.at >= since && endedByRecheck(close));
+}
+
+/** Each writer page's connection when a wait for a re-check began, and when that was (`at`). */
+export interface HeldConnections {
+  readonly at: number;
+  readonly connections: ReadonlyMap<DocWire, string | undefined>;
+}
+
+/** Holds each of `writers`' connections now, for `awaitReplacements`. */
+export function holdConnections(writers: readonly DocWire[]): HeldConnections {
+  return {
+    at: Date.now(),
+    connections: new Map(writers.map((wire) => [wire, wire.current()] as const)),
+  };
+}
+
+/** Waits until each writer whose held connection a re-check pass ended since `held.at` has its
+ *  replacement connection answered, admitted and sent the initial state, or refused; `remaining`
+ *  caps each wait at what is left of the run's deadline. */
+export async function awaitReplacements(
+  held: HeldConnections,
+  remaining: (cap: number) => number
+): Promise<void> {
+  for (const [wire, connection] of held.connections) {
+    if (
+      connection !== undefined &&
+      revokedSince(wire.closes, held.at).some((close) => close.connection === connection)
+    ) {
+      await awaitAdmission(wire, remaining(60_000), connection);
+    }
+  }
 }
 
 /** Waits for one re-check pass on each of `processes` to end after this call begins. `writers` are
@@ -56,8 +87,7 @@ export async function awaitRecheck({
   readonly others: readonly (readonly WireClose[])[];
   readonly remaining: (cap: number) => number;
 }): Promise<RecheckRun> {
-  const startedAt = Date.now();
-  const held = new Map(writers.map((wire) => [wire, wire.current()] as const));
+  const held = holdConnections(writers);
   // Each reading lines up with `processes`.
   const before: SchemaRechecks[] = [];
   for (const target of processes) before.push(await schemaRechecks(target));
@@ -91,7 +121,7 @@ export async function awaitRecheck({
     .poll(
       () =>
         [...writers.map((wire) => wire.closes), ...others].reduce(
-          (sum, closes) => sum + revokedSince(closes, startedAt).length,
+          (sum, closes) => sum + revokedSince(closes, held.at).length,
           0
         ),
       {
@@ -100,14 +130,6 @@ export async function awaitRecheck({
       }
     )
     .toBeGreaterThanOrEqual(closed);
-  for (const wire of writers) {
-    const connection = held.get(wire);
-    if (
-      connection !== undefined &&
-      revokedSince(wire.closes, startedAt).some((close) => close.connection === connection)
-    ) {
-      await awaitAdmission(wire, remaining(60_000), connection);
-    }
-  }
+  await awaitReplacements(held, remaining);
   return run;
 }

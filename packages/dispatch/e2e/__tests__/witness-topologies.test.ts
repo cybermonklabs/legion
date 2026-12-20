@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { DOCUMENT_ANSWER_START_MESSAGE } from "@legion/contracts/dispatch-api-limits";
+import {
+  DOCUMENT_ANSWER_START_MESSAGE,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+} from "@legion/contracts/dispatch-api-limits";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
@@ -667,13 +670,18 @@ test("the no-marker limit runs only where b serves the previous release, with no
   }
 });
 
-test("a no-marker limit row with B's socket on b, the previous release, fails naming the marker where B's reconnect was sent the answer-start message; sent no Stateless message (a control), it reads by its class", () => {
+test("a no-marker limit row with B's socket on b, the previous release, fails naming the marker where B's reconnect was sent the answer-start message; sent no Stateless message, or only a refusal (controls), it reads by its class", () => {
   const row = {
     ...plan("K-tab-delete-word-no-marker-limit", "b-away", "typist-on-b"),
     mergeBase: false,
   };
+  const refusal = `${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}{}`;
   expect(answerStartFault(row, [DOCUMENT_ANSWER_START_MESSAGE])).toStartWith("marker present: ");
+  expect(answerStartFault(row, [refusal, DOCUMENT_ANSWER_START_MESSAGE])).toStartWith(
+    "marker present: "
+  );
   expect(answerStartFault(row, [])).toBeUndefined();
+  expect(answerStartFault(row, [refusal])).toBeUndefined();
 });
 
 test("a no-marker limit row with B's socket on a, this release, fails naming the marker's absence where B's reconnect was sent no answer-start message; sent it (a control), it reads by its class; at the merge base, whose server writes none, it needs none", () => {

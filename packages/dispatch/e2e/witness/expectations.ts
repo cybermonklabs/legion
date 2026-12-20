@@ -222,10 +222,11 @@ function placed(placement: PlacementExpectation | undefined): { placement?: Plac
 
 /** What the Stateless messages B's reconnect was sent (`AnswerTaking.stateless`) must be for a
  *  `b-away` row to read as its class, which `rowExpectation` gives the no-marker limit by topology
- *  alone: none where B's socket is on b, which serves the previous release, and the answer-start
- *  message where it is on a serving this release's head, whose server writes it once it pins the
- *  marker release. Answers why a run breaks that, naming the marker, so a run whose builds do not
- *  fit its class fails so, not as a word lost or kept. */
+ *  alone: no answer-start message where B's socket is on b, which serves the previous release, and
+ *  the answer-start message where it is on a serving this release's head, whose server writes it
+ *  once it pins the marker release. Any other Stateless message, such as a refusal, says nothing of
+ *  the marker. Answers why a run breaks that, naming the marker, so a run whose builds do not fit
+ *  its class fails so, not as a word lost or kept. */
 export function answerStartFault(
   row: Pick<RowPlace, "mergeBase" | "topology">,
   stateless: readonly string[]
@@ -235,8 +236,8 @@ export function answerStartFault(
     if (stateless.includes(DOCUMENT_ANSWER_START_MESSAGE)) return undefined;
     return `no marker: B's reconnect on a was sent no answer-start message (Stateless messages ${JSON.stringify(stateless)}), so a's server does not write it and B cannot read the answer as one arrival`;
   }
-  if (stateless.length === 0) return undefined;
-  return `marker present: B's reconnect on ${on} was sent the Stateless messages ${JSON.stringify(stateless)}, where the row's class needs a server that writes no answer-start message`;
+  if (!stateless.includes(DOCUMENT_ANSWER_START_MESSAGE)) return undefined;
+  return `marker present: B's reconnect on ${on} was sent the answer-start message (Stateless messages ${JSON.stringify(stateless)}), where the row's class needs a server that writes none`;
 }
 
 /** What `row` asserts of its run (`RowClass`), and why. */

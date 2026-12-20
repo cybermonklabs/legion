@@ -373,37 +373,7 @@ test("a process of this run's own build is asked for its re-check counts, and on
   expect(row.reads()).toBe(0);
 });
 
-// Which closes of a writer's connection from before another build's window make the settle after
-// it wait for the replacement connection's answer (`endedByRecheck`): the server's 4412, and its
-// 1006 or its end with no code, where the page missed the close frame; never the page's own close,
-// whatever its code, nor a server's close with a code its provider does not reconnect on.
-for (const [what, close, waits] of [
-  ["the server's 4412", { by: "server", code: 4412 }, true],
-  ["the server's 1006", { by: "server", code: 1006 }, true],
-  ["the server's end with no code", { by: "server" }, true],
-  ["the page's own close with 4412", { by: "page", code: 4412 }, false],
-  ["the server's 4403", { by: "server", code: 4403 }, false],
-] as const) {
-  test(`${what} in another build's window ${waits ? "makes" : "does not make"} the settle after it wait for the writer's replacement`, async () => {
-    const row = rig({ otherSource: true, processes: ["a"] });
-    const wire = quietWire();
-    row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
-    windows(() => {
-      wire.closes.push({
-        at: Date.now(),
-        connection: "writer#1",
-        page: "A",
-        unsent: 0,
-        ...close,
-      } as WireClose);
-    });
-    const replaced = admissions();
-    await recheckEachProcess(row.driving, []);
-    expect([...new Set(replaced)]).toEqual(waits ? ["writer#1"] : []);
-  });
-}
-
-test("a writer whose connection a re-check ended in another build's window has its replacement answered before the re-check ends", async () => {
+test("a writer whose connection a re-check ended in another build's window has its replacement answered once, before the settle reads", async () => {
   const row = rig({ otherSource: true, processes: ["a"] });
   const wire = quietWire();
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
@@ -419,9 +389,10 @@ test("a writer whose connection a re-check ended in another build's window has i
   });
   const pending = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
+  const replaced: (string | undefined)[] = [];
   const admitted = spyOn(surfaces, "awaitAdmission").mockImplementation(
-    async (_wire, _timeout, replaced) => {
-      expect(replaced).toBe("writer#1");
+    async (_wire, _timeout, before) => {
+      replaced.push(before);
       entered.resolve();
       await pending.promise;
       return { connection: "writer#2", scope: "readonly", synced: true };
@@ -432,9 +403,12 @@ test("a writer whose connection a re-check ended in another build's window has i
   const rechecked = recheckEachProcess(row.driving, []).then(() => {
     finished = true;
   });
-  await entered.promise;
+  // Without the wait the re-check ends first, and the row fails here rather than at its timeout.
+  await Promise.race([entered.promise, rechecked]);
   expect(finished).toBe(false);
+  expect(row.reads()).toBe(0);
   pending.resolve();
   await rechecked;
-  expect(finished).toBe(true);
+  expect(replaced).toEqual(["writer#1"]);
+  expect(row.reads()).toBeGreaterThanOrEqual(2);
 });

@@ -7,12 +7,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { binaryB, type DispatchProcess } from "../harness-processes";
 import { liveWindowSeconds } from "../seed";
 import { expect } from "../test";
-import type { DocWire, WireClose } from "./doc-wire";
-import { awaitRecheck, endedByRecheck } from "./recheck";
+import type { WireClose } from "./doc-wire";
+import { awaitRecheck, awaitReplacements, type HeldConnections, holdConnections } from "./recheck";
 import type { WitnessRecord } from "./record";
 import type { RoomProbe } from "./room-probe";
 import { readStored } from "./shadow";
-import { admissionOf, awaitAdmission, type DocumentPage, readText } from "./surfaces";
+import { admissionOf, type DocumentPage, readText } from "./surfaces";
 
 /** How long the frames must be quiet, the store and every read unchanged, for a room to count as
  *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
@@ -62,9 +62,11 @@ function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { ki
 /** Waits until nothing moves: no sync, close or navigation on any writer's wire, and no sync or
  *  close on any room observer the run still observes, for `QUIET_MS`, and the store, the live text
  *  on each of `targets` (by default each process the run reads), each such room and each writer's
- *  admission the same on two reads in a row. Where `connections` names each writer's connection
- *  from before a re-check, a writer whose connection a re-check ended (`endedByRecheck`) must have
- *  its replacement answered, admitted or refused, before the quiet read counts. */
+ *  admission the same on two reads in a row. Where `connections` holds each writer's connection
+ *  from before a re-check, it first waits, once, for the replacement of each writer whose held
+ *  connection the re-check ended (`awaitReplacements`): a caller settles after the re-check's
+ *  closes have reached their pages, and a close after that moves the quiet window as any close
+ *  does. */
 export async function settle(
   driving: Settling,
   what: string,
@@ -72,10 +74,13 @@ export async function settle(
     connections,
     targets = driving.processes,
   }: {
-    readonly connections?: ReadonlyMap<DocWire, string | undefined>;
+    readonly connections?: HeldConnections;
     readonly targets?: readonly DispatchProcess[];
   } = {}
 ): Promise<void> {
+  if (connections !== undefined) {
+    await awaitReplacements(connections, (cap) => remaining(driving, cap));
+  }
   const wires = [...driving.pages.values()].map((page) => page.wire);
   const probes = [...driving.probes.values()].filter(
     (probe) => !driving.retiredProbes.has(probe.process)
@@ -84,17 +89,6 @@ export async function settle(
   await expect
     .poll(
       async () => {
-        if (connections !== undefined) {
-          for (const wire of wires) {
-            const replaced = connections.get(wire);
-            if (
-              replaced !== undefined &&
-              wire.closes.some((close) => close.connection === replaced && endedByRecheck(close))
-            ) {
-              await awaitAdmission(wire, remaining(driving, 60_000), replaced);
-            }
-          }
-        }
         const stored = await readStored(driving.artifactId);
         const texts = await Promise.all(
           targets.map((target) => readText(driving.artifactId, target))
@@ -148,7 +142,7 @@ export async function recheckEachProcess(
   others: readonly (readonly WireClose[])[]
 ): Promise<void> {
   const writers = [...driving.pages.values()].map((page) => page.wire);
-  const connections = new Map(writers.map((wire) => [wire, wire.current()] as const));
+  const connections = holdConnections(writers);
   const another = driving.processes.filter((target) => servesAnotherBuild(driving, target));
   const own = driving.processes.filter((target) => !another.includes(target));
   // Each process runs the re-check on its own ticker, so the window runs while the counts are awaited.
