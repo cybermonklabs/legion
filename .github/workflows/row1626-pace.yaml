@@ -1,0 +1,72 @@
+name: Row 1626 pace on CI's alone runner (scratch, merges nowhere)
+
+# The rows of packages/dispatch/e2e/conversation-large.e2e.ts, ten times, with the runner, image,
+# options, timeouts and steps of dispatch-browser.yaml's alone job, so their ROW1626_PACE lines
+# read the pace of the machine the rows' limits were set on.
+on:
+  push:
+    branches: [legion/INFRA-8090-row1626-pace]
+
+permissions:
+  contents: read
+
+env:
+  # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  pace:
+    name: pace (${{ matrix.run }})
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#alone-jobs
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    # why: .github/ci-notes/dispatch-browser.md#alone-budget
+    timeout-minutes: 22
+    strategy:
+      # Each run is one reading, so a failed run cancels none of the others.
+      fail-fast: false
+      # The runners are the organization's, which the merge train shares.
+      max-parallel: 2
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/dispatch-browser.md#one-install
+      - name: Publish the declared Bun checkout install
+        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
+      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      # why: .github/ci-notes/dispatch-browser.md#alone-postgres
+      - name: Read the lanes' PostgreSQL and time its provider
+        run: .github/scripts/dispatch-browser-postgres.sh 1
+      - name: The three rows of conversation-large.e2e.ts
+        # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
+        timeout-minutes: 8
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_row1626_pace
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: row1626-pace-${{ matrix.run }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/row1626-pace

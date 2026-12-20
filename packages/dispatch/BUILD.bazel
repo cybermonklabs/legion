@@ -1059,6 +1059,34 @@ test_suite(
     ]
 ]
 
+# The three rows of e2e/conversation-large.e2e.ts alone, with the chromium-alone leg's inputs, so
+# .github/workflows/row1626-pace.yaml reads their pace lines on the alone job's runner without the
+# rest of the project in each run (e2e/row1626-pace.sh).
+step_test(
+    name = "e2e_row1626_pace",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + ["e2e/row1626-pace.sh"],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        "e2e/conversation-large.e2e.ts",
+        "e2e/row1626-pace.sh",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "LANG",
+        "LC_ALL",
+        "PLAYWRIGHT_BROWSERS_PATH",
+    ],
+    tags = [
+        "browser",
+        "e2e-project:chromium-alone",
+        "exclusive",
+        "no-sandbox",
+    ],
+)
+
 # The multiprocess job (the full lane), against the harness's Postgres in Docker
 # (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
 # and the retention build on DISPATCH_E2E_RETENTION_BUILD; then the dashboard against two server

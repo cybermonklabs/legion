@@ -5,6 +5,7 @@ import type { CommentThreadPage } from "@legion/contracts";
 
 import { getMyState, putIssueState } from "./api";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { type PaceReading, readPace } from "./machine-pace";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
@@ -360,6 +361,62 @@ async function longTasksFrom(
   return tasks.filter((task) => task.startTime >= pressedAt);
 }
 
+/*
+ * The rows' readings of the machine's pace and of each step's time, one a line: `ROW1626_PACE `
+ * and a JSON object with the row (A at 1440 px, B at 390 px, C the failed comments read) and its
+ * kind: "step", a call's milliseconds as this process waited for it; "pace", one pace draw's, and
+ * "loop", the plants' loop's, each as the page timed it; "draw", the draw's own readings; "row",
+ * the row's milliseconds from its hook on. Each line goes to this process's stdout as soon as it
+ * is read: the list reporter prints it and the JSON reporter keeps it on the row's result, so one
+ * parser reads the same lines from either, and a row that ends early has still printed what it
+ * read before.
+ */
+
+interface HookTime {
+  readonly at: number;
+  readonly ms: number;
+}
+
+interface PaceReport {
+  timed<T>(name: string, call: () => Promise<T>): Promise<T>;
+  pace(when: "after" | "before"): (reading: PaceReading) => void;
+  line(fields: Readonly<Record<string, boolean | number | string | null>>): void;
+  done(): void;
+}
+
+const tenths = (ms: number) => Math.round(ms * 10) / 10;
+
+function paceReport(row: "A" | "B" | "C", hook: HookTime): PaceReport {
+  const line: PaceReport["line"] = (fields) => {
+    console.log(`ROW1626_PACE ${JSON.stringify({ row, ...fields })}`);
+  };
+  const step = (name: string, ms: number) => {
+    line({ kind: "step", ms: tenths(ms), step: name });
+  };
+  step("beforeEach (restoreReaderMarks)", hook.ms);
+  return {
+    done: () => {
+      line({ kind: "row", ms: tenths(performance.now() - hook.at) });
+    },
+    line,
+    pace: (when) => (reading) => {
+      if (reading.kind === "step") {
+        step(`pace ${when}: ${reading.step}`, reading.ms);
+      } else {
+        line({ ...reading, ms: tenths(reading.ms), pace: when });
+      }
+    },
+    async timed<T>(name: string, call: () => Promise<T>): Promise<T> {
+      const started = performance.now();
+      try {
+        return await call();
+      } finally {
+        step(name, performance.now() - started);
+      }
+    },
+  };
+}
+
 /**
  * Rows A and B: opens the issue of `seed` in a context of `options`, presses Conversation, and
  * holds the tab to the check: every card drawn within 10 s of the press, every page of the paged
@@ -369,20 +426,24 @@ async function longTasksFrom(
 async function drawsEveryCardInBounds(
   browser: Browser,
   seed: LargeConversation,
-  options: ContextOptions
+  options: ContextOptions,
+  report: PaceReport
 ): Promise<void> {
   const expected = cardsOf(seed, CARD_KINDS);
-  const context = await asUser(browser, "alice", options);
+  // In a context of its own, closed before the issue opens, so it runs through no window the row
+  // measures.
+  await readPace(browser, report.pace("before"), { loop: true });
+  const context = await report.timed("asUser", () => asUser(browser, "alice", options));
   try {
-    const page = await context.newPage();
-    const watch = await watchPage(page, seed.key);
-    await openIssue(page, seed);
+    const page = await report.timed("context.newPage", () => context.newPage());
+    const watch = await report.timed("watchPage", () => watchPage(page, seed.key));
+    await report.timed("openIssue", () => openIssue(page, seed));
     const pressedWall = Date.now();
     // The page's clock at the press, which every reading after it is timed from.
-    const pressedAt = await pressConversation(page, [...expected]);
-    const drawn = await drawnInPage(page);
-    const tasks = await longTasksFrom(page, pressedAt);
-    const pages = await watch.pages();
+    const pressedAt = await report.timed("the press", () => pressConversation(page, [...expected]));
+    const drawn = await report.timed("the draw's wait", () => drawnInPage(page));
+    const tasks = await report.timed("long tasks", () => longTasksFrom(page, pressedAt));
+    const pages = await report.timed("pages walk", () => watch.pages());
 
     const { extra, missing } = differ(drawn.inBound.ids, expected);
     const longest = tasks.reduce((most, task) => (task.duration > most.duration ? task : most), {
@@ -427,6 +488,21 @@ async function drawsEveryCardInBounds(
     console.log(
       readings.map(({ description, type }) => `LARGE ${type}: ${description}`).join("\n")
     );
+    report.line({
+      cards: expected.size,
+      every: drawn.every === undefined ? null : tenths(drawn.every),
+      inBoundAt: tenths(drawn.inBound.at),
+      inBoundCards: drawn.inBound.ids.length,
+      kind: "draw",
+      lastPageAsked: pages.at(-1)?.asked ?? null,
+      lastPageBefore: pages.at(-1)?.before ?? null,
+      lastPageStatus: pages.at(-1)?.status ?? null,
+      longTasks: tasks.length,
+      longestTaskAt: tenths(longest.startTime - pressedAt),
+      longestTaskMs: tenths(longest.duration),
+      pages: pages.length,
+      walkEndedOnNull: pageFaults.endedOnNull,
+    });
 
     expect
       .soft(
@@ -453,11 +529,16 @@ async function drawsEveryCardInBounds(
       )
       .toEqual([]);
     // The list the reading counted is the one the page names `Conversation turns`.
-    await expect
-      .soft(page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li"))
-      .toHaveCount(drawn.last.length);
+    await report.timed("list count", () =>
+      expect
+        .soft(page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li"))
+        .toHaveCount(drawn.last.length)
+    );
+    // Off the issue before the second pace, so its socket and timers run through no reading.
+    await report.timed("about:blank", () => page.goto("about:blank"));
+    await readPace(browser, report.pace("after"));
   } finally {
-    await context.close();
+    await report.timed("context close", () => context.close());
   }
 }
 
@@ -515,6 +596,8 @@ test.describe(() => {
   let seed: LargeConversation;
   /** Alice's marks on it as the seed left them, before any row read it. */
   let marks: ReaderMarks;
+  let hook: HookTime;
+  let rowReport: PaceReport | undefined;
 
   test.beforeAll(async () => {
     test.setTimeout(ROW_MS);
@@ -526,7 +609,14 @@ test.describe(() => {
   // Each row opens the issue with what alice had read before any row: the marks the row before
   // it wrote go back as the seed left them, and the large content is written once all the same.
   test.beforeEach(async () => {
+    rowReport = undefined;
+    const at = performance.now();
     await restoreReaderMarks(seed.key, marks);
+    hook = { at, ms: performance.now() - at };
+  });
+
+  test.afterEach(() => {
+    rowReport?.done();
   });
 
   // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
@@ -535,7 +625,8 @@ test.describe(() => {
     browser,
   }) => {
     test.setTimeout(ROW_MS);
-    await drawsEveryCardInBounds(browser, seed, DESKTOP);
+    rowReport = paceReport("A", hook);
+    await drawsEveryCardInBounds(browser, seed, DESKTOP, rowReport);
   });
 
   // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
@@ -544,7 +635,8 @@ test.describe(() => {
     browser,
   }) => {
     test.setTimeout(ROW_MS);
-    await drawsEveryCardInBounds(browser, seed, PHONE);
+    rowReport = paceReport("B", hook);
+    await drawsEveryCardInBounds(browser, seed, PHONE, rowReport);
   });
 
   // SLOW(>=2s): opens the largest issue, then waits out the page's retries of the failed comments
@@ -553,51 +645,60 @@ test.describe(() => {
     browser,
   }) => {
     test.setTimeout(ROW_MS);
+    const report = paceReport("C", hook);
+    rowReport = report;
     const expected = cardsOf(seed, ["ask", "message", "handoff"]);
-    const context = await asUser(browser, "alice", DESKTOP);
+    const context = await report.timed("asUser", () => asUser(browser, "alice", DESKTOP));
     try {
-      const page = await context.newPage();
+      const page = await report.timed("context.newPage", () => context.newPage());
       const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/comments`;
       // Every read of the comments, whatever its query, fails for the whole row; a write goes on.
-      await page.route(
-        (url) => url.pathname === path,
-        (route) =>
-          route.request().method() === "GET"
-            ? route.fulfill({
-                body: JSON.stringify({ code: "SERVER_ERROR", error: "boom" }),
-                contentType: "application/json",
-                status: 500,
-              })
-            : route.fallback()
+      await report.timed("page.route", () =>
+        page.route(
+          (url) => url.pathname === path,
+          (route) =>
+            route.request().method() === "GET"
+              ? route.fulfill({
+                  body: JSON.stringify({ code: "SERVER_ERROR", error: "boom" }),
+                  contentType: "application/json",
+                  status: 500,
+                })
+              : route.fallback()
+        )
       );
-      await openIssue(page, seed);
-      await pressConversation(page);
+      await report.timed("openIssue", () => openIssue(page, seed));
+      await report.timed("the press", () => pressConversation(page));
       const panel = page.getByRole("tabpanel", { name: "Conversation" });
-      await Promise.all([
-        expect
-          .soft(
-            panel.getByText("Could not load the comments."),
-            "the Conversation says its comments read failed"
-          )
-          .toBeVisible({ timeout: FAILED_READ_MS }),
-        expect.soft
-          .poll(
-            async () => {
-              const drawn = await drawnTurns(page);
-              return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
-            },
-            {
-              message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
-              timeout: FAILED_READ_MS,
-            }
-          )
-          .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
-      ]);
-      const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
+      await report.timed("the failure and the other cards", () =>
+        Promise.all([
+          expect
+            .soft(
+              panel.getByText("Could not load the comments."),
+              "the Conversation says its comments read failed"
+            )
+            .toBeVisible({ timeout: FAILED_READ_MS }),
+          expect.soft
+            .poll(
+              async () => {
+                const drawn = await drawnTurns(page);
+                return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
+              },
+              {
+                message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
+                timeout: FAILED_READ_MS,
+              }
+            )
+            .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
+        ])
+      );
+      const texts = await report.timed("what the Conversation said", () =>
+        panel.getByText(/^Could not load/).allTextContents()
+      );
+      const said = texts.join(" | ");
       test.info().annotations.push({ description: said, type: "what the Conversation said" });
       console.log(`LARGE what the Conversation said: ${said}`);
     } finally {
-      await context.close();
+      await report.timed("context close", () => context.close());
     }
   });
 });
