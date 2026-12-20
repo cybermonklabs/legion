@@ -1,16 +1,13 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -32,25 +29,10 @@ func TestTheBootQueuesTheAttestationAnEarlierReleaseWrote(t *testing.T) {
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, attestationIssue)
 	key, generation := attestationIssue.Key, attestationIssue.Generation
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
-		tasks := []record.PlanTask{
-			{Issue: key, Generation: generation, Task: "a", BlockText: "Build the widget.", State: record.TaskPassed},
-			{Issue: key, Generation: generation, Task: "c", BlockText: "Test the widget.", Needs: []string{"a"}, State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-		}
-		steps := []record.PlanStep{
-			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-			{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "tester", Type: "testing"},
-		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		// What an earlier release wrote: the attestation, and no outbox row of it.
-		_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-			values ($1, $2, 'a', 'c', 1, 2, 1, 'implementation-a', 'joined-a', 'pass', '')`, key, int64(generation))
-		return err
-	}); err != nil {
+	// What an earlier release wrote: an attestation on the issue's default plan, which
+	// putOutboxIssue stored, its task's step 3 attesting the task, and no outbox row of it.
+	if _, err := pool.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
+		values ($1, $2, 'default', 'default', 3, 2, 1, 'implementation-a', 'joined-a', 'pass', '')`, key, int64(generation)); err != nil {
 		t.Fatalf("seed the attestation an earlier release wrote: %v", err)
 	}
 
@@ -84,9 +66,9 @@ func TestTheBootQueuesTheAttestationAnEarlierReleaseWrote(t *testing.T) {
 	}
 
 	first := boot("first")
-	if len(first) != 1 || first[0].Generation != generation || first[0].Task != "a" || first[0].Attester != "c" ||
-		first[0].Place != 1 || first[0].Verdict != "pass" || first[0].SourceHead != "implementation-a" {
-		t.Fatalf("the first boot queued %+v, want the one attestation of a by c's step 1, pass", first)
+	if len(first) != 1 || first[0].Generation != generation || first[0].Task != "default" || first[0].Attester != "default" ||
+		first[0].Place != 3 || first[0].Verdict != "pass" || first[0].SourceHead != "implementation-a" {
+		t.Fatalf("the first boot queued %+v, want the one attestation of default by its step 3, pass", first)
 	}
 	lines := loggedMessages(t, logged.String(), queuedOpenAttestationsLine)
 	if len(lines) != 1 || lines[0]["count"] != float64(1) {
