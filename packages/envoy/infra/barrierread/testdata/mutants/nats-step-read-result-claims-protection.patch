@@ -1,0 +1,23 @@
+# nats-step-read-result-claims-protection: the step's read's pass returns a value that claims effective protection.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsReturnPrerequisitesOnly/step-read
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -46,6 +46,8 @@
+ 	PrerequisitesOnlyWithRoleLeaseKeys Result = "prerequisites_only_with_role_lease_keys"
+ )
+ 
++const EffectiveProtection Result = "effective_protection"
++
+ // Inputs are what a read reads: the hub's namespace, its ConfigMap holding auth.conf and its
+ // StatefulSet; the auth service's Deployment as <namespace>/<name>, since it runs in a namespace
+ // of its own; the floor, a full commit of main the auth service must run at or after; for the
+@@ -242,7 +244,7 @@
+ 	if err := atOrAfterFloor(ctx, rel, in.AuthFloor, commit, "the render release "+tag+" at "+commit); err != nil {
+ 		return "", err
+ 	}
+-	return PrerequisitesOnly, nil
++	return EffectiveProtection, nil
+ }
+ 
+ // readHub is the hub's StatefulSet. A stack with none has no clustered hub: a VM hub runs no layout

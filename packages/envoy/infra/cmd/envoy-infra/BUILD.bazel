@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
@@ -31,7 +32,10 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "main_test.go",
+        "reads_test.go",
+    ],
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
@@ -68,10 +72,13 @@ go_test(
     ])},  # keep
     race = "on",  # keep
     deps = [
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
     ],
 )

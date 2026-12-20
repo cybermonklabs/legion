@@ -1,0 +1,14 @@
+# nats-read-ignores-failed-pod-read: the barrier read passes over a hub pod it cannot read.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesWhenAReadFails/pod
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -354,7 +354,7 @@
+ 			continue
+ 		}
+ 		if err != nil {
+-			return fmt.Errorf("cannot read the hub pod %s: %w", name, err)
++			continue
+ 		}
+ 		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
+ 			return fmt.Errorf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))

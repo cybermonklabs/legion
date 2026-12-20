@@ -1,0 +1,15 @@
+# nats-read-ignores-hold-barrier-key: the barrier read under --role-lease-keys ignores $KV.envoy_role_leases.hold.barrier.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/with-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -272,7 +272,8 @@
+ // roleLeaseCondition refuses each user of what that admits a role-lease key
+ // (natsgrant.RoleLeaseKeys), by condition 1's rule, naming the user and each key it admits.
+ func roleLeaseCondition(what string, users []core.ConfUser) error {
+-	keys := natsgrant.RoleLeaseKeys()
++	all := natsgrant.RoleLeaseKeys()
++	keys := []string{all[0], all[2]}
+ 	admitted := func(publish *core.Rules) []string { return core.AdmittedSubjects(publish, keys) }
+ 	if admitting := admittingUsers(users, admitted); len(admitting) > 0 {
+ 		return fmt.Errorf("%s: a static user can publish a role-lease key only the held operator writes: %s; each must deny it, or allow nothing that overlaps it",

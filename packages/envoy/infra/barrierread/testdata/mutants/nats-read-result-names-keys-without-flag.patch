@@ -1,0 +1,20 @@
+# nats-read-result-names-keys-without-flag: the barrier read's result names the role-lease keys covered without --role-lease-keys.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/accounts-moved/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/every-user-refuses/without-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -196,10 +196,7 @@
+ 	if err := condition3(ctx, src, in, sts, authConf, callout, rolloutEnded); err != nil {
+ 		return "", err
+ 	}
+-	if in.RoleLeaseKeys {
+-		return PrerequisitesOnlyWithRoleLeaseKeys, nil
+-	}
+-	return PrerequisitesOnly, nil
++	return PrerequisitesOnlyWithRoleLeaseKeys, nil
+ }
+ 
+ // StepRead is the step's read of the stack in names.

@@ -3,12 +3,12 @@
 # must fail: TestAdmittedRequiredDenySubjects/missing-second-form-deny
 --- a/packages/envoy/infra/core/protected.go
 +++ b/packages/envoy/infra/core/protected.go
-@@ -25,7 +25,7 @@
- // one rule.
+@@ -19,7 +19,7 @@
+ // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,
+ // in that order, and nil when it admits none (AdmittedSubjects).
  func AdmittedRequiredDenySubjects(publish *Rules) []string {
- 	var admitted []string
--	for _, subject := range RequiredDenySubjects() {
-+	for _, subject := range RequiredDenySubjects()[:3] {
- 		if admitsRequired(publish, subject) {
- 			admitted = append(admitted, subject)
- 		}
+-	return AdmittedSubjects(publish, RequiredDenySubjects())
++	return AdmittedSubjects(publish, RequiredDenySubjects()[:3])
+ }
+ 
+ // AdmittedSubjects is each of subjects that publish admits, in that order, and nil when it admits

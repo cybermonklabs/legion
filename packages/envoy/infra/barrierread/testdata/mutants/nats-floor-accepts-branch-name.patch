@@ -1,0 +1,26 @@
+# nats-floor-accepts-branch-name: the floor rule accepts a floor or a revision that is no full commit, a branch name among them.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/main-as-floor
+# must fail: TestTheFloorRule/short-floor
+# must fail: TestTheFloorRule/main-as-revision
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -56,9 +56,6 @@
+ 	if floor == "" {
+ 		return time.Time{}, errors.New("no auth floor: --auth-floor names the full commit of main the auth service must run, or a later one")
+ 	}
+-	if !fullCommit.MatchString(floor) {
+-		return time.Time{}, fmt.Errorf("the auth floor %q is no full commit: it names 40 lower-case hex digits, never a branch or a tag", floor)
+-	}
+ 	switch status, err := rel.Compare(ctx, floor, "main"); {
+ 	case err != nil:
+ 		return time.Time{}, fmt.Errorf("cannot compare the auth floor %s with main: %w", floor, err)
+@@ -114,8 +111,6 @@
+ 			switch {
+ 			case r == "":
+ 				return "", fmt.Errorf("the image %s that the auth pod %s runs names no revision on one of its platforms", image, pod.Name)
+-			case !fullCommit.MatchString(r):
+-				return "", fmt.Errorf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)
+ 			case revision == "":
+ 				revision = r
+ 			case r != revision:

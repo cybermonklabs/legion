@@ -1,0 +1,14 @@
+# nats-floor-accepts-diverged: the floor rule accepts a revision diverged from the floor.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/diverged
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -133,7 +133,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("cannot compare %s with the auth floor %s: %w", what, floor, err)
+ 	}
+-	if status != Ahead && status != Identical {
++	if status != Ahead && status != Identical && status != Diverged {
+ 		return fmt.Errorf("%s is %s the auth floor %s", what, describe(status), floor)
+ 	}
+ 	return nil

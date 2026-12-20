@@ -1,0 +1,14 @@
+# nats-read-ignores-dropped-rebuilt-key: the barrier read under --role-lease-keys ignores $KV.envoy_role_leases.dropped.rebuilt.>.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/with-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -272,7 +272,7 @@
+ // roleLeaseCondition refuses each user of what that admits a role-lease key
+ // (natsgrant.RoleLeaseKeys), by condition 1's rule, naming the user and each key it admits.
+ func roleLeaseCondition(what string, users []core.ConfUser) error {
+-	keys := natsgrant.RoleLeaseKeys()
++	keys := natsgrant.RoleLeaseKeys()[1:]
+ 	admitted := func(publish *core.Rules) []string { return core.AdmittedSubjects(publish, keys) }
+ 	if admitting := admittingUsers(users, admitted); len(admitting) > 0 {
+ 		return fmt.Errorf("%s: a static user can publish a role-lease key only the held operator writes: %s; each must deny it, or allow nothing that overlaps it",

@@ -1,0 +1,18 @@
+# nats-read-skips-annotation: the barrier read drops its check of the update revision's deny-render annotation, so a pod without the deny render passes.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/missing-annotation
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/earlier-annotation
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -341,10 +341,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("cannot read the update revision %q of the StatefulSet %s: %w", sts.UpdateRevision, in.HubStatefulSet, err)
+ 	}
+-	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
+-		return fmt.Errorf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
+-			sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))
+-	}
++	_, _ = revision, want
+ 	var missing []string
+ 	for i := range sts.Replicas {
+ 		name := fmt.Sprintf("%s-%d", in.HubStatefulSet, i)

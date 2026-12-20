@@ -1,0 +1,14 @@
+# nats-read-covers-dropped-rebuilt-key-without-flag: the barrier read holds the static users to $KV.envoy_role_leases.dropped.rebuilt.> without --role-lease-keys.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/without-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -178,6 +178,8 @@
+ 		if err := roleLeaseCondition("the hub's auth.conf", users); err != nil {
+ 			return "", err
+ 		}
++	} else if admitting := admittingUsers(users, func(p *core.Rules) []string { return core.AdmittedSubjects(p, natsgrant.RoleLeaseKeys()[0:1]) }); len(admitting) > 0 {
++		return "", errors.New(strings.Join(admitting, "; "))
+ 	}
+ 	callout, err := hasCallout(authConf)
+ 	if err != nil {

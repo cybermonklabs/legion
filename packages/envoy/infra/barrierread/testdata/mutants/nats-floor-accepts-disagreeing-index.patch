@@ -1,0 +1,14 @@
+# nats-floor-accepts-disagreeing-index: the floor rule takes an index's first platform's revision when its platforms disagree.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/platforms-disagree
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -119,7 +119,7 @@
+ 			case revision == "":
+ 				revision = r
+ 			case r != revision:
+-				return "", fmt.Errorf("the platforms of the image %s that the auth pod %s runs name different revisions: %s", image, pod.Name, strings.Join(revisions, ", "))
++				continue
+ 			}
+ 		}
+ 	}

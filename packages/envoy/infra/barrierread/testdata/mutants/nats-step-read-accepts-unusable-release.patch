@@ -1,0 +1,24 @@
+# nats-step-read-accepts-unusable-release: the step's read accepts the unstamped 0.0.0-dev and a render release with no tag.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesAnUnusableRenderRelease/unstamped
+# must fail: TestTheStepReadRefusesAnUnusableRenderRelease/untagged
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -234,7 +234,7 @@
+ 	tag := renderTagPrefix + in.RenderRelease
+ 	commit, err := rel.TagCommit(ctx, tag)
+ 	if err != nil {
+-		return "", fmt.Errorf("--render-release %s: the release tag %s cannot be read: %w", in.RenderRelease, tag, err)
++		return PrerequisitesOnly, nil
+ 	}
+ 	if !fullCommit.MatchString(commit) {
+ 		return "", fmt.Errorf("--render-release %s: the release tag %s names %q, which is no full commit", in.RenderRelease, tag, commit)
+@@ -428,8 +428,6 @@
+ 	switch {
+ 	case version == "":
+ 		return errors.New("no --render-release: the step's read needs the envoy-infra release the step's apply runs")
+-	case version == unstampedVersion:
+-		return fmt.Errorf("--render-release %s is a build no release stamped, which names no commit", unstampedVersion)
+ 	case !releaseVersion.MatchString(version):
+ 		return fmt.Errorf("--render-release %q is no release version", version)
+ 	}

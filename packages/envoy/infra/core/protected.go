@@ -17,15 +17,20 @@ func RequiredDenySubjects() []string {
 }
 
 // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,
-// in that order, and nil when it admits none. A subject is admitted when an allow entry overlaps it
-// (natsgrant.SubjectsOverlap), or the allow list is empty or the rules absent, either of which
-// nats-server reads as every subject, and no deny entry covers it whole
-// (server.SubjectMatchesFilter): a deny that refuses only part of a subject leaves the rest of it
-// admitted. The hub's assembly, both reads and the snapshot comparison judge a user's rules by this
-// one rule.
+// in that order, and nil when it admits none (AdmittedSubjects).
 func AdmittedRequiredDenySubjects(publish *Rules) []string {
+	return AdmittedSubjects(publish, RequiredDenySubjects())
+}
+
+// AdmittedSubjects is each of subjects that publish admits, in that order, and nil when it admits
+// none. A subject is admitted when an allow entry overlaps it (natsgrant.SubjectsOverlap), or the
+// allow list is empty or the rules absent, either of which nats-server reads as every subject, and
+// no deny entry covers it whole (server.SubjectMatchesFilter): a deny that refuses only part of a
+// subject leaves the rest of it admitted. The hub's assembly, both reads and the snapshot
+// comparison judge a user's rules by this one rule.
+func AdmittedSubjects(publish *Rules, subjects []string) []string {
 	var admitted []string
-	for _, subject := range RequiredDenySubjects() {
+	for _, subject := range subjects {
 		if admitsRequired(publish, subject) {
 			admitted = append(admitted, subject)
 		}
@@ -33,7 +38,7 @@ func AdmittedRequiredDenySubjects(publish *Rules) []string {
 	return admitted
 }
 
-// admitsRequired reports whether publish admits subject, by AdmittedRequiredDenySubjects' rule.
+// admitsRequired reports whether publish admits subject, by AdmittedSubjects' rule.
 func admitsRequired(publish *Rules, subject string) bool {
 	if publish == nil {
 		return true

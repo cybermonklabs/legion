@@ -1,0 +1,14 @@
+# nats-read-skips-static-users: the barrier read judges no static user of the hub's auth.conf, so one that can publish a barrier passes.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesAStaticUserThatCanPublishABarrier
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -171,7 +171,7 @@
+ 	if err != nil {
+ 		return "", fmt.Errorf("the hub's auth.conf: %w", err)
+ 	}
+-	if err := condition1("the hub's auth.conf", users); err != nil {
++	if err := condition1("the hub's auth.conf", nil); err != nil {
+ 		return "", err
+ 	}
+ 	if in.RoleLeaseKeys {
