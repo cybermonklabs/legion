@@ -24,7 +24,8 @@ type mergeBotJournalV2 struct {
 // main_before is the commit main stood at when the bot read it before posting merge-bot success on
 // the unit's heads. intended_at is when the bot wrote the row, before that post; posted_at when the
 // success went out; confirmed_at when every layer's merge was confirmed. refused_reason is GitHub's
-// refusal of the merge, or its failure of a stack merge.
+// refusal of the merge, its failure of a stack merge, or, as "merged outside the landing: …", why a
+// merge the bot found is not its own (mergebot's Bot.settleMerges).
 type mergeBotJournalEntryV2 struct {
 	Staging       string                   `json:"staging"`
 	Action        string                   `json:"action"`

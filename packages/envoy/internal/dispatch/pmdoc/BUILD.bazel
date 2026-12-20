@@ -187,6 +187,7 @@ go_test(
         "email_readback_test.go",
         "engine_answers_test.go",
         "escape_test.go",
+        "fence_cases_test.go",
         "fenced_code_test.go",
         "final_resorts_test.go",
         "find_marks_bench_test.go",
@@ -299,6 +300,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
     ],
@@ -313,6 +316,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",

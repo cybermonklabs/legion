@@ -14,6 +14,13 @@ const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).jo
 // it counts the rest (fewCommits).
 const refusedCommitsShown = 3
 
+// startFetchKeeps is the setting the start's fetch names on its command line: keep the commits the
+// fetch leaves unreachable, as provisioning sets on the clone (ensureFetchConfiguration). The fetch
+// takes no snapshot, and with jj's default a fetch that moves the branch off the merged head
+// abandons it and rebases the working-copy commit off it, which would leave the working copy stale
+// for `jj new`. The clone's configuration is the roles' to change, so the start does not rely on it.
+const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
+
 // StartAtBranch starts the working copy of workspace, the jj workspace a role of an issue works in,
 // at the commit of bookmark, the issue's branch, for the issue's next change, once the branch moved
 // on origin. base is the branch the merge the next change starts from went into (the newest merge
@@ -33,9 +40,9 @@ const refusedCommitsShown = 3
 //     left-behind read runs with --ignore-working-copy, so it takes no snapshot of its own and
 //     reads the working copy as step 1's first read snapshotted it, before the fetch. An edit a
 //     role writes after that snapshot and before the move of step 6 is not in it.
-//  2. It fetches bookmark and base from origin, with the environment jj runs in, which is the role's
-//     own, so the fetch uses the role's git credential as the role's own fetch does. A tracked local
-//     bookmark that did not move since its last push moves to origin's commit.
+//  2. It fetches bookmark and base from origin, without a snapshot, with the environment jj runs in,
+//     which is the role's own, so the fetch uses the role's git credential as the role's own fetch
+//     does. A tracked local bookmark that did not move since its last push moves to origin's commit.
 //  3. It reads the bookmark's rows as readBookmark does. A local bookmark in conflict moved locally
 //     and was never pushed, while origin's moved too: it is refused with its sides and its ways out.
 //     A present origin row the clone does not track, beside a local row, is refused whatever that
@@ -58,6 +65,15 @@ const refusedCommitsShown = 3
 //  6. Else it runs `jj new` on that commit. An old working copy that holds work a local bookmark
 //     holds stays as it was. jj itself abandons one that holds no change and no description, which
 //     holds nothing to lose.
+//
+// Only step 1's first read and step 6's `jj new` snapshot the working copy: the read so that the
+// work it names holds the working copy's edits, and `jj new` because it writes the working copy.
+// Every other command runs with --ignore-working-copy. A snapshot reads every file of the working
+// copy, which on the checkout of a large repository under a slow filesystem takes about a minute,
+// so a fetch or a track that snapshotted would spend the budget before the move began, and could
+// fail on a stale working copy while another role's jj command ran beside it. Neither rewrites the
+// working-copy commit, the fetch since it keeps the commits it leaves unreachable
+// (startFetchKeeps), so the working copy is still current for `jj new`.
 //
 // A refusal leaves the working copy where it was, though the fetch may have moved the bookmark, and
 // a refusal after the track step leaves a new local bookmark tracked at origin's commit.
@@ -82,7 +98,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if err != nil {
 		return runtime.StartedAt{}, err
 	}
-	if _, err := run(jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "-R", workspace); err != nil {
+	if _, err := run(jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "--ignore-working-copy", startFetchKeeps, "-R", workspace); err != nil {
 		return runtime.StartedAt{}, err
 	}
 	printed, err := run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
@@ -99,7 +115,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	// There is nothing to refuse: track it as provisioning does (createWorkspace), which creates the
 	// local bookmark at origin's commit, and read the rows again.
 	if rows.origin.present && !rows.origin.tracked && !rows.origin.conflict && !rows.local.present {
-		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--color=never", "-R", workspace); err != nil {
+		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--ignore-working-copy", "--color=never", "-R", workspace); err != nil {
 			return runtime.StartedAt{}, err
 		}
 		printed, err = run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)

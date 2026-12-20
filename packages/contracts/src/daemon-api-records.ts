@@ -55,7 +55,9 @@ const EntryAnswerRow = z.strictObject({
   id: word,
   routes: words,
   noBody: z.boolean(),
-  typedSettings: z.array(z.strictObject({ key: word })).optional(),
+  typedSettings: z
+    .array(z.strictObject({ key: word, until: z.literal(true).optional() }))
+    .optional(),
 });
 
 /** One row an entry adds to `enumerated-fields.json`, as `EntryFixture` says. */
@@ -87,6 +89,9 @@ const EntryEnumeratedRow = z.strictObject({
  *   arrival. A row of an answer no row before it names is the whole row. A row of an answer a row
  *   before it names holds only the routes and the typed settings the entry adds to that row, and
  *   that row's own `noBody`. A typed setting is its key alone: it is typed from the entry on.
+ *   `until: true` beside the key says the entry takes the key off the settings instead: the row's
+ *   typing of it with no end, which the row before it holds, ends at the contract below the
+ *   entry's number and stays where it stands in the row.
  * - `enumeratedRows`: the rows the entry adds to `enumerated-fields.json`, without `since`: one for
  *   each enumerated field the entry adds a value to or opens, its `values` being those the entry
  *   adds. A field no row before it declares is a new row. `open: true` says the entry ends the
@@ -416,10 +421,18 @@ function withAnswerRows(
     throw refused(`adds two rows of the ${id} answer to answers.json`);
   }
   for (const added of entry.fixture.answerRows) {
-    const typed = (added.typedSettings ?? []).map(({ key }) => ({ key, since: entry.number }));
+    const typed = (added.typedSettings ?? [])
+      .filter(({ until }) => !until)
+      .map(({ key }) => ({ key, since: entry.number }));
+    const ended = (added.typedSettings ?? []).filter(({ until }) => until).map(({ key }) => key);
     const at = after.findIndex((row) => row.id === added.id);
     const before = after[at];
     if (before === undefined) {
+      if (ended.length > 0) {
+        throw refused(
+          `ends \`settings.${ended[0]}\` on the ${added.id} row of answers.json, and no row before it names that answer`
+        );
+      }
       after.push({
         id: added.id,
         routes: [...added.routes],
@@ -448,7 +461,19 @@ function withAnswerRows(
         );
       }
     }
-    const typedSettings = [...(before.typedSettings ?? []), ...typed];
+    const settings: { key: string; since: number; until?: number }[] = (
+      before.typedSettings ?? []
+    ).map((setting) => ({ ...setting }));
+    for (const key of ended) {
+      const held = settings.find((setting) => setting.key === key && !setting.until);
+      if (held === undefined) {
+        throw refused(
+          `ends \`settings.${key}\` on the ${added.id} row of answers.json, and that row holds no typing of it with no end`
+        );
+      }
+      held.until = entry.number - 1;
+    }
+    const typedSettings = [...settings, ...typed];
     after[at] = {
       ...before,
       routes: [...before.routes, ...added.routes],
