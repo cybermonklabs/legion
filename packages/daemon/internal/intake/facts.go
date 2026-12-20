@@ -2325,8 +2325,7 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
 // (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
-// Legion took plans; HeldPlanChanged for a plan in force that is no longer the one Held read; or
-// HeldPlanPassedOver for one Held read as compared that the issue's first step passes over now),
+// Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2362,18 +2361,13 @@ func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
 // before the fact (api's registerPlan): the version in force, the issue_plans row of that
 // generation (record.StoredPlan.Version), by its document and its number, and, where the version
 // given is a later version of that document, each of its tasks as that version's blocks give them
-// (plan.FromBlocks) and no row stores them (HeldBlock). PassedOver says that the route read that
-// version as one the issue's first step passes over (record.BeforeItsWork,
-// record.GivenByEarlierOwners), so it judged the version given as the run's first plan; where it
-// read the version as compared and the fact finds it passed over, the owner changed between the
-// read and the fact, and the give is refused (HeldPlanPassedOver). The zero HeldPlan is the read of
-// no version that names a document: no plan in force, or version 0 of the project's default steps,
-// whose tasks have no part, no parent and no owner.
+// (plan.FromBlocks) and no row stores them (HeldBlock). The zero HeldPlan is the read of no version
+// that names a document: no plan in force, or version 0 of the project's default steps, whose
+// tasks have no part, no parent and no owner.
 type HeldPlan struct {
 	ArtifactID string
 	Version    int
 	Tasks      []HeldBlock
-	PassedOver bool
 }
 
 // HeldBlock is one task of the plan in force as its document gives it and no row stores it: its
@@ -3255,12 +3249,13 @@ type Refusal struct {
 }
 
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
-// register_plan answers it for a plan that plan.FromBlocks cannot read, that plan.Supported or
-// plan.Validate refuses, or with a task plan.UnattestedSince refuses, each naming the first
-// plan.MostReasons causes of each kind and counting the rest, and the workflow for a version that
-// removes a running task or changes more of it than its text (plan.RunningChange), or one that
-// moves the merge away from a running task (MergeMovedFromRunningTask). The message holds every
-// reason given, in its order, so a reader of the sentence alone reads every reason the list holds.
+// register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
+// plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
+// the rest, and the workflow for a version that removes a running task or changes more of it than
+// its text (plan.RunningChange), one that moves the merge away from a running task
+// (MergeMovedFromRunningTask), or one with a task no step attests that is new or newly so
+// (plan.Unattested, plan.UnattestedSince). The message holds every reason given, in its order, so a
+// reader of the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -3364,20 +3359,6 @@ func HeldPlanChanged(issue string, read HeldPlan, now record.PlanVersion) plan.R
 	return plan.Refusal{Reason: fmt.Sprintf(
 		"the plan in force of %s changed while register_plan read it: it read %s, and the plan in force is version %d of document %s now. Give the plan again. This plan changed nothing.",
 		issue, was, now.Version, now.ArtifactID)}
-}
-
-// HeldPlanPassedOver is the reason a version of issue's plan is refused where register_plan read
-// the plan in force, read, as a version it compares the version given with, and the fact's
-// transaction finds that the issue's first step passes that version over now, since only earlier
-// owners gave it (record.GivenByEarlierOwners): the owner of the issue changed between the read and
-// the fact, so the version given would be taken as the run's first plan after a check of a later
-// version (plan.UnattestedSince), which takes a task no step attests where the plan in force held
-// it unchanged. It names no task. The route reads the plan in force again at the next give, so the
-// same registration given again is judged as the run's first plan.
-func HeldPlanPassedOver(issue string, read HeldPlan) plan.Refusal {
-	return plan.Refusal{Reason: fmt.Sprintf(
-		"the owner of %s changed while register_plan read its plan in force, version %d of document %s, which its first step passes over now. Give the plan again. This plan changed nothing.",
-		issue, read.Version, read.ArtifactID)}
 }
 
 // PlanStaleGeneration is the 409 PLAN_STALE_GENERATION refusal of a plan given at generation given

@@ -23,8 +23,8 @@ import (
 // Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
 // this release does not carry out yet, then Validate's, what no release can. Each check bounds its
 // own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
-// refusal. Every caller that takes or refuses a plan reads it here: register_plan, which adds after
-// them the tasks UnattestedSince refuses, the loader's check of a project's default steps, and CanMoveBack.
+// refusal. Every caller that takes or refuses a plan reads it here: register_plan, whose workflow
+// then judges attestation (UnattestedSince), the loader's check of default steps, and CanMoveBack.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
@@ -247,8 +247,8 @@ func (r *reasons) refusals() []Refusal {
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
 // task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
-// no step the plan lacks: an implementation task that no step attests is register_plan's to judge
-// against the plan in force (UnattestedSince). It holds a role's prompt to no bound of its own.
+// no step the plan lacks: an implementation task that no step attests is the workflow's to judge
+// against the plan in force (Unattested, UnattestedSince). It holds a role's prompt to no bound of its own.
 // The key of a join is judged here although Supported refuses every public join in this release,
 // so that no release takes such a key. The other refusals of a plan no release carries out need an
 // attribute or a block that Supported refuses in this release, so the release that lifts that
@@ -339,13 +339,15 @@ func Validate(p Plan, d Deployment) []Refusal {
 }
 
 // Unattested is each task of p with a step of the type implementation whose work no step attests
-// (unattestedReasons), in task order, bounded as reasons bounds each kind: what R24 says no plan
-// holds. The configuration loader warns of each in a project's default steps; register_plan
-// refuses a new or newly unattested task and warns of one unchanged from the plan in force
-// (UnattestedSince).
+// (unattestedTasks), in task order, bounded as reasons bounds each kind, since each implementation
+// task has at least one attesting step. The configuration loader warns of each in a project's
+// default steps; the workflow refuses each in a first plan, warns of each in the version in force
+// given again, and judges a later version against the plan in force (UnattestedSince).
 func Unattested(p Plan, d Deployment) []Refusal {
 	var found reasons
-	unattestedReasons(p, RolesOf(p, d), &found)
+	for _, task := range unattestedTasks(p, RolesOf(p, d)) {
+		task.add(p, &found)
+	}
 	return found.refusals()
 }
 

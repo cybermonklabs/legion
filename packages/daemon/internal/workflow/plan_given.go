@@ -42,6 +42,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
+		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -52,10 +53,59 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil || !given.recorded {
+	if err != nil {
 		return intake.Result{}, err
 	}
+	e.warnUnattested(ctx, fact, given.warned)
+	if !given.recorded {
+		return intake.Result{}, nil
+	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+}
+
+// unattestedEvent and unattestedRefusedEvent are the events of the lines warnUnattested and
+// refusedUnattested log: a version the workflow took that a release refusing every task no step
+// attests would refuse, and a version it refused for such a task, each the record that counts them.
+const (
+	unattestedEvent        = "plan_would_refuse"
+	unattestedRefusedEvent = "plan_refused_unattested"
+)
+
+// refusedUnattested logs at Info, once the fact's transaction commits, the version of fact refused
+// for found, each task no step attests that the refusal names (compareVersion), with nothing where
+// found is empty (unattestedArgs).
+func (e *Engine) refusedUnattested(ctx context.Context, fact intake.PlanGiven, found []plan.Refusal) {
+	if len(found) > 0 {
+		e.logOnCommit(ctx, "workflow: a plan in which no step attests the work of a task is refused", unattestedArgs(unattestedRefusedEvent, fact, found)...)
+	}
+}
+
+// warnUnattested logs at Warn, once the fact's transaction commits, the version of fact the
+// workflow took that holds found, each task no step attests that the plan in force held unchanged
+// (compareVersion), with nothing where found is empty (unattestedArgs). A give again of the version
+// logs it again, so a count reads each issue, generation and version once.
+func (e *Engine) warnUnattested(ctx context.Context, fact intake.PlanGiven, found []plan.Refusal) {
+	if len(found) > 0 {
+		e.warnOnCommit(ctx, "workflow: a plan whose plan in force left the work of a task unattested as it leaves it is taken; a later release refuses such a plan",
+			unattestedArgs(unattestedEvent, fact, found)...)
+	}
+}
+
+// unattestedArgs is the attributes of a line of event over fact's version and found: the issue, its
+// generation, the document, the version, and each task found names with its reason. found names the
+// first plan.MostReasons such tasks and then counts the rest in a reason of no task, which the line
+// gives as left_out, never as a task's reason.
+func unattestedArgs(event string, fact intake.PlanGiven, found []plan.Refusal) []any {
+	var tasks, reasons []string
+	args := []any{"event", event, "issue", fact.Issue, "generation", fact.Generation, "document", fact.Plan.ArtifactID, "version", fact.Plan.Version}
+	for _, refusal := range found {
+		if refusal.Task == "" {
+			args = append(args, "left_out", refusal.Reason)
+			continue
+		}
+		tasks, reasons = append(tasks, refusal.Task), append(reasons, refusal.Reason)
+	}
+	return append(args, "tasks", tasks, "reasons", reasons)
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again
@@ -89,6 +139,9 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
 // the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
+// unattested is each task compareVersion refuses because no step attests its work, and warned each
+// such task the version in force holds unchanged, which planGiven logs once the version is taken
+// (warnUnattested).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
@@ -102,6 +155,8 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
+	unattested []plan.Refusal
+	warned     []plan.Refusal
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -128,8 +183,8 @@ func (g givenVersion) writesAnew(task string) bool {
 
 // versionRefusal judges fact's version, and answers what it read for the write, or the refusal.
 // A generation's first plan is taken where its task has not started: an issue the daemon has not
-// recorded, and one standing before its first step (record.BeforeItsWork); each task waits at no
-// act, and the opening of the gate starts the first step of its line (walk). An issue recorded with no plan
+// recorded, and one standing before its first step (beforeItsWork); each task waits at no act, and
+// the opening of the gate starts the first step of its line (walk). An issue recorded with no plan
 // rows whose work started ran before Legion took plans, and walks today's line to its end: its plan
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
@@ -223,6 +278,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
+		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -288,38 +344,44 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
 // comparison makes, nil for none. Before the generation's first step, a version in force that only
 // earlier owners gave is passed over (passedOver), and the version is judged as the generation's
-// first plan, but where the route read that version as one it compares with (intake.HeldPlan's
-// PassedOver false), which refuses the give (intake.HeldPlanPassedOver); a give of the version in
-// force itself is taken (sameVersion), and compares nothing. A later version is compared with the
-// plan in force only where the route read that version before the fact (intake.HeldPlan.Reads),
-// and else refused (intake.HeldPlanChanged).
+// first plan; a give of the version in force itself is taken (sameVersion), and compares nothing.
+// A later version is compared with the plan in force only where the route read that version before
+// the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+//
+// Each implementation task has at least one step that attests its work, and compareVersion holds
+// each version to it in the same three cases: a first plan is refused for each task no step attests
+// (plan.Unattested); the version in force given again is taken, and each such task of it is kept
+// as warned; a later version is refused for each such task that is new or newly so, and each it
+// leaves as the plan in force held it is kept as warned (plan.UnattestedSince, against heldPlan).
+// The refused tasks are given.unattested, which versionRefusal logs where its answer is that
+// refusal (refusedUnattested), and the warned ones given.warned, which planGiven logs once the
+// version is taken (warnUnattested). A later version's reasons of attestation come after the
+// comparison's other reasons, in one refusal.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && record.BeforeItsWork(*given.issue) {
+	if given.stored != nil && given.issue != nil && beforeItsWork(*given.issue) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
 		if err != nil {
 			return nil, err
 		}
 		if earlier {
-			// The route judged the version given against this version as the plan in force
-			// (plan.UnattestedSince); taken as the run's first plan now, the version would skip
-			// the check a first plan meets.
-			if read := fact.Held; read.ArtifactID != "" && read.Reads(given.stored.Version) && !read.PassedOver {
-				return intake.PlanRefused([]plan.Refusal{intake.HeldPlanPassedOver(fact.Issue, read)}), nil
-			}
 			given.passedOver, given.stored = &given.stored.Version, nil
 		}
 	}
 	if given.stored == nil {
-		if given.recorded && !record.BeforeItsWork(*given.issue) {
+		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
+		}
+		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
+			return intake.PlanRefused(given.unattested), nil
 		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		given.warned = plan.Unattested(fact.Plan, e.cfg.Deployment)
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -329,6 +391,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
+	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment)
+	given.warned = warned
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		task, ok := given.stored.TaskOf(id)
@@ -361,7 +425,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		running = append(running, moved...)
 	}
-	if len(running) > 0 {
+	if running = append(running, unattested...); len(running) > 0 {
+		given.unattested = unattested
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
@@ -525,7 +590,7 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 // writtenVersion is what writeVersion read of the version in force before it wrote fact's over
 // it: each task of it that was stopped and that the version changes (stopped), and whether the
 // run's work started (started): a task of the version in force stood at an act of its line. A first
-// plan is taken only before the work (record.BeforeItsWork), so without stored rows it did not.
+// plan is taken only before the work (beforeItsWork), so without stored rows it did not.
 type writtenVersion struct {
 	stopped []string
 	started bool
@@ -812,8 +877,8 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
 // the route read it unrecorded, still waits there for the issue's first step: the issue stands
-// before that step (record.BeforeItsWork), and its generation holds no plan the step keeps —
-// none, or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
+// before that step (beforeItsWork), and its generation holds no plan the step keeps — none, or
+// only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
 // one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
@@ -822,7 +887,7 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if !record.BeforeItsWork(issue) {
+	if !beforeItsWork(issue) {
 		return false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)

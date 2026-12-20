@@ -44,18 +44,9 @@ func joinKeyReasons(t Task, found *reasons) {
 // step's attestation, so the two never disagree on which step attests: the engine judges a stored
 // step by it at the type stored with the step (record.AttestingStep), and Unattested a step of a
 // plan at the type roles (RolesOf) gives its role, none for a role nobody defines
-// (unattestedReasons).
+// (unattestedTasks).
 func StepAttests(step Step, typ Type) bool {
 	return step.Role != "acceptance" && !(Agent{Key: step.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
-}
-
-// unattestedReasons adds to found, in task order, each task with a step of the type implementation
-// whose work no step attests (unattestedTasks), since each implementation task has at least one
-// attesting step (R24).
-func unattestedReasons(p Plan, roles map[string]RoleDef, found *reasons) {
-	for _, task := range unattestedTasks(p, roles) {
-		task.add(p, found)
-	}
 }
 
 // unattestedTask is a task of a plan whose work no step attests: at is its index in the plan's
@@ -67,7 +58,7 @@ type unattestedTask struct{ at, last int }
 func (u unattestedTask) add(p Plan, found *reasons) {
 	task := p.Tasks[u.at]
 	found.add(unattested, task.ID, func() string {
-		return fmt.Sprintf("task %s has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, "+
+		return fmt.Sprintf("task %s has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, "+
 			"%s at step %d, or a task that needs %s with a tester or reviewer step and no step of the type implementation.",
 			task.ID, quoted(task.Steps[u.last].Role), u.last+1, task.ID)
 	})
@@ -83,7 +74,7 @@ func (u unattestedTask) add(p Plan, found *reasons) {
 // and attests nothing. A task that names no steps runs the project's default steps, which hold the
 // implementer, so it implements and is no subject here: those steps are the deployment's, judged
 // where the configuration loader reads them, which warns at boot of default steps that attest
-// nothing (config's defaultStepsWarnings). A task of a sub-owner runs no step of its own. One
+// nothing (config's checkDefaultSteps). A task of a sub-owner runs no step of its own. One
 // search from every attesting task with no implementation step at once reads
 // each task and each need at most once, so a chain of such tasks costs its length, not its length
 // squared.
@@ -135,22 +126,20 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 	return found
 }
 
-// UnattestedSince splits the tasks of given whose work no step attests (Unattested) into those a
-// registration refuses and those it takes and warns of, inForce being the plan in force that given
-// follows, nil for none. A task is warned of only where it is unchanged: inForce holds a task of
-// the same id, with the same steps word for word (each Step equal, its role, its key and whether
-// it runs together with the step before it), whose work no step attests in inForce either
-// (unattestedTasks over inForce with its own roles). Every other is refused: on a new
-// registration every such task, and on a later version a task it adds, a task whose steps it
-// changes, and a task whose work a step attested in inForce, by its own step or by a task that
-// needs it, which the version takes off. Each list is bounded as reasons bounds a kind.
-func UnattestedSince(given Plan, inForce *Plan, d Deployment) (refused, warned []Refusal) {
+// UnattestedSince splits the tasks of given whose work no step attests (Unattested) into those the
+// workflow refuses and those it takes and warns of, inForce being the plan in force that given, a
+// later version, follows (workflow's compareVersion). A task is warned of only where it is
+// unchanged: inForce holds a task of the same id, with the same steps word for word (each Step
+// equal, its role, its key and whether it runs together with the step before it), whose work no
+// step attests in inForce either (unattestedTasks over inForce with its own roles). Every other is
+// refused: a task the version adds, a task whose steps it changes, and a task whose work a step
+// attested in inForce, by its own step or by a task that needs it, which the version takes off.
+// Each list is bounded as reasons bounds a kind.
+func UnattestedSince(given, inForce Plan, d Deployment) (refused, warned []Refusal) {
 	unchanged := map[string][]Step{} // each task inForce leaves unattested, by id, with its steps
-	if inForce != nil {
-		for _, task := range unattestedTasks(*inForce, RolesOf(*inForce, d)) {
-			held := inForce.Tasks[task.at]
-			unchanged[held.ID] = held.Steps
-		}
+	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d)) {
+		held := inForce.Tasks[task.at]
+		unchanged[held.ID] = held.Steps
 	}
 	var refusing, warning reasons
 	for _, task := range unattestedTasks(given, RolesOf(given, d)) {

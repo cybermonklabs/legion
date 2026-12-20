@@ -1,11 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -639,21 +636,19 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 // The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
 // implementer, as a release before the check of attestation took it from the root's architect. A
 // later version given through register_plan, which the daemon's workflow decides, is judged
-// against it (plan.UnattestedSince): one that leaves a as it was is taken, stored by the workflow
-// as version 2, and logged once at Warn, event plan_would_refuse, naming a; one that changes a's
-// steps and leaves it unattested is refused naming a, logged once, event plan_refused_unattested,
-// and the workflow stores nothing. The control is a version that attests a, taken and stored with
-// no line of either.
+// against it (workflow's compareVersion, plan.UnattestedSince): one that leaves a as it was is
+// taken and stored as version 2; one that changes a's steps and leaves it unattested is refused
+// naming a, and the workflow stores nothing. The control is a version that attests a, taken and
+// stored. The workflow's own tests read the line each give logs.
 func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
-	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
+	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {
 		name    string
 		steps   string // the steps of task a in version 2
-		warned  bool
 		refused bool
 	}{
-		{name: "a version that leaves a as it was", steps: "implementer", warned: true},
+		{name: "a version that leaves a as it was", steps: "implementer"},
 		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner", refused: true},
 		{name: "a version that attests a", steps: "implementer reviewer"},
 	} {
@@ -672,14 +667,6 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
 
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
-			lines := w.h.serverLog.lines("event="+unattestedEvent, "issue=LEGION-209")
-			refusedLines := w.h.serverLog.lines("event="+unattestedRefusedEvent, "issue=LEGION-209")
-			switch {
-			case tc.refused && (len(refusedLines) != 1 || !strings.Contains(refusedLines[0], "version=2") || !strings.Contains(refusedLines[0], reason.Reason)):
-				t.Fatalf("the refused give logged %q, want one %s line for version 2 with the reason %q", refusedLines, unattestedRefusedEvent, reason.Reason)
-			case !tc.refused && len(refusedLines) != 0:
-				t.Fatalf("the taken give logged %q, want no %s line", refusedLines, unattestedRefusedEvent)
-			}
 			want := []versionRow{ownersVersion(1, w.root), ownersVersion(2, w.root)}
 			if tc.refused {
 				assertPlanRefused(t, answer, reason)
@@ -690,45 +677,6 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the versions of LEGION-209 = %+v, want %+v", got, want)
 			}
-			switch {
-			case tc.warned && (len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") || !strings.Contains(lines[0], "version=2") || !strings.Contains(lines[0], reason.Reason)):
-				t.Fatalf("the server logged %q, want one %s line at Warn for version 2 with the reason %q", lines, unattestedEvent, reason.Reason)
-			case !tc.warned && len(lines) != 0:
-				t.Fatalf("the server logged %q, want no %s line", lines, unattestedEvent)
-			}
 		})
-	}
-}
-
-// logUnattested logs the tasks a version leaves unattested as the plan in force held them and
-// their reasons, the first plan.MostReasons of them, and gives the reason that counts the rest as
-// left_out, never as a task's reason. The plan is a chain of 25 tasks with the one step
-// implementer, each needing the next, held unchanged.
-func TestTheWarningNamesTheFirstTasksAndGivesTheCountOfTheRestApart(t *testing.T) {
-	var chain plan.Plan
-	for i := range 25 {
-		task := plan.Task{ID: fmt.Sprintf("t%02d", i), Steps: []plan.Step{{Role: "implementer"}}}
-		if i < 24 {
-			task.Needs = []string{fmt.Sprintf("t%02d", i+1)}
-		}
-		chain.Tasks = append(chain.Tasks, task)
-	}
-	refused, warned := plan.UnattestedSince(chain, &chain, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refused) != 0 || len(warned) != plan.MostReasons+1 {
-		t.Fatalf("UnattestedSince refused %d and warned %d, want none refused and %d named with one count", len(refused), len(warned), plan.MostReasons)
-	}
-	var logged bytes.Buffer
-	s := &server{log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	s.logUnattested(slog.LevelWarn, unattestedEvent, "the warning", "LEGION-209", 1, childDoc, 2, warned)
-	var line struct {
-		Tasks, Reasons []string
-		LeftOut        string `json:"left_out"`
-	}
-	if err := json.Unmarshal(logged.Bytes(), &line); err != nil {
-		t.Fatalf("decode the line %q: %v", logged.String(), err)
-	}
-	if len(line.Tasks) != plan.MostReasons || len(line.Reasons) != plan.MostReasons || slices.Contains(line.Tasks, "") ||
-		!strings.Contains(line.LeftOut, "leaves out 5 more") || slices.Contains(line.Reasons, line.LeftOut) {
-		t.Fatalf("the line = %q, want %d tasks and reasons, none empty, and left_out counting the 5 more", logged.String(), plan.MostReasons)
 	}
 }

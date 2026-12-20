@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -84,12 +83,12 @@ type RunningStep struct {
 // PlanRefusal is the answer to a plan whose content Legion does not take, 409 PLAN_REFUSED: the
 // code and the sentence every refusal carries (Failure), and one reason for each cause, the first
 // plan.MostReasons of each kind of cause and one more that counts the rest of that kind
-// (plan.Supported, plan.Validate and plan.UnattestedSince, intake.PlanRefused). Every other plan
-// of an issue whose experiment's group runs the project's default steps, which takes only a
-// version that changes nothing but the text of its running task default, is no such answer: it is
-// the workflow's 409 PLAN_NOT_TAKEN (intake.PlanNotTaken), a Failure with no reasons. `reasons`
-// arrived with register_plan at OwnerPlanContract, and a caller below it is served the Failure
-// alone (shaping.go's refusal row), as a PauseFailure is below pauseContract.
+// (plan.Supported and plan.Validate, intake.PlanRefused). Every other plan of an issue whose
+// experiment's group runs the project's default steps, which takes only a version that changes
+// nothing but the text of its running task default, is no such answer: it is the workflow's 409
+// PLAN_NOT_TAKEN (intake.PlanNotTaken), a Failure with no reasons. `reasons` arrived with
+// register_plan at OwnerPlanContract, and a caller below it is served the Failure alone
+// (shaping.go's refusal row), as a PauseFailure is below pauseContract.
 type PlanRefusal struct {
 	Failure
 	Reasons []PlanReason `json:"reasons"`
@@ -142,18 +141,13 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registerPlan is register_plan. It authorizes the owner (planOwner), reads the
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
-// the task it names (planAt, through plan.FromBlocks), reads the plan in force (heldAt), and
-// refuses with one reason for each cause of a plan this release does not carry out or no release
-// can (plan.Refusals), and for each task no step attests that the plan in force does not hold
-// unchanged (plan.UnattestedSince), last, the first plan.MostReasons of each kind named and the
-// rest of it counted; each of those answers records nothing, and a refusal that names a task no
-// step attests logs one line of it (logUnattested, event plan_refused_unattested). A plan these
-// checks take is recorded as intake.PlanGiven, its needs as task ids, whose rules of a later
-// version are the workflow's, and answered with each task's needs, the tasks the version added
-// (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two of
-// which the route reads from the store once the fact is taken (takenAt). Each task no step attests
-// that the plan in force holds unchanged is logged once the fact is taken (logUnattested, event
-// plan_would_refuse).
+// the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
+// of a plan this release does not carry out or no release can (plan.Refusals), the first
+// plan.MostReasons of each kind named and the rest of it counted; each of those answers records
+// nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
+// a later version are the workflow's, and answered with each task's needs, the tasks the version
+// added (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two
+// of which the route reads from the store once the fact is taken (takenAt).
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
@@ -210,32 +204,24 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
-	// and the plan recorded and answered holds task ids, which every reader of a need reads. Every
-	// check runs, so a plan with two causes gets two reasons in one refusal: what this release does
-	// not carry out yet, then what no release can, then each task no step attests that is new or
-	// newly so, each check naming at most plan.MostReasons causes of each kind. Each judges the plan
-	// against the deployment the server is given (Options.Deployment), so a role the deployment
-	// defines is a role a step names. A task no step attests that the plan in force holds unchanged
-	// is taken and logged (plan.UnattestedSince), so an issue whose plan in force holds one goes on
-	// taking versions that leave it as it was.
-	held, prior, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
-	if !ok {
+	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
+	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
+	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
+	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
+	// role the deployment defines is a role a step names.
+	refusals := plan.Refusals(given, s.deployment)
+	if len(refusals) > 0 {
+		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	refused, warned := plan.UnattestedSince(given, prior, s.deployment)
-	if refusals := append(plan.Refusals(given, s.deployment), refused...); len(refusals) > 0 {
-		s.logUnattested(slog.LevelInfo, unattestedRefusedEvent,
-			"api: register_plan refused a plan in which no step attests the work of a task (R24)", req.Issue, generation, artifactID, req.Version, refused)
-		s.writeRefusal(w, r, intake.PlanRefused(refusals))
+	held, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	if !ok {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held}) {
 		return
 	}
-	s.logUnattested(slog.LevelWarn, unattestedEvent,
-		"api: register_plan took a plan whose plan in force left the work of a task unattested as it leaves it; a later release refuses such a plan (R24)",
-		req.Issue, generation, artifactID, req.Version, warned)
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
@@ -245,106 +231,53 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
 }
 
-// unattestedEvent and unattestedRefusedEvent are the events of the lines logUnattested logs: a
-// plan register_plan took that a release refusing every task no step attests would refuse, and a
-// plan it refused for such a task, each the record that counts them.
-const (
-	unattestedEvent        = "plan_would_refuse"
-	unattestedRefusedEvent = "plan_refused_unattested"
-)
-
-// logUnattested logs, at level, under event and msg, the version of issue's plan register_plan
-// judged at generation, of document artifactID, when found holds a task no step attests
-// (plan.UnattestedSince): one line, with each such task and its reason. found names the first
-// plan.MostReasons such tasks and then counts the rest in a reason of no task, which the line gives
-// as left_out, never as a task's reason. A give again of the version logs it again, so a count
-// reads each issue, generation and version once.
-func (s *server) logUnattested(level slog.Level, event, msg, issue string, generation uint64, artifactID string, version int, found []plan.Refusal) {
-	if len(found) == 0 {
-		return
-	}
-	var tasks, reasons []string
-	attrs := []any{"event", event, "issue", issue, "generation", generation, "document", artifactID, "version", version}
-	for _, refusal := range found {
-		if refusal.Task == "" {
-			attrs = append(attrs, "left_out", refusal.Reason)
-			continue
-		}
-		tasks, reasons = append(tasks, refusal.Task), append(reasons, refusal.Reason)
-	}
-	s.log.Log(context.Background(), level, msg, append(attrs, "tasks", tasks, "reasons", reasons)...)
-}
-
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
 // (intake.HeldPlan), given being the version the owner gives and reference its document as
-// planAt read it, and the plan in force the check of attestation compares given with
-// (plan.UnattestedSince). It reads the version in force, the issue_plans row of that generation
+// planAt read it. It reads the version in force, the issue_plans row of that generation
 // (versionInForce), and where given is a later version of the same document, reads the version in
 // force through the path the version given was read by (planAt: dispatch.Client.PlanDocument,
-// plan.FromBlocks), for the part, the parent and the owner of each of its tasks, and for its
-// steps. No other give needs them: the workflow answers a give of the version in force taken, and
-// refuses a version of another document or one not later, before it compares any task, so for
-// those the plan in force answered is given itself, of which the check refuses no task. A give over
-// no plan, over version 0 of the default steps, which names no document, or over a version in
-// force the issue's first step passes over (versionInForce's passedOver), which the workflow
-// judges as the run's first plan, is a new registration, with no plan in force answered; the
-// answer says so (intake.HeldPlan's PassedOver), so the workflow refuses a give whose plan in
-// force its first step passes over now but this read compared with (intake.HeldPlanPassedOver),
-// and one whose plan in force changed after this read (intake.HeldPlanChanged), so a give races
-// no other. A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a
-// read of Dispatch as planAt answers it, each recording nothing.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, *plan.Plan, bool) {
-	inForce, passedOver, err := s.versionInForce(r.Context(), issue, generation)
+// plan.FromBlocks), for the part, the parent and the owner of each of its tasks. No other give
+// needs them: the workflow answers a give of the version in force taken, and refuses a version of
+// another document or one not later, before it compares any task; and version 0 of the default
+// steps names no document, whose tasks have no part, parent or owner. The workflow refuses a give
+// whose plan in force changed after this read (intake.HeldPlanChanged), so a give races no other.
+// A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
+// planAt answers it, each recording nothing.
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, bool) {
+	inForce, err := s.versionInForce(r.Context(), issue, generation)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, nil, false
+		return intake.HeldPlan{}, false
 	}
 	if inForce == nil || inForce.ArtifactID == "" {
-		return intake.HeldPlan{}, nil, true
+		return intake.HeldPlan{}, true
 	}
-	held, prior := intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, &given
-	if inForce.ArtifactID == given.ArtifactID && inForce.Version < given.Version {
-		read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
-		if !ok {
-			return intake.HeldPlan{}, nil, false
-		}
-		held, prior = intake.HeldPlanOf(read), &read
+	if inForce.ArtifactID != given.ArtifactID || inForce.Version >= given.Version {
+		return intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, true
 	}
-	if passedOver {
-		held.PassedOver, prior = true, nil
+	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
+	if !ok {
+		return intake.HeldPlan{}, false
 	}
-	return held, prior, true
+	return intake.HeldPlanOf(read), true
 }
 
 // versionInForce is the version of the plan in force of issue at generation, the issue_plans row
-// of the highest version there (record.Store.Plan), nil where the generation holds no plan, and
-// whether the issue's first step passes that version over: the issue stands before its work
-// (record.BeforeItsWork) and only earlier owners gave the version (record.GivenByEarlierOwners),
-// as the workflow reads it (compareVersion). It reads them in one short read-only transaction
-// (store.ReadOnly).
-func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, bool, error) {
+// of the highest version there (record.Store.Plan), read in one short read-only transaction
+// (store.ReadOnly); nil where the generation holds no plan.
+func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, false, errors.New("record dependencies are unavailable")
+		return nil, errors.New("record dependencies are unavailable")
 	}
-	type found struct {
-		version    *record.PlanVersion
-		passedOver bool
-	}
-	read, err := store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
-		func(ctx context.Context, tx pgx.Tx) (found, error) {
+	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
+		func(ctx context.Context, tx pgx.Tx) (*record.PlanVersion, error) {
 			stored, err := s.records.Plan(ctx, tx, issue, generation)
 			if err != nil || stored == nil {
-				return found{}, err
+				return nil, err
 			}
-			recorded, err := s.records.Issue(ctx, tx, issue)
-			if err != nil || recorded == nil || !record.BeforeItsWork(*recorded) {
-				return found{version: &stored.Version}, err
-			}
-			earlier, err := record.GivenByEarlierOwners(ctx, s.records, tx, stored.Version, *recorded)
-			return found{version: &stored.Version, passedOver: earlier}, err
+			return &stored.Version, nil
 		})
-	return read.version, read.passedOver, err
 }
 
 // takenAt reads running tasks and the tasks added by a plan version in one snapshot.

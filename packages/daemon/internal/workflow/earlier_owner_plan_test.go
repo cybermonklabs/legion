@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -171,54 +169,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		}
 		kept(t, pool, logged.String(), "LEGION-209", [3]int{1, 1, 5})
 	})
-}
-
-// register_plan reads before the fact whether the issue's first step passes over its plan in
-// force (intake.HeldPlan's PassedOver), and judges a task no step attests by that read: against the
-// plan in force where it is not passed over, as a first plan where it is (api's heldAt). The owner
-// of LEGION-209 changes between that read and the fact: version 1, given by the architect of the
-// tree it stood in, is compared with where the route read it, and passed over where the fact reads
-// it. Such a give is refused (intake.HeldPlanPassedOver), and writes nothing, since taking it as a
-// first plan would skip the check a first plan meets. The controls are the same give read as
-// passed over, which is taken as the run's first plan, and the give with the read register_plan
-// makes now (heldAsRead, which reads the version passed over), taken the same way.
-func TestAGiveWhoseOwnerChangedAfterTheRouteReadItsPlanInForceIsRefused(t *testing.T) {
-	t.Parallel()
-	earlier, owner := architectOf(t), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
-	for _, tc := range []struct {
-		name    string
-		held    intake.HeldPlan
-		refused bool
-	}{
-		{name: "read as compared, passed over at the fact", held: intake.HeldPlan{ArtifactID: planArtifact, Version: 1}, refused: true},
-		{name: "read as passed over", held: intake.HeldPlan{ArtifactID: planArtifact, Version: 1, PassedOver: true}},
-		{name: "the read register_plan makes now", held: intake.HeldPlan{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			recordedAt(t, pool, "LEGION-209", "LEGION-208")
-			first := ownersPlan(t, "LEGION-209", 1, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-			first.GivenBy = earlier
-			mustTake(t, "version 1 by the architect of LEGION-208", applyFacts(t, pool, engine)(planID("LEGION-209", 1, 1), first))
-			recordedAt(t, pool, "LEGION-209", "LEGION-209")
-
-			later := ownersPlan(t, "LEGION-209", 1, 2, givenTask(t, "Build the widget.", "implementer", "tester"))
-			later.GivenBy, later.Held = owner, tc.held
-			result := applyFacts(t, pool, engine)(planID("LEGION-209", 1, 2), later)
-			if !tc.refused {
-				mustTake(t, "version 2 by the architect of LEGION-209", result)
-				return
-			}
-			want := []plan.Refusal{intake.HeldPlanPassedOver("LEGION-209", tc.held)}
-			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || !reflect.DeepEqual(result.Refusal.Reasons, want) || !result.Unspent {
-				t.Fatalf("version 2 = %+v (refusal %+v), want the unspent PLAN_REFUSED %+v", result, result.Refusal, want)
-			}
-			if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 2} {
-				t.Fatalf("the plan rows of LEGION-209 after the refused give = %v, want version 1 alone: one version, one task, two steps", got)
-			}
-		})
-	}
 }
 
 // A rerun carries the owner's plan to its new generation, with the time it was given (record.Store's

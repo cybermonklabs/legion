@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -458,4 +459,10 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*
 		return wait.refusal(), nil
 	}
 	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+}
+
+// beforeItsWork says whether issue stands before its first step: admitted, or a root waiting
+// there on a person (enterAwaiting). Its task has not started, so a first plan takes it.
+func beforeItsWork(issue record.Issue) bool {
+	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
 }

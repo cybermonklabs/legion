@@ -22,7 +22,7 @@
 // push. The owner's plan holds two tasks from the seed on: task a, whose implementer runs, and
 // task b, which needs a and so is the one task that merges, waiting with a step of the reviewer.
 // The driver then gives version 2 of that plan through register_plan's own checks and fact
-// (plan.Refusals, plan.UnattestedSince against version 1, intake.PlanGiven): a as it was, waiting
+// (plan.Refusals, intake.PlanGiven, which the workflow judges, attestation among it): a as it was, waiting
 // b changed to a step of the implementer's role under a key of its own, whose agent the workflow
 // names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
 // both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
@@ -898,8 +898,8 @@ func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r
 // merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
 // changes b to a step of the implementer's role under a key of its own, and adds task c, which
 // needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
-// implements, c's reviewer attests the work of both (plan's unattestedReasons). So register_plan
-// takes such a version while a runs and b and c wait. The workflow names b's agent implementer-2
+// implements, c's reviewer attests the work of both (plan's unattestedTasks), so the workflow takes
+// such a version while a runs and b and c wait. The workflow names b's agent implementer-2
 // (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
 // version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
 func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
@@ -916,18 +916,14 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 
 // nameSecondImplementer gives version 2 of the owner's plan (upgradePlan) as register_plan gives
 // it once its reads are made: the plan's checks (planmodel.Refusals, on the deployment the daemon
-// serves, then planmodel.UnattestedSince against version 1, the plan in force the route read),
-// then the fact under the route's own id, carrying version 1 as that plan in force
-// (intake.HeldPlanOf), applied through the workflow, which judges it against the stored plan and
-// names its agents. It answers the name of the new key's agent.
+// serves), then the fact under the route's own id, carrying version 1 as the plan in force the
+// route read (intake.HeldPlanOf), applied through the workflow, which judges it against the stored
+// plan, attestation among it, and names its agents. It answers the name of the new key's agent.
 func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	given, held := r.upgradePlan(2), r.upgradePlan(1)
 	if refused := planmodel.Refusals(given, r.cfg.Deployment()); len(refused) > 0 {
 		s.fail("register_plan's checks refuse version %d of the plan: %+v", given.Version, refused)
-	}
-	if refused, _ := planmodel.UnattestedSince(given, &held, r.cfg.Deployment()); len(refused) > 0 {
-		s.fail("register_plan's check of attestation refuses version %d of the plan: %+v", given.Version, refused)
 	}
 	owner, err := claim.NewToken(r.ptoken, r.issue, claim.RoleArchitect)
 	if err != nil {

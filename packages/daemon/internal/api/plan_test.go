@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
@@ -213,9 +212,8 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 }
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
-// with checker in it, `implementer checker` is taken; without it, the new plan is refused in one
-// answer naming checker, and its task as one no step attests, since a role nobody defines attests
-// nothing; and `reviewer implementer tester` is refused with the reason of a step that reads a
+// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
+// checker; and `reviewer implementer tester` is refused with the reason of a step that reads a
 // pull request before the implementer, whatever the deployment. A server given no deployment
 // judges against Legion's own roles alone, and answers as a server given them does: checker
 // refused, `reviewer implementer tester` refused, `implementer reviewer` taken. A role of the
@@ -224,7 +222,6 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
-	unattested := PlanReason{Task: "a", Reason: "task a has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
 		name       string
@@ -233,9 +230,9 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 		refused    []PlanReason
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
-		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined, unattested}},
+		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
 		{"a review before the implementer", checker, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
-		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined, unattested}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
 		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
 		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder reviewer",
@@ -257,136 +254,6 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 			}
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register %s = %d %s, want 200", tc.steps, answer.Code, answer.Body)
-			}
-		})
-	}
-}
-
-// register_plan judges a task no step attests against the plan in force (plan.UnattestedSince): a
-// new registration with one, a give over a plan in force only an earlier owner gave before the
-// issue's work (which the workflow judges as the run's first plan), a later version that adds one,
-// and a later version that takes off the tester of a task that had one, are refused 409
-// PLAN_REFUSED naming the task, record nothing, and log one line, event plan_refused_unattested,
-// naming the version and each refused task's reason (logUnattested); a give again of the version
-// in force, and a later version that leaves such a task of the plan in force as it was, are taken
-// (200) and log one Warn line, event plan_would_refuse, with the reason a refusal would give. The
-// control is a later version that attests the task, taken with no line of either. The plan in
-// force is version 4 of planDoc, in the record and in Dispatch, before the give, given by
-// LEGION-208's architect, or by an architect of another tree where the row says so; LEGION-208
-// stands admitted, before its work.
-func TestRegisterPlanRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing.T) {
-	reason := func(task string) PlanReason {
-		return PlanReason{Task: task, Reason: "task " + task + " has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
-			"implementer at step 1, or a task that needs " + task + " with a tester or reviewer step and no step of the type implementation."}
-	}
-	roles := plan.BuiltinRoles()
-	// inForce records the plan in force of LEGION-208, given by giver: version 4 of planDoc, its one
-	// task a with steps, or, with no steps, version 0 of the default steps, which names no document.
-	inForce := func(t *testing.T, h *harness, giver claim.Token, steps ...string) {
-		t.Helper()
-		v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 4, ArtifactID: planDoc, Source: record.PlanSourceOwner,
-			GivenBy: giver, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-		id := "a"
-		if len(steps) == 0 {
-			v.Version, v.ArtifactID, v.Source, v.GivenBy = 0, "", record.PlanSourceDefault, ""
-			id, steps = plan.DefaultTask, plan.DefaultStepWords
-		}
-		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: id, PlanVersion: v.Version, BlockText: "Do the change.", State: record.TaskWaiting}
-			named := make([]record.PlanStep, len(steps))
-			for i, word := range steps {
-				role, key, _ := strings.Cut(word, ":")
-				named[i] = record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: id, Position: i + 1, Role: role, AgentKey: key, Type: roles[role].Type}
-			}
-			return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, named)
-		}); err != nil {
-			t.Fatalf("record version %d of the plan of LEGION-208: %v", v.Version, err)
-		}
-	}
-	for _, tc := range []struct {
-		name     string
-		inForce  string // the steps of task a in version 4, "" for no plan in force, "default" for version 0
-		version  int
-		blocks   []dispatch.DocumentBlock
-		refused  []PlanReason
-		warnedOf string // the task the plan_would_refuse line names, "" for no line
-		earlier  bool   // version 4 was given by an architect of another tree, an earlier owner
-	}{
-		{name: "a new registration", version: 4, blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, refused: []PlanReason{reason("a")}},
-		{name: "a give over version 0 of the default steps", inForce: "default", version: 4,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, refused: []PlanReason{reason("a")}},
-		{name: "a later version over a plan in force only an earlier owner gave", inForce: "implementer", earlier: true, version: 5,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, refused: []PlanReason{reason("a")}},
-		{name: "an older version over a plan in force only an earlier owner gave", inForce: "implementer", earlier: true, version: 3,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, refused: []PlanReason{reason("a")}},
-		{name: "a give again of the version in force", inForce: "implementer", version: 4,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, warnedOf: "a"},
-		{name: "a later version that leaves the task as it was", inForce: "implementer", version: 5,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, warnedOf: "a"},
-		// a is left as it was, and would be warned of; b is new, so the give is refused for b
-		// alone, and nothing is logged, since nothing is taken.
-		{name: "a later version that leaves one such task as it was and adds another", inForce: "implementer", version: 5,
-			blocks: []dispatch.DocumentBlock{needing(taskBlock("a", "implementer"), "b"), taskBlock("b", "implementer")}, refused: []PlanReason{reason("b")}},
-		{name: "a later version that adds a task no step attests", inForce: "implementer reviewer", version: 5,
-			blocks: []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), "b"), taskBlock("b", "implementer")}, refused: []PlanReason{reason("b")}},
-		{name: "a later version that takes off the task's tester", inForce: "implementer tester", version: 5,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer")}, refused: []PlanReason{reason("a")}},
-		{name: "a later version that attests the task", inForce: "implementer", version: 5,
-			blocks: []dispatch.DocumentBlock{taskBlock("a", "implementer reviewer")}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, facts, statuses := planHarness(t)
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			switch tc.inForce {
-			case "":
-			case "default":
-				inForce(t, h, "")
-			default:
-				giver := architect.token
-				if tc.earlier {
-					giver = claim.Token("legion-legion-legion-901-architect")
-				}
-				inForce(t, h, giver, strings.Fields(tc.inForce)...)
-				statuses.givePlan(planDoc, 4, taskBlock("a", tc.inForce))
-			}
-			if tc.version != 4 || tc.inForce == "" || tc.inForce == "default" {
-				statuses.givePlan(planDoc, tc.version, tc.blocks...)
-			}
-			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, tc.version)
-			lines := h.serverLog.lines("event="+unattestedEvent, "issue=LEGION-208")
-			refusedLines := h.serverLog.lines("event="+unattestedRefusedEvent, "issue=LEGION-208")
-			var given []intake.PlanGiven
-			for _, fact := range facts.recorded() {
-				if fact, ok := fact.(intake.PlanGiven); ok {
-					given = append(given, fact)
-				}
-			}
-			if tc.refused != nil {
-				assertPlanRefused(t, answer, tc.refused...)
-				if len(lines) != 0 || len(given) != 0 {
-					t.Fatalf("the refused give logged %q and recorded %+v, want no %s line and no fact", lines, given, unattestedEvent)
-				}
-				if len(refusedLines) != 1 || !strings.Contains(refusedLines[0], fmt.Sprintf("version=%d", tc.version)) ||
-					slices.ContainsFunc(tc.refused, func(r PlanReason) bool { return !strings.Contains(refusedLines[0], r.Reason) }) {
-					t.Fatalf("the refused give logged %q, want one %s line for version %d with the reasons %+v", refusedLines, unattestedRefusedEvent, tc.version, tc.refused)
-				}
-				return
-			}
-			if len(refusedLines) != 0 {
-				t.Fatalf("the taken give logged %q, want no %s line", refusedLines, unattestedRefusedEvent)
-			}
-			if answer.Code != http.StatusOK {
-				t.Fatalf("register version %d = %d %s, want 200", tc.version, answer.Code, answer.Body)
-			}
-			if len(given) != 1 || given[0].Plan.Version != tc.version {
-				t.Fatalf("the taken give recorded %+v, want one PlanGiven of version %d", given, tc.version)
-			}
-			switch {
-			case tc.warnedOf != "" && (len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") || !strings.Contains(lines[0], reason(tc.warnedOf).Reason) ||
-				!strings.Contains(lines[0], fmt.Sprintf("version=%d", tc.version))):
-				t.Fatalf("the server logged %q, want one %s line at Warn for version %d with the reason %q", lines, unattestedEvent, tc.version, reason(tc.warnedOf).Reason)
-			case tc.warnedOf == "" && len(lines) != 0:
-				t.Fatalf("the server logged %q, want no %s line", lines, unattestedEvent)
 			}
 		})
 	}

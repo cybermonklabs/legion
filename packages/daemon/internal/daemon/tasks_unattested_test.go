@@ -28,7 +28,7 @@ import (
 
 // unattestedReason is the reason register_plan refuses a plan with, in which task a's one step is
 // implementer and nothing attests a.
-var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
+var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 	"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 
 // unattestedShape is one plan the test gives: plan is version 1; removeWhileAWorks, where set, is

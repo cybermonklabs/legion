@@ -144,12 +144,13 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 
 // Default steps that leave the task default with no step that attests its work load, and the
 // loader warns of them (Config.Warnings, which boot logs and `legion config check` prints): one
-// line naming the key, the reason a refusal would give, and that a later release refuses them.
-// The control is Legion's own default steps and implementer then reviewer, each of which loads
-// with no such line.
+// line naming the key, the step to add after its last step of the type implementation, and that a
+// later release refuses them. It names no task that needs default, since a list of steps holds
+// none. The control is Legion's own default steps and implementer then reviewer, each of which
+// loads with no such line.
 func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
-	const warned = "projects.ACME.default_steps: task default has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
-		"implementer at step 1, or a task that needs default with a tester or reviewer step and no step of the type implementation. A later release refuses these default steps."
+	const warned = "projects.ACME.default_steps: no step attests the work of the task default: add a tester or reviewer step after implementer at step 1. " +
+		"A later release refuses these default steps."
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load([implementer]) = %v, want it taken", err)
@@ -165,7 +166,7 @@ func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load(%s) = %v", value, err)
 		}
-		if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "attests its work") }) {
+		if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
 			t.Fatalf("Load(%s) warned %q, want no line of attestation", value, cfg.Warnings)
 		}
 	}

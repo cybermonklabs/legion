@@ -51,7 +51,7 @@ func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T
 	second.ParentRef = requirementOne
 	version2 := ownersPlan(t, key, gen, 2, second)
 	read := map[string]plan.Plan{documentKey(key, planArtifact, 1): version1.Plan}
-	if version2.Held = heldAsRead(t, pool, record.NewStore(), read, version2).(intake.PlanGiven).Held; !reflect.DeepEqual(version2.Held,
+	if version2.Held = heldAsRead(t, pool, read, version2).(intake.PlanGiven).Held; !reflect.DeepEqual(version2.Held,
 		intake.HeldPlan{ArtifactID: planArtifact, Version: 1, Tasks: []intake.HeldBlock{{ID: "a", ParentRef: requirementOne}}}) {
 		t.Fatalf("the read of the plan in force before version 2 = %+v, want version 1 with a under %s", version2.Held, requirementOne)
 	}

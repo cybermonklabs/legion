@@ -237,19 +237,19 @@ func firstOther(found, want [][]string) string {
 	return "every cycle as wanted"
 }
 
-// attestationBound is the most CPU time of its own thread that unattestedReasons may spend on each
-// plan of TestTheCheckOfAttestationTakesTimeLinearInThePlan.
+// attestationBound is the most CPU time of its own thread that Unattested may spend on each plan
+// of TestTheCheckOfAttestationTakesTimeLinearInThePlan.
 const attestationBound = time.Second
 
 // register_plan reads a plan of 40,000 tasks (api's TestRegisterPlanAnswersAPlanOfManyCausesWithinABound).
 // A search from each attesting task with no step of the type implementation, which followed its
 // needs to the implementation tasks they reach, follows each need below that task once for each
 // such task above it, quadratic on a chain of them. So the check of attestation searches from all
-// of them at once (unattestedReasons), reading each task and each need at most once. Each plan
-// below is checked within attestationBound of the thread's own CPU time, and every task of it is
+// of them at once (unattestedTasks), reading each task and each need at most once. Each plan below
+// is checked within attestationBound of the thread's own CPU time, and every task of it is
 // attested: a chain of 40,000 tasks whose one step is the reviewer, each needing the next, the last
 // needing one implementation task, which the whole chain attests; and a ring of 40,000 such tasks.
-// The fault is a search from each attesting task; the control is unattestedReasons with that search
+// The fault is a search from each attesting task; the control is unattestedTasks with that search
 // planted, under which the chain follows about 800 million needs.
 func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
 	const size = 40_000
@@ -261,7 +261,7 @@ func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
 		ring[i] = Task{ID: fmt.Sprintf("t%05d", i), Steps: reviewer, Needs: []string{fmt.Sprintf("t%05d", (i+1)%size)}}
 	}
 	chain[size] = Task{ID: fmt.Sprintf("t%05d", size), Steps: []Step{{Role: "implementer"}}}
-	roles := BuiltinRoles()
+	d := Deployment{Roles: BuiltinRoles()}
 	for _, tc := range []struct {
 		name  string
 		tasks []Task
@@ -270,19 +270,18 @@ func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
 		{"a ring of 40,000 reviewing tasks", ring},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var found reasons
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			before := threadCPU(t)
-			unattestedReasons(Plan{Tasks: tc.tasks}, roles, &found)
+			got := Unattested(Plan{Tasks: tc.tasks}, d)
 			spent := threadCPU(t) - before
-			if got := found.refusals(); len(got) != 0 {
-				t.Fatalf("unattestedReasons(%s) = %.400v, want none: the chain attests each task", tc.name, got)
+			if len(got) != 0 {
+				t.Fatalf("Unattested(%s) = %.400v, want none: the chain attests each task", tc.name, got)
 			}
 			if spent > attestationBound {
-				t.Fatalf("unattestedReasons(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, attestationBound)
+				t.Fatalf("Unattested(%s) spent %v of its thread's CPU, want at most %v", tc.name, spent, attestationBound)
 			}
-			t.Logf("unattestedReasons(%s) spent %v of its thread's CPU", tc.name, spent)
+			t.Logf("Unattested(%s) spent %v of its thread's CPU", tc.name, spent)
 		})
 	}
 }

@@ -11,7 +11,7 @@ import (
 // unattestedReason is Unattested's reason for task, whose last step of the type implementation is
 // role at step at and whose work no step attests.
 func unattestedReason(task, role string, at int) string {
-	return fmt.Sprintf("task %s has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, "+
+	return fmt.Sprintf("task %s has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, "+
 		"%s at step %d, or a task that needs %s with a tester or reviewer step and no step of the type implementation.", task, role, at, task)
 }
 
@@ -30,8 +30,8 @@ func unattestedReason(task, role string, at int) string {
 // task of the plan as an attestation, and one that misses an attesting task whose needs reach the
 // implementation task through a task with none, a task of a sub-owner among them, or past a need
 // of no task of the plan, or whose search never ends on a cycle of needs. The control is
-// unattestedReasons removed from Unattested, under which no row gets the reason of a task that no
-// step attests.
+// unattestedTasks answering none, under which no row gets the reason of a task that no step
+// attests.
 func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 	t.Parallel()
 	d := withRole("checker", TypeTesting)
@@ -142,8 +142,8 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 
 // Legion's own default steps, which a task that names no steps runs where the project sets none
 // (DefaultStepWords), attest the implementer's work with the tester and the reviewer after it, so
-// config's checkDefaultSteps and defaultStepsWarnings, which judge a project's default steps as the
-// plan of one task with them (Refusals, Unattested), take them with no warning, and a task that
+// config's checkDefaultSteps, which judges a project's default steps as the plan of one task with
+// them (Refusals, Unattested), takes them with no warning, and a task that
 // names no steps is attested wherever no project names others. The control is the same line with
 // its tester and its reviewer taken out, which is taken and warned of.
 func TestLegionsDefaultStepsAttestTheImplementersWork(t *testing.T) {
@@ -177,25 +177,25 @@ func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *tes
 	}
 }
 
-// register_plan refuses a task no step attests where it is new or newly so, and warns of one the
-// plan in force holds unchanged (UnattestedSince): unchanged is the same id, the same steps word for
-// word, and no step attesting the task in the plan in force either. So a new registration refuses
-// every such task; a give again of the version in force, and a later version that leaves such a
-// task as it was, warn of it; a later version that adds one, changes its steps, takes off its own
-// tester, or deletes the task whose tester attested it, refuses it. The faults are a split that
-// warns of a task by its id alone, one that reads attestation in the given plan only, and one that
-// refuses every such task; the controls are the warned rows, which the last fault refuses, and the
-// rows of a changed task or a removed attester, which the first two warn of.
+// The workflow judges a later version against the plan in force (UnattestedSince): it refuses a task
+// no step attests where it is new or newly so, and warns of one the plan in force holds unchanged,
+// the same id, the same steps word for word, and no step attesting the task in the plan in force
+// either. So a give again of the version in force, and a later version that leaves such a task as
+// it was, warn of it; a later version that adds one, changes its steps, takes off its own tester, or
+// deletes the task whose tester attested it, refuses it. The faults are a split that warns of a task
+// by its id alone, one that reads attestation in the given plan only, and one that refuses every
+// such task; the controls are the warned rows, which the last fault refuses, and the rows of a
+// changed task or a removed attester, which the first two warn of.
 func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing.T) {
 	t.Parallel()
-	plans := func(idsAndSteps ...string) *Plan {
+	plans := func(idsAndSteps ...string) Plan {
 		var p Plan
 		for i := 0; i+1 < len(idsAndSteps); i += 2 {
 			p.Tasks = append(p.Tasks, oneTask(idsAndSteps[i], idsAndSteps[i+1]).Tasks[0])
 		}
-		return &p
+		return p
 	}
-	needing := func(p *Plan, task string, needs ...string) *Plan {
+	needing := func(p Plan, task string, needs ...string) Plan {
 		for i := range p.Tasks {
 			if p.Tasks[i].ID == task {
 				p.Tasks[i].Needs = needs
@@ -203,7 +203,7 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 		}
 		return p
 	}
-	withRoles := func(p *Plan, roles ...PlanRole) *Plan {
+	withRoles := func(p Plan, roles ...PlanRole) Plan {
 		p.Roles = roles
 		return p
 	}
@@ -212,10 +212,9 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 	}
 	for _, tc := range []struct {
 		name            string
-		given, inForce  *Plan
+		given, inForce  Plan
 		refused, warned []Refusal
 	}{
-		{name: "a new registration", given: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a give again of the version in force", given: plans("a", "implementer"), inForce: plans("a", "implementer"),
 			warned: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that leaves the task as it was and adds one that is attested",
@@ -239,11 +238,14 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 		// The steps are compared word for word, keys among them.
 		{name: "a later version that gives the task's implementer a key", given: plans("a", "implementer:k"),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
+		// The plan in force of the default steps: a task that names no steps runs them, and is no
+		// task a later version leaves as it was.
+		{name: "a later version over the default steps", given: plans("a", "implementer"),
+			inForce: Plan{Tasks: []Task{{ID: DefaultTask}}}, refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that attests the task", given: plans("a", "implementer reviewer"), inForce: plans("a", "implementer")},
-		{name: "a new registration that attests the task", given: plans("a", "implementer tester")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refused, warned := UnattestedSince(*tc.given, tc.inForce, builtin)
+			refused, warned := UnattestedSince(tc.given, tc.inForce, builtin)
 			if !reflect.DeepEqual(refused, tc.refused) || !reflect.DeepEqual(warned, tc.warned) {
 				t.Fatalf("UnattestedSince refused %+v and warned %+v, want refused %+v and warned %+v", refused, warned, tc.refused, tc.warned)
 			}
@@ -266,12 +268,12 @@ func TestUnattestedSinceRefusesNoTaskAVersionLeavesAsItWasWhateverTheRoleIsTyped
 		t.Run("checker of the type "+cmpOr(string(typ), "none"), func(t *testing.T) {
 			d := withRole("checker", typ)
 			held := steps("implementer checker")
-			refused, warned := UnattestedSince(steps("implementer checker"), &held, d)
+			refused, warned := UnattestedSince(steps("implementer checker"), held, d)
 			attests := typ == TypeTesting || typ == TypeReview
 			if len(refused) != 0 || (len(warned) == 0) != attests {
 				t.Fatalf("UnattestedSince of a task left as it was refused %+v and warned %+v, want none refused and a warning only where checker attests nothing", refused, warned)
 			}
-			if refused, _ := UnattestedSince(steps("implementer checker planner"), &held, d); attests == (len(refused) != 0) {
+			if refused, _ := UnattestedSince(steps("implementer checker planner"), held, d); attests == (len(refused) != 0) {
 				t.Fatalf("UnattestedSince of a task whose steps changed refused %+v, want a refusal only where checker attests nothing", refused)
 			}
 		})

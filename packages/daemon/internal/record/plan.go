@@ -189,13 +189,6 @@ func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version P
 	return !owners && err == nil, err
 }
 
-// BeforeItsWork says whether issue stands before its first step: admitted, or a root waiting
-// there on a person (workflow's enterAwaiting). Its task has not started, so a first plan takes
-// it, and a version in force that only earlier owners gave is passed over (GivenByEarlierOwners).
-func BeforeItsWork(issue Issue) bool {
-	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
-}
-
 // TaskPlace is where a task stands: at a step (PlaceStep, Position from 1), at its retro or its
 // merge (Position 0), or at no act (Kind "", Position 0).
 type TaskPlace struct {

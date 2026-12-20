@@ -168,7 +168,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		}
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
-		fact = heldAsRead(t, pool, engine.store, documents, fact)
+		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
@@ -297,15 +297,12 @@ func writesRecord(role claim.Role, issue *record.Issue) bool {
 // heldAsRead is fact, where it is a plan given that carries no read of the plan in force
 // (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
 // version in force at its generation, and, where the version given is a later version of the same
-// document, that version's tasks as the plan given at that version holds them, and whether the
-// issue's first step passes that version over (record.BeforeItsWork, record.GivenByEarlierOwners,
-// api's versionInForce), each read through records, the engine's store, as the route reads through
-// the store the daemon gives both (internal/daemon's projectRecords). documents is every plan given
-// through the same apply, by issue, document and version, which stands for what Dispatch serves of
-// each version; heldAsRead adds fact's own. A version in force no give wrote, one a test seeded,
-// reads as blocks that name no part, parent or owner. A fact that carries a read keeps it, so a
-// test can give the read of a version that is no longer in force.
-func heldAsRead(t *testing.T, pool *pgxpool.Pool, records record.Store, documents map[string]plan.Plan, fact intake.Fact) intake.Fact {
+// document, that version's tasks as the plan given at that version holds them. documents is every
+// plan given through the same apply, by issue, document and version, which stands for what
+// Dispatch serves of each version; heldAsRead adds fact's own. A version in force no give wrote,
+// one a test seeded, reads as blocks that name no part, parent or owner. A fact that carries a
+// read keeps it, so a test can give the read of a version that is no longer in force.
+func heldAsRead(t *testing.T, pool *pgxpool.Pool, documents map[string]plan.Plan, fact intake.Fact) intake.Fact {
 	t.Helper()
 	given, ok := fact.(intake.PlanGiven)
 	if !ok {
@@ -321,7 +318,7 @@ func heldAsRead(t *testing.T, pool *pgxpool.Pool, records record.Store, document
 		t.Fatalf("read the plan in force of %s as register_plan reads it: %v", given.Issue, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := records.Plan(ctx, tx, given.Issue, given.Generation)
+	stored, err := record.NewStore().Plan(ctx, tx, given.Issue, given.Generation)
 	if err != nil {
 		t.Fatalf("read the plan in force of %s at generation %d as register_plan reads it: %v", given.Issue, given.Generation, err)
 	}
@@ -333,15 +330,6 @@ func heldAsRead(t *testing.T, pool *pgxpool.Pool, records record.Store, document
 	if inForce.ArtifactID == given.Plan.ArtifactID && inForce.Version < given.Plan.Version {
 		if read, ok := documents[documentKey(given.Issue, inForce.ArtifactID, inForce.Version)]; ok {
 			given.Held = intake.HeldPlanOf(read)
-		}
-	}
-	issue, err := records.Issue(ctx, tx, given.Issue)
-	if err != nil {
-		t.Fatalf("read %s as register_plan reads it: %v", given.Issue, err)
-	}
-	if issue != nil && record.BeforeItsWork(*issue) {
-		if given.Held.PassedOver, err = record.GivenByEarlierOwners(ctx, records, tx, inForce, *issue); err != nil {
-			t.Fatalf("read the givers of the plan in force of %s as register_plan reads them: %v", given.Issue, err)
 		}
 	}
 	return given

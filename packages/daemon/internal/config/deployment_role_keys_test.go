@@ -196,7 +196,7 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	}
 	// checker is of the type testing in this deployment, so its step attests the implementer's
 	// work: the loader judges the steps against the deployment's roles, and warns of none.
-	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "attests its work") }) {
+	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
 		t.Errorf("Warnings = %q, want no line of attestation for [implementer, checker] with checker of the type testing", cfg.Warnings)
 	}
 
