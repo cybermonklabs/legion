@@ -147,13 +147,18 @@ func (t TokenType) Validate() error {
 
 // Trade is one exchange a provider decides: the subject token's type, the verified claims of the
 // subject token and of the actor token (nil for none), the session name the request names, and
-// the projects it asks for.
+// the projects it asks for. Context is the request's, and Token the subject token as the request
+// carried it, for a decision that asks another service about the token again: the kubernetes
+// provider's of a person's pod, which has the pod's cluster review the token
+// (podperson.Persons.PersonOfPod). A nil Context reads as context.Background.
 type Trade struct {
 	TokenType string
 	Subject   map[string]any
 	Actor     map[string]any
 	Session   string
 	Projects  []string
+	Context   context.Context
+	Token     string
 }
 
 // SubjectKind says which kind of identity a launcher credential's subject names. The zero value
