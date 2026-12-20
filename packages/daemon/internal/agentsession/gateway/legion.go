@@ -3,13 +3,14 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 // metaValue decodes the value of key in meta into v, leaving v as it is when meta has none.
@@ -19,7 +20,7 @@ func metaValue(meta acp.Meta, key string, v any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("_meta %s: %v", key, err)})
+		return invalidParams("_meta %s: %v", key, err)
 	}
 	return nil
 }
@@ -51,7 +52,8 @@ func turnEndedNote(sid uuid.UUID, seq int64, end event.TurnEnded) legionacp.Turn
 
 // HandleExtensionMethod answers the Legion methods and the steering convention, for any session,
 // whether or not this connection loaded it.
-func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
+func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (_ any, err error) {
+	defer asRefusal(&err)
 	if err := c.authorize(); err != nil {
 		return nil, err
 	}
@@ -61,7 +63,7 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.submit(ctx, p)
+		return c.submit(ctx, p, sessionlog.AppendOpts{})
 	case legionacp.MethodState:
 		var p legionacp.SessionParams
 		if err := decodeParams(params, &p); err != nil {
@@ -99,17 +101,17 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 		}
 		return c.setWorkspace(ctx, p)
 	}
-	return nil, acp.NewMethodNotFound(method)
+	return nil, methodNotFound(method)
 }
 
 func decodeParams(params json.RawMessage, v any) error {
 	if err := json.Unmarshal(params, v); err != nil {
-		return acp.NewInvalidParams(map[string]string{"error": err.Error()})
+		return invalidParams("%v", err)
 	}
 	return nil
 }
 
-func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams) (legionacp.SubmitResult, error) {
+func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams, opts sessionlog.AppendOpts) (legionacp.SubmitResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.SubmitResult{}, err
@@ -119,7 +121,7 @@ func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams) (legionacp.
 		return legionacp.SubmitResult{}, err
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendInput(ctx, sid, in)
+	seq, dup, err := c.appendRequest(ctx, sid, event.KindInput, in, opts)
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
@@ -140,7 +142,7 @@ func (c *conn) closeSession(ctx context.Context, p legionacp.CloseParams) (legio
 	if err != nil {
 		return legionacp.Committed{}, err
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason})
+	seq, dup, err := c.appendRequest(ctx, sid, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason}, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
@@ -153,87 +155,72 @@ func (c *conn) setWorkspace(ctx context.Context, p legionacp.WorkspaceParams) (l
 	}
 	reason := event.WorkspaceReason(p.Reason)
 	if reason != event.WorkspaceRelease && reason != event.WorkspacePause {
-		return legionacp.Committed{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("workspace reason %q is neither %s nor %s", p.Reason, legionacp.WorkspaceRelease, legionacp.WorkspacePause)})
+		return legionacp.Committed{}, invalidParams("workspace reason %q is neither %s nor %s", p.Reason, legionacp.WorkspaceRelease, legionacp.WorkspacePause)
 	}
 	body := event.WorkspaceSet{DeliveryID: p.DeliveryID, Reason: reason}
 	if p.Workspace != nil {
 		body.Workspace = &event.WorkspaceRef{ExecutorID: p.Workspace.ExecutorID, Dir: p.Workspace.Dir}
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindWorkspaceSet, body)
+	seq, dup, err := c.appendRequest(ctx, sid, event.KindWorkspaceSet, body, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
-// steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired it first
-// reads whether a turn runs, and commits nothing when none does.
+// steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired the log
+// commits it only while the session is busy, under the session row's lock, and nothing when it is
+// idle: then the client sends a session/prompt instead.
 func (c *conn) steer(ctx context.Context, p legionacp.SteeringParams) (legionacp.SteeringResult, error) {
 	var steering legionacp.SteeringMeta
 	if err := metaValue(p.Meta, legionacp.SteeringKey, &steering); err != nil {
 		return legionacp.SteeringResult{}, err
 	}
+	var opts sessionlog.AppendOpts
 	switch steering.IdleBehavior {
-	case "", legionacp.IdlePromptRequired:
+	case "":
+	case legionacp.IdlePromptRequired:
+		opts.IfBusy = true
 	default:
-		return legionacp.SteeringResult{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("steering idleBehavior %q is not %s", steering.IdleBehavior, legionacp.IdlePromptRequired)})
+		return legionacp.SteeringResult{}, invalidParams("steering idleBehavior %q is not %s", steering.IdleBehavior, legionacp.IdlePromptRequired)
 	}
 	meta, err := readPromptMeta(p.Meta)
 	if err != nil {
 		return legionacp.SteeringResult{}, err
 	}
-	if steering.IdleBehavior == legionacp.IdlePromptRequired {
-		sid, err := sessionID(acp.SessionId(p.SessionID))
-		if err != nil {
-			return legionacp.SteeringResult{}, err
-		}
-		snap, err := c.g.log.Load(ctx, sid)
-		if err != nil {
-			return legionacp.SteeringResult{}, logError(sid, err)
-		}
-		if snap.Head.OpenTurn == 0 {
-			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}, nil
-		}
-	}
 	wake := true
-	res, err := c.submit(ctx, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source})
-	if err != nil {
+	res, err := c.submit(ctx, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source}, opts)
+	switch {
+	case errors.Is(err, sessionlog.ErrIdle):
+		return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}, nil
+	case err != nil:
 		return legionacp.SteeringResult{}, err
-	}
-	if res.JoinedTurn != 0 {
+	case res.JoinedTurn != 0 || opts.IfBusy:
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 	}
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn}, nil
 }
 
 // turnAt is the turn that was running when seq committed, 0 for none. Turns do not overlap, so
-// the first turn event after seq tells it: an end names the running turn, a start says none ran.
-// With no turn event after seq, the head row's open turn is the one.
+// the newest turn event before seq tells it: a start names the running turn, an end or none says
+// no turn ran.
 func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
-	for from := seq + 1; ; {
-		evs, err := c.g.log.Range(ctx, sid, from, from+pageSize-1)
+	for to := seq - 1; to >= 1; to -= pageSize {
+		evs, err := c.g.log.Range(ctx, sid, max(1, to-pageSize+1), to)
 		if err != nil {
 			return 0, logError(sid, err)
 		}
-		for _, ev := range evs {
-			switch ev.Kind {
-			case event.KindTurnStarted:
-				return 0, nil
+		for i := len(evs) - 1; i >= 0; i-- {
+			switch evs[i].Kind {
 			case event.KindTurnEnded:
-				end, err := event.Decode[event.TurnEnded](ev.Body)
+				return 0, nil
+			case event.KindTurnStarted:
+				started, err := event.Decode[event.TurnStarted](evs[i].Body)
 				if err != nil {
 					return 0, err
 				}
-				return end.Turn, nil
+				return started.Turn, nil
 			}
 		}
-		if len(evs) < pageSize {
-			break
-		}
-		from = evs[len(evs)-1].Seq + 1
 	}
-	snap, err := c.g.log.Load(ctx, sid)
-	if err != nil {
-		return 0, logError(sid, err)
-	}
-	return snap.Head.OpenTurn, nil
+	return 0, nil
 }
 
 func (c *conn) state(ctx context.Context, p legionacp.SessionParams) (legionacp.StateResult, error) {
@@ -283,9 +270,9 @@ func (c *conn) compact(ctx context.Context, p legionacp.CompactParams) (legionac
 	switch method := event.Method(p.Method); method {
 	case "", event.MethodShake, event.MethodSoft, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodNewWindow:
 	default:
-		return legionacp.Committed{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("compaction method %q is none the harness knows", method)})
+		return legionacp.Committed{}, invalidParams("compaction method %q is none the harness knows", method)
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)})
+	seq, dup, err := c.appendRequest(ctx, sid, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)}, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
@@ -295,7 +282,7 @@ func (c *conn) history(ctx context.Context, p legionacp.HistoryParams) (legionac
 		return legionacp.HistoryResult{}, err
 	}
 	if p.From < 1 || p.To < p.From {
-		return legionacp.HistoryResult{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("from %d and to %d name no seqs: from is at least 1 and to at least from", p.From, p.To)})
+		return legionacp.HistoryResult{}, invalidParams("from %d and to %d name no seqs: from is at least 1 and to at least from", p.From, p.To)
 	}
 	to := min(p.To, p.From+legionacp.HistoryPage-1)
 	evs, err := c.g.log.Range(ctx, sid, p.From, to)

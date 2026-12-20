@@ -24,16 +24,16 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 	case event.SourceEnvoy, event.SourceDispatch:
 		in.Source = event.Source(source)
 	default:
-		return event.Input{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("source %q is none of acp, envoy and dispatch", source)})
+		return event.Input{}, invalidParams("source %q is none of acp, envoy and dispatch", source)
 	}
 	if len(blocks) == 0 {
-		return event.Input{}, acp.NewInvalidParams(map[string]string{"error": "the prompt holds no content block"})
+		return event.Input{}, invalidParams("the prompt holds no content block")
 	}
 	parts := make(event.Parts, 0, len(blocks))
 	for i, b := range blocks {
 		part, err := promptPart(b)
 		if err != nil {
-			return event.Input{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("prompt block %d: %v", i, err)})
+			return event.Input{}, invalidParams("prompt block %d: %v", i, err)
 		}
 		parts = append(parts, part)
 	}
@@ -258,22 +258,6 @@ func toolKind(name string) acp.ToolKind {
 		return acp.ToolKindEdit
 	}
 	return acp.ToolKindOther
-}
-
-// stopReason is the ACP stop reason of a turn's end code. ACP has no reason for a provider's
-// failure or a busy session, so those end the turn plainly; _meta.legion.code tells them apart.
-func stopReason(code event.TurnCode) acp.StopReason {
-	switch code {
-	case event.CodeCancelled:
-		return acp.StopReasonCancelled
-	case event.CodeContextOverflow:
-		return acp.StopReasonMaxTokens
-	case event.CodeCostLimit, event.CodeRefusedLoop:
-		return acp.StopReasonMaxTurnRequests
-	case event.CodeModelRefused:
-		return acp.StopReasonRefusal
-	}
-	return acp.StopReasonEndTurn
 }
 
 // usage is a turn's usage as ACP reads it, nil for a turn that called no model.

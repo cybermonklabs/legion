@@ -6,23 +6,9 @@
 //
 // ACP v1 has no delivery id, no wake flag and no turn-result code; the gateway reads them from
 // session/prompt's _meta, answers them in Legion's methods and notification, and states these
-// extensions in initialize, all under the names of package legionacp.
-//
-// A turn ends with one of the harness's eight codes, and session/prompt answers with one of ACP's
-// five stop reasons (stopReason); the code itself is in the answer's legionacp.KeyTurnEnded:
-//
-//	turn code         stop reason
-//	done              end_turn
-//	cancelled         cancelled
-//	context_overflow  max_tokens
-//	cost_limit        max_turn_requests
-//	refused_loop      max_turn_requests
-//	model_refused     refusal
-//	provider_error    end_turn
-//	busy              end_turn
-//
-// ACP has no stop reason for a provider's failure or a busy session, so those end the turn
-// plainly.
+// extensions in initialize, all under the names of package legionacp. Every error it answers
+// carries a legionacp.ErrorData, and a turn's code becomes a stop reason through
+// legionacp.StopReason.
 package gateway
 
 import (
@@ -197,14 +183,14 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) erro
 	if len(token) == 0 {
 		return errors.New("gateway: a listener needs a token")
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	var wg sync.WaitGroup
-	defer wg.Wait()
 	for {
 		nc, err := ln.Accept()
 		if err != nil {
@@ -230,7 +216,7 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) erro
 func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token []byte) error {
 	c := newConn(ctx, g, token)
 	defer c.close()
-	side := acp.NewAgentSideConnection(c, out, newDeliveryReader(in, c.id, c.ready))
+	side := acp.NewAgentSideConnection(c, out, newDeliveryReader(in, c.id, c.arrive, c.ready))
 	side.SetLogger(g.opts.Logger)
 	c.side = side
 	close(c.ready)
@@ -246,11 +232,13 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token 
 // connection, as the SDK would end it.
 const maxLine = 10 << 20
 
-// deliveryReader is the client's messages as the SDK reads them, with one change: a request that
+// deliveryReader is the client's messages as the SDK reads them, with two changes. A request that
 // commits a gateway input and names no delivery id gets "acp:<connection id>:<JSON-RPC id>",
 // since the SDK hands no request's id to its handler. So a client's retry of one request on one
 // connection is one input, and two requests are two. A session/prompt or a steering request takes
-// it in _meta (legionacp.KeyDeliveryID), a Legion method in its params' deliveryId.
+// it in _meta (legionacp.KeyDeliveryID), a Legion method in its params' deliveryId. And each
+// session/prompt and session/cancel gets its arrival on the connection in _meta (arrivalKey), so
+// a cancel can wait for the prompts read before it (conn.arrive).
 //
 // It also reads nothing until open is closed: NewAgentSideConnection starts reading before it
 // sets the field its request handlers read (acp-go-sdk v0.20.0, agent.go), so a request that
@@ -258,6 +246,7 @@ const maxLine = 10 << 20
 type deliveryReader struct {
 	lines   *bufio.Scanner
 	conn    uuid.UUID
+	arrive  func(method, sid string) int64
 	open    <-chan struct{}
 	pending []byte
 }
@@ -270,10 +259,10 @@ var (
 	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
 )
 
-func newDeliveryReader(in io.Reader, conn uuid.UUID, open <-chan struct{}) *deliveryReader {
+func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid string) int64, open <-chan struct{}) *deliveryReader {
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
-	return &deliveryReader{lines: lines, conn: conn, open: open}
+	return &deliveryReader{lines: lines, conn: conn, arrive: arrive, open: open}
 }
 
 func (r *deliveryReader) Read(p []byte) (int, error) {
@@ -285,57 +274,66 @@ func (r *deliveryReader) Read(p []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		r.pending = append(r.withDeliveryID(r.lines.Bytes()), '\n')
+		r.pending = append(r.rewrite(r.lines.Bytes()), '\n')
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
 	return n, nil
 }
 
-// withDeliveryID is line, a copy, with the delivery id added where it is a request that commits a
-// gateway input and names none. Any other line, or one that does not parse, passes as it is, for
-// the SDK to answer.
-func (r *deliveryReader) withDeliveryID(line []byte) []byte {
+// rewrite is line, a copy, with the delivery id added where it is a request that commits a
+// gateway input and names none, and the arrival added to a prompt or cancel. Any other line, or
+// one that does not parse, passes as it is, for the SDK to answer.
+func (r *deliveryReader) rewrite(line []byte) []byte {
 	out := bytes.Clone(line)
 	var msg map[string]json.RawMessage
 	var method string
-	if json.Unmarshal(line, &msg) != nil || json.Unmarshal(msg["method"], &method) != nil || len(msg["id"]) == 0 {
+	if json.Unmarshal(line, &msg) != nil || json.Unmarshal(msg["method"], &method) != nil {
 		return out
 	}
+	ordered := method == acp.AgentMethodSessionPrompt || method == acp.AgentMethodSessionCancel
 	inMeta, inParams := slices.Contains(deliveryInMeta, method), slices.Contains(deliveryInParams, method)
-	if !inMeta && !inParams {
+	if !ordered && (!inMeta && !inParams || len(msg["id"]) == 0) {
 		return out
 	}
 	var params map[string]json.RawMessage
 	if json.Unmarshal(msg["params"], &params) != nil || params == nil {
 		return out
 	}
-	id := string(msg["id"])
-	var text string
-	if json.Unmarshal(msg["id"], &text) == nil {
-		id = text
-	}
-	delivery, err := json.Marshal("acp:" + r.conn.String() + ":" + id)
-	if err != nil {
+	var meta map[string]json.RawMessage
+	if raw, ok := params["_meta"]; ok && json.Unmarshal(raw, &meta) != nil {
 		return out
 	}
-	if inParams {
-		if raw, ok := params["deliveryId"]; ok && string(raw) != `""` && string(raw) != "null" {
+	if meta == nil {
+		meta = map[string]json.RawMessage{}
+	}
+	var err error
+	if ordered {
+		var sid string
+		_ = json.Unmarshal(params["sessionId"], &sid)
+		if meta[arrivalKey], err = json.Marshal(r.arrive(method, sid)); err != nil {
 			return out
 		}
-		params["deliveryId"] = delivery
-	} else {
-		var meta map[string]json.RawMessage
-		if raw, ok := params["_meta"]; ok && json.Unmarshal(raw, &meta) != nil {
+	}
+	if (inMeta || inParams) && len(msg["id"]) > 0 {
+		id := string(msg["id"])
+		var text string
+		if json.Unmarshal(msg["id"], &text) == nil {
+			id = text
+		}
+		delivery, err := json.Marshal("acp:" + r.conn.String() + ":" + id)
+		if err != nil {
 			return out
 		}
-		if _, ok := meta[legionacp.KeyDeliveryID]; ok {
-			return out
+		if inParams {
+			if raw, ok := params["deliveryId"]; !ok || string(raw) == `""` || string(raw) == "null" {
+				params["deliveryId"] = delivery
+			}
+		} else if _, ok := meta[legionacp.KeyDeliveryID]; !ok {
+			meta[legionacp.KeyDeliveryID] = delivery
 		}
-		if meta == nil {
-			meta = map[string]json.RawMessage{}
-		}
-		meta[legionacp.KeyDeliveryID] = delivery
+	}
+	if len(meta) > 0 {
 		if params["_meta"], err = json.Marshal(meta); err != nil {
 			return out
 		}
