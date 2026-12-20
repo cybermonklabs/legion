@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebotstore",
     srcs = [
+        "bot_view.go",
         "design_gate.go",
         "discard.go",
         "doc.go",
@@ -30,6 +31,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
@@ -84,6 +86,7 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
