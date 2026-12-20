@@ -7,6 +7,7 @@ import {
   AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
   ROLE_TOPIC_PREFIX,
@@ -749,6 +750,11 @@ export interface ChannelSessionOptions {
    * runs the call without waiting it out.
    */
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
+  /**
+   * Writes this session's role record (`writeRoleRecord`): `writePersistedRole` unless a test
+   * passes its own, so a test can see when a record write starts and wait for it to land.
+   */
+  readonly writePersistedRole?: typeof writePersistedRole
   /**
    * `${CLAUDE_PLUGIN_DATA}`: role state per session id, the per-process handoff files, and the
    * delivery state per session id.
@@ -2703,12 +2709,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   /** Deregisters a session this server has stopped heartbeating: its own at shutdown, and the
    *  pre-`/clear` id a handoff leaves behind, once that session's registration has settled or
    *  `settleFor` has passed. The DELETE carries this process's client instance id, so the
-   *  listener removes only a record this instance's registration wrote. */
-  const deregister = async (sessionID: string, settleFor = settleMs): Promise<void> => {
+   *  listener removes only a record this instance's registration wrote. A `timeoutMs` makes it
+   *  one attempt, the call's last (`unregisterSession`), so a trade still unanswered at shutdown
+   *  does not hold it past the pane's kill grace. */
+  const deregister = async (
+    sessionID: string,
+    settleFor = settleMs,
+    timeoutMs?: number,
+  ): Promise<void> => {
     if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
     await options.client.unregisterSession({
       sessionID,
       clientInstanceID: options.clientInstanceID,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     })
   }
 
@@ -3639,7 +3652,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
     if (shuttingDown) return
-    await writePersistedRole(file, {
+    await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
       client_instance_id: options.clientInstanceID,
@@ -4519,7 +4532,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             )
             return false
           })
-          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+          if (!retain) {
+            await deregister(
+              identity.id,
+              Math.max(0, settleBy - Date.now()),
+              LISTENER_CALL_TIMEOUT_MS,
+            )
+          }
         })
         .then(
           () => undefined,

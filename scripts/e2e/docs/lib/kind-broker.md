@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof: `packages/dispatch/e2e/fake-broker.ts`, run in the proof's kind cluster over https under a CA the run makes.
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `upgrade-row-kind.sh` source it, after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `gateway-class-kind.sh` and `upgrade-row-kind.sh` source it, after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
@@ -22,27 +22,29 @@ The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-cr
 3. It runs the bundle on the worker image's `bun` as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
    The daemon, in its container on the kind network, and the pods reach it at the same address.
 
-4. It makes the ServiceAccounts `legion-daemon` and `legion-worker` in the `legion` namespace, and writes a token the cluster issues `legion-daemon` for the broker's audience (`cipher`):
-   the daemon's own token, with which it logs in and registers pods.
+4. It makes the ServiceAccount `legion-daemon` in the `legion` namespace, and a `legion-worker` ServiceAccount in each namespace of `kind_broker_pod_namespaces`, making each of those namespaces other than `legion`, which `lib/kind-sandbox.sh` makes, that the cluster lacks (just `legion` unless the entry script set more before it calls `kind_broker_start`; `gateway-class-kind.sh` sets `legion` and its three control namespaces).
+   It writes a token the cluster issues `legion-daemon` for the broker's audience (`cipher`):
+   the daemon's own token, with which it logs in and registers the pods of every one of those namespaces' `legion-worker` account.
    The token lasts an hour, since the broker refuses one that lives longer, and the script writes a fresh one every 20 minutes while it runs, as a kubelet renews a projected token.
+   The broker is given one service, exchange account and registrar entry per namespace.
 
-5. It writes the CA to `WORK/broker/ca/ca.pem` and to the `legion` namespace's ConfigMap `legion-broker-ca`.
+5. It writes the CA to `WORK/broker/ca/ca.pem` and to each pod namespace's ConfigMap `legion-broker-ca`.
    Every pod mounts it at `/etc/legion-broker-ca`, with `SSL_CERT_DIR` (Go) and `NODE_EXTRA_CA_CERTS` (Bun and Node) naming it (`kindBroker` in `packages/daemon/internal/daemon/role_profile_config_test.go`).
 
 6. It checks that the broker answers `/healthz` under the CA, and that a client without the CA is refused.
 
 It sets `kind_broker_url`, `kind_broker_token_file` and `kind_broker_ca_dir`, which the script hands the driver as `LEGION_E2E_BROKER_URL`, `LEGION_E2E_BROKER_TOKEN_FILE` and `SSL_CERT_DIR`.
 
-The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-daemon`, register the pods of `system:serviceaccount:legion:legion-worker`, and enrol them, since `legion-daemon` launches the `legion-worker` service.
+The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-daemon`, register the pods of each pod namespace's `legion-worker` account (`system:serviceaccount:<namespace>:legion-worker`), and enrol them, since `legion-daemon` launches those services (`legion-worker` for `legion`, `legion-worker-<namespace>` for each other namespace).
 Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
 A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
-That account's one exchange entry names the project `KIND`.
+Each of those accounts has one exchange entry, naming the project `KIND`.
 Only the Dispatch of `upgrade-row-kind.sh` reads back a token a pod trades, at this broker (`DISPATCH_AGENT_SECRETS_URL`), and every write a pod makes there, a Send's acceptance, its receipts, its replies and its held reports, is its session's, which Dispatch holds to that session and to no project.
 That read-back and the proofs its Dispatch takes for the front's address (`acceptProofsAt`) are set in that rig's configuration alone, which changes no product default, and the account token it presents is the repository's fake-broker fixture, never a real credential, with nothing staged in a build Job.
-The scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh` answers no pane's call.
+The scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `gateway-class-kind.sh` answers no pane's call.
 
 `kind_broker_logs FILE` writes the broker's log to `FILE`;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds `fake-broker.log`.
 `kind_broker_registrations` prints how many registrations the broker wrote;
 each script fails the run when it is zero, since then the proof did not go through the broker.
-`first-message-pod-kind.sh` makes that check its last step; the other four name it `broker-registrations`.
+`first-message-pod-kind.sh` makes that check its last step; the other five name it `broker-registrations`.

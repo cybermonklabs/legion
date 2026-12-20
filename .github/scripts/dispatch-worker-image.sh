@@ -29,7 +29,6 @@
 # to MOVES_MAX times; it dispatches nothing more then.
 # e2e.yaml's head-worker-image job runs it when the select job writes head_worker_image=true, and
 # the proof job waits for that job.
-# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # Its inputs, from the step's env:
 #   GH_TOKEN           the job's github.token, with `actions: write`, which the dispatch needs.
@@ -62,7 +61,8 @@
 #   * the build jobs of MOVES_MAX + 1 runs it waited on each complete cancelled,
 #   * or the run completes while its jobs list no build job, so with no result of that job.
 #
-# It sends the dispatch once, through gh-read.sh's gh_wait_reset, and reads the list of runs, the
+# It sends the dispatch once, through gh-read.sh's gh_wait_reset, since a dispatch GitHub took but
+# whose answer was lost would start a second build if sent again, and reads the list of runs, the
 # run and the run's jobs through gh_read, which ends a read at a 404. GitHub can answer 404 for a
 # run it has just created, so the first read of a run it dispatched, and the first read of that
 # run's jobs, each read again through a 404, up to four reads NEW_RUN_WAIT_SECONDS apart; any other
@@ -155,7 +155,6 @@ read_run() {
 # success_run to one completed with success and live_run to the oldest queued or in progress, each as
 # "<id> <html_url>" or nothing when there is none. An invalid list exits 1 without retrying;
 # when GitHub refuses every read, returns gh_read's status.
-# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 find_run() {
   local pages runs id status conclusion html_url listed=''
   success_run='' live_run=''
@@ -271,7 +270,6 @@ take_run
 
 # The build job builds, probes and pushes the image or keeps the image its tag already names;
 # the attest job gives the proof nothing it reads, so the wait ends at the build job's result.
-# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 while :; do
   if ! read_run build "$new_run_reads" "the jobs of worker-image.yaml run $run_id ($url), which this job dispatched" \
     gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
@@ -285,7 +283,6 @@ while :; do
     if [ "$status" = completed ]; then
       # GitHub cancels a commit's pending build when a newer run of the commit queues its own, so
       # another run of SHA may have taken this one's place, and GitHub's list can name it late.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       if [ "$conclusion" = cancelled ]; then
         if [ "${#followed[@]}" -gt "$MOVES_MAX" ]; then
           printf -v names '%s, ' "${followed[@]}"
@@ -342,7 +339,6 @@ while :; do
   # SHA past the step's limit, though that build succeeded, and that run completes only after its
   # attest job, so a success listed, or the success of the holder's build job, ends the wait. Jobs
   # that list no build job have none waiting there yet, so that round reads the run alone.
-  # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
   if [ -n "$build" ] && [ "$status" != in_progress ]; then
     if [ -n "$holder" ]; then
       read_holder

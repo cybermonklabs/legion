@@ -16,9 +16,10 @@ import (
 // The cases of this file hold the daemon to one rule for every model fallback
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). A refusal OpenAI gives a
 // session's content for cyber policy clears, as every model failure Oh My Pi falls back from does:
-// where the turn can still be replayed (it sent no output yet) and its chain holds a usable model
-// of another family, the turn goes on in the same session on that model, and the pinned Oh My Pi
-// itself cools no route for the refusal (session/refusal-scope.ts).
+// the refusal ends the request it answers, and where that request can still be replayed (it sent
+// no output yet) and its chain holds a usable model of another family, its fallback walk goes on
+// in the same session on that model, and the pinned Oh My Pi itself cools no route for the refusal
+// (session/turn-recovery.ts's #routeAfterFailure; RefusalWalk, packages/ai/src/refusal-walk.ts).
 // A claim a daemon before this one failed for such a refusal, and held, is retried as any claim
 // failed for a provider error that cannot clear, resuming its recorded session.
 
@@ -55,7 +56,7 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	}
 }
 
-// OpenAI's cyber_policy refusal ends only the operation that got it: the claim is not failed and
+// OpenAI's cyber_policy refusal ends only the turn that got it: the claim is not failed and
 // its session goes on, on each of the two paths the daemon judges a refused turn by, whatever
 // status the refusal came with (a gateway relays it as a 503 or a 400, and a host can record
 // none). On the provider-error path, a prompt's result (providerErrored), the refused turn ends,
@@ -68,7 +69,7 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 // TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). The same refusal with a 400
 // and no class is the control: it fails the claim on each path, so the reads below can see a
 // failed claim.
-func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
+func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 	t.Parallel()
 	type refusal struct {
 		status int

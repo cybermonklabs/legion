@@ -43,16 +43,33 @@ kind_broker_exchange_audience=legion-broker-exchange
 # and every write a pod makes there (a Send's acceptance, its receipts, its replies and its held
 # reports) is its session's, which Dispatch holds to that session and to no project. The scratch
 # Dispatch of first-message-pod-kind.sh reads broker tokens back only at the driver's own broker,
-# and the Dispatch front of role-profile-kind.sh, claude-plugin-layout-kind.sh and
-# automatic-upgrade-kind.sh answers no pane's call.
+# and the Dispatch front of role-profile-kind.sh, claude-plugin-layout-kind.sh,
+# automatic-upgrade-kind.sh and gateway-class-kind.sh answers no pane's call.
 kind_broker_registrar=system:serviceaccount:legion:legion-daemon
 kind_broker_pod_account=system:serviceaccount:legion:legion-worker
+# The namespaces whose legion-worker account the broker serves: `legion` alone unless the entry
+# script set more before it calls kind_broker_start (gateway-class-kind.sh runs its controls in
+# namespaces of their own). Each gets a legion-worker ServiceAccount and the run's CA, and one
+# service entry.
+kind_broker_pod_namespaces=${kind_broker_pod_namespaces:-legion}
 kind_broker_url=
 kind_broker_ca_dir=
 kind_broker_token_file=
 
 kind_broker_start() {
-  local root=$1 work=$2 image=$3 dir node_ip
+  local root=$1 work=$2 image=$3 dir node_ip ns subject svc
+  # One service, exchange account and registrar pair per pod namespace. For `legion` alone the lists
+  # hold one entry each; a proof with control namespaces of its own (gateway-class-kind.sh) adds one
+  # entry each.
+  kind_broker_pod_registrars='' kind_broker_exchange_accounts='' kind_broker_services='' kind_broker_service_enrollers=''
+  for ns in $kind_broker_pod_namespaces; do
+    subject=system:serviceaccount:$ns:legion-worker
+    [ "$ns" = legion ] && svc=legion-worker || svc=legion-worker-$ns
+    kind_broker_pod_registrars="${kind_broker_pod_registrars:+$kind_broker_pod_registrars }$kind_broker_registrar=$subject"
+    kind_broker_exchange_accounts="${kind_broker_exchange_accounts:+$kind_broker_exchange_accounts }$subject=KIND=kind-proof-operator@example.com"
+    kind_broker_services="${kind_broker_services:+$kind_broker_services }$svc=$subject"
+    kind_broker_service_enrollers="${kind_broker_service_enrollers:+$kind_broker_service_enrollers }legion-daemon=$svc"
+  done
   dir=$work/broker
   mkdir -p "$dir/ca"
   (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$dir/bun-install.log" 2>&1 ||
@@ -99,11 +116,11 @@ spec:
             - {name: FAKE_BROKER_TLS_KEY, value: /tls/tls.key}
             - {name: FAKE_BROKER_POD_AUDIENCE, value: $kind_broker_audience}
             - {name: FAKE_BROKER_EXCHANGE_AUDIENCE, value: $kind_broker_exchange_audience}
-            - {name: FAKE_BROKER_POD_REGISTRARS, value: "$kind_broker_registrar=$kind_broker_pod_account"}
-            - {name: FAKE_BROKER_EXCHANGE_ACCOUNTS, value: "$kind_broker_pod_account=KIND=kind-proof-operator@example.com"}
+            - {name: FAKE_BROKER_POD_REGISTRARS, value: "$kind_broker_pod_registrars"}
+            - {name: FAKE_BROKER_EXCHANGE_ACCOUNTS, value: "$kind_broker_exchange_accounts"}
             - {name: FAKE_BROKER_SERVICE_LOGINS, value: "legion-daemon=$kind_broker_registrar"}
-            - {name: FAKE_BROKER_SERVICES, value: "legion-worker=$kind_broker_pod_account"}
-            - {name: FAKE_BROKER_SERVICE_ENROLLERS, value: "legion-daemon=legion-worker"}
+            - {name: FAKE_BROKER_SERVICES, value: "$kind_broker_services"}
+            - {name: FAKE_BROKER_SERVICE_ENROLLERS, value: "$kind_broker_service_enrollers"}
           ports: [{containerPort: 8443}]
           readinessProbe: {httpGet: {path: /healthz, port: 8443, scheme: HTTPS}, periodSeconds: 2}
           resources: {requests: {cpu: 50m, memory: 64Mi}}
@@ -124,10 +141,13 @@ spec:
 YAML
   kind_k -n "$kind_broker_namespace" rollout status deployment/fake-broker --timeout=300s >/dev/null ||
     fail "the broker did not become ready within 300s: $(kind_k -n "$kind_broker_namespace" get pods -o wide 2>&1 | tail -n 3)"
-  kind_k -n legion create configmap legion-broker-ca --from-file=ca.pem="$dir/ca/ca.pem" >/dev/null ||
-    fail "could not store the run's CA for the pods"
   kind_k -n legion create serviceaccount legion-daemon >/dev/null || fail "could not create the daemon's ServiceAccount"
-  kind_k -n legion create serviceaccount legion-worker >/dev/null || fail "could not create the pods' ServiceAccount"
+  for ns in $kind_broker_pod_namespaces; do
+    [ "$ns" = legion ] || kind_k create namespace "$ns" >/dev/null 2>&1 || true
+    kind_k -n "$ns" create configmap legion-broker-ca --from-file=ca.pem="$dir/ca/ca.pem" >/dev/null ||
+      fail "could not store the run's CA for the pods of $ns"
+    kind_k -n "$ns" create serviceaccount legion-worker >/dev/null || fail "could not create the pods' ServiceAccount in $ns"
+  done
   kind_broker_token_file=$dir/daemon-token
   kind_broker_write_token || fail "the cluster issued no token of legion-daemon for $kind_broker_audience"
   kind_broker_renew_tokens "$$" &
