@@ -267,14 +267,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindTurnStarted, event.KindTurnEnded:
 		var b struct {
-			Turn      int     `json:"turn"`
-			InputSeqs []int64 `json:"input_seqs"`
+			Turn      int            `json:"turn"`
+			InputSeqs []int64        `json:"input_seqs"`
+			Code      event.TurnCode `json:"code"`
 		}
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
 		if b.Turn <= 0 {
 			return 0, false, fmt.Errorf("%w: turn %d is not positive", ErrWriter, b.Turn)
+		}
+		if ev.Kind == event.KindTurnEnded && !b.Code.Valid() {
+			return 0, false, fmt.Errorf("%w: a turn does not end with %q", ErrWriter, b.Code)
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err != nil {
