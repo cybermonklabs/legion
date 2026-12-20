@@ -392,7 +392,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s the merge-forward messages are %+v, want %+v: where the merge comes next the implementer is asked nothing again", after, got, want)
 		}
-		if told := capNotices(t, pool, "checks-red"); told != 0 {
+		if told := noticeCount(t, pool, "checks-red"); told != 0 {
 			t.Fatalf("after %s the architect has %d checks-red notices, want none", after, told)
 		}
 		if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Role != claim.RoleImplementer || mf.Phase != phase.Implementing {
@@ -446,7 +446,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 				mf.Why != record.ConflictMergeNext {
 				t.Fatalf("the record's merge forward = %+v, want the merger's ask in merging for the merge that comes next", mf)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
+			if told := noticeCount(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("the architect has %d checks-red notices, want one", told)
 			}
 			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
@@ -552,7 +552,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 		if ask := recordedPR(t, pool, "LEGION-208").MergeForward; ask == nil || !ask.Withdrawn {
 			t.Fatalf("the earlier merge request = %+v, want the implementing request marked withdrawn", ask)
 		}
-		if got := capNotices(t, pool, "checks-red"); got != 0 {
+		if got := noticeCount(t, pool, "checks-red"); got != 0 {
 			t.Fatalf("after the move into testing the architect has %d checks-red notices, want none", got)
 		}
 	})
@@ -577,7 +577,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the move into %s the merge-forward messages are %+v, want %+v", tc.next, got, want)
 			}
-			if got := capNotices(t, pool, "checks-red"); got != 0 {
+			if got := noticeCount(t, pool, "checks-red"); got != 0 {
 				t.Fatalf("after the move into %s the architect has %d checks-red notices, want 0", tc.next, got)
 			}
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Role != claim.RoleImplementer || mf.Phase != phase.Implementing || !mf.Withdrawn {

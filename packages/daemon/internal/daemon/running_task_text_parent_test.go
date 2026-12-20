@@ -44,9 +44,8 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
 	r.github.open("legion/"+r.key, r.number)
-	handoff, version := r.writeHandoff(implementer.session, "implement")
 	if status, body := r.complete(implementer, api.HandoffCompleteRequest{
-		Summary: "implemented", Commit: stepRecordsHead, HandoffID: handoff, HandoffVersion: version,
+		Summary: "implemented", Commit: stepRecordsHead, Report: r.report(implementer.session, "implement"),
 	}); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
