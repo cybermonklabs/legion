@@ -873,12 +873,13 @@ func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
 }
 
 // heldUntilMargin holds that the stop id, settled from lines held behind its pending records, has
-// no answer and waits for those lines, and then fires its margin, pendingMargin before its bound,
-// alone on clock, so that the stop's next answer is the one its margin gives.
+// no answer and, within a few seconds, says it waits for those lines, its press being past; and
+// then fires its margin, pendingMargin before its bound, alone on clock, so that the stop's next
+// answer is the one its margin gives.
 func (r *rig) heldUntilMargin(clock *stopClock, stop *inboxClient, id string) {
 	r.t.Helper()
 	stop.noAnswer()
-	r.logged("stop " + id + " answers once the lines it settled from are acted on")
+	loggedWithin(r.t, r, "stop "+id+" answers once the lines it settled from are acted on")
 	clock.mu.Lock()
 	defer clock.mu.Unlock()
 	for i, timer := range clock.waiting {

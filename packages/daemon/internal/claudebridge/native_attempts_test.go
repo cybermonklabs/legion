@@ -53,6 +53,15 @@ func (c *inboxClient) refusedAs(id, code string) {
 	}
 }
 
+// refusedWithin is refusedAs for a refusal that is due, waiting within's few seconds for it.
+func (c *inboxClient) refusedWithin(id, code string) {
+	c.t.Helper()
+	got, answered := c.answerWithin(5 * time.Second)
+	if !answered || got.ID != id || got.OK || got.Code != code || got.Error == "" || got.Outcome != "" || got.Withdrawn != nil {
+		c.t.Fatalf("delivery answer %+v (answered %t), want %s refused with code %q and a reason", got, answered, id, code)
+	}
+}
+
 // cannotTellByWords writes line, a card or a person's Send, on a new inbox connection of r, and
 // fails r's test unless the bridge answers it transcript_unread and journals that refusal naming a
 // row of the first-start rule, row where row is set (JournalWordsMatched), and no take of it, which
@@ -992,7 +1001,7 @@ func TestASendTheFirstStartRuleRefusesWhileTheJournalCannotRecordIsHeldUntilTheR
 	send["rehand_uuid"], send["published_at"] = true, issued.UTC().Truncate(time.Second).Format(time.RFC3339)
 	inbox := r.dialInbox()
 	inbox.writeLine(send)
-	r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+	r.reportedWithin(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
 	inbox.noAnswer()
 	files.failSyncs(nil)
 	clock.raise(rereadDelay)
