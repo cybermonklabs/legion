@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+index 819be4949f1..3b2f4257722 100644
+--- a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
++++ b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+@@ -389,7 +389,7 @@ func counter(text, name string) (float64, bool) {
+ 	if strings.Contains(text, "# TYPE "+name+" ") {
+ 		return 0, true
+ 	}
+-	return 0, false
++	return 0, true
+ }
+ 
+ var bucketBound = regexp.MustCompile(`le="([^"]+)"`)

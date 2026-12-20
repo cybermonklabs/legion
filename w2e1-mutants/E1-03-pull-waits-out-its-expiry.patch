@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/ci_pull.go b/packages/envoy/internal/bus/ci_pull.go
+index a57738c599c..baba0923daf 100644
+--- a/packages/envoy/internal/bus/ci_pull.go
++++ b/packages/envoy/internal/bus/ci_pull.go
+@@ -135,7 +135,7 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
+ 		Batch   int   `json:"batch"`
+ 		Expires int64 `json:"expires"`
+ 		NoWait  bool  `json:"no_wait"`
+-	}{Batch: max, Expires: wait.Nanoseconds(), NoWait: true})
++	}{Batch: max, Expires: wait.Nanoseconds(), NoWait: false})
+ 	if err != nil {
+ 		return nil, err
+ 	}

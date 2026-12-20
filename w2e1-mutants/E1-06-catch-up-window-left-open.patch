@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+index 819be4949f1..2d3e86a126c 100644
+--- a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
++++ b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+@@ -235,7 +235,7 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
+ 	}
+ 	result.Verdicts["lag_zero_within_10m_of_10x"] = "FAIL"
+ 	for _, s := range samples {
+-		if s.at.Before(peak) || s.at.After(peak.Add(10*time.Minute)) {
++		if s.at.Before(peak) {
+ 			continue
+ 		}
+ 		if lag, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages"); lag == 0 {

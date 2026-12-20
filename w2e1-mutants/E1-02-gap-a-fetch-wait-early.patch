@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go b/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
+index ebad2ae7706..9b06a80a749 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
+@@ -106,7 +106,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
+ 	// the oldest read (readCIStream), so a message that expired during the reads counts too. A row
+ 	// for one younger would run from its publish time to an expiry boundary before it, and count a
+ 	// loss of nothing.
+-	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
++	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge-5*time.Second
+ 	if createdChanged || tooOld {
+ 		seq := stored.fetchedSeq + 1
+ 		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)

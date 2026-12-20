@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+index 819be4949f1..c3864f748dc 100644
+--- a/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
++++ b/packages/envoy/loadtest/cmd/ci-webhook-replay/report.go
+@@ -202,7 +202,7 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
+ 		}{{"envoy_dispatch_ci_intake_applied_total", &figures.AppliedPerSecond}, {"envoy_dispatch_ci_intake_parked_total", &figures.ParkedPerSecond}} {
+ 			before, okBefore := counter(first.Metrics, c.metric)
+ 			after, okAfter := counter(last.Metrics, c.metric)
+-			if !okBefore || !okAfter || after < before {
++			if !okBefore || !okAfter {
+ 				return reportResult{}, unknownError(fmt.Sprintf("%s is missing or went back in phase %s", c.metric, name))
+ 			}
+ 			*c.into = (after - before) / elapsed

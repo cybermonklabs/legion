@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/cmd/ci-webhook-replay/replay.go b/packages/envoy/loadtest/cmd/ci-webhook-replay/replay.go
+index b7fc9eb7443..134017237fc 100644
+--- a/packages/envoy/loadtest/cmd/ci-webhook-replay/replay.go
++++ b/packages/envoy/loadtest/cmd/ci-webhook-replay/replay.go
+@@ -541,7 +541,7 @@ func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
+ 		case <-timer.C:
+ 		}
+ 		d, err := r.heads.vary(s.pick(n))
+-		if err != nil {
++		if err != nil || time.Since(due) > lateTolerance {
+ 			r.miss(count, err)
+ 			continue
+ 		}

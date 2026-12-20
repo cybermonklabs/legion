@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go b/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
+index ebad2ae7706..7128ed5563e 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go
+@@ -124,7 +124,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
+ 	}
+ 	finding.position.consumerCreated = reading.consumerCreated
+ 	if reading.quiet {
+-		finding.position.behindSince = now
++		finding.position.behindSince = ruleNow
+ 	} else if reading.oldestFound {
+ 		finding.position.behindSince = reading.oldest
+ 	}

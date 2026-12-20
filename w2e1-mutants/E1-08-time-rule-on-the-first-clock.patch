@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_event_intake.go b/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
+index 8a67da6f198..84fcb698b4b 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
+@@ -753,6 +753,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet
+ 	if err != nil {
+ 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
+ 	}
++	after = stream
+ 	return ciStreamReading{
+ 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
+ 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,

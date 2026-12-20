@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_event_intake.go b/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
+index 8a67da6f198..834f3c0f077 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_event_intake.go
+@@ -190,6 +190,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
+ 		return nil
+ 	}
+ 	c.tuning.log.Info("dispatch ci intake: took the hold", "durable", c.durable)
++	c.metrics.bound.Set(1)
+ 	if err := c.ensureCIDurable(ctx); err != nil {
+ 		c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
+ 		c.releaseNow(hold)
