@@ -425,7 +425,8 @@ theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable 
     simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hh
   have hne : WaitVerifying ≠ ("" : String) := by decide
   refine ⟨c1, Or.inr (Or.inr ⟨?_, rfl⟩), fun hr => Or.inl ?_, fun _ => ?_, c5, fun hw hi => ?_,
-    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne, fun _ hw => absurd hw (by decide)⟩
+    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+    fun _ hw => absurd (show WaitVerifying = WaitAgent from hw) (by decide)⟩
   · rcases hst with hp | ⟨hr, -⟩
     · exact Or.inr hp
     · exact Or.inl hr
@@ -439,7 +440,7 @@ theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable 
     · exact c4 (Or.inl hp)
     · exact c4 (Or.inr (Or.inl hw))
   · rcases hw with hw | ⟨hr, -⟩
-    · exact absurd hw (by decide)
+    · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
     · rcases hst with hp | ⟨-, hwa⟩
       · exact absurd (hp.symm.trans hr) (by decide)
       · exact c6 (Or.inl hwa) hi
@@ -469,7 +470,7 @@ theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wai
     have hne : WaitAttestation ≠ ("" : String) := by decide
     refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
       fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
-      fun _ hw => absurd hw (by decide)⟩
+      fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
     · rcases c3 hr with hs | ⟨-, hw'⟩
       · exact hs
       · rw [hv] at hw'; exact absurd hw' (by decide)
@@ -482,7 +483,7 @@ theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wai
       fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun hr => absurd hr hnr⟩
     · rw [ha]; exact c4 (Or.inl hp)
     · rcases hw with hw | ⟨hr, -⟩
-      · exact absurd hw (by decide)
+      · exact absurd (show ("" : String) = WaitAttestation from hw) (by decide)
       · exact absurd hr hnr
 
 /-- The end of the hold leaves a task that waits for no verifying as it was. -/
