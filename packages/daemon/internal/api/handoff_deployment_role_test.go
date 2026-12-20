@@ -69,14 +69,19 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 // carries no handoff report: the checker at step with pass and a commit is taken, as one
 // HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
 // MISSING_FIELD, and with a report HANDOFF_REPORT_UNEXPECTED; with fail and returnTo 1 it is
-// taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
+// taken. Of Legion's roles, the reviewer reports a verdict too (contract entry reviewer-verdict):
+// its pass with its review report is taken, as one HandoffComplete with that verdict, and its
+// pending is refused VERDICT_ROLE_FORBIDDEN, as the implementer's verdict is.
 func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
+	const forbidden = "only a tester, a reviewer, a role of the deployment or a role of the issue's plan reports a verdict, pass or fail"
 	one := 1
 	for _, tc := range []struct {
-		name   string
-		role   claim.Role
-		req    HandoffCompleteRequest
+		name string
+		role claim.Role
+		req  HandoffCompleteRequest
+		// report is the phase word of the handoff report the completion carries, "" for none.
+		report string
 		status int
 		code   string
 		text   string
@@ -90,8 +95,12 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED",
 			text: "the checker's completion of phase step of LEGION-208 carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
-		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
+		{name: "a reviewer's pass with its report", role: claim.RoleReviewer, report: "review",
+			req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
+		{name: "a reviewer's pending", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pending", Commit: headSHA},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: forbidden},
+		{name: "an implementer's verdict", role: claim.RoleImplementer, req: HandoffCompleteRequest{Summary: "built", Verdict: "pass", Commit: headSHA},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: forbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -108,6 +117,9 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			takeTask(t, h, worker.token, "outbox:77", "check "+key, 1, 1)
 			req := tc.req
 			req.GrantID = worker.grant(t)
+			if tc.report != "" {
+				req.Report = worker.report(tc.report, 1)
+			}
 
 			answer := h.complete(req)
 

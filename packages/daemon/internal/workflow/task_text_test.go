@@ -485,6 +485,27 @@ func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
 	}
 }
 
+// A start that tells a step's report names its verdict as the verdict of the role that gave it: the
+// tester's as the tester's, and the reviewer's, which a reviewer sends on its completion since the
+// contract entry reviewer-verdict, as the reviewer's (reviewerVerdictLabel). Before that entry the
+// line named every verdict of one of Legion's roles the tester's, so the worker started after a
+// reviewer's fail was told the tester failed its work.
+func TestAStartNamesAReviewersVerdictAsTheReviewers(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
+	for _, tc := range []struct {
+		role  claim.Role
+		label string
+	}{{claim.RoleTester, testerVerdictLabel}, {claim.RoleReviewer, reviewerVerdictLabel}} {
+		for _, verdict := range []string{"pass", "fail"} {
+			report := startReport(issue, record.PhaseRow{Role: tc.role, Verdict: verdict}, priorReports{})
+			if want := " " + tc.label + ": " + verdict + "."; report != want {
+				t.Fatalf("the start's report of the %s's %s = %q, want %q", tc.role, verdict, report, want)
+			}
+		}
+	}
+}
+
 // wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
 // `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
 // (planSteps on record.BuiltinDeployment.Roles).
