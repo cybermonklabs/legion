@@ -12,7 +12,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -366,7 +365,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	store.readmit = func() { loc = g.spawn(spec) }
 	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeSuspended, oldTree)},
 		withOptions(func(o *Options) { o.Store = store }))
-	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(&versionedTracker{ObjectTracker: generationTracker{g.dyn.Tracker()}}))
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
 	store.close(testTree)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -417,20 +415,6 @@ func (s *readmittingStore) TreeLive(ctx context.Context, project, tree string) (
 	return s.fakeStore.TreeLive(ctx, project, tree)
 }
 
-// versionedTracker stores a Sandbox patch under a new resourceVersion, as the API server does for
-// every write; the fake's tracker leaves the version alone.
-type versionedTracker struct {
-	k8stesting.ObjectTracker
-	writes atomic.Int64
-}
-
-func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns string, opts ...metav1.PatchOptions) error {
-	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR {
-		object.SetResourceVersion(fmt.Sprintf("rv-%d", t.writes.Add(1)))
-	}
-	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
-}
-
 // Adoption goes over the claim's connection, to the recorded process only, naming the branch of
 // the task whose working copy it is.
 func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
@@ -452,8 +436,10 @@ func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 }
 
 // The start of a next change's working copy at its branch goes over the claim's connection, to the
-// recorded process only, within the runtime's budget, and answers what the shim answered. A shim's
-// refusal comes back as that refusal, and a stale locator asks nothing.
+// recorded process only, within the runtime's slow-command budget (Options.SlowCommandTimeout),
+// the adoption's, since its `jj new` writes the working copy as slowly as a snapshot reads it, and
+// answers what the shim answered. A shim's refusal comes back as that refusal, and a stale locator
+// asks nothing.
 func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -467,8 +453,8 @@ func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
 	if err != nil || started != answer {
 		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)
 	}
-	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != runtime.StartAtBranchTimeout {
-		t.Fatalf("starts asked %+v, want one of %+v within the runtime's budget", asked, at)
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != at || asked[0].Timeout != testSlowCommandTimeout {
+		t.Fatalf("starts asked %+v, want one of %+v within the runtime's slow-command budget %v", asked, at, testSlowCommandTimeout)
 	}
 	conn.FailStartAtBranch(fmt.Errorf("worker-stream: refused start-at-branch: %w", runtime.ErrStartAtRefused))
 	if _, err := g.r.StartAtBranch(g.ctx, loc, at); !errors.Is(err, runtime.ErrStartAtRefused) {

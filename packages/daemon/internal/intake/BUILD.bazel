@@ -113,6 +113,7 @@ go_test(
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
+        "failing_fact_alone_test.go",
         "first_message_wake_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
@@ -303,6 +304,7 @@ filegroup(
     srcs = glob(["testdata/dispatch-resolved/*"]),
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 
