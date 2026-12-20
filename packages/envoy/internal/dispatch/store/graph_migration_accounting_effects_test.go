@@ -269,7 +269,7 @@ func TestMigrationAccountingFloorColumnShape(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(t.Context())
+			defer func() { _ = tx.Rollback(t.Context()) }()
 			_, err = tx.Exec(t.Context(), fmt.Sprintf(`insert into graph_transactions
 				(id, xid, writer_kind, service, seq_floor, event_floor, discovery, tuples_inserted_floor, heads_updated_floor)
 				values (gen_random_uuid(), pg_current_xact_id(), '%s', 'shape-control', 0, 0, '%s', %s, %s)`, row.writer, row.discovery, row.tuple, row.head))

@@ -211,7 +211,7 @@ func TestAMigrationWriterMustNameItsOwnFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if setting != "" {
 				if _, err := tx.Exec(ctx, `select set_config('dispatch.migration_file', $1, true)`, setting); err != nil {
 					t.Fatal(err)
@@ -239,7 +239,7 @@ func TestANotedAppendRecordsOnlyItsOwnTupleSequences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select set_config('dispatch.migration_file', 'own.up.sql', true); select graph_tx_open('{"kind":"migration","service":"migration:own.up.sql"}', '{}'::text[], '{}'::text[], '{person}'::text[], '{own}'::text[]); select graph_tx_append_tuples('{person}'::text[], '{own}'::text[], '{title}'::text[], '{value}'::text[], '{first}'::text[], '{true}'::boolean[])`); err != nil {
 		t.Fatal(err)
 	}

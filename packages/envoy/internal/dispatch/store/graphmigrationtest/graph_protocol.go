@@ -399,10 +399,10 @@ func parseArrayLiteral(text string) ([]string, bool) {
 		default:
 			escaped, trailing := false, 0
 			for i < len(body) && body[i] != ',' {
-				switch c := body[i]; {
-				case c == '{' || c == '}' || c == '"':
+				switch c := body[i]; c {
+				case '{', '}', '"':
 					return nil, false
-				case c == '\\':
+				case '\\':
 					if i+1 == len(body) {
 						return nil, false
 					}

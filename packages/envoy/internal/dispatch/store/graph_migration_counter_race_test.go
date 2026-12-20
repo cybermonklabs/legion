@@ -68,7 +68,7 @@ func accountingLostSpeculativeHeadRace(t *testing.T) {
 				returned <- result{err: err}
 				return
 			}
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			if _, got.err = tx.Exec(ctx, open); got.err == nil {
 				got.err = tx.QueryRow(ctx, counters).Scan(&got.counts[0], &got.counts[1], &got.counts[2])
 			}

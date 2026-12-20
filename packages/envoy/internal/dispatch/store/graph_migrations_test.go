@@ -446,7 +446,7 @@ func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"mutation"}', '{}'::text[], '{}'::text[], '{person}'::text[], '{mutation}'::text[]); set constraints graph_transactions_close immediate`); err != nil {
 		t.Fatalf("the close without its seal check refused an early firing: %v", err)
 	}

@@ -93,7 +93,7 @@ func TestOrdinaryGraphWritersPayNoMigrationAccounting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `set local track_counts = off;
 			select graph_tx_open('{"kind":"service","service":"ordinary-accounting-control"}', '{ordinary}', '{exclusive}', '{}', '{}')`); err != nil {
 			t.Fatal(err)
@@ -140,7 +140,7 @@ func TestOrdinaryGraphWritersPayNoMigrationAccounting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(t.Context())
+		defer func() { _ = tx.Rollback(t.Context()) }()
 		if _, err := tx.Exec(t.Context(), `select graph_tx_open('{"kind":"service","service":"ordinary-probe"}', '{}', '{}', '{}', '{}')`); err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +286,7 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer holder.Rollback(context.Background())
+			defer func() { _ = holder.Rollback(context.Background()) }()
 			if _, err := holder.Exec(ctx, `update accounting_retry_blocker set value = value + 1 where id = 1`); err != nil {
 				t.Fatal(err)
 			}
