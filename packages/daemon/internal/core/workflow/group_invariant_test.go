@@ -3,6 +3,8 @@ package workflow
 import (
 	"fmt"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // gateHoldsNoTakenReport is the invariant the settle's group clause rests on: a task standing at a
@@ -56,8 +58,10 @@ func mergingGroup() State {
 // report sent again while its group's decision waits at the gate is no report of an undecided group:
 // the group takes nothing.
 //
-// The control is a state with the fault planted, a member's report taken while its task waits for
-// attestation at the group: the invariant names it, so the check is one that can fail.
+// Each report is delivered as the route and the runner deliver it: serving the claim's open run
+// where one is open (servingOf), then the fact's settle. The control is a state with the fault
+// planted, a member's report taken while its task waits for attestation at the group: the invariant
+// names it, so the check is one that can fail.
 func TestAGroupAtTheAttestationGateHoldsNoTakenReport(t *testing.T) {
 	t.Parallel()
 	check := func(when string, s State) {
@@ -66,23 +70,27 @@ func TestAGroupAtTheAttestationGateHoldsNoTakenReport(t *testing.T) {
 			t.Fatalf("%s: %v", when, err)
 		}
 	}
-	critic := Report{Key: "m-critic", Claim: trClaim, Role: trCritic, Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1",
+	deliver := func(s State, at core.Time, r Report) State {
+		r.Serving = servingOf(s, r.Claim)
+		s, _ = Step(s, NewReport(at, r))
+		s, _ = Step(s, NewSettle(at+1))
+		return s
+	}
+	critic := Report{Key: "m-critic", Claim: trClaim, Role: trCritic, Task: "m", Generation: 3, Entry: 1, Commit: "m1",
 		Verdict: VerdictPass, Summary: "passes"}
-	tester := Report{Key: "m-pass", Claim: cTester, Role: Tester, Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1",
-		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Record: "rec-m", Version: 1, Session: "s-tester",
-		Read: AttestationRead{Task: "m", Position: 3, Head: "m1", Entry: 1, Inputs: []Input{{Key: "m", Head: "m1"}}}}
 	s := mergingGroup()
 	check("before any report", s)
-	s, _ = Step(s, NewReport(200, critic))
+	s = deliver(s, 200, critic)
 	check("after the critic's pass", s)
-	s, effects := Step(s, NewReport(300, tester))
+	tester := mergingTesterPass(s)
+	s = deliver(s, 300, tester)
 	check("after the tester's pass", s)
 	if m := s.Tasks[0]; m.Wait != WaitAttestation || m.At != 3 {
-		t.Fatalf("m after its group passed = %+v (effects %s), want it held at the merge's gate at its last member", m, encoded(effects))
+		t.Fatalf("m after its group passed = %+v, want it held at the merge's gate at its last member", m)
 	}
 	again := tester
 	again.Key = "m-pass-again"
-	s, _ = Step(s, NewReport(350, again))
+	s = deliver(s, 350, again)
 	check("after the tester's report sent again while its group's pass waits at the gate", s)
 
 	attest := with(attesting(), func(s *State) {
@@ -96,7 +104,7 @@ func TestAGroupAtTheAttestationGateHoldsNoTakenReport(t *testing.T) {
 			{Task: "c", Place: 2, Role: trCritic, Claim: trClaim, Entry: 1, Generation: 3},
 		}
 	})
-	attest, _ = Step(attest, NewReport(200, cReport(nil)))
+	attest = deliver(attest, 200, cReport(nil))
 	check("after the attester's tester passed", attest)
 	criticFails := cReport(func(r *Report) {
 		cFail(r)
@@ -104,10 +112,10 @@ func TestAGroupAtTheAttestationGateHoldsNoTakenReport(t *testing.T) {
 		r.Body, r.Record, r.Version = "", "", 0
 		r.Read.Position = 2
 	})
-	attest, _ = Step(attest, NewReport(300, criticFails))
+	attest = deliver(attest, 300, criticFails)
 	check("after the attester's critic failed a", attest)
 	testerAgain := cReport(func(r *Report) { r.Key = "c-pass-again" })
-	attest, _ = Step(attest, NewReport(350, testerAgain))
+	attest = deliver(attest, 350, testerAgain)
 	check("after the attester's tester's report sent again while its group's return waits for attestation", attest)
 
 	planted := with(mergingGroup(), func(s *State) {
