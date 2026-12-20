@@ -9,26 +9,14 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import {
-  agentConversationQuery,
-  agentMessagesQuery,
-  askThreadQuery,
-  issueQuery,
-} from "../../api/queries";
-import { fetchOrder } from "../../api/query-refresh";
+import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type { Actor, Ask, AskRead, CommentRead, MessageRead } from "../../api/types";
-import type { InboxPressRoute } from "../../lib/browser-timings";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
 import { type AskDecisionBlock, isDecisionAsk } from "./ask-decision";
 import { decisionReadinessQuery } from "./decision-readiness";
-import {
-  type InboxOpenReader,
-  type InboxOpenTiming,
-  readInboxOpen,
-  useInboxOpenRead,
-} from "./inbox-open-timing";
+import { type InboxOpenReader, type InboxOpenTiming, useInboxOpenRead } from "./inbox-open-timing";
 import type { InboxListRow } from "./list-row";
 
 /** Both the pane's kind check and its card share the same ask query. */
@@ -209,16 +197,16 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
   cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
 }
 
-/** Starts the pressed thread's own cold read, and then the registry's read of every session the
- *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
- *  deleted either; a question's asker, resolver and replies' authors), which the open's
- *  completion waits on; its body keeps the queries and their errors. A question comes with its
- *  facts in its row, so no read of it goes out here, and a decision question's document reads go
- *  out from those facts. */
+/** Starts the registry's read of every session the row names (an Agent row's session; a Reply
+ *  row's root and newest reply's authors and whoever deleted either; a question's asker, resolver
+ *  and replies' authors), which the open's completion waits on. The pressed thread's own read goes
+ *  out from its body once the selection has drawn it. A question comes with its facts in its row,
+ *  so no read of it goes out here, and a decision question's document reads go out from those
+ *  facts. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
-  open: InboxOpenTiming | undefined
+  _open: InboxOpenTiming | undefined
 ): void {
   if (row?.kind === "ask") {
     startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
@@ -226,58 +214,7 @@ export function startInboxRowRead(
     return;
   }
   if (row?.kind !== "thread") return;
-  const start = <T extends object, TKey extends QueryKey>(
-    route: InboxPressRoute,
-    build: (read: InboxOpenReader) => UseQueryOptions<T, Error, T, TKey>,
-    beforeFetch?: () => void
-  ) => {
-    let queryHash: string;
-    const options = client.defaultQueryOptions(
-      build((request) => readInboxOpen(client, open, queryHash, true, request))
-    );
-    queryHash = options.queryHash;
-    startPressRead(client, options, () => {
-      beforeFetch?.();
-      if (open?.isCurrent() && !open.press.marked) {
-        open.read = { hash: options.queryHash, route };
-      }
-    });
-  };
   const thread = inboxThreadRow(row.thread);
-  if (thread.kind === "agent") {
-    start(
-      DISPATCH_TIMING_GET_ROUTES.live,
-      (read) => inboxAgentQuery(thread.session.id, read),
-      () => {
-        // Register both orders before the first list request, just as AgentThreadBody does.
-        fetchOrder(client, agentMessagesQuery(thread.session.id).queryKey);
-        fetchOrder(client, agentConversationQuery(thread.session.id, thread.thread_id).queryKey);
-      }
-    );
-  } else if (thread.kind === "ask") {
-    // A decision block's ask opens its document's column, whose reads need the ask's block: they
-    // go out from the ask's answer, while the open is still the reader's.
-    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
-      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
-        if (
-          (open === undefined || open.isCurrent()) &&
-          ask.id === thread.thread_id &&
-          isDecisionAsk(ask)
-        ) {
-          startDecisionDocumentReads(client, ask);
-        }
-      })
-    );
-  } else if (thread.kind === "message") {
-    const issueKey = thread.issue?.key;
-    if (issueKey !== undefined) {
-      start(DISPATCH_TIMING_GET_ROUTES.issueMessage, (read) =>
-        inboxMessageQuery(issueKey, thread.thread_id, read)
-      );
-    }
-  } else if (thread.issue !== undefined || thread.document !== undefined) {
-    start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
-  }
   startAgentStatesRead(client, {
     sessions:
       thread.kind === "agent"
