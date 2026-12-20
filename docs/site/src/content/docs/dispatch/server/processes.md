@@ -164,6 +164,8 @@ What the two processes share, and what each keeps to itself:
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, or, for a stopped Legion agent whose project answers, hands the copy to the agent's daemon in place of the wake (the `queueForUnknownSession` comment), and the session reads the copy when it registers again under its id within the stream's 72 hours.
   When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
   An attempt left unsettled (for example, when a process is killed during the wait) is resumed by the delivery sweep; see [`messages.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/messages.go) and [`envoy_resolve.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/envoy_resolve.go) for send and settlement continuation.
+  A receipt timeout is a call the listener did not answer within 5 seconds of its start (`envoy.CallWindow`).
+  A test process can end its listener calls at another moment with `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, an RFC 3339 moment or `none` for no end, for a test that holds a call at its stand-in listener until a fact it waits on; a deployment never sets it.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
@@ -478,6 +480,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/kubernetes.md`, "Rolling back the release that records each task's needs").
+  A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
+  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded and Dispatch's check of a Legion pull request fails closed, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+  The `end_commit` of a step write (`api/steps.go`, `stepRecordInput`) needs no such order: only a person's acceptance sends it, and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.

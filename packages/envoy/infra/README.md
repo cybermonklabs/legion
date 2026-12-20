@@ -2367,6 +2367,34 @@ the vectors' identity names the deployment, not the model (`docs/site/src/conten
 "Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
 of the embedder's own inputs renders.
 
+Three more inputs of the Azure embedder's group run the second deployment and the keep-warm that
+INFRA-8556's idle bench compares. Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which the bench calls warm-same and which is also what unset
+means, or `azureEmbedHedgeDeployment`'s, which it calls warm-other. Dispatch refuses at boot a
+value that names neither, and checks but does not use one while the interval is unset or `0`; the
+component does not check it, since both deployments may be unknown until they resolve. The two
+deployments are Pulumi inputs and may be another resource's outputs. Each of the three renders on
+the app's `envoy-dispatch` container only when set, so with all three unset the keep-warm is off,
+both calls of a query embedding go to one deployment, and the app's pod renders as it did before
+the three existed. Each window of the bench (keep-warm off, warm-same, warm-other, and the second
+deployment on or off) is then one change of the inputs a stack gives the component, which rolls the
+app's pods as any change of their environment does. A stack's program passes the component only
+the inputs it reads: theorem-labs/agent-infra's `dispatch/main.go` reads the five older Azure
+embedder keys, so production's windows take a release of this component carrying the three and
+that program reading and passing them.
+
 The answerer's inputs are a fourth optional group, which names the model Dispatch generates text
 with and reaches the app's `envoy-dispatch` container alone. Either of its two endpoints turns it
 on, and the two are refused together, since one deployment names one answerer.
@@ -2489,10 +2517,11 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint` alike, since the
-sign-in is shared; and, of the answerer's group, any `azureChat` input without
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint`
+alike, since the sign-in is shared; and, of the answerer's group, any `azureChat` input without
 `azureChatEndpoint` and any `chat` input without `chatEndpoint`, the two endpoints together, an
 `azureChatEndpoint` without `azureChatTokensPerMinute` (or with one below 1), without
 `azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`
@@ -2523,8 +2552,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId`, `azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId`,
+`azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
 `existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
@@ -6294,7 +6324,8 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' and the merge-state purge is the base `HostPermissions` and
+`DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -6315,10 +6346,10 @@ It publishes to:
   from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
   `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
-  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
-  `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
-  the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
-  watchers' consumer create and delete and their flow-control replies.
+  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state`,
+  `envoy_merge_state` and `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info,
+  create and update of the bucket's stream `KV_<bucket>`, its direct and stream message gets,
+  `$KV.<bucket>.>`, and its watchers' consumer create and delete and their flow-control replies.
   The update is the raise a
   start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
@@ -6423,10 +6454,30 @@ It publishes to:
   removes that marker too.
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
+- the listener-only `$JS.API.STREAM.PURGE.KV_envoy_merge_state`, with which the listener retires a
+  merge-state record's earlier generations: that bucket has no expiry, so a key delete would leave
+  its marker there for good. `HostPermissions`, `DispatchPermissions` and `EdgePermissions` do not
+  hold it. As with the purges above, the grant reaches the whole bucket; the listener's own request
+  limits each purge to one key, up to the revision it read, so a newer generation stays.
+  The listener with the GitHub webhook route creates `envoy_merge_state` when it first opens it,
+  as it creates `legion_agents`: no listener keeps a watcher-fed copy of it, so `envoy-infra buckets`
+  does not create it. Apply the bucket's nine calls above to every listener's and Dispatch's user,
+  and this purge to the listener users, before a listener or an `envoy-dispatch` that reads merge
+  states deploys: a `DispatchPermissions` update gives no listener user the purge, and the
+  webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
+  calls keeps every webhook route open and accepts each delivery, retries the merge-state open in
+  the background (1 s doubling to 1 min, with the WARN
+  `merge-state store unavailable; existing webhooks remain open`), and once the store opens owes a
+  fresh read of every retained record with a live subscriber, which covers the deliveries it
+  accepted meanwhile, then logs `listener merge state ready`. A listener that lacks only the purge
+  keeps each record it cannot retire and tries again at its next scan; no sent identity is lost.
+  Merge-state delivery needs that listener and the reader in `envoy-dispatch` both. A rollback
+  keeps the bucket and these grants while any upgraded listener remains, so a later upgrade
+  finds every identity already sent.
 
 Each bucket in the entries above is granted to every user built on this set: the listener's own,
 the host user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of the seven key-value
+So every session on a host can write another session's record in any of the eight key-value
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
@@ -6690,7 +6741,8 @@ every set built on the listener grant does, since an edge listener publishes non
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+bucket `envoy_last_seen`, which `ListenerPermissions` holds, and not the merge-state bucket's
+purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -6821,10 +6873,11 @@ What the lists do not hold back:
   filter, and that entry covers one token past the prefix, not `>`.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
-- Its key-value calls write every record of the seven listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state and DPoP proofs. They include a consumer on
-  each bucket's stream, which does not carry the notification subjects, so such a consumer can
-  deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and
+- Its key-value calls write every record of the eight listener buckets: interests, roles,
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a
+  consumer on each bucket's stream, which does not carry the notification subjects, so such a
+  consumer can deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept,
+  resume and
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.

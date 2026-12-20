@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel:tree_names.bzl", "tree_names")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -170,6 +171,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -209,6 +211,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -505,6 +508,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -711,6 +715,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:context_files",
         "//packages/envoy/internal/cipher/appops:context_files",
         "//packages/envoy/internal/cipher/approval:context_files",
+        "//packages/envoy/internal/cipher/approvalload:context_files",
         "//packages/envoy/internal/cipher/awssdk:context_files",
         "//packages/envoy/internal/cipher/ciphertest:context_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:context_files",
@@ -750,6 +755,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:context_files",
         "//packages/envoy/internal/cipher/policy:context_files",
         "//packages/envoy/internal/cipher/policy/policytest:context_files",
+        "//packages/envoy/internal/cipher/policyrev:context_files",
         "//packages/envoy/internal/cipher/projectaccess:context_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:context_files",
         "//packages/envoy/internal/cipher/projectrepos:context_files",
@@ -1046,6 +1052,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:context_files",
         "//packages/envoy/internal/measurebounds:context_files",
         "//packages/envoy/internal/measurebounds/census:context_files",
+        "//packages/envoy/internal/mergestate:context_files",
         "//packages/envoy/internal/metrics:context_files",
         "//packages/envoy/internal/nettimeout:context_files",
         "//packages/envoy/internal/oauthrefusal:context_files",
@@ -1649,12 +1656,14 @@ go_code_rules_vet(
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
 # the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
+# (//packages/envoy/testwait:testwait_test) reads them too.
 # keep
 tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
+    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:gofmt_files).
@@ -2005,6 +2014,7 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
@@ -2070,6 +2080,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -2108,6 +2119,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -2398,6 +2410,7 @@ go_srcs(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge:mcpbridge_test_mock_server",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -2579,6 +2592,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:go_files",
         "//packages/envoy/internal/cipher/appops:go_files",
         "//packages/envoy/internal/cipher/approval:go_files",
+        "//packages/envoy/internal/cipher/approvalload:go_files",
         "//packages/envoy/internal/cipher/awssdk:go_files",
         "//packages/envoy/internal/cipher/ciphertest:go_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:go_files",
@@ -2618,6 +2632,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:go_files",
         "//packages/envoy/internal/cipher/policy:go_files",
         "//packages/envoy/internal/cipher/policy/policytest:go_files",
+        "//packages/envoy/internal/cipher/policyrev:go_files",
         "//packages/envoy/internal/cipher/projectaccess:go_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:go_files",
         "//packages/envoy/internal/cipher/projectrepos:go_files",
@@ -2914,6 +2929,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:go_files",
         "//packages/envoy/internal/measurebounds:go_files",
         "//packages/envoy/internal/measurebounds/census:go_files",
+        "//packages/envoy/internal/mergestate:go_files",
         "//packages/envoy/internal/metrics:go_files",
         "//packages/envoy/internal/nettimeout:go_files",
         "//packages/envoy/internal/oauthrefusal:go_files",
@@ -3020,6 +3036,17 @@ filegroup(
         "//packages/envoy/topology:go_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
+# tests of the code-rule analyzers, which stat each file or package directory a rule names and read
+# none of them: an edit to a file of the module leaves their keys as they were, and a file added,
+# moved or deleted changes each key.
+# keep
+tree_names(
+    name = "go_tree_names",
+    srcs = [":go_tree"],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
 # The guides' layout target reads this package's architecture.
