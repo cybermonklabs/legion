@@ -95,6 +95,7 @@ go_test(
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
+        "lease_lapse_test.go",
         "lease_test.go",
         "lookups_test.go",
         "mention_copy_order_test.go",

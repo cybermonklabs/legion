@@ -119,6 +119,12 @@ type Outbox struct {
 	// it when the process stops, so a committed row that names this stopped publisher does not stay
 	// live for its whole TTL. Only Run's goroutine touches it.
 	unsettled duty.UnsettledTake
+	// takePool is the pool the publisher hold is taken, checked and settled on. New sets it to
+	// deps.Store.Pool, which is what production uses; a test may set it before Run to inject a
+	// take whose commit answer is lost and whose cleanup lapse fails, for the per-caller control
+	// of the unsettled-take retry. It holds the real pool unless a test sets it, so no production
+	// path changes.
+	takePool duty.Holds
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake chan struct{}
@@ -196,6 +202,9 @@ func New(deps Deps) *Outbox {
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
 	}
+	if deps.Store != nil {
+		o.takePool = deps.Store.Pool
+	}
 	return o
 }
 
@@ -270,7 +279,7 @@ func (o *Outbox) Run(ctx context.Context) {
 // of its own bounded by holdRetry on the hold's clock, so it reaches the database even when Run's
 // context has ended.
 func (o *Outbox) settleUnsettledTake(ctx context.Context) {
-	o.unsettled.Settle(ctx, o.deps.Store.Pool, o.holdTime(), holdRetry, publisherHold, o.instance,
+	o.unsettled.Settle(ctx, o.takePool, o.holdTime(), holdRetry, publisherHold, o.instance,
 		func() {
 			slog.Warn("dispatch outbox: settled a possible hold from an unanswered take", "instance", o.instance)
 		},
@@ -415,7 +424,7 @@ func (o *Outbox) answering() bool {
 }
 
 func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
-	pool := o.deps.Store.Pool
+	pool := o.takePool
 	options := publisherHoldOptions
 	options.Token = o.token
 	options.Clock = o.holdClock

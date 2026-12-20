@@ -56,6 +56,7 @@ go_test(
         "restore_test.go",
         "rollback_cancellation_test.go",
         "run_backoff_test.go",
+        "run_lapse_test.go",
         "specvectors_test.go",
         "templates_test.go",
     ],

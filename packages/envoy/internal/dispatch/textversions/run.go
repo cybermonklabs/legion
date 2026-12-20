@@ -202,6 +202,12 @@ type runner struct {
 	// it when the process stops, so a committed row that names this stopped fill does not stay live
 	// for its whole TTL. Only run's goroutine touches it.
 	unsettled duty.UnsettledTake
+	// takePool is the pool the keyword fill's hold is taken, checked and settled on. newRunner sets
+	// it to cfg.Leases, which is what production uses; a test may set it before run to inject a take
+	// whose commit answer is lost and whose cleanup lapse fails, for the per-caller control of the
+	// unsettled-take retry. It holds the real pool unless a test sets it, so no production path
+	// changes.
+	takePool duty.Holds
 }
 
 func newRunner(cfg Config) (*runner, error) {
@@ -236,7 +242,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
 	fill.sweepWritten = cfg.sweepWritten
-	return &runner{cfg: cfg, fill: fill}, nil
+	return &runner{cfg: cfg, fill: fill, takePool: cfg.Leases}, nil
 }
 
 // The lines the hold logs.
@@ -325,7 +331,7 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	defer cancel()
 	opts := holdOptions
 	opts.Clock = r.fill.clock
-	hold, err := duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	hold, err := duty.TryHold(bounded, r.takePool, fillHoldName, r.fill.holder, opts)
 	r.unsettled.Record(err)
 	return hold, err
 }
@@ -334,7 +340,7 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // of its own bounded by holdOptions.Renew on the fill's clock, so it reaches the database even when
 // the fill's context has ended.
 func (r *runner) settleUnsettledTake(ctx context.Context) {
-	r.unsettled.Settle(ctx, r.cfg.Leases, r.fill.clock, holdOptions.Renew, fillHoldName, r.fill.holder,
+	r.unsettled.Settle(ctx, r.takePool, r.fill.clock, holdOptions.Renew, fillHoldName, r.fill.holder,
 		func() {
 			r.fill.logger.Warn("dispatch: the keyword fill settled a possible hold from an unanswered take", "holder", r.fill.holder)
 		},
