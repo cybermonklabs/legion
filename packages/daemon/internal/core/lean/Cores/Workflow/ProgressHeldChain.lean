@@ -166,7 +166,10 @@ theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t)
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact absurd ha hna
   | needsWait hu' _ _ _ _ => exact absurd hu' hu
-  | notice _ hn _ => cases hn <;> exact absurd ‹Idle t› hni
+  | notice _ hn _ =>
+    cases hn with
+    | stopped _ hh _ _ _ _ _ _ _ => exact absurd hh (by decide)
+    | _ => exact absurd ‹Idle t› hni
   | mergeQueued hm => exact absurd hm.1 hni
   | startReady hu' _ => exact absurd hu' hu
 

@@ -294,9 +294,9 @@ task that does not attest alone; a merge forward writes a running task's pull re
 nothing, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
 agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no
 merge (`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. The stop of a
-lost role leaves a hold, which the contract on acts refuses (`hn`). -/
+lost role leaves its task held, waiting for nothing, which the close carries (`CloseMoved`'s held case). -/
 theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e)
-    (hn : ∀ s', a = .write s' → NoHolds s') : MidKeeps x (applyAct step x a) := by
+    (hn : ∀ s', a = .write s' → NoOwnerStop s') : MidKeeps x (applyAct step x a) := by
   cases h with
   | runEnd r =>
     exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl⟩
@@ -342,7 +342,12 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hr, Or.inl ⟨hr, hw⟩⟩
     obtain ⟨h1, h2⟩ := moved_set hm
     exact ⟨h1, h2, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl⟩
-  | stop i hi _ => exact absurd (hn _ rfl) (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) rfl)
+  | stop i hi hu =>
+    have hm : CloseMoved (x.tasks.getD i default)
+        { (x.tasks.getD i default) with state := TaskHeld, wait := "", stopCause := StopLostRole } :=
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hu.1, Or.inr (Or.inl rfl)⟩
+    obtain ⟨h1, h2⟩ := moved_set hm
+    exact ⟨h1, h2, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl⟩
   | handOff at_ start =>
     have hS : StartMatches x start := (hok _ rfl).1 rfl
     show MidKeeps x (step x (NewAwaitAgent at_ start)).1

@@ -35,8 +35,11 @@ theorem integration_contract : HoldContract integration := by
 theorem not_foreign : ¬ ForeignRow integration tEvent := by decide +kernel
 
 /-- The copy returns the failure to its own place and leaves no obsolete hold. -/
-theorem control : (taskIn (fact1 step integration tEvent) "t").state = TaskRunning ∧
+theorem control : stopsUnreturned integration tEvent.report = true ∧
+    returnPlace (taskIn integration "t") tEvent.report.returnTo = 1 ∧
+    (taskIn (fact1 step integration tEvent) "t").state = TaskRunning ∧
     (taskIn (fact1 step integration tEvent) "t").«at» = 1 ∧
+    (taskIn (fact1 step integration tEvent) "t").pass = 1 ∧
     NoObsoleteHold (fact1 step integration tEvent) := by
   decide +kernel
 

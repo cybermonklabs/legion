@@ -438,6 +438,15 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+/-- `workflow.EventConvertLegacyMerge`: the boot's conversion of one task a release before INFRA-3570's hold removal
+left held for its children at its merge (`plan_tasks` `state = 'held'`, `hold_reason = 'children'`,
+`running_kind = 'merge'`, the row migration `20261219223719_children_holds` leaves for it). The engine writes the row
+running at its merge in the boot's transaction first (`Progress.EngineWrite.releaseLegacyMerge`), then applies this
+event, which enters the merge as a live move into it does (`convertLegacyMerge`, `Step.lean`). Its task and place are
+the event's `starting`, the core's place of the merge on the task's line. Marked `simp`, so that every `simp` that
+decides an event's kind by unfolding the other kinds' words decides this one too (the branches it adds to `step` and
+`Progress.pendAfter` come after every other kind's). -/
+@[simp] def EventConvertLegacyMerge : EventKind := "convert_legacy_merge"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
@@ -563,6 +572,12 @@ def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
 def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
+
+/-- `workflow.NewConvertLegacyMerge`: the boot's conversion of `task`, left held for its children at its merge, whose
+core place on the task's line is `place`. -/
+def NewConvertLegacyMerge (at_ : Core.Time) (task : String) (place : Int64) : Event :=
+  { kind := EventConvertLegacyMerge, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

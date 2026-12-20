@@ -433,9 +433,9 @@ elab "ph_step" : tactic => do
       else if c == ``Workflow.Stepping.mk then
         let st := x.getArg! 0
         if st.isAppOf ``Workflow.State.mk then
-          let ev := st.getArg! 8
+          let ev := st.getArg! 7
           let base : Option Expr := match ev with
-            | .proj ``Workflow.State 8 b => some b
+            | .proj ``Workflow.State 7 b => some b
             | _ => if ev.isAppOfArity ``Workflow.State.evidence 1 then some ev.appArg! else none
           let fromStep := match base with
             | some (.proj ``Workflow.Stepping 0 _) => true
@@ -1013,6 +1013,13 @@ theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : Pass
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
 
+theorem phR_convertLegacyMerge (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
+    PhR (convertLegacyMerge s at_ p) := by
+  unfold convertLegacyMerge
+  split
+  · exact Ph.enter (ph_init s at_ h)
+  · exact h
+
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
   unfold step
@@ -1040,6 +1047,9 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_convertLegacyMerge s e.«at» e.starting h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
   exact h
 
 end PassHead
@@ -1087,6 +1097,8 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | moved => exact h
   | clearHandoff => exact h
   | stopTask => exact h
+  | releaseLegacyMerge => exact h
+  | keepLostStop => exact h
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry

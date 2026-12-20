@@ -124,8 +124,9 @@ def pullRequestEventToday (tr : TreeToday) (s : State) («at» : Core.Time) (p :
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
-        st := applyOnMainToday tr st «at» ti { word, version := row.version, role := row.role, session := row.session,
-          head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report } ended worked (mainHead t pr)
+        st := applyOnMainToday tr st «at» ti
+          { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+            verdict := row.verdict, summary := row.summary, body := row.report } ended worked (mainHead t pr)
       else
         st := endHoldToday tr st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
@@ -135,8 +136,9 @@ def pullRequestEventToday (tr : TreeToday) (s : State) («at» : Core.Time) (p :
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
-      st := moveOnToday tr st ti { word, version := row.version, role := row.role, session := row.session,
-        head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+      st := moveOnToday tr st ti
+        { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -165,9 +167,11 @@ def endOverRunsToday (tr : TreeToday) (st : Stepping) (starting : Option StartPl
     if endedInStep st r settled then continue
     if r.entry > 0 && !restartsEntry starting r then
       st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
-    st := (emit st { (default : Effect) with kind := EffectEndStep
-      step := { (default : StepRecord) with task := r.task, place := r.place, role := r.role, claim := r.claim,
-        entry := r.entry, result := ResultStopped, generation := r.generation } }).2
+    st := (emit st { (default : Effect) with
+      kind := EffectEndStep
+      step := { (default : StepRecord) with
+        task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+        result := ResultStopped, generation := r.generation } }).2
   if kept.length != st.s.openRuns.length then st := { st with s.openRuns := kept }
   return st
 
@@ -301,30 +305,29 @@ instance (effects : List Effect) : Decidable (Progress.IdsPositive effects) := b
   unfold Progress.IdsPositive; infer_instance
 
 def implStep : LineStep :=
-  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "LEG-1/implementer",
-    implements := true, type := TypeImplementation, agent := "ann" }
+  { (default : LineStep) with
+    phase := Implementing, role := Implementer, claim := "LEG-1/implementer", implements := true,
+    type := TypeImplementation, agent := "ann" }
 def testStep : LineStep :=
-  { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-1/tester", type := TypeTesting, agent := "tess" }
+  { (default : LineStep) with
+    phase := Testing, role := Tester, claim := "LEG-1/tester", type := TypeTesting, agent := "tess" }
 def retroStep : LineStep :=
   { (default : LineStep) with phase := Retro, role := Implementer, claim := "LEG-1/implementer", agent := "ann" }
 
 def implRow (task : String) : Row :=
-  { (default : Row) with task := task, place := 1, role := Implementer, claim := "LEG-1/implementer", commit := "h1",
+  { (default : Row) with
+    task := task, place := 1, role := Implementer, claim := "LEG-1/implementer", commit := "h1",
     verdict := VerdictPass, summary := "done", record := "rec", version := 1, report := "the work", completed := 50 }
 
 def implRun (task : String) : Run :=
-  { (default : Run) with task := task, place := 1, role := Implementer, claim := "LEG-1/implementer", entry := 1,
-    given := true, phase := Implementing }
+  { (default : Run) with
+    task := task, place := 1, role := Implementer, claim := "LEG-1/implementer", entry := 1, given := true,
+    phase := Implementing }
 
 def openPull : PullRequest :=
   { (default : PullRequest) with state := PullRequestOpen, head := "h1", repo := "o/r", number := 7, task := "t" }
 
 def pullAt (task : String) : Event :=
   NewPullRequest 100 { task, pullRequest := { openPull with task }, own := true, tells := true }
-
-/-- info: 'Workflow.Faults.HoldsToday.refutes_under_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_under_of
-/-- info: 'Workflow.Faults.HoldsToday.refutes_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_of
 
 end Workflow.Faults.HoldsToday

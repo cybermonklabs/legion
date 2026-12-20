@@ -271,7 +271,10 @@ inductive ModelledWrite : State → State → Prop
       HandoffCleared s id rows linked → ModelledWrite s { s with rows, linked }
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
-                                                                   stopCause := StopLostRole })
+                                                                    stopCause := StopLostRole })
+  | keepLostStop (s : State) (i : Nat) : i < s.tasks.length → (s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).wait = "" →
+      ModelledWrite s (withTask s i { (s.tasks.getD i default) with stopCause := StopLostRole })
 
 /-- Each modelled write is an engine write. -/
 theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
@@ -293,6 +296,7 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | moved m h1 => exact ⟨_, _, .moved s m h1⟩
   | clearHandoff id rows linked h1 => exact ⟨_, _, .clearHandoff s id rows linked h1⟩
   | stopTask i h1 h2 => exact ⟨_, _, .stopTask s i h1 h2⟩
+  | keepLostStop i h1 h2 h3 => exact ⟨_, _, .keepLostStop s i h1 h2 h3⟩
 
 /-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
 (`Contract`): the writes but five keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
@@ -361,6 +365,8 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
   | moved => exact h
   | clearHandoff => exact h
   | stopTask i => exact selfCovered_unpassed rfl (show TaskHeld ≠ TaskPassed by decide) hN h
+  | keepLostStop i _ hs =>
+    exact selfCovered_unpassed rfl (fun hp => absurd (hs.symm.trans hp) (by decide)) hN h
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
@@ -668,7 +674,7 @@ def r4'Moved : Task := { r4Task with «at» := 3 }
 theorem moveActs_ok (moved : Task) (hm : EngineWrite r4Pre (withTask r4Pre 0 moved) [("a", 3)] [])
     (hc : Contract (withTask r4Pre 0 moved)) (hc' : Contract { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] })
-    (hn : NoHolds (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
+    (hn : NoOwnerStop (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
     (hl : (lintRun.task, lintRun.place) = ("a", (3 : Int64)))
     (hrun : EngineWrite (withTask r4Pre 0 moved) { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] } [] [(lintRun.task, lintRun.place)])
