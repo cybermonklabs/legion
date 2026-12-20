@@ -3220,6 +3220,12 @@ shows both). A `429` that the Azure token endpoint answers and the proxy forward
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
 line.
 
+A GitHub call the proxy placed by the request (each call under a routed name, and each under a
+name of GitHub installation slots) also names `account`, the GitHub account the call went out
+for, `account_source`, where the request named it (`header`, `path`, `graphql`, `search`,
+`node-id`, `resource_url`, `subscription` or `only-installation`), and `installation`, the
+installation the slot's token is of, which a stored token's call leaves out.
+
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
 carrying the call while its answer streamed. Its `status` is the status the command was sent and
