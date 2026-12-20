@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion` tool's description names the reviewer among the roles that send a `verdict`,
+  `pass` or `fail`, on `handoff_complete`, and quotes the daemon's `VERDICT_ROLE_FORBIDDEN` words,
+  which now name the reviewer (daemon API contract entry `reviewer-verdict`). It says that a
+  reviewer's completion names no `return_to`, and `submit_review`'s text tells the reviewer to
+  complete with its report and its verdict.
+time: 2026-12-20T13:23:36Z
+custom:
+    Issue: INFRA-6532

@@ -51,7 +51,8 @@ import (
 // the task's base is a need's branch or its join branch, the open pull request must be against
 // that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
+// of pass or fail; and a reviewer's completion a Verdict of pass or fail, or none, which a client
+// before the contract entry reviewer-verdict sends.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -71,7 +72,7 @@ import (
 // plugin sends one. ReturnTo is the step of the issue's running task that a failed
 // step names as the one its task returns to, by its place in the task, 1 for its first: only
 // the completion of a tester or of a role of the deployment or of the issue's plan with the
-// verdict fail names one (returnToRefusal), and it is a pointer for
+// verdict fail names one, never a reviewer's (returnToRefusal), and it is a pointer for
 // the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
@@ -359,14 +360,25 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
+	// A reviewer reports a verdict too, pass or fail, on any task, and may send none, as every client
+	// before the contract entry reviewer-verdict does. The workflow core reads it where the task's
+	// own work is on main, where the report of the step's agent alone decides the round; elsewhere
+	// the round stays GitHub's for now (core/workflow's verdictOf, which INFRA-3570 plan task
+	// p-mc-review-pass widens). Any other verdict of a reviewer, and every verdict of a role that
+	// reports none, is refused VERDICT_ROLE_FORBIDDEN, the code that refused every reviewer's verdict
+	// before the entry, so no request meets a code it did not meet before.
+	reviewerVerdict := role == claim.RoleReviewer && (req.Verdict == "pass" || req.Verdict == "fail")
+	if role != claim.RoleTester && !deploymentRole && !reviewerVerdict && req.Verdict != "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", verdictRoleForbidden)
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
 	// the deployment's or of the issue's plan's (returnToRefusal), refused here on every other
-	// completion before anything is read or recorded.
-	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
+	// completion before anything is read or recorded. A reviewer's fail is no such fail: the
+	// workflow core returns no reviewed task to a step a report names, so a reviewer's returnTo is
+	// refused with its fail as it was with no verdict, before a reviewer reported one.
+	failsAStep := req.Verdict == "fail" && role != claim.RoleReviewer
+	if refusal := returnToRefusal(req, failsAStep, fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -712,15 +724,15 @@ func completionWho(grant credential.Grant) string {
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
 // names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment or of the issue's plan, the roles
-// VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
-// refusal is a 400 its caller
+// fail of a tester or of a role of the deployment or of the issue's plan; a reviewer's fail is
+// none, since the workflow core returns no reviewed task to a step a report names), and what names
+// the completion in a refusal. Every refusal is a 400 its caller
 // writes before anything is recorded, so the same completion sent again, corrected, is taken:
 //
 //   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
 //   - RETURN_TO_NEEDS_FAIL: a completion that fails no step names returnTo: a pass, another role's
-//     completion, or a production check's report, which is no step. Dropping it unread would let
-//     an agent believe it had sent the task back.
+//     completion, a reviewer's completion with any verdict, or a production check's report, which
+//     is no step. Dropping it unread would let an agent believe it had sent the task back.
 func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *intake.Refusal {
 	switch {
 	case req.ReturnTo == nil:
@@ -733,6 +745,16 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 	}
 	return nil
 }
+
+// verdictRoleForbidden is the words of VERDICT_ROLE_FORBIDDEN, the refusal of a verdict on a phase
+// completion from a role that reports none, or of a reviewer's verdict that is neither pass nor
+// fail: they name the roles that report one, the tester, the reviewer (contract entry
+// reviewer-verdict), a role of the deployment and a role of the issue's plan, and its two values.
+// TestVerdictRoleForbiddenGolden writes them to
+// packages/contracts/fixtures/daemon-api/verdict-role-forbidden.json, and the `legion` tool's
+// description quotes them after the code (packages/pi-legion/src/tools.test.ts holds it to that
+// file), so every phase worker, the reviewer among them, reads who sends a verdict.
+const verdictRoleForbidden = "only a tester, a reviewer, a role of the deployment or a role of the issue's plan reports a verdict, pass or fail"
 
 // claimServes is the run and phase entry a completion from c is of at p's selected task, for the
 // immutable role of the run the claim works (stepRole), and, for a completion it attributes to no

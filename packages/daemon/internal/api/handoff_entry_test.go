@@ -245,6 +245,15 @@ func TestNotCurrentStepInstructionGolden(t *testing.T) {
 	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
 }
 
+// Who reports a verdict on a phase completion is one text in two languages: the route refuses
+// every other verdict VERDICT_ROLE_FORBIDDEN in its words (verdictRoleForbidden), and the legion
+// tool's description, which every phase worker reads, the reviewer among them, quotes them. This
+// golden is where the two meet; `packages/pi-legion/src/tools.test.ts` holds the description to the
+// file. The route's refusals say them (TestAReviewersVerdictIsPassOrFail).
+func TestVerdictRoleForbiddenGolden(t *testing.T) {
+	golden(t, "verdict-role-forbidden.json", map[string]string{"code": "VERDICT_ROLE_FORBIDDEN", "message": verdictRoleForbidden})
+}
+
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has
