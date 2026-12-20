@@ -1782,11 +1782,13 @@ test("a backstop trip on a reconnect stops the provider, tells the host, and wri
       // socket reads as open before its `open` event, which a browser's never does, so the edit is
       // made once that event has run, as a browser's queued edit goes out at the room's first
       // frame. The provider answers the room's SyncStep1 with a SyncStep2; the room's SyncStep2
-      // carries the list. Frame by frame: on this socket no SyncStep2 is written.
+      // carries the list, and the socket's authentication follows it, as Dispatch's server sends
+      // them. Frame by frame: on this socket no SyncStep2 is written.
       const fragment = connection.doc.getXmlFragment("prosemirror");
       fragment.delete(fragment.toArray().indexOf(requirementIn(connection.doc)), 1);
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      second.receive(authenticatedFrame("read-write", artifact));
       await settle();
 
       expect(second.closes).toBeGreaterThan(0);
@@ -1803,7 +1805,7 @@ test("a backstop trip on a reconnect stops the provider, tells the host, and wri
   );
 });
 
-test("the backstop releases the held SyncStep2 once the room's arrives and writes it once, and the room's answers clear the typing after it", async () => {
+test("the backstop releases the held SyncStep2 once the room's and the socket's authentication have arrived and writes it once, and the room's answers clear the typing after it", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement();
   Y.applyUpdate(server, listInRequirement(9321, server));
@@ -1818,12 +1820,15 @@ test("the backstop releases the held SyncStep2 once the room's arrives and write
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       expect(syncPayloads(second, artifact, 1)).toEqual([]);
       second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
-      const step2 = syncPayloads(second, artifact, 1)[0];
-      if (step2 === undefined) {
-        throw new Error("the page's SyncStep2 is written once the room's arrives");
-      }
+      expect(syncPayloads(second, artifact, 1)).toEqual([]);
       second.receive(awarenessFrame(artifact));
       second.receive(authenticatedFrame("read-write", artifact));
+      const step2 = syncPayloads(second, artifact, 1)[0];
+      if (step2 === undefined) {
+        throw new Error(
+          "the page's SyncStep2 is written once the room's and the authentication arrive"
+        );
+      }
       // The person types in an ordinary block.
       const after = connection.doc
         .getXmlFragment("prosemirror")

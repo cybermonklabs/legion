@@ -2304,6 +2304,10 @@ interface PageOptions {
    * the transport's `send` writes it.
    */
   backstop?: boolean;
+  /** Whether each local update of the page's document reaches the socket from an update listener
+   *  registered before the sync's, as the provider writes it: the backstop then judges an edit's
+   *  frame before the sync records the edit. */
+  provider?: boolean;
 }
 
 /** A page `writerPage` started, with each update its sync sent and each report it gave. */
@@ -2349,6 +2353,7 @@ async function writerPage(
     heldBlocks = noHeldBlocks,
     retaining = false,
     backstop = false,
+    provider = false,
   }: PageOptions = {}
 ): Promise<Page> {
   let sync: PendingSync | undefined;
@@ -2365,6 +2370,13 @@ async function writerPage(
   const wire: Uint8Array[] = [];
   const released: Uint8Array[] = [];
   const outcomes: Promise<TripOutcome>[] = [];
+  if (provider) {
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== SERVER && sync !== undefined) {
+        writeTo(sync, wire, updateFrame(update));
+      }
+    });
+  }
   const started = startPendingSync({
     artifactId: artifact,
     deleteCount,
@@ -3551,8 +3563,8 @@ const pageStep2 = (page: Page, server: Y.Doc) =>
 const roomStep2 = (server: Y.Doc, page: Page) =>
   syncStep2Frame(Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc)));
 
-/** The page's first socket, frame by frame in ygo's order, each frame the page writes answered as
- *  the room does. */
+/** The page's first socket, frame by frame in ygo's order, each frame that reaches the socket
+ *  answered as the room does. A backstopped page holds its frames until its admission too. */
 async function firstSync(page: Page, server: Y.Doc): Promise<void> {
   page.sync.socketOpened();
   write(page, pageStep1(page));
@@ -3729,6 +3741,7 @@ test("the backstop keeps from the room a reconnect SyncStep2 that deletes a bloc
   await fromRoom(page, roomStep1(server));
   write(page, pageStep2(page, server));
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   expect(shown(server)).toContain("The other writer's line.");
@@ -3776,11 +3789,13 @@ test("the backstop keeps from the room an offline deletion of a block that gaine
   await fromRoom(page, roomStep1(server));
   write(page, pageStep2(page, server));
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9963,
     seq: 1,
     releasedAt,
     held: ["r-held", "r-plain"],
@@ -3819,6 +3834,7 @@ test("the backstop releases unchanged the frames of a held block moved whole off
   const step2 = pageStep2(page, server);
   write(page, step2);
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   expect(shown(server)).toBe(shown(page.doc));
@@ -3886,6 +3902,7 @@ test("the backstop hold releases typing made while the SyncStep2 is held behind 
     expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, client, 1)])
   );
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
 
   expect(page.wire.slice(wireAt)).toEqual([step1, step2, typed]);
   await serveWire(page, server, 1);
@@ -3927,6 +3944,7 @@ test("the backstop hold sends the held SyncStep2 as a SyncStep2 after the room o
   write(page, step2);
   expect(page.released.slice(releasedAt)).toEqual([]);
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   expect(page.states.at(-1)?.count).toBe(0);
@@ -3942,11 +3960,14 @@ test("the backstop hold sends the held SyncStep2 as a SyncStep2 after the room o
 
 /** The page's next socket after it was closed, frame by frame in ygo's order: its SyncStep1, then
  *  `queued`, the Updates its provider queued meanwhile, the room's SyncStep1, its SyncStep2 and
- *  the room's, and the room's answers to what reaches the socket. Answers the page's SyncStep2. */
+ *  the room's, then the socket's admission, read-only where `readOnly` says so, which Dispatch's
+ *  server answers after its SyncStep2, and a writable room's answers to what reaches the socket.
+ *  Answers the page's SyncStep2. */
 async function reconnect(
   page: Page,
   server: Y.Doc,
-  queued: readonly Uint8Array[]
+  queued: readonly Uint8Array[],
+  readOnly = false
 ): Promise<Uint8Array> {
   page.sync.socketOpened();
   write(page, pageStep1(page));
@@ -3957,7 +3978,10 @@ async function reconnect(
   const step2 = pageStep2(page, server);
   write(page, step2);
   await fromRoom(page, roomStep2(server, page));
-  await serveWire(page, server);
+  await admit(page.sync, readOnly);
+  if (!readOnly) {
+    await serveWire(page, server);
+  }
   return step2;
 }
 
@@ -3987,7 +4011,7 @@ function nestedRequirementAdded(writer: Y.Doc, index: number, line: string): Uin
 /**
  * The checks of a row whose reconnect trips on the row `seq` of `client`, which deletes a block
  * another writer then put a list in: the room keeps the other writer's line, nothing is released,
- * the trip settles that it parked that one row, and a fresh page of another client admitted after
+ * the trip settles that it parked that one row, and a fresh page of client `fresh` admitted after
  * it finds the line as the room keeps it, with the held blocks `held`, and that row the only one
  * parked.
  */
@@ -3997,10 +4021,18 @@ async function expectTripParked(
   {
     artifact,
     client,
+    fresh,
     seq,
     releasedAt,
     held,
-  }: { artifact: string; client: number; seq: number; releasedAt: number; held: string[] }
+  }: {
+    artifact: string;
+    client: number;
+    fresh: number;
+    seq: number;
+    releasedAt: number;
+    held: string[];
+  }
 ): Promise<void> {
   expect(shown(server)).toContain("The other writer's line.");
   expect(page.trips).toBe(1);
@@ -4010,10 +4042,10 @@ async function expectTripParked(
     (await storedRowsOf(artifact)).find((row) => row.seq === seq && row.clientId === client)?.parked
   ).toBe(true);
 
-  const fresh = await writerPage(artifact, client + 2, server, undefined, BACKSTOPPED);
-  await connected(fresh, server);
+  const next = await writerPage(artifact, fresh, server, undefined, BACKSTOPPED);
+  await connected(next, server);
 
-  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(next.doc)).toContain("The other writer's line.");
   expect(shown(server)).toContain("The other writer's line.");
   expect(readerHeldBlocks(server)).toEqual(new Set(held));
   expect(
@@ -4046,6 +4078,7 @@ test("the backstop keeps from the room an offline deletion of a callout into whi
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9943,
     seq: 1,
     releasedAt,
     held: ["r-held", "r-nested"],
@@ -4076,6 +4109,7 @@ test("the backstop keeps from the room an offline deletion of the page's own req
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9953,
     seq: 2,
     releasedAt,
     held: ["r-held", "r-own"],
@@ -4109,6 +4143,7 @@ test("the backstop keeps from the room an offline deletion of the page's own cal
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9963,
     seq: 2,
     releasedAt,
     held: ["r-held", "r-nested"],
@@ -4146,11 +4181,13 @@ test("the backstop keeps from the room an offline deletion of the page's own cal
   await fromRoom(page, roomStep1(server));
   write(page, pageStep2(page, server));
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9968,
     seq: 2,
     releasedAt,
     held: ["r-held", "r-nested"],
@@ -4202,11 +4239,13 @@ test("the backstop keeps from the room an offline deletion of the page's own cal
   await fromRoom(page, roomStep1(server));
   write(page, pageStep2(page, server));
   await fromRoom(page, roomStep2(server, page));
+  await admit(page.sync, false);
   await serveWire(page, server);
 
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9935,
     seq: 2,
     releasedAt,
     held: ["r-held", "r-nested"],
@@ -4240,6 +4279,7 @@ test("the backstop keeps from the room an offline deletion of a requirement a re
   await expectTripParked(page, server, {
     artifact,
     client,
+    fresh: 9974,
     seq: 1,
     releasedAt,
     held: ["r-held", "r-own"],
@@ -4312,6 +4352,58 @@ test("the backstop keeps from a writable room the editor's repair of an element 
   await serveWire(page, server);
   expect(shown(server)).toContain("The other writer's line.");
   expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("the backstop keeps from the room a live edit that deletes a block the room gave a list, and parks that edit with the trip", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  const client = 9621;
+  const page = await writerPage(artifact, client, server, undefined, {
+    ...BACKSTOPPED,
+    provider: true,
+  });
+  await connected(page, server);
+  // The room sends the other writer's list under B.
+  const list = listAdded(browserDoc(9622, server), 1, "The other writer's line.");
+  Y.applyUpdate(server, list);
+  await fromRoom(page, updateFrame(list));
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held", "r-plain"]));
+  const releasedAt = page.released.length;
+  const wireAt = page.wire.length;
+
+  changeOf(page.doc, deletesBlock(1));
+
+  expect(page.wire.slice(wireAt)).toEqual([]);
+  await expectTripParked(page, server, {
+    artifact,
+    client,
+    fresh: 9623,
+    seq: 1,
+    releasedAt,
+    held: ["r-held", "r-plain"],
+  });
+});
+
+test("a read-only page's reconnect releases unjudged its SyncStep2, which carries the editor's repair of an element that holds a held block, once the socket's admission says read-only", async () => {
+  const artifact = artifactId();
+  const server = await calloutHoldingAList();
+  const callout = server.getXmlFragment("prosemirror").get(3)._item?.id;
+  if (callout === undefined) {
+    throw new Error("the server's block 3 is the callout");
+  }
+  const page = await writerPage(artifact, 9631, server, undefined, BACKSTOPPED);
+  await firstSync(page, server);
+  await admit(page.sync, true);
+  // The editor deletes an element it cannot build; the server drops what the socket sends.
+  write(page, updateFrame(changeOf(page.doc, deletesBlock(3), ySyncPluginKey)));
+  lose(page);
+  const releasedAt = page.released.length;
+
+  const step2 = await reconnect(page, server, [], true);
+
+  expect(page.trips).toBe(0);
+  expect(page.released.slice(releasedAt)).toEqual([step2]);
+  expect(deletes(syncPart(step2)?.payload ?? Uint8Array.of(), callout)).toBe(true);
 });
 
 // The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's
