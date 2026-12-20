@@ -335,10 +335,11 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 }
 
 // touchedItemIndexes are the indexes an after read's render may read events through: each kind's
-// index of its events' payload ids (touchedDestinations), the asks' own for answer_events too,
-// and the session's failed receipts (failed_receipt_ids).
+// index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
+// session's failed receipts (failed_receipt_ids).
 var touchedItemIndexes = []string{
-	askPayloadIndex, "events_comment_created_id", "events_message_state", "events_session_failed_message_deliveries",
+	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
+	"events_session_failed_message_deliveries",
 }
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading

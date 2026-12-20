@@ -213,28 +213,28 @@ var touchedQuery = `
 	select 'comment', c.id::text from comments c
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
-// touchedDestinations is the destination arm of query (S1) held to the items an after read
-// touched, an arm for each kind of item, each read by the touched ids through the index of its
-// events' payload ids (events_ask_payload_id, events_comment_created_id, events_message_state),
-// so it reads no event of the session's window that names no touched item: $4 the touched asks,
-// $5 the touched comments, $6 the touched messages.
-var touchedDestinations = destinationColumns + `
+// touchedEvents reads the events of the destination arm's types that name the items an after read
+// touched, by those ids alone: $4 the touched asks, $5 the touched comments, $6 the touched
+// messages, each kind through the index of its events' payload ids (events_ask_payload_id;
+// events_comment_created_id or events_comment_state; events_message_state). reached says whether
+// the event is one of query's S1 for the session, by destinationPredicate's tests: a person's,
+// created since the window's start $2, published to the session's topic $3. The test sits in the
+// select list, and touchedSources materializes these rows before it reads it, so none of S1's
+// conditions reaches the scan: a where clause that held the person's actor would let the planner
+// AND in events_person_words_destinations or events_person_words_with_declines, whose predicates
+// it implies, and read the session's whole window through them for each kind.
+var touchedEvents = touchedEventsOf(`('ask.answered', 'ask.resolved')`, "$4") + `
+		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
+		union all` + touchedEventsOf(`('message.created', 'message.answered')`, "$6")
+
+// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
+func touchedEventsOf(types, ids string) string {
+	return `
+		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
+		       e.actor->>'kind' = 'user' and e.created_at >= $2 and e.published_destinations @> array[$3::text] as reached
 		from events e
-		where e.actor->>'kind' = 'user' and e.type in ('ask.answered', 'ask.resolved')
-		  and e.payload->>'id' = any($4::text[])
-		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]
-		union all
-		` + destinationColumns + `
-		from events e
-		where e.actor->>'kind' = 'user' and e.type = 'comment.created'
-		  and e.payload->>'id' = any($5::text[])
-		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]
-		union all
-		` + destinationColumns + `
-		from events e
-		where e.actor->>'kind' = 'user' and e.type in ('message.created', 'message.answered')
-		  and e.payload->>'id' = any($6::text[])
-		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]`
+		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
+}
 
 // touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
 // touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
@@ -247,12 +247,14 @@ var touchedFilter = sourceFilter{
 }
 
 // touchedSources is the sources of query held to the touched items: $1 the session, $2 the
-// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedDestinations,
-// touchedFilter).
+// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedEvents,
+// touchedFilter). Its destination arm is the touched events that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
-	with reached_by_destination as (
-		` + touchedDestinations + `
+	with touched_events as materialized (
+		` + touchedEvents + `
+	), reached_by_destination as (
+		select type, id, resolution from touched_events where reached
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, touchedFilter)
 }
 
