@@ -200,7 +200,7 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1 _ hmem, halone, fun o ho he => ?_⟩
+    by rw [hrun]; decide, halone, fun o ho he => ?_⟩
   obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
   rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩

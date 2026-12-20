@@ -88,7 +88,7 @@ def Contract0 (s : State) : Prop := Contract { s with lastEffect := 0 }
 /-- `InvAt` but its counter. -/
 structure Core (P : List (String × Int64)) (s : State) : Prop where
   contract : Contract0 s
-  noHolds : NoHolds s
+  noOwnerStop : NoOwnerStop s
   ledger : Ledger P s
   occupants : Occupants s
 
@@ -479,13 +479,17 @@ theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key
     obtain ⟨w, hw, hwid, -⟩ := mem_of_key ht.symm hv
     exact ⟨w, hw, hwid.trans hvid⟩
 
-theorem noHolds_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
-    (h : NoHolds a) : NoHolds b := by
-  intro u hu
+/-- Which stop a held task was stopped for is in its view, so a state whose tasks have the same views keeps
+`NoOwnerStop`. -/
+theorem noOwnerStop_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
+    (h : NoOwnerStop a) : NoOwnerStop b := by
+  intro u hu hH
   obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
-  obtain ⟨-, -, -, _, hst, -⟩ := view_eq hv
-  rw [← hst]
-  exact h t htm
+  obtain ⟨-, -, -, -, hst, -, -, hsc, -⟩ := view_eq hv
+  have hm := h t htm (hst.trans hH)
+  unfold MovableStop at hm ⊢
+  rw [← hsc]
+  exact hm
 
 theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
     (hr : b.runningAgents = a.runningAgents) (h : Occupants a) : Occupants b := by
@@ -554,7 +558,7 @@ theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.
 theorem core_same {P : List (String × Int64)} {a b : State} (hS : Same a b) (h : Core P a) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
     hS.entries
-  noHolds := noHolds_tasks hS.tasks h.noHolds
+  noOwnerStop := noOwnerStop_tasks hS.tasks h.noOwnerStop
   ledger := ledger_same hS.l h.ledger
   occupants := occupants_tasks hS.tasks hS.running h.occupants
 
@@ -676,7 +680,7 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     unfold RunsApart at this ⊢
     rw [e1, e2, e3]
     exact this
-  · exact noHolds_tasks ht h.noHolds
+  · exact noOwnerStop_tasks ht h.noOwnerStop
   · refine ledger_mk (always_tasks ht (Ledger.always h.ledger))
       (fun u hu _ => waits_tasks hS.waiters hS.generation hS.architect ht (Ledger.waits h.ledger) u hu)
       fun u hu hp => ?_
@@ -826,7 +830,7 @@ theorem core_running {P : List (String × Int64)} {a b : State} (h : Core P a)
     (hS : Same a { b with runningAgents := a.runningAgents }) (ho : Occupants b) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
     hS.entries
-  noHolds := noHolds_tasks hS.tasks h.noHolds
+  noOwnerStop := noOwnerStop_tasks hS.tasks h.noOwnerStop
   ledger := ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase,
     hS.closeHeld, hS.attests, hS.waiters, hS.architect⟩ h.ledger
   occupants := ho
@@ -964,7 +968,7 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
       show b.runs = a.runs from hS.runs, show b.entries = a.entries from hS.entries]; exact this
   · have := h9; unfold RunsApart at this ⊢
     rw [show b.openRuns = a.openRuns from hS.openRuns, show b.runs = a.runs from hS.runs, eg]; exact this
-  · exact noHolds_tasks ht h.noHolds
+  · exact noOwnerStop_tasks ht h.noOwnerStop
   · have hwaits : ∀ u ∈ b.tasks, Waits b u := by
       intro u hu hr hwa
       obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
@@ -1162,7 +1166,7 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have ee : b.entries = a.entries := hS.entries
   refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
       (noMergeWaits_sub h11 fun w hm => hS.waiters ▸ hm),
-    noHolds_tasks ht h.noHolds,
+    noOwnerStop_tasks ht h.noOwnerStop,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect⟩ h.ledger,
     occupants_tasks ht hS.running h.occupants⟩
@@ -1285,10 +1289,10 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       show b.runs = a.runs from hS.runs, show b.entries = a.entries from hS.entries]; exact this
   · have := h9; unfold RunsApart at this ⊢
     rw [show b.openRuns = a.openRuns from hS.openRuns, show b.runs = a.runs from hS.runs, eg]; exact this
-  · intro v hv
+  · intro v hv hH
     rcases hcases v hv with rfl | ⟨hv, -⟩
-    · exact hh
-    · exact h.noHolds v hv
+    · exact absurd hH hh
+    · exact h.noOwnerStop v hv hH
   · have hwv : ∀ v ∈ a.tasks, v.id ≠ u.id → (∃ i, HeldStart a v i) → ∃ i, HeldStart b v i := by
       intro v hva hne hhs
       rw [heldStart_iff] at hhs ⊢
@@ -1482,7 +1486,7 @@ theorem fresh_le {runs : List Run} {entries : List RoleEntry} {x : Run} (hx : x 
 /-- Where the task `t` carries what it must, its exemption leaves the list: `Q` keeps the other tasks' exemptions. -/
 theorem core_discharge {P Q : List (String × Int64)} {s : State} (h : Core P s) {t : Task} (ht : t ∈ s.tasks)
     (hc : Carried s t) (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) : Core Q s := by
-  refine ⟨h.contract, h.noHolds, ledger_mk (Ledger.always h.ledger) (fun v hv _ => Ledger.waits h.ledger v hv)
+  refine ⟨h.contract, h.noOwnerStop, ledger_mk (Ledger.always h.ledger) (fun v hv _ => Ledger.waits h.ledger v hv)
     fun v hv hq => ?_, h.occupants⟩
   by_cases hid : v.id = t.id
   · rw [C5Frames.eq_of_ids_nodup h.contract.nodup hv ht hid]
@@ -1516,7 +1520,8 @@ theorem carried_finished {s : State} {t : Task} (hst : t.state = TaskVerifying �
     (hw : t.wait = "") : Carried s t := by
   have hr : t.state ≠ TaskRunning := by rcases hst with h | h <;> rw [h] <;> decide
   have hp : t.state ≠ TaskPassed := by rcases hst with h | h <;> rw [h] <;> decide
-  refine ⟨Or.inr (Or.inr hst), Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp, fun h => ?_,
+  refine ⟨Or.inr (Or.inr (hst.elim Or.inl fun h => Or.inr (Or.inl h))), Or.inl hw, fun h => absurd h hr, fun h => ?_,
+    fun h => absurd h hp, fun h => ?_,
     fun h => absurd h.1 hr, fun h => absurd h.1 hr, fun h => absurd h hr⟩
   · rcases h with h | h
     · exact absurd h hp

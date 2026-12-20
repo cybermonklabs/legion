@@ -53,6 +53,7 @@ Every definition is structural, so `decide` evaluates a concrete step.
 - [C5Points.lean](C5Points.lean): `start_point` and `agent_available` stated over a step function (`StartPointRule`, `AgentAvailableRule`) and proved of the copy, so a planted step can be refuted: `Cores/Acceptance/Workflow/AwaitSilentStartPointClosed` and `AwaitBusyStartClosed` refute them with a step silent at a start's work point and one that starts a held start whose agent is busy.
 - [AwaitAgentRepeat.lean](AwaitAgentRepeat.lean): doc.go's "AwaitAgent at time t" applied twice. `await_agent_again_changes_nothing` states that the same `AwaitAgent` again changes nothing where the first opened a wait. It holds under the copy's id contract on the input: LastEffect at or above 0, and the step's ids below the largest Int64 (at most one per owed task, one per held start, and the `await_agent`'s own). From that contract the first `await_agent`, the wait's Episode, has an id above 0, so its wait is core-owned and still valid. Where the first owed the start, the second is `owed_start_not_checked_again` (StartOneDecider.lean). `await_agent_again_takes_at_episode0` is the rule's other case: where the first `await_agent` got id 0, the second `AwaitAgent` judges the start again, so it waits or owes. `await_agent_twice_coverage` is a run of both `AwaitAgent`s on a busy agent. The planted fault [Faults/AwaitAgentRetakes.lean](Faults/AwaitAgentRetakes.lean) takes the start without reading the waits and is refuted. `awaitAgent_cases` names S2's three answers: nothing, the start owed at once (`owes`), or held in a wait (`held`).
 - [LegacyWaits.lean](LegacyWaits.lean): the loader contract on the rows the deploy's migration converts (`Migrated`, the owner's direction applied by LEGION at 2026-12-18 18:18Z: the one-time conversion of the waits for an agent the release before #10082 left on their rows alone is a migration, not application code; with LEGION's 20:37Z and 20:46Z agreements; cited to `20261218200127_legacy_agent_waits` at `infra-3570/cof-next` 9b1fa1c3). Each running task that waits for its agent stands at a place its line holds, a step or its retro at `after(Retro)`, and holds a start of exactly the shape the boot's adoption at 272041d9 produced (`MigratedHold`, built by `migratedWait`), with the loader's role (`record.PlaceRole`: `implementer` at the retro) and claim (`claimAt`: the owner's architect's where the owner does the retro). Under it: `migrated_backed` (every such task has its held start, `HoldContract.backed`), `migrated_released` (the hand-on releases it when its agent is free at its turn), `migrated_no_loop` (no reconciling pass withdraws a migrated start). Over the migration as the copy reads it (`migrateRows`): `migrate_refuses` (a retro wait at no place its line holds, anywhere, makes it write nothing) and `migrate_keeps` (otherwise it clears every other wait at no place, and keeps every wait at a place its line holds, held). [LegacyWaitsTable.lean](LegacyWaitsTable.lean) holds the table cases: agent free, agent busy, two waits on one agent, the reconciling pass, the place-0 retro refused, and the retro at a place its line holds held and released, for the implementer and the owner. The planted faults [Faults/LegacyWaitUnconverted.lean](Faults/LegacyWaitUnconverted.lean) are the unconverted row, which no run of agent-available facts and start work points releases (`never_released`), a hold at no step, the cleared retro (the migration's (B) at a56b9307, stuck: `retro_cleared_stuck`), the place-0 wait let through, and the place-0 retro cleared (stuck: `place0_cleared_stuck`); the first two are refuted against `backed` without the contract or its step clause, the next two against `MigrationKeeps`, the last against `MigrationRefuses`, with controls.
+- [LegacyMerge.lean](LegacyMerge.lean): the boot's conversion of a task an earlier release held for its children at its merge (`EventConvertLegacyMerge`, `convertLegacyMerge`; Main and LEGION, 2026-12-20: a boot event, per row, idempotent). The engine's write `Progress.EngineWrite.releaseLegacyMerge` releases the row, which the loader reads held for an unknown cause (`StopUnknown`) until then, and the event enters the merge through the live entry (`enter`). `convert_is_live_entry` (`ConvertIsLiveEntry`): where the conversion applies, the event is the live entry, state and effects. `convert_noop`, `convert_again_of_owed` and `skipped_row_kept`: it changes nothing elsewhere, a second conversion and a row the boot left held among them. `pendAfter_convert`: it gives the start the release left to the fact. Kernel-checked witnesses: the release is the engine's write; the conversion owes exactly the merger's `owe_task` and `open` beside the run of entry 1, equal to the live entry; twice is once; `EntriesBelow` before and after; the skipped row stays with its needs, an `UnknownStopped` hold that `NoObsoleteHold` admits and `Progress.NoHolds` refuses; a hand-off of the merger's start breaks `StartMatches` and is not the conversion. The planted fault [Faults/LegacyMergeUnmatched.lean](Faults/LegacyMergeUnmatched.lean) owes the merger without its matching entry: its effects' kinds are the live entry's, and it is refuted against `ConvertIsLiveEntry` and `ConvertKeepsEntriesBelow`, with its control.
 - [StartHandedOff.lean](StartHandedOff.lean): S2's table cases of a start handed to the core, kernel-checked on the copy's `step`. They are: a free hand-off starts at once; a busy one waits; the same hand-off twice opens one wait; an owed start is not checked again; one live start per answer; and a run stored under an agent-named claim waits, with its control. The planted faults [Faults/StartAlwaysWaits.lean](Faults/StartAlwaysWaits.lean) (today's always-wait) and [Faults/StartWhileBusy.lean](Faults/StartWhileBusy.lean) (the busy read dropped) refute `AwaitAgentOwesFreeStart` and `AwaitAgentHoldsStart` (C5Answers.lean). Each has a control on which it is the copy.
 - [StartOneDecider.lean](StartOneDecider.lean): S2's statements over every state. `no_double_start`: a hand-off makes at most one start of its task. `no_lost_start`: a hand-off that is not refused, held or already owed answers with an owe or a wait. `owed_start_not_checked_again`.
 - [StartAgentExclusive.lean](StartAgentExclusive.lean): at most one live start per agent at a hand-off (`handoff_decides_one_live_start`, `handoff_keeps_one_live_start`), the merger's hand-off among them, with no contract on how many tasks a plan merges: a merge reserves no agent, so its hand-off changes no other task's live start (`owes_merge_keeps`). That is also the guarantee's limit on this core, since it says nothing of a merger's agent: `MergerHandOff.two_starts_owed` owes one merger agent two starts, of two merges of one plan, and `MergerHandOff.owed_beside_live_start` owes a merger's start while a non-merge start of its agent is live. p-several-merges strengthens it: there a merge reserves its merger's agent. It holds over states whose running agents are a whole snapshot (`RunningSnapshot`, the loader's contract under "The input's contracts"). `SnapshotFault.snapshot_without_y_breaks` is the state that contract excludes.
@@ -124,8 +125,9 @@ starts of one task (`Twin.inv_two_held_starts`).
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
 writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`); `CloseAct`'s docstring names the frame.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
-until its hand-off. The stop of a lost role is a hold (`TaskHeld`, `StopLostRole`), which `AtWrites NoHolds` takes at
-every write of the fact, its acts', `mid`'s and `post`'s.
+until its hand-off. The stop of a lost role is a hold (`TaskHeld`, `StopLostRole`), which the invariant carries: its
+held task's next move is the controller's notice (M7, `NoticeOwed.stopped`). `AtWrites NoOwnerStop` takes the owner's
+stop at every write of the fact, its acts', `mid`'s and `post`'s.
 
 M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a running step, or an earlier held start,
 holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves
@@ -138,8 +140,7 @@ index, and every chain ends in a running step ([ProgressHeldChain.lean](Progress
 with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,
 `acts_hold`, `acts_release`, `acts_progress`); the close's contract refuses the order before the fix
 (`regression_refused`), under which nothing blocks the held start at the close's end and guarantee 1 is false
-(`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
-blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
+(`regression_ok`, `regression_hold`, `preFix_refuted`).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
 part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
@@ -166,7 +167,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 
 | Where | Case split on | Row / after-cutover PR | Control |
 | --- | --- | --- | --- |
-| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
+| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoOwnerStop`: a task the owner stopped at the fact's first state or after one of its writes | the owner's stop, open until INFRA-3570 p-agents (B) / plan task t-g1-stop. The lost role's stop and the stop of unknown cause are proved: their move is the controller's notice (`Holds.lostRole_control`, `Holds.unknown_control`; the planted fault `Holds.unknown_cx`) | `Holds.holds_stalls` (ProgressHolds) |
 | same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
 | same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
@@ -190,6 +191,48 @@ The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
 writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
 `completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
+
+### No obsolete hold: guarantee 5 on #10082's copy (INFRA-6532, INFRA-3570 p-core-holds)
+
+Guarantee 5 (LEGION 2026-12-17 22:45Z): after every fact, every task the core holds (not finished, of an issue that
+wants agents, standing in a state other than running or running with a wait) has a current reason the spec names
+([NoObsoleteHold.lean](NoObsoleteHold.lean), `HoldReason`): its agent busy (`AgentBusy`, R6), the join it asked
+(`JoinPending`, R8), an input not passed (`NeedsUnpassed`), an approval not come (`ApprovalPending`, R13), a shut gate of
+the merge (`GateShut`), a passed task's attestation not complete (`AttestationPending`, R24), or a stop the loader gives
+held for its owner, its lost role or an unknown cause (`OwnerStopped`, `LostRoleStopped`, `UnknownStopped`; LEGION
+2026-12-18 15:01Z and its ruling of 2026-12-19). It is read over the fact as the runner applies it (`Progress.factOf`,
+its close's `CloseAct`s and `AvailAct`s included), from every state that meets the loader's contract `HoldContract`.
+[NoObsoleteHoldProof.lean](NoObsoleteHoldProof.lean) proves `fact_keeps_no_obsolete_hold` and
+`run_keeps_no_obsolete_hold` from `contract_kept` (NoObsoleteHoldContract*), `settle_leaves` (NoObsoleteHoldSettle*),
+`Hand.close_act_keeps`, `Hand.hand_on_leaves` and `Hand.avail_act_keeps` (NoObsoleteHoldHand*), composed by
+`fact_keeps_of` ([NoObsoleteHoldCompose.lean](NoObsoleteHoldCompose.lean)).
+
+The theorem proved is `FactKeepsNoObsoleteHoldExcept`, not the unconditional `FactKeepsNoObsoleteHold`: three
+exclusions stand on this copy, each until its branch merges (Go cites at dd2687611432, under `packages/daemon/internal/`).
+
+- `Unsettled`, in the conclusion, until `infra-6532/settle-fixpoint` (t-g1-sf) merges: the settle makes one pass of
+  `settleAttestations`, so a task that pass moves to passed, or makes ready, after reading it is left for the next fact
+  (LEGION 2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single
+  pass (`core/workflow/settle.go:34-42`).
+- `ForeignRow`'s report clause (`ForeignReport`), on a fact's events, until `infra-6532/step-own-worker` merges: a
+  report taken as current by its phase alone although its role is not the role of its task's step (LEGION 2026-12-18
+  03:24Z: such a report is not current). A gap with no Go backing: it excludes real Go behaviour on this base, where
+  Go's `report` takes such a report as current (`core/workflow/step.go:140`).
+- `ForeignRow`'s pull request clause (`ForeignPull`), until `infra-6532/pr-own-row` (740bea8a) merges: a pull request
+  event read on the implementer's row of a task standing at an implementing step of another role (LEGION 2026-12-18
+  03:02Z: the event moves a task only on its own step's row). A gap with no Go backing: it excludes real Go behaviour
+  on this base, where Go's `pullRequestEvent` reads that row (`core/workflow/held.go:31`).
+
+Each `ForeignRow` clause can move a task on a row that is not its own step's row, which breaks `HoldContract.stands`;
+[Faults/CurrentNoPlace.lean](Faults/CurrentNoPlace.lean) shows the copy's own `step` reaching both.
+
+Planted faults, each refuting the guarantee with all three exclusions and kept by its control: the seven removed holds
+(`Faults/Hold{Linger,RetroChildren,RestingRoots,AwaitChildren,AgentChildren,TreeWaits,HeldState}.lean` over
+[Faults/HoldsToday.lean](Faults/HoldsToday.lean), the retro held for an open Dispatch child among them,
+`HoldRetroChildren.refutes_child_open`), the stop of a failed step with no step to return to
+([Faults/StopUnreturned.lean](Faults/StopUnreturned.lean)), and the run-end owe the join pass keeps
+([Faults/JoinKeepsOwed.lean](Faults/JoinKeepsOwed.lean), against `settle_run_end_owes`). `HoldHeldState` also shows
+that the loader's contract refuses any stop cause but the three (`contract_refuses`).
 
 ## The input's contracts
 
