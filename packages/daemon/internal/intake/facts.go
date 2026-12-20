@@ -3758,7 +3758,8 @@ func LookIDLine(id string) string {
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
 // keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
 // no connection and no fact lock. The context they answer carries what they read into the turn
-// and the transaction. A fact that joins a transaction already open on ctx is read by none.
+// and the transaction. A fact that joins a transaction already open on ctx is read by none, and a
+// fact applied on a context ReadFirst answered applies on the reads ReadFirst made.
 //
 // Right after the fact lock, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
@@ -3782,7 +3783,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
 	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,

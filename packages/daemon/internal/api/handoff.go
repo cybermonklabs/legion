@@ -585,11 +585,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// them or the core refuses for what the issue holds writes nothing to Dispatch. A refusal is
 	// applied and answered as it would be with the record; a completion the core takes is applied
 	// nothing yet, and only then is its record written and the fact, which names it, applied under
-	// the same key.
-	if recordBacked && s.completions != nil {
-		judged, err := s.apply(r.Context(), "api", eventID, fact, workflowcore.Judge(s.completions, eventID))
+	// the same key. The requester's stream is waited for and the agents' totals are read once, for
+	// both applies (readOnce), so a read that waits out its bound waits once.
+	judged := recordBacked && s.completions != nil
+	ctx := r.Context()
+	if judged {
+		ctx = s.readOnce(ctx, fact)
+		judgment, err := s.applyThrough(ctx, "api", eventID, fact, workflowcore.Judge(s.completions, eventID))
 		if !errors.Is(err, workflowcore.ErrTakes) {
-			started = s.answerApplied(w, r, applying, judged, err, dispatch.Handoff{})
+			started = s.answerApplied(w, r, applying, judgment, err, dispatch.Handoff{})
 			return
 		}
 	}
@@ -603,10 +607,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		fact.HandoffRecord, fact.HandoffVersion, fact.Session = wrote.ID, wrote.Version, recordedSession(wrote, c.Session)
 	}
 	var result intake.Result
-	if s.completions != nil {
-		result, err = s.apply(r.Context(), "api", eventID, fact, workflowcore.Completion(s.completions, eventID))
-	} else {
-		result, err = s.apply(r.Context(), "api", eventID, fact)
+	switch {
+	case judged:
+		result, err = s.applyThrough(ctx, "api", eventID, fact, workflowcore.Completion(s.completions, eventID))
+	case s.completions != nil:
+		result, err = s.apply(ctx, "api", eventID, fact, workflowcore.Completion(s.completions, eventID))
+	default:
+		result, err = s.apply(ctx, "api", eventID, fact)
 	}
 	started = s.answerApplied(w, r, applying, result, err, wrote)
 	return
