@@ -677,6 +677,7 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.VersionRules",
         "Cores.Workflow.Witnesses.AgentInputCycle",
+        "Cores.Workflow.Witnesses.CycleExcluded",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",

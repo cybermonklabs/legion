@@ -4445,6 +4445,8 @@ var witnessesReportRefusals = leanlink.NewTheorems("../../lean", "Cores.Workflow
 	"Workflow.Witnesses.ReportRefusals.Running.refused",
 	"Workflow.Witnesses.ReportRefusals.Running.moves",
 	"Workflow.Witnesses.ReportRefusals.Running.control",
+	"Workflow.Witnesses.ReportRefusals.Headless.refused",
+	"Workflow.Witnesses.ReportRefusals.Headless.stuck",
 	"Workflow.Witnesses.ReportRefusals.Headless.control",
 	"Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck",
 	"Workflow.Witnesses.ReportRefusals.NothingToMerge.refused",
@@ -4578,4 +4580,49 @@ func TestLean_RunsCurrentFindings_cx3_breaks(t *testing.T) {
 
 func TestLean_RunsCurrentFindings_cx4_breaks(t *testing.T) {
 	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx4_breaks")
+}
+
+var witnessesAgentInputCycle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.AgentInputCycle",
+	"Workflow.Witnesses.AgentInputCycle.cycle_no_move",
+	"Workflow.Witnesses.AgentInputCycle.w_refused",
+	"Workflow.Witnesses.AgentInputCycle.control",
+	"Workflow.Witnesses.AgentInputCycle.attestSettled",
+	"Workflow.Witnesses.AgentInputCycle.not_excluded",
+	"Workflow.Witnesses.AgentInputCycle.attestingInput_fails",
+	"Workflow.Witnesses.AgentInputCycle.close_fixed")
+
+func TestLean_AgentInputCycle_cycle_no_move(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.cycle_no_move")
+}
+
+func TestLean_AgentInputCycle_w_refused(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.w_refused")
+}
+
+func TestLean_AgentInputCycle_control(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.control")
+}
+
+func TestLean_AgentInputCycle_attestSettled(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.attestSettled")
+}
+
+func TestLean_AgentInputCycle_not_excluded(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.not_excluded")
+}
+
+func TestLean_AgentInputCycle_attestingInput_fails(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.attestingInput_fails")
+}
+
+func TestLean_AgentInputCycle_close_fixed(t *testing.T) {
+	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.close_fixed")
+}
+
+func TestLean_ReportRefusals_Headless_refused(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.refused")
+}
+
+func TestLean_ReportRefusals_Headless_stuck(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.stuck")
 }
