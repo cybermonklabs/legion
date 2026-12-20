@@ -4,10 +4,6 @@
 // whose set of checks moved, and the serial. The rig is check_states_test.go's.
 package api
 
-//ci:reads packages/contracts/src/** TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason and TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous run `bun -e` in packages/contracts, importing ./src/index.ts to parse stored check.state_changed payloads with CheckStateChangedEventPayloadSchema
-//ci:reads packages/contracts/package.json TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads the package's manifest
-//ci:reads packages/contracts/tsconfig.json TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads its tsconfig
-
 import (
 	"context"
 	"encoding/json"
