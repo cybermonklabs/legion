@@ -106,6 +106,60 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 	}
 }
 
+// A complete read that leaves an open pull request with no mergeable answer, GitHub still computing
+// the merges after a base move, owes another complete read: the merge bot takes a pull request only
+// where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer. The next pass reads
+// the repository whole again, and goes on while the answers are missing, at most
+// windowUnknownReads passes in a row; once GitHub answers, no pass reads it whole again.
+//
+// Fails where an unknown answer owes nothing: the pass after the first reads no list.
+func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7")}
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7")
+	fake.pulls[0]["mergeable"] = "UNKNOWN"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	lists := windowGitHubReadsOf(fake).lists
+	for pass := 1; pass <= windowUnknownReads; pass++ {
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("the pass after %d unknown answers: %v", pass, err)
+		}
+		if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
+			t.Fatalf("after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", pass, got, want)
+		}
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass past the bound: %v", err)
+	}
+	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
+		t.Errorf("past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", windowUnknownReads, got, want)
+	}
+
+	fake.mu.Lock()
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set mergeable_unknown_reads = 1 where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that answers: %v", err)
+	}
+	answered := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the answer: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != answered {
+		t.Errorf("after GitHub answered MERGEABLE the next pass read the list %d more times, want none", got-answered)
+	}
+}
+
 // Each way events of the window's stream can be lost before the window applies them records a gap,
 // and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
 // stream created again (its identity, bus.StreamIDMetadataKey, changed); the delivery durable
