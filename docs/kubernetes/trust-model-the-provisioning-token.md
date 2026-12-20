@@ -1,7 +1,7 @@
 # Trust model: the provisioning token
 
 The provisioning token is the implement App's installation token narrowed to reading — contents, metadata, pull requests, issues, Actions, checks, commit statuses and attestations at read (`readPermissions`, `internal/appauth/permissions.go`, and `ReadToken`, `internal/appauth/appauth.go`) — nothing a clone, a fetch or a repository cache could write with.
-It is minted naming no repository, so it reaches every repository of the owner's installation and a plant that reaches it reads every one of them; what it still cannot do there is push, open or merge a pull request, or change a repository or its settings.
+It is minted naming the one repository the pod fetches (`implementTokens`, `internal/daemon/kubernetes.go`), so it reaches that repository alone, and a plant that reaches it reads that repository; what it still cannot do there is push, open or merge a pull request, or change the repository or its settings.
 The narrowing makes that risk smaller and does not end it.
 Every agent of an issue can write the issue's volume
 — its own issue's alone, since no other issue's pod mounts it:
@@ -55,7 +55,7 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
   No retry starts past the bound.
   Any other failure — a token refused, a repository not found or not granted, a certificate that does not verify, a curl error the list does not name
   — fails the fetch at once (`transientCloneFailure`, `internal/workspace/fetch.go`).
-  The launch waits for the pod's launchers while any init container runs, up to `sandbox.Runtime.ProvisionBound` (295 minutes) plus its boot timeout from when it first sees one running ([Liveness rules](liveness-rules.md#liveness-rules)), so the fetch, its wait and retries included, spends no launch failure.
+  The launch waits for the pod's launchers while any init container runs, up to `sandbox.Runtime.ProvisionBound` (295 minutes) plus its boot timeout from when it first sees one running ([Liveness rules](liveness-rules.md#liveness-rules)), so the fetch, its wait and retries included, spends no launch failure; a repository cache that cannot serve a new disk's fill (seen failing, or starting past 10 minutes, since before the fill's attempt began) gives the pod no more time, and the launch fails at its boot timeout.
   After a fetch that ran its whole budget, the clone's 30 minutes and the issue's checkout's hour are what is left of the sum, and `workspace-init`'s other commands come out of that hour and the boot timeout beyond it.
 
 - The fetch reads the token from its file anew as every transfer attempt from GitHub starts, taking the file as it stands then, and the gh refresher's minute brings every live issue pod's provisioning Secret to the implement App's current lease (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), Pending or Running, whatever its fetch has already done, and the cache's token beside it to the cache's own ([The repository cache](the-repository-cache.md#the-repository-cache)), logging `sandbox
@@ -76,7 +76,7 @@ The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj thr
 The rules above concern the provisioning token alone.
 Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
 an implement role (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester, reviewer, each other role of `roles` and each role of the issue's plan of another type or of none) the review App's.
-Every directory of the bundle holds that owner's installation lease at the role's own permissions: the implement App's write set, or the review App's review set.
+Every directory of the bundle holds a lease of its owner's installation at the role's own permissions, the implement App's write set or the review App's review set, naming the claim's repositories of that owner and no other.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
 That is what makes it and an implement role's own token two different leases.

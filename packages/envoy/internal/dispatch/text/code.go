@@ -182,34 +182,46 @@ const (
 //     or a block of HTML ends carries on for this reader, so a run opened before one can be
 //     closed by a run after it.
 func codeRanges(body string) []CodeRange {
-	unmarked, mark := WithoutLeadingMark(body)
-	ranges := readCodeRanges(unmarked)
-	if mark > 0 {
-		for index := range ranges {
-			ranges[index].Start += mark
-			ranges[index].End += mark
-		}
-	}
-	return ranges
+	return CodeRangesBesideLinks(body, nil)
 }
 
 // readCodeRanges is codeRanges of text, a whole text that starts with no byte order mark, each
-// range an offset into text.
-func readCodeRanges(text string) []CodeRange {
+// range an offset into text, with the inline links tail reads where tail is set.
+func readCodeRanges(text string, tail LinkTail) []CodeRange {
 	blocks, breaks, quoted := codeBlocks(text)
 	html := newHTMLReader(text, quoted)
 	if len(blocks) == 0 {
-		return appendCodeSpans(nil, &html, 0, len(text), breaks)
+		return appendCodeSpans(nil, &html, 0, len(text), breaks, tail)
 	}
 	ranges := make([]CodeRange, 0, 2*len(blocks)+1)
 	at := 0
 	for _, block := range blocks {
-		ranges = appendCodeSpans(ranges, &html, at, block.Start, breaks)
+		ranges = appendCodeSpans(ranges, &html, at, block.Start, breaks, tail)
 		block.Block = true
 		ranges = append(ranges, block)
 		at = block.End
 	}
-	return appendCodeSpans(ranges, &html, at, len(text), breaks)
+	return appendCodeSpans(ranges, &html, at, len(text), breaks, tail)
+}
+
+// CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
+// whether a fenced or an indented code block holds the line's start, as codeRanges reads body:
+// after the one byte order mark body may start with, which holds no line feed, so the lines are
+// body's. It is the reading of which lines are code for a reader that scans a body line by line,
+// the load test's replay scanners among them. It reads the body whole, a front matter's lines like
+// any other lines, and a fence's own lines are its block's.
+func CodeBlockLines(body string) []bool {
+	unmarked, _ := WithoutLeadingMark(body)
+	blocks, _, _ := codeBlocks(unmarked)
+	code := make([]bool, 0, strings.Count(unmarked, "\n")+1)
+	for start := 0; ; {
+		code = append(code, InCode(blocks, start))
+		end := strings.IndexByte(unmarked[start:], '\n')
+		if end < 0 {
+			return code
+		}
+		start += end + 1
+	}
 }
 
 // ByteOrderMark is U+FEFF, which a reader of a whole text drops where the text starts with it, as
@@ -235,6 +247,38 @@ func WithoutLeadingMark(text string) (rest string, mark int) {
 // reader too.
 func CodeRanges(body string) []CodeRange {
 	return codeRanges(body)
+}
+
+// LinkTail reads the tail of an inline link for CodeRangesBesideLinks: opener is where the `[` that
+// opens the link's words stands, closer where the `]` that closes them stands, and end where the
+// text of the paragraph that holds both ends, each an offset into the body. It answers where the
+// tail - the address and the title in parentheses right after closer - ends, no further than end,
+// or closer+1 where no tail follows closer, which closes no link.
+type LinkTail func(opener, closer, end int) int
+
+// CodeRangesBesideLinks is CodeRanges of body read beside the inline links tail reads, where tail
+// is set: the code span reader takes each `[` of a paragraph's text that no backslash, code span,
+// raw HTML or autolink holds as the opening of a link's words, brackets nesting, asks tail at each
+// `]` that closes one, and reads on from where tail answers. So a backtick in a link's address or
+// title, which CommonMark reads at the link's `]`, before any code span after it, opens no span
+// and closes none, while a `[` or a `]` inside a code span that opened before it is the span's
+// text. tail is asked about offsets into body, a leading byte order mark's three bytes in them. A
+// reader that reads links itself reads its code with them; CodeRanges, which reads no link, is
+// what a reference reads (InCode) and what the dashboard's reader matches.
+func CodeRangesBesideLinks(body string, tail LinkTail) []CodeRange {
+	unmarked, mark := WithoutLeadingMark(body)
+	if tail != nil && mark > 0 {
+		inBody := tail
+		tail = func(opener, closer, end int) int { return inBody(opener+mark, closer+mark, end+mark) - mark }
+	}
+	ranges := readCodeRanges(unmarked, tail)
+	if mark > 0 {
+		for index := range ranges {
+			ranges[index].Start += mark
+			ranges[index].End += mark
+		}
+	}
+	return ranges
 }
 
 // InCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
@@ -655,16 +699,17 @@ func indentTo(body string, at, end, col, want int) (int, int) {
 // ends, at the first of breaks past where the search began, which codeBlocks writes one of for
 // every line that ends a paragraph, so an unmatched backtick mutes nothing written past its own
 // paragraph. The dashboard's appendCodeSpans reads the same rule
-// (`packages/dispatch/web/src/features/refs/code-ranges.ts`).
-func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks []int) []CodeRange {
+// (`packages/dispatch/web/src/features/refs/code-ranges.ts`). tail, where set, reads the inline
+// links of each paragraph (CodeRangesBesideLinks).
+func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks []int, tail LinkTail) []CodeRange {
 	// A break on from itself cuts nothing, the paragraph starting there.
 	index, _ := slices.BinarySearch(breaks, from+1)
 	start := from
 	for ; index < len(breaks) && breaks[index] < to; index++ {
-		spans = appendParagraphSpans(spans, html, start, breaks[index])
+		spans = appendParagraphSpans(spans, html, start, breaks[index], tail)
 		start = breaks[index]
 	}
-	return appendParagraphSpans(spans, html, start, to)
+	return appendParagraphSpans(spans, html, start, to, tail)
 }
 
 // appendParagraphSpans appends the code spans of [from, to), a stretch of the body no paragraph
@@ -675,8 +720,13 @@ func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks [
 // that opens inline raw HTML or an autolink inside the stretch is read to that construct's end
 // (htmlReader.constructEnd), so a backtick inside it opens nothing; one that opens neither is a
 // character of the text. Whichever of a span and such a construct starts first hides the other.
-func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int) []CodeRange {
+// Where tail is set, a `]` that closes a `[` of the stretch, the innermost still open, is read on
+// from where tail answers, past the link's tail (CodeRangesBesideLinks); a `[` or a `]` inside a
+// span or a construct counts for nothing.
+func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int, tail LinkTail) []CodeRange {
 	body := html.body
+	// opens is each `[` of the stretch that no `]` has closed yet, kept for tail alone.
+	var opens []int
 	for at := from; at < to; {
 		switch body[at] {
 		case '\\':
@@ -688,6 +738,21 @@ func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int) []C
 			} else {
 				at++
 			}
+			continue
+		case '[':
+			if tail != nil {
+				opens = append(opens, at)
+			}
+			at++
+			continue
+		case ']':
+			if tail == nil || len(opens) == 0 {
+				at++
+				continue
+			}
+			open := opens[len(opens)-1]
+			opens = opens[:len(opens)-1]
+			at = max(tail(open, at, to), at+1)
 			continue
 		case '`':
 		default:

@@ -4,8 +4,7 @@ load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 # own that every target with services runs in. external: what it observes is the runner, which no
 # key holds, so each run that requests it runs it. manual: a machine whose Bazel runs no
 # linux-sandbox (macOS, a pod without user namespaces) fails it with nothing wrong, so no wildcard
-# runs it; CI's selection keeps manual tests, so a test leg runs it
-# (.github/ci-notes/ci-caches.md#the-sandbox).
+# runs it; CI's selection keeps manual tests, so a test leg runs it.
 go_test(
     name = "sandboxcanary_test",
     srcs = ["canary_test.go"],

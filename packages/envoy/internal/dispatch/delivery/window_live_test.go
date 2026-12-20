@@ -18,18 +18,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
 // and gh's configured credential, and writes each read's first answer, every call and the pass's
 // log lines to DISPATCH_WINDOW_LIVE_DIR: the answers delivery/testdata/window_*.json hold, and the
-// measurement cmd/dispatch/README.md's "Merge window" gives. The reconcile's client holds the
+// measurement docs/site/src/content/docs/dispatch/server/merge-window.md gives. The reconcile's client holds the
 // local fixture's installation token, which reaches only the local proxy: each read the proxy
 // passes on, and each read of the closed-pull control and the stack schema, is a gh subprocess,
 // which sends GitHub whatever credential gh is configured with, never the fixture's token. No App
 // private key is read by the test. Set DISPATCH_WINDOW_LIVE=1 to run it, and
-// DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
+// DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion. Where a
+// repository's rules require a code owner's review, the pass also reads its CODEOWNERS file, the
+// members of each team it names and each subject's changed files through gh, and the test logs
+// each pull request's review rules and sets of owners as the window's snapshot then holds them.
 func TestWindowReconcileLive(t *testing.T) {
 	// Not parallel: its 4-minute verdict reads a complete pass's wall-clock time against real
 	// GitHub (testwait.Now), which the package's other tests running beside it would slow.
@@ -77,6 +82,9 @@ func TestWindowReconcileLive(t *testing.T) {
 		args := []string{"api", strings.TrimPrefix(r.URL.RequestURI(), "/"), "--include"}
 		var input []byte
 		kind := "rules"
+		if strings.HasSuffix(r.URL.Path, "/files") {
+			kind = "files"
+		}
 		if r.Method == http.MethodPost {
 			args = []string{"api", "graphql", "--include", "--input", "-"}
 			var err error
@@ -102,6 +110,10 @@ func TestWindowReconcileLive(t *testing.T) {
 				kind = "open"
 			case strings.Contains(request.Query, "$cursor:String!"):
 				kind = "reviews"
+			case strings.Contains(request.Query, "object(expression:"):
+				kind = "codeowners"
+			case strings.Contains(request.Query, "team(slug:"):
+				kind = "team"
 			default:
 				kind = "direct"
 			}
@@ -153,6 +165,7 @@ func TestWindowReconcileLive(t *testing.T) {
 	}
 	fake.handle("POST /graphql", proxy)
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", proxy)
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/files", proxy)
 	logger := slog.New(slog.NewJSONHandler(&metrics, nil))
 	run := func(repo string) {
 		t.Helper()
@@ -161,7 +174,7 @@ func TestWindowReconcileLive(t *testing.T) {
 		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
 		// deadline's error, which fails the row. The time read here is the row's own verdict on
 		// those 4 minutes, which holds whatever windowPassTimeout is, and the log line's
-		// measurement, the one cmd/dispatch/README.md gives.
+		// measurement (docs/site/src/content/docs/dispatch/server/merge-window.md, complete passes).
 		start := testwait.Now()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("%s complete Pass: %v", repo, err)
@@ -171,6 +184,12 @@ func TestWindowReconcileLive(t *testing.T) {
 			t.Fatalf("%s complete Pass took %s", repo, elapsed)
 		}
 		t.Logf("%s complete Pass: %s", repo, elapsed)
+	}
+	// The pass writes a missing head row through REST reads of each pull request, which the proxy
+	// does not pass on, so the window would read no pull request: the head rows of the open pull
+	// requests GitHub's search answers approved, read through gh, stand in for them.
+	for _, repo := range repos {
+		seedLiveHeads(t, ctx, pool, repo)
 	}
 	for _, repo := range repos {
 		run(repo)
@@ -203,8 +222,61 @@ func TestWindowReconcileLive(t *testing.T) {
 	if _, ok := captures["direct"]; !ok {
 		t.Fatal("direct-read control did not issue a query")
 	}
+	for _, repo := range repos {
+		liveReviewRules(t, ctx, pool, repo)
+	}
 	captures["stack_schema"] = liveStackSchema(t, ctx, repos)
 	t.Logf("captured %d real GitHub calls in %s", len(calls), out)
+}
+
+// liveReviewRules logs each pull request of repo's window snapshot with the review rules of its
+// base and its sets of owners, and fails t where the rules require a code owner's review and the
+// pass recorded no read of the CODEOWNERS file.
+func liveReviewRules(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+	t.Helper()
+	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, repo, time.Now())
+	if err != nil {
+		t.Fatalf("load %s's snapshot: %v", repo, err)
+	}
+	owned := false
+	for _, p := range s.PullRequests {
+		owned = owned || p.ReviewRules.CodeOwners
+		t.Logf("%s#%d at %s: review rules %+v, code owners %+v, code owners unread %t", repo, p.Number, p.Head, p.ReviewRules, p.CodeOwners,
+			slices.Contains(p.Unread, mergewindow.UnreadCodeOwners))
+	}
+	if !owned {
+		return
+	}
+	var path, unread string
+	if err := pool.QueryRow(ctx, `select path, unread from merge_window_code_owners where repo = $1`, repo).Scan(&path, &unread); err != nil || unread != "" {
+		t.Errorf("%s requires a code owner's review, and its CODEOWNERS read is %q, unread %q (%v); want a read", repo, path, unread, err)
+	}
+}
+
+// seedLiveHeads writes the head rows of the five open pull requests of repo that GitHub's search
+// answers approved, as gh reads them, so the window reads them and the pass reads their files.
+func seedLiveHeads(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+	t.Helper()
+	body, err := exec.CommandContext(ctx, "gh", "pr", "list", "-R", repo, "--search", "review:approved", "--limit", "5",
+		"--json", "number,headRefOid,headRefName,baseRefName").Output()
+	if err != nil {
+		t.Fatalf("list %s's approved pull requests: %v", repo, err)
+	}
+	var pulls []struct {
+		Number  int    `json:"number"`
+		Head    string `json:"headRefOid"`
+		HeadRef string `json:"headRefName"`
+		BaseRef string `json:"baseRefName"`
+	}
+	if err := json.Unmarshal(body, &pulls); err != nil {
+		t.Fatalf("%s's approved pull requests: %s, %v", repo, body, err)
+	}
+	for _, p := range pulls {
+		head := PullRequestHead{Repo: repo, Number: p.Number, HeadSHA: p.Head, HeadRef: p.HeadRef, BaseRef: p.BaseRef, State: "open"}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("seed the head row of %s#%d: %v", repo, p.Number, err)
+		}
+	}
 }
 
 // liveStackSchema captures GitHub's GraphQL schema of a pull request's stack, which the list and
