@@ -69,7 +69,7 @@ func newReportWorld() *reportWorld {
 				"live":     nil,
 			}
 			if phase == "live" {
-				sample["live"] = map[string]any{"oldest_seconds": 30}
+				sample["live"] = map[string]any{"count": 120, "pending": 3, "oldest_seconds": 30}
 			}
 			w.samples = append(w.samples, sample)
 		}
@@ -152,8 +152,14 @@ func TestAHealthyRunPassesEveryVerdictWithItsFigures(t *testing.T) {
 			t.Errorf("%s reads %v, want PASS", name, verdicts[name])
 		}
 	}
-	if got := len(written["lag_curve"].([]any)); got != 44 {
+	curve := written["lag_curve"].([]any)
+	if got := len(curve); got != 44 {
 		t.Errorf("the lag curve holds %d points, want every sample's 44", got)
+	}
+	// The live snapshot is load.sh's whole object, as the sampler wrote it.
+	live, _ := curve[len(curve)-1].(map[string]any)["live"].(map[string]any)
+	if live["count"] != float64(120) || live["pending"] != float64(3) || live["oldest_seconds"] != float64(30) {
+		t.Errorf("the last point's live snapshot is %v, want count 120, pending 3 and oldest_seconds 30", live)
 	}
 }
 
