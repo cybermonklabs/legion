@@ -98,10 +98,13 @@ func TestTheDelayProxyAddsItsRoundTripAndKeepsOrder(t *testing.T) {
 	}
 }
 
-// While it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with
+// Once it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with
 // its subject and the time it read it, and the time it read the server's message to the publish's
-// reply subject where one came, however the protocol's lines and payloads split across reads; a
-// publish with no reply keeps no reply time, and nothing before Record or after Take is kept.
+// reply subject where one came, with that message's header status where it has one, as a direct
+// get of a missing key answers 404; however the protocol's lines, headers and payloads split across
+// reads; a publish with no reply keeps no reply time, and nothing before Record is kept. Take hands
+// the requests over and the proxy goes on recording; it holds back a request still awaiting its
+// answer, and every later one, until the answer comes or the wait passes, unless asked for all.
 func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 	t.Parallel()
 	answered := make(chan struct{})
@@ -124,6 +127,12 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 				_, _ = io.WriteString(conn, "MSG _INBOX.fan")
 				time.Sleep(10 * time.Millisecond)
 				_, _ = io.WriteString(conn, ".2 9 8\r\n{\"ok\":1}\r\n")
+			case strings.HasPrefix(line, "PUB $JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0 "):
+				_, _ = lines.ReadString('\n')
+				// A missing key's answer, its header split mid-status.
+				_, _ = io.WriteString(conn, "HMSG _INBOX.fan.3 9 34 34\r\nNATS/1.0 4")
+				time.Sleep(10 * time.Millisecond)
+				_, _ = io.WriteString(conn, "04 Message Not Found\r\n\r\n\r\n")
 			case strings.HasPrefix(line, "PUB done"):
 				_, _ = lines.ReadString('\n')
 				close(answered)
@@ -169,26 +178,47 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 		t.Fatalf("the second answer is %q, %v", line, err)
 	}
 	_, _ = replies.ReadString('\n')
-	requests := proxy.Take()
+	write("PUB $JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0 _INBOX.fan.3 0\r\n\r\n")
+	if line, err := replies.ReadString('\n'); err != nil || line != "HMSG _INBOX.fan.3 9 34 34\r\n" {
+		t.Fatalf("the third answer is %q, %v", line, err)
+	}
+	for range 3 {
+		_, _ = replies.ReadString('\n')
+	}
+	write("PUB $JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.unanswered _INBOX.fan.4 0\r\n\r\n")
+	time.Sleep(50 * time.Millisecond)
+	held := proxy.Take(false)
 	write("PUB done 0\r\n\r\n")
 	<-answered
-	if more := proxy.Take(); len(more) != 0 {
-		t.Errorf("after Take the proxy kept %+v", more)
+	time.Sleep(50 * time.Millisecond)
+	rest := proxy.Take(true)
+	subjectsOf := func(requests []ProxyRequest) []string {
+		var subjects []string
+		for _, r := range requests {
+			subjects = append(subjects, r.Subject)
+		}
+		return subjects
 	}
-	var subjects []string
+	if got, want := subjectsOf(held), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}; !slices.Equal(got, want) {
+		t.Errorf("a Take while notifications.mailbox.s1 awaits its answer handed over %v, want what precedes it %v", got, want)
+	}
+	requests := append(held, rest...)
 	for _, r := range requests {
-		subjects = append(subjects, r.Subject)
 		if r.ReadAt.Before(start) {
 			t.Errorf("%s was read at %s, before the recording began at %s", r.Subject, r.ReadAt, start)
 		}
 	}
-	if want := []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}; !slices.Equal(subjects, want) {
-		t.Fatalf("the proxy recorded %v, want %v", subjects, want)
+	if got, want := subjectsOf(requests), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0", "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.unanswered", "done"}; !slices.Equal(got, want) {
+		t.Fatalf("the proxy recorded %v across its two Takes, want %v", got, want)
 	}
-	for i, wantReply := range []bool{true, false, true} {
+	for i, want := range []struct {
+		reply  bool
+		status string
+	}{{true, ""}, {false, ""}, {true, ""}, {true, "404"}} {
 		r := requests[i]
-		if (r.ReplyAt != nil) != wantReply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) {
-			t.Errorf("%s: reply at %v after read at %s, want a reply %t", r.Subject, r.ReplyAt, r.ReadAt, wantReply)
+		if (r.ReplyAt != nil) != want.reply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) || r.ReplyStatus != want.status {
+			t.Errorf("%s: reply at %v after read at %s with status %q, want a reply %t with status %q", r.Subject, r.ReplyAt, r.ReadAt, r.ReplyStatus, want.reply, want.status)
 		}
 	}
 	if !requests[0].ReadAt.Before(requests[2].ReadAt) {

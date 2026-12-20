@@ -78,13 +78,7 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 	if err != nil {
 		return nil, err
 	}
-	notifications := topology.Store{Stream: &nats.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  nativeaccounts.NotificationsSubjects(),
-		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
-		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
-		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
-	}}
+	notifications := topology.Store{Stream: new(nativeNotificationsConfig(limits, identity))}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: mailboxIdentity}
 	mailboxes.Stream.MaxBytes = limits.Mailboxes
@@ -159,6 +153,21 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return changes, err
 	}
 	return changes, nil
+}
+
+// nativeNotificationsConfig is ENVOY_NOTIFICATIONS as the run provisions it, of identity: the
+// subjects of the provisioning table's row, kept for the delivery duplicate window, discarding new
+// writes at its byte limit, and refusing every delete and purge of a message and every message
+// TTL, so that no writer, fan-out among them, removes a source a reader still owes.
+func nativeNotificationsConfig(limits NativeStreamLimits, identity string) nats.StreamConfig {
+	return nats.StreamConfig{
+		Name:      bus.Stream,
+		Subjects:  nativeaccounts.NotificationsSubjects(),
+		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
+		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
+		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
+		DenyDelete: true, DenyPurge: true, AllowMsgTTL: false,
+	}
 }
 
 // nativeAPI asks the raw JetStream API, whose source configuration includes fields nats.go cannot

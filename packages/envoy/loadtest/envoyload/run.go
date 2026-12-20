@@ -100,12 +100,14 @@ type RunFile struct {
 
 // RunNative is a native run's arm: its layout and partition count, and how many of fan-out's
 // replicas it stops once they are all ready, before its first phase. GateOnly, which only the
-// render stages (-gate-only), stops the run once every NATS pod is up and reached, before any
-// phase.
+// render stages (-gate-only), stops the run once every NATS server serves and is reached, before
+// any phase. RouteRoundTrip, which only the render stages, is production's route round trip, which
+// the run adds on each route of its cluster.
 type RunNative struct {
 	NativeSetup     `yaml:",inline"`
-	StoppedReplicas int  `yaml:"stopped_replicas"`
-	GateOnly        bool `yaml:"gate_only,omitempty"`
+	StoppedReplicas int                 `yaml:"stopped_replicas"`
+	GateOnly        bool                `yaml:"gate_only,omitempty"`
+	RouteRoundTrip  *ProductionRouteRTT `yaml:"route_round_trip,omitempty"`
 }
 
 // RunMeasuredProfiles is a measured profiles file as the render staged it: the name it was given,
@@ -381,6 +383,7 @@ type EffectiveNative struct {
 	Settings        NativeSettings
 	NATSVersion     string
 	GateOnly        bool
+	RouteRTT        *ProductionRouteRTT
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its

@@ -2,13 +2,11 @@ package envoyload
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -368,120 +366,118 @@ func TestAReplicaSupervisorStartsItsProgramOnRequestAndEndsItOnTerm(t *testing.T
 	}
 }
 
-// nodeHTTPRequest posts command, with body where it is not nil, to the control of url and reads
-// the answer.
-func nodeHTTPRequest(t *testing.T, url, command string, body []byte) nodeAnswer {
+// nodeTestProxyTarget is a listener that sends each line its one connection reads to got, and
+// skips the payload line of a PUB.
+func nodeTestProxyTarget(t *testing.T) (string, <-chan string) {
 	t.Helper()
-	resp, err := http.Post(url+"/"+command, "application/json", bytes.NewReader(body))
+	target, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answer nodeAnswer
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatalf("%s answers %d %q: %v", command, resp.StatusCode, raw, err)
-	}
-	if answer.Command != command {
-		t.Fatalf("%s answers command %q", command, answer.Command)
-	}
-	return answer
+	t.Cleanup(func() { _ = target.Close() })
+	got := make(chan string, 4)
+	go func() {
+		conn, err := target.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		lines := bufio.NewReader(conn)
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				return
+			}
+			got <- strings.TrimSpace(line)
+			if strings.HasPrefix(line, "PUB ") {
+				_, _ = lines.ReadString('\n')
+			}
+		}
+	}()
+	return target.Addr().String(), got
 }
 
-// A NATS server in a pod of its own is controlled over its supervisor's HTTP port, with the same
-// commands and answers as through a control directory: a files request writes the driver's config
-// and auth files under the supervisor's files directory, mode 0600, and refuses a path that leaves
-// it; the server starts on a restart with the files written; reload signals it, read-cgroup reads
-// its container, kill ends it; and stop-supervisor ends the control after answering.
-func TestANodeSupervisorServesItsCommandsOverHTTP(t *testing.T) {
+// A NATS server's supervisor starts the route delay proxy its proxy file names with the server's
+// first start, so a peer's route that dials the proxy reaches the server's cluster port at the
+// file's round trip. A route speaks no client protocol, so the proxy keeps no request.
+func TestANATSServersSupervisorRelaysItsRoutesThroughItsDelayProxy(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	cgroup := t.TempDir()
-	writeTestFiles(t, cgroup, map[string][]byte{
-		"memory.current": capturedBytes(t, "node/memory.current"),
-		"memory.stat":    capturedBytes(t, "node/memory.stat"),
-		"memory.max":     []byte("34359738368\n"),
-		"cpu.max":        []byte("500000 100000\n"),
-		"cpu.stat":       []byte("usage_usec 900\n"),
+	target, got := nodeTestProxyTarget(t)
+	dir := t.TempDir()
+	listen := freeLoopbackAddr(t)
+	writeTestFiles(t, dir, map[string][]byte{
+		routeProxyFile: []byte(`{"round_trip_ms":40,"cluster":true,"routes":[{"server":"nats-0","listen":"` + listen + `","target":"` + target + `"}]}`),
 	})
-	files := t.TempDir()
-	out := &nodeTestOutput{}
-	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", `echo "config $(cat ` + filepath.Join(files, "nats-0.conf") + `)"; ` + nodeStandIn},
-		Stdout: out, Stderr: out, Grace: 10 * time.Second, CgroupDir: cgroup, FilesDir: files}
-	t.Cleanup(func() { _, _ = s.Shutdown(context.Background()) })
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", nodeStandIn}, ProxyFile: filepath.Join(dir, routeProxyFile), Grace: time.Second}
+	t.Cleanup(func() {
+		_, _ = s.Shutdown(context.Background())
+		s.closeProxies()
+	})
+	if started, _ := s.do(ctx, "start", nil); started.Error != "" || !started.Running {
+		t.Fatalf("start answers %+v", started)
+	}
+	route, err := net.Dial("tcp", listen)
 	if err != nil {
+		t.Fatalf("the route proxy does not listen once the server started: %v", err)
+	}
+	defer route.Close()
+	sent := time.Now()
+	if _, err := io.WriteString(route, "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	served := make(chan error, 1)
-	go func() { served <- s.serveHTTP(ctx, listener) }()
-	url := "http://" + listener.Addr().String()
-
-	if idle := nodeHTTPRequest(t, url, "status", nil); idle.Error != "" || idle.Running {
-		t.Errorf("status before any start answers %+v, want no server running", idle)
-	}
-	written := nodeHTTPRequest(t, url, "files", []byte(`{"files":{"nats-0.conf":"port: 4222","auth/users.conf":"users: []"}}`))
-	if written.Error != "" {
-		t.Fatalf("files answers %+v", written)
-	}
-	for name, want := range map[string]string{"nats-0.conf": "port: 4222", "auth/users.conf": "users: []"} {
-		info, err := os.Stat(filepath.Join(files, name))
-		data, readErr := os.ReadFile(filepath.Join(files, name))
-		if err != nil || readErr != nil || string(data) != want || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s holds %q (%v, %v), want %q at mode 0600", name, data, err, readErr, want)
-		}
-	}
-	for _, escape := range []string{`{"files":{"../outside.conf":"x"}}`, `{"files":{"/etc/outside.conf":"x"}}`, `not json`} {
-		if refused := nodeHTTPRequest(t, url, "files", []byte(escape)); refused.Error == "" {
-			t.Errorf("files %s answers %+v, want a refusal", escape, refused)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(files), "outside.conf")); err == nil {
-		t.Error("a files request wrote outside the files directory")
-	}
-
-	started := nodeHTTPRequest(t, url, "restart", nil)
-	if started.Error != "" || !started.Running || started.PID == 0 {
-		t.Fatalf("restart answers %+v, want the server running", started)
-	}
-	testwait.Eventually(t, "the server to read its config", func() bool { return out.lines("config port: 4222") == 1 })
-	testwait.Eventually(t, "the server to start", func() bool { return out.lines("ready") == 1 })
-	if reloaded := nodeHTTPRequest(t, url, "reload", nil); reloaded.Error != "" {
-		t.Fatalf("reload answers %+v", reloaded)
-	}
-	testwait.Eventually(t, "the server to see SIGHUP", func() bool { return out.lines("hup") == 1 })
-	read := nodeHTTPRequest(t, url, "read-cgroup", nil)
-	if c := read.Cgroup; read.Error != "" || read.Proc == nil || c == nil || c.MemoryMax == nil || *c.MemoryMax != "34359738368" ||
-		c.CPUMax == nil || c.CPUMax.QuotaUsec == nil || *c.CPUMax.QuotaUsec != 500000 {
-		t.Errorf("read-cgroup answers %s, want the container's 32 GiB and 5 CPUs and the server's proc", workloadRaw(read))
-	}
-	killed := nodeHTTPRequest(t, url, "kill", nil)
-	if killed.Error != "" || killed.Running || killed.Exit == nil || killed.Exit.Signal == nil || *killed.Exit.Signal != syscall.SIGKILL.String() {
-		t.Errorf("kill answers %s, want the server killed by SIGKILL", workloadRaw(killed))
-	}
-	if unknown := nodeHTTPRequest(t, url, "explode", nil); unknown.Error == "" {
-		t.Errorf("an unknown command answers %+v, want a refusal", unknown)
-	}
-	if end := nodeHTTPRequest(t, url, "stop-supervisor", nil); end.Error != "" {
-		t.Errorf("stop-supervisor answers %+v", end)
-	}
 	select {
-	case err := <-served:
-		if err != nil {
-			t.Errorf("the control ended with %v", err)
+	case line := <-got:
+		if line != "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0" {
+			t.Errorf("the cluster port read %q", line)
+		}
+		if took := time.Since(sent); took < 20*time.Millisecond {
+			t.Errorf("the route's bytes crossed in %s, want at least half of the 40ms round trip", took)
 		}
 	case <-ctx.Done():
-		t.Fatal("the control did not end after stop-supervisor")
+		t.Fatal("nothing crossed the route proxy")
+	}
+	if taken, _ := s.do(ctx, "take-requests", nil); taken.Error != "" || len(taken.Requests) != 0 {
+		t.Errorf("take-requests answers %s, want no request of a route", workloadRaw(taken))
+	}
+}
+
+// A replica's proxy file that says to record has its proxies keep each publish from the program's
+// first start, so the run's trace begins with fan-out's first request.
+func TestAReplicasProxiesRecordFromItsFirstStart(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	target, got := nodeTestProxyTarget(t)
+	dir := t.TempDir()
+	listen := freeLoopbackAddr(t)
+	writeTestFiles(t, dir, map[string][]byte{
+		"env":        []byte(`{}`),
+		"proxy.json": []byte(`{"round_trip_ms":4,"record":true,"routes":[{"server":"nats-0","listen":"` + listen + `","target":"` + target + `"}]}`),
+	})
+	program := `exec 3<>/dev/tcp/` + strings.Replace(listen, ":", "/", 1) + `; printf 'PUB $KV.envoy_fanout.owner.0 0\r\n\r\n' >&3; sleep 30`
+	s := &NodeSupervisor{Args: []string{"/bin/bash", "-c", program}, EnvFile: filepath.Join(dir, "env"), ProxyFile: filepath.Join(dir, "proxy.json"), Grace: time.Second}
+	t.Cleanup(func() {
+		_, _ = s.Shutdown(context.Background())
+		s.closeProxies()
+	})
+	if started, _ := s.do(ctx, "start", nil); started.Error != "" || !started.Running {
+		t.Fatalf("start answers %+v", started)
+	}
+	select {
+	case <-got:
+	case <-ctx.Done():
+		t.Fatal("no publish crossed the proxy")
+	}
+	taken, _ := s.do(ctx, "take-requests", nil)
+	if taken.Error != "" || len(taken.Requests) != 1 || taken.Requests[0].Subject != "$KV.envoy_fanout.owner.0" {
+		t.Errorf("take-requests answers %s, want the publish the program made at its start", workloadRaw(taken))
 	}
 }
 
 // A replica's supervisor puts a delay proxy between its program and each NATS server that its
 // proxy file names, started with the program's first start at the file's round trip; the program
-// dials the proxy's address. A record-requests request starts keeping each publish through every
-// proxy, and take-requests answers them, each naming its server, in the order they were read.
+// dials the proxy's address. take-all-requests answers each publish the proxies kept, the one still
+// awaiting its answer too, each naming its server, in the order they were read.
 func TestAReplicaSupervisorRelaysItsProgramThroughDelayProxies(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -513,7 +509,7 @@ func TestAReplicaSupervisorRelaysItsProgramThroughDelayProxies(t *testing.T) {
 	proxyListen := freeLoopbackAddr(t)
 	writeTestFiles(t, dir, map[string][]byte{
 		"env":        []byte(`{}`),
-		"proxy.json": []byte(`{"round_trip_ms":40,"routes":[{"server":"nats-0","listen":"` + proxyListen + `","target":"` + target.Addr().String() + `"}]}`),
+		"proxy.json": []byte(`{"round_trip_ms":40,"record":true,"routes":[{"server":"nats-0","listen":"` + proxyListen + `","target":"` + target.Addr().String() + `"}]}`),
 	})
 	// The program connects to the proxy and publishes once the trigger file exists.
 	trigger := filepath.Join(dir, "trigger")
@@ -534,9 +530,6 @@ func TestAReplicaSupervisorRelaysItsProgramThroughDelayProxies(t *testing.T) {
 	if started := request("start"); started.Error != "" || !started.Running {
 		t.Fatalf("start answers %+v", started)
 	}
-	if recording := request("record-requests"); recording.Error != "" {
-		t.Fatalf("record-requests answers %+v", recording)
-	}
 	sent := time.Now()
 	if err := os.WriteFile(trigger, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -552,13 +545,13 @@ func TestAReplicaSupervisorRelaysItsProgramThroughDelayProxies(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no publish crossed the proxy")
 	}
-	taken := request("take-requests")
+	taken := request("take-all-requests")
 	if taken.Error != "" || len(taken.Requests) != 1 || taken.Requests[0].Server != "nats-0" ||
 		taken.Requests[0].Subject != "$JS.API.STREAM.INFO.ENVOY_MAILBOXES" || taken.Requests[0].ReadAt.Before(sent.Add(-time.Second)) {
 		t.Errorf("take-requests answers %s, want the one publish through nats-0's proxy", workloadRaw(taken))
 	}
-	if again := request("take-requests"); again.Error != "" || len(again.Requests) != 0 {
-		t.Errorf("a second take answers %s, want nothing kept after the first", workloadRaw(again))
+	if again := request("take-all-requests"); again.Error != "" || len(again.Requests) != 0 {
+		t.Errorf("a second take answers %s, want nothing kept but what the first took", workloadRaw(again))
 	}
 }
 

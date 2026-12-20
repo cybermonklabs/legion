@@ -90,53 +90,43 @@ func (k *launchTestKubectl) run(ctx context.Context, stdin []byte, args ...strin
 
 // The launcher reads production's spread and NATS version first, and writes them under the run's
 // cluster folder before it submits anything; where production serves another version than the
-// run's, or its servers or listeners stand in other zones than the rendered Jobs, it refuses and
-// submits nothing. It then submits the four Jobs together, reads each Job's admission and its pod's
-// Ready time, node and zone until every one is Ready, and writes them under the run's cluster
-// folder, where the driver reads them into the record. Where a Job is not admitted within the
-// bound, it still writes what it read, says the run was not within the bound, and fails naming
-// that Job.
-func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
+// run's, it refuses and submits nothing. It then submits the run's one Job, reads its admission and
+// its pod's Ready time, node, the node's zone, class and machine type until the pod is Ready, and
+// writes them under the run's cluster folder, where the driver reads them into the record. Where
+// the Job is not admitted within the bound, it still writes what it read, says the run was not
+// within the bound, and fails naming the Job.
+func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	manifest, err := RenderJobManifest(nativeTestOptions(t, nativeTestRunFiles[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver := "envoy-harness-job-test-1-x7k2p"
-	names := []string{driver}
-	for _, server := range jobServers {
-		names = append(names, nativeNATSJobPrefix("job-test-1", server)+"x7k2p")
-	}
-	rigZones := []string{"us-west1-b", "us-west1-c", "us-west1-b", "us-west1-a"}
-	zones := map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b"}
-	for i, name := range names {
-		zones[name+"-node"] = rigZones[i]
-	}
+	name := "envoy-harness-job-test-1-x7k2p"
+	zones := map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b", name + "-node": "us-west1-b"}
 	served := "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:" + strings.Repeat("fa", 32)
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	at := time.Now().UTC().Add(-2 * time.Second).Truncate(time.Second)
 	for _, row := range []struct {
 		name      string
 		image     string
-		admitted  []string
-		within    bool
+		admitted  bool
 		wantError string
 	}{
-		{"every Job admitted and Ready", served, names, true, ""},
-		{"nats-2 never admitted", served, names[:3], false, names[3]},
-		{"production serves another version", "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:" + strings.Repeat("fa", 32), nil, false, "2.15.4"},
+		{"the Job admitted and Ready", served, true, ""},
+		{"the Job never admitted", served, false, name},
+		{"production serves another version", "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:" + strings.Repeat("fa", 32), false, "2.15.4"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}, podReads: map[string]int{},
 				production: &productionTestKubectl{natsImage: row.image, zones: zones}}
-			go func() {
-				time.Sleep(50 * time.Millisecond)
-				kubectl.mu.Lock()
-				defer kubectl.mu.Unlock()
-				for i, name := range row.admitted {
-					kubectl.admit[name], kubectl.ready[name] = at.Add(time.Duration(i)*time.Second), at.Add(time.Duration(10+i)*time.Second)
-				}
-			}()
+			if row.admitted {
+				go func() {
+					time.Sleep(50 * time.Millisecond)
+					kubectl.mu.Lock()
+					defer kubectl.mu.Unlock()
+					kubectl.admit[name], kubectl.ready[name] = at, at.Add(time.Second)
+				}()
+			}
 			store := newMemoryStore()
 			var bucket, prefix string
 			record, err := LaunchJobs(ctx, LaunchOptions{Manifest: []byte(manifest), Kubectl: kubectl.run,
@@ -148,17 +138,17 @@ func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
 			if row.wantError != "" && (err == nil || !strings.Contains(err.Error(), row.wantError)) {
 				t.Errorf("the launch answers %v, want a failure naming %s", err, row.wantError)
 			}
-			if row.admitted == nil {
+			if row.image != served {
 				if len(kubectl.created) != 0 || len(store.names()) != 0 {
 					t.Errorf("a refused launch created %v and wrote %v", kubectl.created, store.names())
 				}
 				return
 			}
-			if !slices.Equal(kubectl.created, names) {
-				t.Errorf("the launcher created %v, want the driver's Job and each NATS Job, %v", kubectl.created, names)
+			if !slices.Equal(kubectl.created, []string{name}) {
+				t.Errorf("the launcher created %v, want the run's one Job %s", kubectl.created, name)
 			}
 			if p, c := slices.Index(kubectl.calls, "production"), slices.Index(kubectl.calls, "create"); p < 0 || c < 0 || p > c {
-				t.Errorf("the launcher's calls are %v, want production read before the first create", kubectl.calls)
+				t.Errorf("the launcher's calls are %v, want production read before the create", kubectl.calls)
 			}
 			if bucket != "example-bucket" || prefix != ClusterPrefix("folder", "job-test-1") {
 				t.Errorf("the launcher wrote to %s/%s, want the run's cluster folder", bucket, prefix)
@@ -174,29 +164,30 @@ func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
 			if err := readJSON(ctx, store.at(prefix), admissionObject, "", &written); err != nil {
 				t.Fatal(err)
 			}
-			if written.WithinBound != row.within || record.WithinBound != row.within || written.BoundS != 0.4 || len(written.Jobs) != 4 {
-				t.Fatalf("the launcher wrote %s, want within_bound %t for four Jobs", workloadRaw(written), row.within)
+			if written.WithinBound != row.admitted || record.WithinBound != row.admitted || written.BoundS != 0.4 || len(written.Jobs) != 1 {
+				t.Fatalf("the launcher wrote %s, want within_bound %t for one Job", workloadRaw(written), row.admitted)
 			}
-			for i, job := range written.Jobs {
-				if want := append([]string{"driver"}, jobServers...)[i]; job.Name != names[i] || job.Role != want || job.CreatedAt == nil {
-					t.Errorf("Job %d is %+v, want %s's of role %s", i, job, names[i], want)
-				}
-				admittedNow := slices.Contains(row.admitted, job.Name)
-				if admittedNow != (job.AdmittedAt != nil && job.ReadyAt != nil) {
-					t.Errorf("%s's admission is %+v", job.Name, job)
-				}
-				if admittedNow && (!job.AdmittedAt.Equal(at.Add(time.Duration(i)*time.Second)) || !job.ReadyAt.Equal(at.Add(time.Duration(10+i)*time.Second)) ||
-					job.Pod != job.Name+"-pod" || job.Node != job.Name+"-node" || job.Zone != rigZones[i]) {
-					t.Errorf("%s's times and place are %+v, want node %s in %s", job.Name, job, job.Name+"-node", rigZones[i])
-				}
+			job := written.Jobs[0]
+			if job.Name != name || job.Role != "driver" || job.CreatedAt == nil {
+				t.Errorf("the Job is %+v, want %s's", job, name)
+			}
+			if row.admitted != (job.AdmittedAt != nil && job.ReadyAt != nil) {
+				t.Errorf("%s's admission is %+v", job.Name, job)
+			}
+			if row.admitted && (!job.AdmittedAt.Equal(at) || !job.ReadyAt.Equal(at.Add(time.Second)) || job.Pod != name+"-pod" || job.Node != name+"-node" ||
+				job.Zone != "us-west1-b" || job.ComputeClass != "build-nosandbox-c4d" || job.MachineType != "c4d-highmem-32") {
+				t.Errorf("%s's times and place are %s, want node %s of class build-nosandbox-c4d and machine type c4d-highmem-32", job.Name, workloadRaw(job), name+"-node")
 			}
 			raw, err := json.Marshal(written)
-			if err != nil || !strings.Contains(string(raw), `"admitted_at"`) {
+			if err != nil || !strings.Contains(string(raw), `"admitted_at"`) || !strings.Contains(string(raw), `"machine_type"`) {
 				t.Errorf("the admission record encodes as %s (%v)", raw, err)
 			}
 		})
 	}
 	if _, err := LaunchJobs(ctx, LaunchOptions{Manifest: []byte("kind: Job\n")}); err == nil {
 		t.Error("a manifest with no driver's Job launches")
+	}
+	if _, err := LaunchJobs(ctx, LaunchOptions{Manifest: []byte(manifest + "---\n" + manifest)}); err == nil {
+		t.Error("a manifest of two Jobs launches")
 	}
 }

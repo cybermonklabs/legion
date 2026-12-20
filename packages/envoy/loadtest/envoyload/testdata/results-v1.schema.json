@@ -796,21 +796,71 @@
       }
     },
     "cluster": {
+      "$comment": "A native run's section is there from its start (native_jobs) and holds what the run read before any failure, so its NATS version and config come only once the cluster was prepared.",
       "type": "object",
-      "required": [
-        "nats_server_version",
-        "chart_archive",
-        "config_sha256",
-        "servers",
-        "accounts",
-        "streams"
-      ],
+      "required": ["chart_archive", "servers", "accounts", "streams"],
+      "if": { "required": ["native_jobs"] },
+      "else": { "required": ["nats_server_version", "config_sha256"] },
       "properties": {
         "nats_server_version": { "type": "string", "minLength": 1 },
         "native_jobs": { "$ref": "#/$defs/native_jobs" },
         "fanout_max_unsettled": {
           "$comment": "A native run's: for each partition, by its number, the largest count of unsettled sources any replica's counts line reported for it (fanoutproto's max_unsettled); null where fan-out reported none.",
-          "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }]
+          "$ref": "#/$defs/partition_maxima"
+        },
+        "fanout_max_commits_per_second": {
+          "$comment": "A native run's: for each partition, the largest commit rate any replica's counts line reported for it (max_commits_per_second); null where fan-out reported none.",
+          "$ref": "#/$defs/partition_maxima"
+        },
+        "fanout_max_live_nonces": {
+          "$comment": "A native run's: for each partition, the largest count of live nonce keys any replica's counts line reported for it (max_live_nonces); null where fan-out reported none.",
+          "$ref": "#/$defs/partition_maxima"
+        },
+        "fanout_max_nonce_markers": {
+          "$comment": "A native run's: for each partition, the largest count of nonce purge markers any replica's counts line reported for it (max_nonce_markers); null where fan-out reported none.",
+          "$ref": "#/$defs/partition_maxima"
+        },
+        "fanout_start": {
+          "$comment": "A native run's trace of each slot's first acquisition at its start: when every slot of the arm held its owner key, its copy fence and a partition's mailbox fence (null where the ready timeout passed first), each key and fence still missing then, the owner keys as last read, and each replica's requests from its program's first start.",
+          "type": "object",
+          "required": ["acquired_at", "missing", "owners", "requests"],
+          "properties": {
+            "acquired_at": { "$ref": "#/$defs/nullable_time" },
+            "missing": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "owners": { "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "string" } }] },
+            "requests": { "$ref": "#/$defs/replica_requests" }
+          }
+        },
+        "fanout_requests": {
+          "$comment": "A native run's trace of every request each fan-out replica sent through its delay proxies from its program's first start to the run's end, kept beside the record as the artifact it names (one JSON object a line, gzip, each a replica_requests request with its replica), with the run's arm, how many requests it holds, and how many name envoy_admission, which must be 0: each one fails the run.",
+          "type": "object",
+          "required": ["layout", "artifact", "requests", "admission_requests"],
+          "properties": {
+            "layout": { "enum": ["scan", "router"] },
+            "artifact": { "type": "string", "minLength": 1 },
+            "requests": { "$ref": "#/$defs/count" },
+            "admission_requests": { "$ref": "#/$defs/count" }
+          }
+        },
+        "native_setup": {
+          "$comment": "A native run's provisioning: the arm's layout and partitions, the byte limits and changes it applied, the configuration of the two streams fan-out writes as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS.",
+          "type": "object",
+          "required": ["layout", "partitions", "stream_limits", "changes", "streams", "fanout_grant"],
+          "properties": {
+            "layout": { "enum": ["scan", "router"] },
+            "partitions": { "type": "integer", "minimum": 1 },
+            "stream_limits": { "type": "object" },
+            "changes": { "type": ["array", "null"] },
+            "streams": { "type": "object", "additionalProperties": { "type": "object" } },
+            "fanout_grant": {
+              "type": "object",
+              "required": ["publish", "subscribe"],
+              "properties": {
+                "publish": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                "subscribe": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
         },
         "chart_archive": {
           "type": "object",
@@ -860,14 +910,70 @@
         }
       }
     },
+    "partition_maxima": {
+      "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }]
+    },
     "native_jobs": {
-      "$comment": "A native run's four Jobs: the bound the driver waited for every NATS pod's address from wait_from, the round trip each fan-out replica's delay proxy added between fan-out and each NATS server, each NATS pod's address as the driver read it with the log it uploaded at its supervisor's stop (null before it or where it uploaded none), production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve and Jobs that do not stand in production's zones), whether the run was gate-only, each reach of a NATS pod's client, cluster and control address from the driver and from each replica's supervisor, through its delay proxy and directly (reach; a gate-only run's), and the launcher's record of each Job's admission, its first pod's Ready time, node and zone (null where the run's cluster folder holds none).",
+      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: the round trip each fan-out replica's delay proxy adds between fan-out and each NATS server; production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its delay proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class and machine type (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
       "type": "object",
-      "required": ["wait_bound_s", "wait_from", "fanout_nats_round_trip_ms", "pods", "production", "gate_only", "reach", "admission"],
+      "required": ["fanout_nats_round_trip_ms", "production_route_rtt", "routes", "pod", "production", "gate_only", "reach", "admission"],
       "properties": {
-        "wait_bound_s": { "type": "number", "minimum": 0 },
-        "wait_from": { "$ref": "#/$defs/time" },
         "fanout_nats_round_trip_ms": { "type": "number", "minimum": 0 },
+        "production_route_rtt": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["read_at", "metric", "window", "query", "servers", "links"],
+              "properties": {
+                "read_at": { "$ref": "#/$defs/time" },
+                "metric": { "type": "string", "minLength": 1 },
+                "window": { "type": "string", "minLength": 1 },
+                "query": { "type": "string", "minLength": 1 },
+                "servers": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+                "links": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["from", "to", "from_pod", "to_pod", "to_zone", "round_trip_ms"],
+                    "properties": {
+                      "from": { "type": "string", "minLength": 1 },
+                      "to": { "type": "string", "minLength": 1 },
+                      "from_pod": { "type": "string", "minLength": 1 },
+                      "to_pod": { "type": "string", "minLength": 1 },
+                      "to_zone": { "type": "string", "minLength": 1 },
+                      "round_trip_ms": { "type": "number", "exclusiveMinimum": 0 }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["server", "remote", "rtt", "rtt_ms", "read_at"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "remote": { "type": "string" },
+              "rtt": { "type": "string" },
+              "rtt_ms": { "type": "number", "minimum": 0 },
+              "read_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "pod": {
+          "type": "object",
+          "required": ["name", "uid", "node", "job"],
+          "properties": {
+            "name": { "type": "string" },
+            "uid": { "type": "string" },
+            "node": { "type": "string" },
+            "job": { "type": "string" }
+          }
+        },
         "production": {
           "oneOf": [
             { "type": "null" },
@@ -892,46 +998,12 @@
             "properties": {
               "from": { "type": "string", "minLength": 1 },
               "server": { "type": "string", "minLength": 1 },
-              "port": { "enum": ["client", "client_via_proxy", "cluster", "control"] },
+              "port": { "enum": ["client", "client_via_proxy", "cluster", "cluster_via_proxy", "control"] },
               "address": { "type": "string", "minLength": 1 },
               "at": { "$ref": "#/$defs/time" },
               "ok": { "type": "boolean" },
               "ms": { "type": "number", "minimum": 0 },
               "error": { "type": "string" }
-            }
-          }
-        },
-        "pods": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "server",
-              "job",
-              "pod_name",
-              "pod_uid",
-              "pod_ip",
-              "control_port",
-              "nats_server_sha256",
-              "nats_server_version",
-              "container_started_at",
-              "written_at",
-              "address_read_at",
-              "log"
-            ],
-            "properties": {
-              "server": { "type": "string", "minLength": 1 },
-              "job": { "type": "string", "minLength": 1 },
-              "pod_name": { "type": "string" },
-              "pod_uid": { "type": "string", "minLength": 1 },
-              "pod_ip": { "type": "string", "minLength": 1 },
-              "control_port": { "type": "integer", "minimum": 1 },
-              "nats_server_sha256": { "type": "string", "minLength": 1 },
-              "nats_server_version": { "type": "string", "minLength": 1 },
-              "container_started_at": { "$ref": "#/$defs/time" },
-              "written_at": { "$ref": "#/$defs/time" },
-              "address_read_at": { "$ref": "#/$defs/time" },
-              "log": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["object"], "properties": { "object": { "type": "string", "minLength": 1 } } }] }
             }
           }
         },
@@ -950,7 +1022,7 @@
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod", "node", "zone"],
+                    "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod", "node", "zone", "compute_class", "machine_type"],
                     "properties": {
                       "name": { "type": "string", "minLength": 1 },
                       "role": { "type": "string", "minLength": 1 },
@@ -959,7 +1031,9 @@
                       "ready_at": { "$ref": "#/$defs/nullable_time" },
                       "pod": { "type": "string" },
                       "node": { "type": "string" },
-                      "zone": { "type": "string" }
+                      "zone": { "type": "string" },
+                      "compute_class": { "type": "string" },
+                      "machine_type": { "type": "string" }
                     }
                   }
                 }
@@ -1857,13 +1931,14 @@
           "type": "boolean"
         },
         "partition_takeovers": {
-          "$comment": "A native run's: for each partition the kill affected, its liveness key's last renewal before the kill as the liveness stream's leader stored it and the replica that made it, its first copy after the kill as the mailbox stream's leader stored it, on a mailbox of any of its sessions, that the killed owner did not write under its own mailbox fence, and the time between them (null where the partition has no renewal or no such copy).",
+          "$comment": "A native run's: for each partition the kill affected, the liveness keys its first copy after the kill waits for (its own where the kill took its owner, the router's where the kill took the router), the latest last renewal among them before the kill as the liveness stream's leader stored it and the replica that made it, its first copy after the kill as the mailbox stream's leader stored it, on a mailbox of any of its sessions, that the killed owner did not write under its own mailbox fence, and the time between them (null where the partition has no renewal or no such copy).",
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["partition", "renewed_at", "renewed_by", "first_copy_at", "ms"],
+            "required": ["partition", "waits_for", "renewed_at", "renewed_by", "first_copy_at", "ms"],
             "properties": {
               "partition": { "type": "integer", "minimum": 0 },
+              "waits_for": { "type": "array", "items": { "type": "string", "minLength": 1 } },
               "renewed_at": { "$ref": "#/$defs/nullable_time" },
               "renewed_by": { "type": "string" },
               "first_copy_at": { "$ref": "#/$defs/nullable_time" },
@@ -1876,25 +1951,57 @@
           "type": ["number", "null"]
         },
         "takeover_requests": {
-          "$comment": "A native run's: for each replica that survived the kill, every request fan-out sent through its delay proxies from just before the kill to the end of the wait for the affected sessions' frames, in the order the proxy read them: the NATS server, the subject of each PUB or HPUB, when the proxy read it, and when it read the server's first message to its reply subject (null for none).",
+          "$comment": "A native run's: for each replica that survived the kill, every request fan-out sent through its delay proxies from just before the kill to the end of the wait for the affected sessions' frames, from the run's trace (cluster.fanout_requests).",
+          "$ref": "#/$defs/replica_requests"
+        },
+        "killed_keys": {
+          "$comment": "A native run's: for each liveness key whose holder the kill killed, the router's among them, its last renewal before the kill and the replica that made it, each survivor's first liveness read after the kill that the server answered 404 with the time its answer came, and the start of its takeover: a survivor's first request after the kill that reads or writes the slot's owner key (null where none came).",
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["replica", "requests"],
+            "required": ["key", "renewed_at", "renewed_by", "found_gone", "takeover_started_at", "taken_by"],
             "properties": {
-              "replica": { "type": "string", "minLength": 1 },
-              "requests": {
+              "key": { "type": "string", "minLength": 1 },
+              "renewed_at": { "$ref": "#/$defs/nullable_time" },
+              "renewed_by": { "type": "string" },
+              "found_gone": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["subject", "read_at", "reply_at"],
+                  "required": ["replica", "read_at", "reply_at"],
                   "properties": {
-                    "server": { "type": "string", "minLength": 1 },
-                    "subject": { "type": "string", "minLength": 1 },
+                    "replica": { "type": "string", "minLength": 1 },
                     "read_at": { "$ref": "#/$defs/time" },
                     "reply_at": { "$ref": "#/$defs/nullable_time" }
                   }
                 }
+              },
+              "takeover_started_at": { "$ref": "#/$defs/nullable_time" },
+              "taken_by": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "replica_requests": {
+      "$comment": "Requests of fan-out's replicas, by replica, in the order its proxies read them: the NATS server, the subject of each PUB or HPUB, when the proxy read it, when it read the server's first message to its reply subject (null for none) and that message's header status (a direct get of a missing key answers 404).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["replica", "requests"],
+        "properties": {
+          "replica": { "type": "string", "minLength": 1 },
+          "requests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["subject", "read_at", "reply_at"],
+              "properties": {
+                "server": { "type": "string", "minLength": 1 },
+                "subject": { "type": "string", "minLength": 1 },
+                "read_at": { "$ref": "#/$defs/time" },
+                "reply_at": { "$ref": "#/$defs/nullable_time" },
+                "reply_status": { "type": "string" }
               }
             }
           }

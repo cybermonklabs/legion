@@ -1,0 +1,222 @@
+package envoyload
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// fanoutTraceFile is the artifact beside the record that holds every request each fan-out replica
+// sent through its delay proxies, from its program's first start to the run's end, one JSON
+// TracedRequest a line, compressed, so that a long run's trace stays out of the record.
+const fanoutTraceFile = "fanout-requests.jsonl.gz"
+
+// fanoutTraceEvery is how often the driver takes the replicas' requests into the trace, which
+// bounds what each proxy holds between takes.
+const fanoutTraceEvery = 5 * time.Second
+
+// admissionName is the name no request of fan-out may carry: fan-out has no business with the
+// listener's admission bucket, so a trace with one fails the run.
+const admissionName = "envoy_admission"
+
+// TracedRequest is one line of the trace: a request and the replica whose proxy read it.
+type TracedRequest struct {
+	Replica string `json:"replica"`
+	ProxyRequest
+}
+
+// FanoutRequestTrace is the record's account of the trace (cluster.fanout_requests): the arm, the
+// artifact that holds the trace, how many requests it holds, and the check that none of them names
+// envoy_admission, which must count 0.
+type FanoutRequestTrace struct {
+	Layout            string `json:"layout"`
+	Artifact          string `json:"artifact"`
+	Requests          int    `json:"requests"`
+	AdmissionRequests int    `json:"admission_requests"`
+}
+
+// requestTrace writes the trace to its file as the driver takes the replicas' requests, and hands
+// the requests read since a window opened to whoever opened it (open), as a kill's takeover reads
+// the survivors'.
+type requestTrace struct {
+	// drainMu orders the takes, so each replica's batches reach the file in the order its proxies
+	// handed them over.
+	drainMu sync.Mutex
+
+	mu        sync.Mutex
+	file      *os.File
+	zip       *gzip.Writer
+	enc       *json.Encoder
+	requests  int
+	admission int
+	windows   map[*traceWindow]struct{}
+	err       error
+	stop      context.CancelFunc
+	stopped   chan struct{}
+}
+
+// traceWindow holds, by replica, the requests read at or after since.
+type traceWindow struct {
+	since    time.Time
+	requests map[string][]ProxyRequest
+}
+
+func newRequestTrace(path string) (*requestTrace, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	zip := gzip.NewWriter(file)
+	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}}, nil
+}
+
+// add writes replica's requests to the trace and to each open window they fall in.
+func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, r := range requests {
+		if err := t.enc.Encode(TracedRequest{Replica: replica, ProxyRequest: r}); err != nil {
+			return err
+		}
+		t.requests++
+		if strings.Contains(r.Subject, admissionName) {
+			t.admission++
+		}
+		for window := range t.windows {
+			if !r.ReadAt.Before(window.since) {
+				window.requests[replica] = append(window.requests[replica], r)
+			}
+		}
+	}
+	return nil
+}
+
+// open starts a window of the requests read from since on.
+func (t *requestTrace) open(since time.Time) *traceWindow {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	window := &traceWindow{since: since, requests: map[string][]ProxyRequest{}}
+	t.windows[window] = struct{}{}
+	return window
+}
+
+// close ends window and answers replicas' requests in it, in replicas' order.
+func (t *requestTrace) close(window *traceWindow, replicas []string) []takeoverRequests {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.windows, window)
+	taken := make([]takeoverRequests, 0, len(replicas))
+	for _, id := range replicas {
+		requests := nonNilSlice(window.requests[id])
+		slices.SortStableFunc(requests, func(a, b ProxyRequest) int { return a.ReadAt.Compare(b.ReadAt) })
+		taken = append(taken, takeoverRequests{Replica: id, Requests: requests})
+	}
+	return taken
+}
+
+// fail keeps the trace's first failed take, which the record reports at the run's end.
+func (t *requestTrace) fail(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.err == nil {
+		t.err = err
+	}
+}
+
+// startRequestTrace creates the run's trace file under the work directory and takes the started
+// replicas' requests into it every fanoutTraceEvery until finishRequestTrace.
+func (w *loadWorkload) startRequestTrace(ctx context.Context) error {
+	trace, err := newRequestTrace(filepath.Join(w.oc.WorkDir, fanoutTraceFile))
+	if err != nil {
+		return fmt.Errorf("load workload: the request trace: %w", err)
+	}
+	tickCtx, stop := context.WithCancel(ctx)
+	trace.stop, trace.stopped = stop, make(chan struct{})
+	w.native.trace = trace
+	go func() {
+		defer close(trace.stopped)
+		tick := time.NewTicker(fanoutTraceEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tickCtx.Done():
+				return
+			case <-tick.C:
+				if err := w.drainRequests(tickCtx, w.startedReplicas(), false); err != nil && tickCtx.Err() == nil {
+					trace.fail(err)
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+// drainRequests takes each of replicas' requests into the trace (take-requests, or
+// take-all-requests where all is set).
+func (w *loadWorkload) drainRequests(ctx context.Context, replicas []string, all bool) error {
+	trace := w.native.trace
+	trace.drainMu.Lock()
+	defer trace.drainMu.Unlock()
+	command := "take-requests"
+	if all {
+		command = "take-all-requests"
+	}
+	var errs []error
+	for _, id := range replicas {
+		answer, err := w.replicaRequest(ctx, id, command)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("load workload: fanoutproto %s: %s: %w", id, command, err))
+			continue
+		}
+		if err := trace.add(id, answer.Requests); err != nil {
+			errs = append(errs, fmt.Errorf("load workload: the request trace: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// takeWindow takes replicas' requests into the trace and answers those window holds.
+func (w *loadWorkload) takeWindow(ctx context.Context, window *traceWindow, replicas []string) ([]takeoverRequests, error) {
+	err := w.drainRequests(ctx, replicas, false)
+	return w.native.trace.close(window, replicas), err
+}
+
+// finishRequestTrace stops the periodic takes, takes every request the started replicas' proxies
+// still hold, the ones awaiting answers too, closes the trace's file and puts its account in the
+// record (FanoutRequestTrace). A request naming envoy_admission and a take that failed are failures.
+func (w *loadWorkload) finishRequestTrace(ctx context.Context) []FailureRecord {
+	trace := w.native.trace
+	if trace == nil {
+		return nil
+	}
+	trace.stop()
+	<-trace.stopped
+	at := new(time.Now().UTC())
+	var failures []FailureRecord
+	if err := w.drainRequests(ctx, w.startedReplicas(), true); err != nil {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: at})
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if err := errors.Join(trace.zip.Close(), trace.file.Close()); err != nil {
+		failures = append(failures, FailureRecord{Kind: "artifact", Detail: fanoutTraceFile + ": " + err.Error(), At: at})
+	}
+	if trace.err != nil {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: trace.err.Error(), At: at})
+	}
+	if trace.admission > 0 {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: fmt.Sprintf("fan-out sent %d requests naming %s (%s)", trace.admission, admissionName, fanoutTraceFile), At: at})
+	}
+	w.recordMu.Lock()
+	w.cluster["fanout_requests"] = FanoutRequestTrace{Layout: w.native.run.Setup.Layout, Artifact: fanoutTraceFile, Requests: trace.requests, AdmissionRequests: trace.admission}
+	w.recordMu.Unlock()
+	return failures
+}

@@ -8,9 +8,9 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,10 +24,25 @@ var nativeTestImage = "registry.example/nats@sha256:" + strings.Repeat("cd", 32)
 // nativeTestBenchmarkCommit stands for the benchmark commit, which the harness commit merges.
 var nativeTestBenchmarkCommit = strings.Repeat("be", 20)
 
+// nativeTestRouteRTT stands for production's reading of its route round trip, a link at a time.
+var nativeTestRouteRTT = func() *ProductionRouteRTT {
+	reading := &ProductionRouteRTT{ReadAt: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), Metric: productionRouteRTTMetric, Window: productionRouteRTTWindow,
+		Query: "histogram_quantile(0.5, ...)", Servers: map[string]string{}}
+	for i, from := range jobServers {
+		reading.Servers[from] = "envoy-" + from
+		for j, to := range jobServers {
+			if i != j {
+				reading.Links = append(reading.Links, ProductionRouteLink{From: from, To: to, FromPod: "envoy-" + from, ToPod: "envoy-" + to,
+					ToZone: "us-west1-" + string(rune('a'+j)), RoundTripMS: 0.5 + float64(10*i+j)/1000})
+			}
+		}
+	}
+	return reading
+}()
+
 // nativeTestOptions are the render's options for the committed run file name, with the synthetic
-// profiles file of testdata, a benchmark commit, an image and a version, the worker the four Jobs
-// are pinned to, and production's zones: a hub NATS server in each of three, and the listener in
-// one of them.
+// profiles file of testdata, a benchmark commit, an image and a version, the worker the run's Job
+// is pinned to, and production's route round trip.
 func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -43,26 +58,28 @@ func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	opts.ProfilesFile, opts.Profiles = "profiles-native-synthetic.yaml", profiles
 	opts.NATSImage, opts.NATSVersion, opts.BenchmarkCommit = nativeTestImage, "2.15.3", nativeTestBenchmarkCommit
 	opts.Worker = "worker-1"
-	opts.NATSZones, opts.ReplicaZones = []string{"us-west1-c", "us-west1-b", "us-west1-a"}, []string{"us-west1-b"}
+	opts.RouteRTT = nativeTestRouteRTT
 	return opts
 }
 
 // A native run renders only from its external inputs: the measured profiles file, the benchmark
-// commit and the worker its four Jobs are pinned to. Without any of them the render of each arm's
-// run file refuses, naming every input it lacks, and writes no Job; the NATS image and its version
-// have a default (TestANativeRunsNATSImageDefaultsToTheHubImage). A listener run takes no worker.
+// commit, the worker its Job is pinned to and production's route round trip. Without any of them
+// the render of each arm's run file refuses, naming every input it lacks, and writes no Job; the
+// NATS image and its version have a default (TestANativeRunsNATSImageDefaultsToTheHubImage). A
+// listener run takes neither a worker nor a route round trip, and a committed run file that writes
+// the route round trip itself is refused.
 func TestANativeRenderRefusesEachMissingInputByName(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			opts := nativeTestOptions(t, name)
-			opts.ProfilesFile, opts.Profiles, opts.BenchmarkCommit, opts.Worker = "", nil, "", ""
+			opts.ProfilesFile, opts.Profiles, opts.BenchmarkCommit, opts.Worker, opts.RouteRTT = "", nil, "", "", nil
 			_, err := RenderJobManifest(opts)
 			if err == nil {
-				t.Fatal("the render wrote a Job with no measured profiles, no benchmark commit and no worker")
+				t.Fatal("the render wrote a Job with no measured profiles, no benchmark commit, no worker and no route round trip")
 			}
-			for _, input := range []string{"-profiles", "-benchmark-commit", "-worker"} {
+			for _, input := range []string{"-profiles", "-benchmark-commit", "-worker", "route round trip"} {
 				if !strings.Contains(err.Error(), input) {
 					t.Errorf("the refusal names no %s: %v", input, err)
 				}
@@ -75,9 +92,8 @@ func TestANativeRenderRefusesEachMissingInputByName(t *testing.T) {
 				{"-benchmark-commit", func(o *JobRenderOptions) { o.BenchmarkCommit = "" }},
 				{"-worker", func(o *JobRenderOptions) { o.Worker = "" }},
 				{"-worker", func(o *JobRenderOptions) { o.Worker = "not a cluster" }},
-				{"zone", func(o *JobRenderOptions) { o.NATSZones = nil }},
-				{"zone", func(o *JobRenderOptions) { o.NATSZones = []string{"us-west1-c", "us-west1-b"} }},
-				{"zone", func(o *JobRenderOptions) { o.ReplicaZones = nil }},
+				{"route round trip", func(o *JobRenderOptions) { o.RouteRTT = nil }},
+				{"route round trip", func(o *JobRenderOptions) { o.RouteRTT = &ProductionRouteRTT{Metric: productionRouteRTTMetric} }},
 			} {
 				opts := nativeTestOptions(t, name)
 				missing.drop(&opts)
@@ -87,10 +103,23 @@ func TestANativeRenderRefusesEachMissingInputByName(t *testing.T) {
 			}
 		})
 	}
-	listener := jobTestOptions(jobTestLoadRun)
-	listener.Worker = "worker-1"
-	if _, err := RenderJobManifest(listener); err == nil || !strings.Contains(err.Error(), "-worker") {
-		t.Errorf("a listener run with a worker renders: %v, want a refusal naming -worker", err)
+	for _, input := range []struct {
+		name string
+		set  func(*JobRenderOptions)
+	}{
+		{"-worker", func(o *JobRenderOptions) { o.Worker = "worker-1" }},
+		{"route round trip", func(o *JobRenderOptions) { o.RouteRTT = nativeTestRouteRTT }},
+	} {
+		listener := jobTestOptions(jobTestLoadRun)
+		input.set(&listener)
+		if _, err := RenderJobManifest(listener); err == nil || !strings.Contains(err.Error(), input.name) {
+			t.Errorf("a listener run with %s renders: %v, want a refusal naming it", input.name, err)
+		}
+	}
+	written := nativeTestOptions(t, nativeTestRunFiles[0])
+	written.RunFileData = []byte(strings.Replace(string(written.RunFileData), "native:\n", "native:\n  route_round_trip: {window: 1d, links: []}\n", 1))
+	if _, err := RenderJobManifest(written); err == nil || !strings.Contains(err.Error(), "route_round_trip") {
+		t.Errorf("a run file that writes route_round_trip renders: %v, want a refusal naming it", err)
 	}
 }
 
@@ -171,25 +200,25 @@ func renderJobsForTest(t *testing.T, opts JobRenderOptions) []map[string]any {
 	}
 }
 
-// With its inputs, the render of each arm's run file writes four Jobs, each pinned to the run's
-// worker by its pod template's annotation, each with Kueue's wait-for-pods-ready annotation at the
-// NATS wait bound, and none with a queue label. The driver Job stages the measured profiles file
-// whole with its SHA-256, the benchmark commit as the fanoutproto build's, and the image and
-// version as the nats-server build's; each replica of the measured count runs in a container of
-// its own after the driver, at the deciding run's recorded replica limits, requests equal to
-// limits, under the supervisor that starts its program on the driver's request. Each NATS server
-// runs in a Job of its own, named for the run and the server, at the deciding run's recorded NATS
-// limits, requests equal to limits, under a supervisor that fetches the image's nats-server, writes
-// its pod's IP under the run's cluster folder and serves its control over HTTP.
-func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
+// With its inputs, the render of each arm's run file writes one Job, pinned to the run's worker by
+// its pod template's annotation, with Kueue's wait-for-pods-ready annotation at the pod's Ready
+// bound, no queue label and no node affinity. The Job stages the measured profiles file whole with
+// its SHA-256, the benchmark commit as the fanoutproto build's, the image and version as the
+// nats-server build's, and production's route round trip. Its one pod holds every container, each
+// with requests equal to limits: the driver; each NATS server at the deciding run's recorded NATS
+// limits under the hub's GOMEMLIMIT for them, running the nats-server the driver fetched behind its
+// route delay proxy; and each replica of the measured count at the deciding run's recorded replica
+// limits, under the supervisor that starts its program on the driver's request. Each container
+// carries a size annotation of its own.
+func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			opts := nativeTestOptions(t, name)
 			jobs := renderJobsForTest(t, opts)
-			if len(jobs) != 1+len(jobServers) {
-				t.Fatalf("the render wrote %d Jobs, want the driver's and one for each NATS server", len(jobs))
+			if len(jobs) != 1 {
+				t.Fatalf("the render wrote %d Jobs, want one", len(jobs))
 			}
 			job := jobs[0]
 			staged, err := base64.StdEncoding.DecodeString(driverEnv(t, job)["RUN_FILE_B64"].(string))
@@ -211,6 +240,9 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 			if eff.Native == nil || eff.Native.NATSVersion != "2.15.3" {
 				t.Fatalf("the native run is %+v", eff.Native)
 			}
+			if got := eff.Native.RouteRTT; got == nil || !reflect.DeepEqual(*got, *nativeTestRouteRTT) {
+				t.Errorf("the staged route round trip is %+v, want production's reading %+v", got, nativeTestRouteRTT)
+			}
 			want := NativeSettings{ContextCap: 4, Replicas: 3, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}
 			if eff.Native.Settings != want {
 				t.Errorf("the native settings are %+v, want %+v", eff.Native.Settings, want)
@@ -226,32 +258,21 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 			if eff.Run.NATS.Memory != "32Gi" || eff.NATSMemory != 32<<30 {
 				t.Errorf("the native run's NATS memory is %s (%d bytes), want the deciding run's 32Gi", eff.Run.NATS.Memory, eff.NATSMemory)
 			}
-			for i, j := range jobs {
-				if ready := yamlAt(t, j, "metadata", "annotations", "kueue.x-k8s.io/wait-for-pods-ready"); ready != `{"timeoutSeconds": 1800}` {
-					t.Errorf("Job %d's wait-for-pods-ready is %v, want the NATS wait bound of 1800 seconds", i, ready)
-				}
-				if pin := yamlAt(t, j, "spec", "template", "metadata", "annotations", "example.com/cluster"); pin != "worker-1" {
-					t.Errorf("Job %d is pinned to %v, want the run's worker", i, pin)
-				}
-				for _, meta := range []any{yamlAt(t, j, "metadata"), yamlAt(t, j, "spec", "template", "metadata")} {
-					for key := range yamlAt(t, meta, "labels").(map[string]any) {
-						if strings.HasPrefix(key, "kueue.x-k8s.io/") {
-							t.Errorf("Job %d carries the queue label %s", i, key)
-						}
-					}
-					if _, pinned := yamlAt(t, meta, "labels").(map[string]any)["example.com/cluster"]; pinned {
-						t.Errorf("Job %d pins its worker with a label", i)
+			if ready := yamlAt(t, job, "metadata", "annotations", "kueue.x-k8s.io/wait-for-pods-ready"); ready != `{"timeoutSeconds": 1800}` {
+				t.Errorf("the Job's wait-for-pods-ready is %v, want the Ready bound of 1800 seconds", ready)
+			}
+			if pin := yamlAt(t, job, "spec", "template", "metadata", "annotations", "example.com/cluster"); pin != "worker-1" {
+				t.Errorf("the Job is pinned to %v, want the run's worker", pin)
+			}
+			for _, meta := range []any{yamlAt(t, job, "metadata"), yamlAt(t, job, "spec", "template", "metadata")} {
+				for key := range yamlAt(t, meta, "labels").(map[string]any) {
+					if strings.HasPrefix(key, "kueue.x-k8s.io/") || key == "example.com/cluster" {
+						t.Errorf("the Job carries the label %s", key)
 					}
 				}
 			}
-			// The driver's Job, which holds the replicas, runs in the listeners' zones, and each NATS
-			// Job in the zone of production's server of its index.
-			for i, want := range [][]string{opts.ReplicaZones, {opts.NATSZones[0]}, {opts.NATSZones[1]}, {opts.NATSZones[2]}} {
-				term := yamlAt(t, jobs[i], "spec", "template", "spec", "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms", 0)
-				wantTerm := map[string]any{"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "In", "values": toAnySlice(want)}}}
-				if !reflect.DeepEqual(term, wantTerm) {
-					t.Errorf("Job %d's node affinity is %v, want the zones %v", i, term, want)
-				}
+			if _, ok := yamlAt(t, job, "spec", "template", "spec", "affinity").(map[string]any)["nodeAffinity"]; ok {
+				t.Error("the pod carries a node affinity, which no zone of production needs")
 			}
 			containers := yamlAt(t, job, "spec", "template", "spec", "containers").([]any)
 			replicas := []string{"fanoutproto-0", "fanoutproto-1", "fanoutproto-2"}
@@ -259,22 +280,26 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 			for _, c := range containers {
 				names = append(names, c.(map[string]any)["name"].(string))
 			}
-			if want := slices.Concat([]string{"driver"}, replicas); !slices.Equal(names, want) {
-				t.Errorf("the native driver Job's containers are %v, want %v", names, want)
+			if want := slices.Concat([]string{"driver"}, jobServers, replicas); !slices.Equal(names, want) {
+				t.Fatalf("the native pod's containers are %v, want %v", names, want)
 			}
 			annotations := yamlAt(t, job, "spec", "template", "metadata", "annotations").(map[string]any)
-			for _, server := range jobServers {
-				if _, ok := annotations["size.example.com/"+server]; ok {
-					t.Errorf("the driver's pod carries a size annotation for %s, which runs in a Job of its own", server)
+			for _, name := range names {
+				if size, ok := annotations["size.example.com/"+name].(string); !ok || size == "" {
+					t.Errorf("no size annotation for %s", name)
+				}
+			}
+			for _, c := range containers {
+				container := c.(map[string]any)
+				if requests, limits := yamlAt(t, container, "resources", "requests"), yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(requests, limits) {
+					t.Errorf("%s requests %v and is limited to %v, want them equal", container["name"], requests, limits)
 				}
 			}
 			replicaResources := map[string]any{"cpu": "2", "memory": "8Gi"}
 			for i, name := range replicas {
-				container := containers[1+i].(map[string]any)
-				for _, kind := range []string{"requests", "limits"} {
-					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, replicaResources) {
-						t.Errorf("%s's %s are %v, want %v", name, kind, got, replicaResources)
-					}
+				container := containers[1+len(jobServers)+i].(map[string]any)
+				if got := yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(got, replicaResources) {
+					t.Errorf("%s's limits are %v, want %v", name, got, replicaResources)
 				}
 				if mounts := container["volumeMounts"]; !reflect.DeepEqual(mounts, []any{map[string]any{"name": "work", "mountPath": "/work"}}) {
 					t.Errorf("%s mounts %v, want the work volume at /work alone", name, mounts)
@@ -289,58 +314,26 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 						t.Errorf("%s's command holds no %q: %s", name, part, args)
 					}
 				}
-				if size, ok := annotations["size.example.com/"+name].(string); !ok || size == "" {
-					t.Errorf("no size annotation for %s", name)
-				}
 			}
-			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "16Gi"}
+			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "4Gi"}
 			for i, server := range jobServers {
-				nats := jobs[1+i]
-				if got, want := yamlAt(t, nats, "metadata", "generateName"), "envoy-harness-job-test-1-"+server+"-"; got != want {
-					t.Errorf("NATS Job %d's generateName is %v, want %s: the build farm's policy leaves a build Job's name to the API server", i, got, want)
+				container := containers[1+i].(map[string]any)
+				if got := yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(got, natsResources) {
+					t.Errorf("%s's limits are %v, want %v", server, got, natsResources)
 				}
-				if _, named := yamlAt(t, nats, "metadata").(map[string]any)["name"]; named {
-					t.Errorf("NATS Job %d sets metadata.name, which the build farm's policy refuses", i)
-				}
-				if size, ok := yamlAt(t, nats, "spec", "template", "metadata", "annotations").(map[string]any)["size.example.com/"+server].(string); !ok || size == "" {
-					t.Errorf("no size annotation for %s", server)
-				}
-				podContainers := yamlAt(t, nats, "spec", "template", "spec", "containers").([]any)
-				if len(podContainers) != 1 {
-					t.Fatalf("%s's pod has %d containers, want its server's alone", server, len(podContainers))
-				}
-				container := podContainers[0].(map[string]any)
-				if container["name"] != server {
-					t.Errorf("%s's container is named %v", server, container["name"])
-				}
-				for _, kind := range []string{"requests", "limits"} {
-					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, natsResources) {
-						t.Errorf("%s's %s are %v, want %v", server, kind, got, natsResources)
-					}
-				}
-				env := containerEnv(container)
-				if env["GOMEMLIMIT"] != "26214MiB" {
+				if env := containerEnv(container); env["GOMEMLIMIT"] != "26214MiB" {
 					t.Errorf("%s runs with GOMEMLIMIT %v, want the hub's rule for 32Gi, 26214MiB", server, env["GOMEMLIMIT"])
 				}
-				if env["NATS_IMAGE"] != nativeTestImage || env["NATS_VERSION"] != "2.15.3" || env["CLUSTER_PREFIX"] != ClusterPrefix("folder", "job-test-1") {
-					t.Errorf("%s's NATS image, version and cluster folder are %v, %v and %v", server, env["NATS_IMAGE"], env["NATS_VERSION"], env["CLUSTER_PREFIX"])
-				}
-				var podIP any
-				for _, e := range container["env"].([]any) {
-					if e.(map[string]any)["name"] == "POD_IP" {
-						podIP = yamlAt(t, e, "valueFrom", "fieldRef", "fieldPath")
-					}
-				}
-				if podIP != "status.podIP" {
-					t.Errorf("%s's POD_IP comes from %v, want the downward API's status.podIP", server, podIP)
-				}
 				args := yamlAt(t, container, "args", 0).(string)
-				for _, part := range []string{"go build -o /work/bin/loadgen ./loadtest", "envoy-node -name " + server, "-config /work/nats/" + server + ".conf",
-					"-control-addr :" + strconv.Itoa(natsControlPort), "-nats-bin " + jobNATSBin, `-nats-image "$NATS_IMAGE"`, `-nats-version "$NATS_VERSION"`,
-					`-cluster-prefix "$CLUSTER_PREFIX"`, "-log /work/out/" + server + ".log"} {
+				for _, part := range []string{"until [ -e /work/bin/ready ]", "envoy-node -name " + server, "-config /work/nats/" + server + ".conf",
+					"-control-dir /work/control/" + server, "-stop-file /work/control/stop", "-log /work/out/" + server + ".log",
+					"-nats-bin " + jobNATSBin, "-proxy-file /work/control/" + server + "/" + routeProxyFile} {
 					if !strings.Contains(args, part) {
 						t.Errorf("%s's command holds no %q: %s", server, part, args)
 					}
+				}
+				if strings.Contains(args, "go build") {
+					t.Errorf("%s builds loadgen, which the driver builds for every container of the pod: %s", server, args)
 				}
 			}
 		})
@@ -356,18 +349,9 @@ func containerEnv(container map[string]any) map[string]any {
 	return env
 }
 
-// toAnySlice is values as a decoded YAML list holds them.
-func toAnySlice(values []string) []any {
-	out := make([]any, len(values))
-	for i, v := range values {
-		out[i] = v
-	}
-	return out
-}
-
-// A gate-only render stages native.gate_only in the run file, so the driver brings the four Jobs
-// up, checks every NATS pod's addresses and stops before any phase; a run file that writes it
-// itself is refused, and a listener run takes no gate-only mode.
+// A gate-only render stages native.gate_only in the run file, so the driver starts the pod's NATS
+// servers, reaches each and stops before any phase; a run file that writes it itself is refused,
+// and a listener run takes no gate-only mode.
 func TestANativeGateOnlyRenderStagesTheMode(t *testing.T) {
 	t.Parallel()
 	opts := nativeTestOptions(t, nativeTestRunFiles[0])

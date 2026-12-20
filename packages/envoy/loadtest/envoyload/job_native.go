@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,12 +18,11 @@ var natsVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za
 // merges but is not.
 const benchmarkCommitWord = "benchmark"
 
-// jobNATSBin is where each NATS pod of a native run keeps the nats-server it fetched from the NATS
-// image, which its node runs in place of the worker image's own; the driver fetches the same build
-// to the same path of its own pod for the record.
+// jobNATSBin is where the driver puts the nats-server it fetches from the NATS image, which each
+// NATS container of its pod runs in place of the worker image's own.
 const jobNATSBin = "/work/builds/" + programNATSServer
 
-// workerPattern is a cluster name a native run's Jobs are pinned to.
+// workerPattern is a cluster name a native run's Job is pinned to.
 var workerPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // runFileDriver is the driver data's run file names, "" where it names none or does not parse.
@@ -40,29 +38,26 @@ func runFileDriver(data []byte) string {
 
 // nativeInputProblems names each of a native run's external inputs the render lacks or cannot
 // take, and refuses them beside a run on the listener: the measured profiles file (-profiles),
-// the benchmark commit (-benchmark-commit), the worker its Jobs are pinned to (-worker), the NATS
+// the benchmark commit (-benchmark-commit), the worker its Job is pinned to (-worker), the NATS
 // image (-nats-image) and the version it runs (-nats-version), which RenderJobManifest defaults
-// before it asks, production's zones, which RunJobCommand reads from production, and the
-// gate-only mode (-gate-only).
+// before it asks, production's route round trip, which RunJobCommand reads from production, and
+// the gate-only mode (-gate-only).
 func (o JobRenderOptions) nativeInputProblems() []error {
 	var errs []error
 	if runFileDriver(o.RunFileData) != DriverNative {
 		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" || o.Worker != "" ||
-			o.GateOnly || len(o.NATSZones) > 0 || len(o.ReplicaZones) > 0 {
-			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image, -nats-version, -gate-only and production's zones are a native run's inputs, and the run file names driver listener"))
+			o.GateOnly || o.RouteRTT != nil {
+			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image, -nats-version, -gate-only and production's route round trip are a native run's inputs, and the run file names driver listener"))
 		}
 		return errs
 	}
-	if len(o.NATSZones) != len(jobServers) || slices.Contains(o.NATSZones, "") {
-		errs = append(errs, fmt.Errorf("the zone of each of production's %d NATS servers is required for a native run, whose NATS Jobs stand in them; it has %v", len(jobServers), o.NATSZones))
-	}
-	if len(o.ReplicaZones) == 0 || slices.Contains(o.ReplicaZones, "") {
-		errs = append(errs, fmt.Errorf("the zones of production's listener pods are required for a native run, whose replicas' Job stands in them; it has %v", o.ReplicaZones))
+	if err := o.RouteRTT.problem(); err != nil {
+		errs = append(errs, err)
 	}
 	for _, r := range []struct{ flag, value, what string }{
 		{"-profiles", o.ProfilesFile, "the measured profiles file, with each input's source and capture"},
 		{"-benchmark-commit", o.BenchmarkCommit, "the benchmark commit whose cmd/fanoutproto the run builds"},
-		{"-worker", o.Worker, "the cluster all four of the run's Jobs are pinned to"},
+		{"-worker", o.Worker, "the cluster the run's Job is pinned to"},
 		{"-nats-image", o.NATSImage, "the NATS image, pinned by its digest"},
 		{"-nats-version", o.NATSVersion, "the nats-server version the NATS image runs"},
 	} {
@@ -90,10 +85,11 @@ func (o JobRenderOptions) nativeInputProblems() []error {
 
 // stageNativeInputs is a native run file as the render stages it: measured_profiles holds the
 // -profiles file whole with its name and SHA-256, the fanoutproto build's `commit: benchmark` is
-// -benchmark-commit, and the nats-server build holds -nats-image as its digest and -nats-version
-// as its version. A run file that writes measured_profiles, or the nats-server build's digest or
-// version, itself is refused, so that no committed file holds a measured input or the image. A
-// run on the listener is staged as it is.
+// -benchmark-commit, the nats-server build holds -nats-image as its digest and -nats-version as its
+// version, and native.route_round_trip holds production's route round trip. A run file that writes
+// measured_profiles, the nats-server build's digest or version, gate_only or route_round_trip
+// itself is refused, so that no committed file holds a measured input or the image. A run on the
+// listener is staged as it is.
 func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 	rf, err := ParseRunFile(data)
 	if err != nil || rf.Driver != DriverNative {
@@ -104,6 +100,9 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 	}
 	if rf.Native != nil && rf.Native.GateOnly {
 		return nil, errors.New("run file: native.gate_only is the render's -gate-only, never a committed value")
+	}
+	if rf.Native != nil && rf.Native.RouteRoundTrip != nil {
+		return nil, errors.New("run file: native.route_round_trip is production's reading, which the render stages, never a committed value")
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -133,13 +132,20 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 			}
 		}
 	}
+	native := mappingValue(root, "native")
+	if native == nil || native.Kind != yaml.MappingNode {
+		return nil, errors.New("run file: native is not a mapping the render can stage its inputs in")
+	}
 	if o.GateOnly {
-		native := mappingValue(root, "native")
-		if native == nil || native.Kind != yaml.MappingNode {
-			return nil, errors.New("run file: native is not a mapping the render can stage gate_only in")
-		}
 		native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "gate_only"},
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+	}
+	if o.RouteRTT != nil {
+		var reading yaml.Node
+		if err := reading.Encode(o.RouteRTT); err != nil {
+			return nil, fmt.Errorf("run file: production's route round trip: %w", err)
+		}
+		native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "route_round_trip"}, &reading)
 	}
 	if len(o.Profiles) > 0 {
 		staged := &yaml.Node{Kind: yaml.MappingNode}

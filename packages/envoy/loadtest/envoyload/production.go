@@ -12,9 +12,8 @@ import (
 
 // Production's hub and listener, as the issue pod reads them as itself: the clustered hub's NATS
 // StatefulSet and the listener's Deployment in namespace envoy of the cluster the pod runs in. A
-// native run's NATS servers stand in the zones of the hub's, server by server, and its fan-out
-// replicas, whose containers share the driver's pod, in the listeners' zones, the nearest stand-in
-// for fan-out's own; and the run's NATS version is the one the hub serves.
+// native run's NATS version is the one the hub serves; the record keeps the rest of the reading,
+// each pod's node and zone, beside the run's own pod, which holds every server in one zone.
 const (
 	productionNamespace        = "envoy"
 	productionNATSSelector     = "app.kubernetes.io/name=nats,app.kubernetes.io/component=nats"
@@ -23,7 +22,14 @@ const (
 	productionNATSContainer = "nats"
 	// productionObject is the launcher's reading of production, under the run's cluster folder.
 	productionObject = "production.json"
-	zoneLabel        = "topology.kubernetes.io/zone"
+)
+
+// The labels of a node the launcher and the production reading read: its zone, the compute class
+// that made it and its machine type.
+const (
+	zoneLabel         = "topology.kubernetes.io/zone"
+	computeClassLabel = "cloud.google.com/compute-class"
+	machineTypeLabel  = "node.kubernetes.io/instance-type"
 )
 
 // ProductionSpread is production's hub and listener as one read saw them: each hub NATS pod in
@@ -81,11 +87,14 @@ func ReadProductionSpread(ctx context.Context, kubectl func(context.Context, []b
 				return nil, fmt.Errorf("production: pod %s runs on no node", pod.Pod)
 			}
 			if _, ok := zones[pod.Node]; !ok {
-				zone, err := nodeZone(ctx, kubectl, pod.Node)
+				labels, err := nodeLabels(ctx, kubectl, pod.Node)
 				if err != nil {
 					return nil, err
 				}
-				zones[pod.Node] = zone
+				if labels[zoneLabel] == "" {
+					return nil, fmt.Errorf("production: node %s has no %s label", pod.Node, zoneLabel)
+				}
+				zones[pod.Node] = labels[zoneLabel]
 			}
 			pod.Zone = zones[pod.Node]
 			if nats {
@@ -116,21 +125,21 @@ func ReadProductionSpread(ctx context.Context, kubectl func(context.Context, []b
 	return spread, nil
 }
 
-// nodeZone is the zone label of node.
-func nodeZone(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), node string) (string, error) {
+// nodeLabels is node's labels, read through kubectl.
+func nodeLabels(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), node string) (map[string]string, error) {
 	out, err := kubectl(ctx, nil, "get", "node", node, "-o", "json")
 	if err != nil {
-		return "", fmt.Errorf("read node %s: %w", node, err)
+		return nil, fmt.Errorf("read node %s: %w", node, err)
 	}
 	var n struct {
 		Metadata struct {
 			Labels map[string]string `json:"labels"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(out, &n); err != nil || n.Metadata.Labels[zoneLabel] == "" {
-		return "", fmt.Errorf("node %s has no %s label (%v)", node, zoneLabel, err)
+	if err := json.Unmarshal(out, &n); err != nil {
+		return nil, fmt.Errorf("node %s: %w", node, err)
 	}
-	return n.Metadata.Labels[zoneLabel], nil
+	return n.Metadata.Labels, nil
 }
 
 // imageVersion is the release version an image reference's tag names, as nats:2.15.4-alpine names
@@ -150,27 +159,6 @@ func imageVersion(image string) string {
 	return version
 }
 
-// natsZones is each hub server's zone, in server order.
-func (p ProductionSpread) natsZones() []string {
-	zones := make([]string, len(p.NATS))
-	for i, pod := range p.NATS {
-		zones[i] = pod.Zone
-	}
-	return zones
-}
-
-// listenerZones is each zone a listener pod runs in, sorted, once each.
-func (p ProductionSpread) listenerZones() []string {
-	var zones []string
-	for _, pod := range p.Listeners {
-		if !slices.Contains(zones, pod.Zone) {
-			zones = append(zones, pod.Zone)
-		}
-	}
-	slices.Sort(zones)
-	return zones
-}
-
 // versionCheck refuses a run whose NATS version is not the one each hub server serves.
 func (p ProductionSpread) versionCheck(version string) error {
 	var errs []error
@@ -181,26 +169,6 @@ func (p ProductionSpread) versionCheck(version string) error {
 	}
 	if len(p.NATS) == 0 {
 		errs = append(errs, errors.New("the reading of production holds no hub NATS server"))
-	}
-	return errors.Join(errs...)
-}
-
-// check refuses a rig that does not stand as production does: a run whose NATS version is not the
-// one each hub server serves (versionCheck), a NATS Job whose zone is not its hub server's, and a
-// replicas' Job whose zones are not the listeners'.
-func (p ProductionSpread) check(version string, natsZones, replicaZones []string) error {
-	errs := []error{p.versionCheck(version)}
-	for i, server := range jobServers {
-		switch {
-		case i >= len(natsZones) || i >= len(p.NATS):
-			errs = append(errs, fmt.Errorf("the run's %s has no zone beside production's", server))
-		case natsZones[i] != p.NATS[i].Zone:
-			errs = append(errs, fmt.Errorf("the run's %s stands in %s, and production's %s in %s", server, natsZones[i], p.NATS[i].Pod, p.NATS[i].Zone))
-		}
-	}
-	sorted := slices.Sorted(slices.Values(replicaZones))
-	if !slices.Equal(slices.Compact(sorted), p.listenerZones()) {
-		errs = append(errs, fmt.Errorf("the run's replicas stand in %v, and production's listener pods in %v", replicaZones, p.listenerZones()))
 	}
 	return errors.Join(errs...)
 }

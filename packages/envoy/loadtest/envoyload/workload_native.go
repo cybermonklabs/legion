@@ -105,6 +105,9 @@ type nativeWorkload struct {
 	repositories []string
 	ledger       *nativeLedger
 	storeConns   map[string]*nats.Conn
+	// trace is the run's trace of every request fan-out's replicas send (startRequestTrace), nil
+	// before their first start.
+	trace *requestTrace
 
 	mu sync.Mutex
 	// replicas are fanoutproto's replicas whose supervisors started their program, by instance id,
@@ -213,8 +216,33 @@ func (n *nativeWorkload) prepareUsers(sessionIDs []string) error {
 		layout.Sessions = append(layout.Sessions, nativeaccounts.Session{ID: id, NKey: u.public})
 	}
 	accounts, err := nativeaccounts.Accounts(layout)
-	n.accounts = accounts
-	return err
+	if err != nil {
+		return err
+	}
+	granted, subscribe := nativeaccounts.FanoutGrant(layout.Durables, layout.Partitions)
+	rendered, grant := nativeaccounts.UserEntry(n.fanout.public, granted, subscribe), n.fanoutGrant()
+	if count := strings.Count(accounts, rendered); count != 1 {
+		return fmt.Errorf("native accounts: the rendered block holds fan-out's user %d times, not once with its grant, so the run cannot hold it to no delete of %s", count, bus.Stream)
+	}
+	n.accounts = strings.Replace(accounts, rendered, nativeaccounts.UserEntry(n.fanout.public, grant.Publish, grant.Subscribe), 1)
+	return nil
+}
+
+// notificationsDelete is the JetStream API's delete of one message of ENVOY_NOTIFICATIONS.
+const notificationsDelete = "$JS.API.STREAM.MSG.DELETE." + bus.Stream
+
+// nativeGrant is a user's grant as the record keeps it.
+type nativeGrant struct {
+	Publish   []string `json:"publish"`
+	Subscribe []string `json:"subscribe"`
+}
+
+// fanoutGrant is fan-out's grant in a native run: nativeaccounts.FanoutGrant's with no delete of
+// ENVOY_NOTIFICATIONS, which the run's stream refuses (nativeNotificationsConfig); its delete of
+// ENVOY_MAILBOXES, where it replaces its mailbox fences, stays.
+func (n *nativeWorkload) fanoutGrant() nativeGrant {
+	publish, subscribe := nativeaccounts.FanoutGrant(n.durables(), n.run.Setup.Partitions)
+	return nativeGrant{Publish: slices.DeleteFunc(slices.Clone(publish), func(s string) bool { return s == notificationsDelete }), Subscribe: subscribe}
 }
 
 // durables are the arm's durables on ENVOY_NOTIFICATIONS by their canonical names: a scan arm's
@@ -269,7 +297,9 @@ func (n *nativeWorkload) closeStores() {
 	}
 }
 
-// provisionNative applies the fixed stores on their owning accounts before any program starts.
+// provisionNative applies the fixed stores on their owning accounts before any program starts, and
+// keeps for the record the setup, its changes, the configuration of the two streams fan-out writes
+// as their leaders answer it, and fan-out's grant.
 func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]any) error {
 	for _, account := range nativeaccounts.StoreAccounts {
 		conn, err := w.connectNative(w.native.operators[account], "harness-native-"+strings.ToLower(account))
@@ -297,8 +327,20 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 			return fmt.Errorf("load cluster: the native setup: %w (last: %v)", sleepErr, err)
 		}
 	}
+	streams := map[string]any{}
+	for _, stream := range []string{bus.Stream, native.MailboxStream} {
+		js, err := jetstream.New(w.native.storeConnection(stream))
+		if err != nil {
+			return err
+		}
+		s, err := js.Stream(ctx, stream)
+		if err != nil {
+			return fmt.Errorf("load cluster: read %s's configuration: %w", stream, err)
+		}
+		streams[stream] = s.CachedInfo().Config
+	}
 	cluster["native_setup"] = map[string]any{"layout": w.native.run.Setup.Layout, "partitions": w.native.run.Setup.Partitions,
-		"stream_limits": limits, "changes": changes}
+		"stream_limits": limits, "changes": changes, "streams": streams, "fanout_grant": w.native.fanoutGrant()}
 	return nil
 }
 
@@ -326,9 +368,14 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 
 // startNativeReplicas starts native_inputs.replicas of fanoutproto, fanoutproto-0 to N-1, each in
 // a container of its own through that container's supervisor (startReplica), behind its delay
-// proxies (replicaProxies), then stops native.stopped_replicas of them, the last started first,
-// with SIGTERM and their exits awaited, so the phases run on the rest.
+// proxies (replicaProxies), traces each slot's first acquisition (traceAcquisition), then stops
+// native.stopped_replicas of them, the last started first, with SIGTERM and their exits awaited, so
+// the phases run on the rest.
 func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
+	if err := w.startRequestTrace(ctx); err != nil {
+		return err
+	}
+	start := w.native.trace.open(time.Time{})
 	for i := range w.native.run.Settings.Replicas {
 		generation := RunGeneration{InstanceID: fanoutInstanceID(i), InboxPrefix: nativeaccounts.FanoutInboxPrefix, NATSUser: w.native.fanout.public}
 		env, err := w.nativeFanoutEnv(generation.InstanceID)
@@ -346,6 +393,9 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 		if err := w.startReplica(ctx, generation, env, proxies); err != nil {
 			return err
 		}
+	}
+	if err := w.traceAcquisition(ctx, start); err != nil {
+		return err
 	}
 	running := w.nativeReplicas()
 	replicas := workloadReplicas{work: w}
@@ -365,15 +415,112 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 	return nil
 }
 
+// FanoutStart is a native run's trace of each slot's first acquisition (the record's
+// cluster.fanout_start): when every slot of the arm, each partition and on the read-once arm the
+// router, held its owner key, its copy fence and a partition's mailbox fence, null where the ready
+// timeout passed first, with what it still lacked then; the owner keys as last read; and each
+// replica's requests from its program's first start until then.
+type FanoutStart struct {
+	AcquiredAt *time.Time         `json:"acquired_at"`
+	Missing    []string           `json:"missing"`
+	Owners     map[string]string  `json:"owners"`
+	Requests   []takeoverRequests `json:"requests"`
+}
+
+// fanoutStart is the record's trace of the run's start, nil before traceAcquisition.
+func (w *loadWorkload) fanoutStart() *FanoutStart {
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	start, _ := w.cluster["fanout_start"].(*FanoutStart)
+	return start
+}
+
+// acquisitionMissing is each owner key and fence of the arm's slots that the stores lack.
+func (w *loadWorkload) acquisitionMissing(ctx context.Context) ([]string, map[string]string, error) {
+	owners, err := w.fanoutOwners(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	slots := make([]uint32, 0, w.native.run.Setup.Partitions+1)
+	for p := range w.native.run.Setup.Partitions {
+		slots = append(slots, p)
+	}
+	if w.native.run.Setup.Layout == NativeLayoutRouter {
+		slots = append(slots, store.RouterSlot)
+	}
+	notifications, mailboxes := &bus.Client{Conn: w.native.storeConnection(bus.Stream)}, &bus.Client{Conn: w.native.storeConnection(native.MailboxStream)}
+	var missing []string
+	for _, slot := range slots {
+		if owners[store.OwnerKey(slot)] == "" {
+			missing = append(missing, store.OwnerKey(slot))
+		}
+		fences := []struct {
+			client *bus.Client
+			stream string
+			fence  string
+		}{{notifications, bus.Stream, native.CopyFencePrefix + store.LivenessKey(slot)}}
+		if slot != store.RouterSlot {
+			fences = append(fences, struct {
+				client *bus.Client
+				stream string
+				fence  string
+			}{mailboxes, native.MailboxStream, native.MailboxFenceSubject(uint64(slot))})
+		}
+		for _, f := range fences {
+			switch _, err := f.client.LastBySubject(ctx, f.stream, f.fence); {
+			case errors.Is(err, bus.ErrNoMessage):
+				missing = append(missing, f.fence)
+			case err != nil:
+				return nil, nil, fmt.Errorf("%s's fence %s: %w", f.stream, f.fence, err)
+			}
+		}
+	}
+	return missing, owners, nil
+}
+
+// traceAcquisition waits, within the ready timeout, until every slot of the arm holds its owner
+// key and its fences, then takes each started replica's requests into the run's trace and puts
+// those of window, opened before the first start, into the record (FanoutStart). Past the timeout
+// it records what it read and kept and fails naming each key and fence still missing.
+func (w *loadWorkload) traceAcquisition(ctx context.Context, window *traceWindow) error {
+	readCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
+	defer cancel()
+	start := &FanoutStart{}
+	var readErr error
+	for {
+		missing, owners, err := w.acquisitionMissing(readCtx)
+		if readErr = err; err == nil {
+			start.Missing, start.Owners = missing, owners
+			if len(missing) == 0 {
+				start.AcquiredAt = new(time.Now().UTC())
+				break
+			}
+		}
+		if err := workloadSleep(readCtx, 200*time.Millisecond); err != nil {
+			break
+		}
+	}
+	requests, takeErr := w.takeWindow(ctx, window, w.startedReplicas())
+	start.Missing, start.Requests = nonNilSlice(start.Missing), requests
+	w.recordMu.Lock()
+	w.cluster["fanout_start"] = start
+	w.recordMu.Unlock()
+	if start.AcquiredAt == nil {
+		return errors.Join(fmt.Errorf("load workload: within the ready timeout fan-out's start acquired no %s (%v)", strings.Join(start.Missing, ", "), readErr), takeErr)
+	}
+	return takeErr
+}
+
 // replicaProxyBasePort is the first loopback port of the replicas' delay proxies: replica i's
 // proxy to server j listens on replicaProxyBasePort + 10i + j, since every replica's container
 // shares the driver's pod's network.
 const replicaProxyBasePort = 24220
 
 // replicaProxies is replica i's proxy file, a delay proxy of nativeFanoutNATSRoundTrip to each
-// server, and the URLs its program dials, one for each proxy.
+// server, which keeps every request from the program's first start for the run's trace
+// (startRequestTrace), and the URLs its program dials, one for each proxy.
 func (w *loadWorkload) replicaProxies(i int) (replicaProxyConfig, []string) {
-	config := replicaProxyConfig{RoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond)}
+	config := replicaProxyConfig{RoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond), Record: true}
 	urls := make([]string, 0, len(w.opts.Servers))
 	for j, server := range w.opts.Servers {
 		listen := net.JoinHostPort(loopbackHost, strconv.Itoa(replicaProxyBasePort+10*i+j))
@@ -498,33 +645,46 @@ func (w *loadWorkload) replicaLog(id string) string {
 // fanoutCountsLine is the message of the line fanoutproto logs its arm's counts on.
 const fanoutCountsLine = "fan-out prototype counts"
 
-// fanoutMaxUnsettled is, for each partition a counts line of logs names in its max_unsettled, the
-// largest count of unsettled sources any line reported for it; nil where no line names one.
-func fanoutMaxUnsettled(logs ...[]byte) map[string]uint64 {
-	var largest map[string]uint64
+// fanoutCountMaxima are the per-partition maps of fanoutproto's counts line the record keeps, each
+// as cluster.fanout_<key>.
+var fanoutCountMaxima = []string{"max_unsettled", "max_commits_per_second", "max_live_nonces", "max_nonce_markers"}
+
+// fanoutMaxima is, for each key of fanoutCountMaxima and each partition that key's map names in a
+// counts line of logs, the largest value any line reported for it; a key no line names has nil.
+func fanoutMaxima(logs ...[]byte) map[string]map[string]float64 {
+	largest := make(map[string]map[string]float64, len(fanoutCountMaxima))
+	for _, key := range fanoutCountMaxima {
+		largest[key] = nil
+	}
 	for _, log := range logs {
 		for line := range bytes.Lines(log) {
-			var counts struct {
-				Msg          string            `json:"msg"`
-				MaxUnsettled map[string]uint64 `json:"max_unsettled"`
-			}
-			if json.Unmarshal(line, &counts) != nil || counts.Msg != fanoutCountsLine {
+			var counts map[string]json.RawMessage
+			var msg string
+			if json.Unmarshal(line, &counts) != nil || json.Unmarshal(counts["msg"], &msg) != nil || msg != fanoutCountsLine {
 				continue
 			}
-			for p, n := range counts.MaxUnsettled {
-				if largest == nil {
-					largest = map[string]uint64{}
+			for _, key := range fanoutCountMaxima {
+				var values map[string]float64
+				if json.Unmarshal(counts[key], &values) != nil {
+					continue
 				}
-				largest[p] = max(largest[p], n)
+				for p, n := range values {
+					if largest[key] == nil {
+						largest[key] = map[string]float64{}
+					}
+					if current, ok := largest[key][p]; !ok || n > current {
+						largest[key][p] = n
+					}
+				}
 			}
 		}
 	}
 	return largest
 }
 
-// recordMaxUnsettled puts into the record's cluster section each partition's largest count of
-// unsettled sources any replica's log reported (fanoutMaxUnsettled), null where none did.
-func (w *loadWorkload) recordMaxUnsettled() []FailureRecord {
+// recordFanoutMaxima puts into the record's cluster section each partition's largest value of each
+// of fanoutCountMaxima any replica's log reported (fanoutMaxima), null where none did.
+func (w *loadWorkload) recordFanoutMaxima() []FailureRecord {
 	var logs [][]byte
 	for _, id := range w.startedReplicas() {
 		data, err := os.ReadFile(w.replicaLog(id))
@@ -539,7 +699,9 @@ func (w *loadWorkload) recordMaxUnsettled() []FailureRecord {
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
 	if w.cluster != nil {
-		w.cluster["fanout_max_unsettled"] = fanoutMaxUnsettled(logs...)
+		for key, largest := range fanoutMaxima(logs...) {
+			w.cluster["fanout_"+key] = largest
+		}
 	}
 	return nil
 }
@@ -1075,12 +1237,14 @@ const (
 
 // nativeKill is the target of a native kill_delivering_replica: the replica, the role it was taken
 // for (killOwnerPartitions or killOwnerRouter), whether it held the other role too, so the kill
-// takes both, and the partitions it affects.
+// takes both, the partitions it affects, and the slots whose owner it kills: each partition the
+// target owns, and the router's slot where it routes.
 type nativeKill struct {
 	target        string
 	role          string
 	heldOtherRole bool
 	affected      []uint32
+	killed        []uint32
 }
 
 // killTargetOf is a native kill_delivering_replica's target among running, by owners, the owner
@@ -1133,9 +1297,16 @@ func killTargetOf(layout, owner string, partitions uint32, owners map[string]str
 	}
 	routes := router == kill.target
 	for p := range partitions {
-		if routes || owners[store.OwnerKey(p)] == kill.target {
+		owned := owners[store.OwnerKey(p)] == kill.target
+		if routes || owned {
 			kill.affected = append(kill.affected, p)
 		}
+		if owned {
+			kill.killed = append(kill.killed, p)
+		}
+	}
+	if routes {
+		kill.killed = append(kill.killed, store.RouterSlot)
 	}
 	return kill, nil
 }
@@ -1168,13 +1339,14 @@ type nativeEventContext struct {
 
 // killDeliveringReplica is kill_delivering_replica on a native run, one of two named kills on the
 // read-once arm by its parameter owner (killTargetOf). It reads the owner records just before the
-// kill, has every other running replica's delay proxies keep each request fan-out sends through
-// them, sends the target SIGKILL and awaits its exit, then stores messages_after_move direct
+// kill, opens a window of the run's trace on every other running replica's requests, sends the
+// target SIGKILL and awaits its exit, then stores messages_after_move direct
 // messages to the running sessions of the partitions it affects, in turn over the partitions, and
 // records for each such session the time from the kill to its first frame of them (next_delivery),
-// for each affected partition the earliest of its sessions' (partitions_resumed_ms, null for none),
-// the owners after, the role the target was taken for and whether it held the other, and each
-// survivor's requests from the kill to the end of that wait (takeover_requests), the takeover's.
+// for each affected partition the earliest of its sessions' (partitions_resumed_ms, null for none)
+// and its takeover (partitionTakeovers), the owners after, the role the target was taken for and
+// whether it held the other, each survivor's requests from the kill to the end of that wait
+// (takeover_requests), the takeover's, and each killed liveness key's report (killedKeys).
 func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *EventContext, event ScheduledEvent, record *EventRecord) error {
 	w := n.work
 	owner := cmp.Or(eventString(event.Params, "owner"), killOwnerPartitions)
@@ -1214,10 +1386,14 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	}
 	slices.Sort(affected)
 	record.Fields["instance_id"], record.Fields["partitions"], record.Fields["sessions"] = target.InstanceID, partitions, affected
-	survivors, err := w.recordTakeover(ctx, target.InstanceID)
-	if err != nil {
-		return err
+	var survivors []string
+	for _, replica := range w.nativeReplicas() {
+		if replica.InstanceID != target.InstanceID {
+			survivors = append(survivors, replica.InstanceID)
+		}
 	}
+	window := w.native.trace.open(e.now())
+	defer w.native.trace.close(window, nil)
 	if err := e.runTerminationHooks(ctx, target, true); err != nil {
 		return err
 	}
@@ -1238,7 +1414,7 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 		return err
 	}
 	liveness, mailboxes := &bus.Client{Conn: w.native.storeConnection(fanoutLivenessStream)}, &bus.Client{Conn: w.native.storeConnection(native.MailboxStream)}
-	renewals, err := readPartitionRenewals(ctx, liveness, mailboxes, partitions)
+	renewals, err := readRenewals(ctx, liveness, mailboxes, kill.killed)
 	if err != nil {
 		return err
 	}
@@ -1299,129 +1475,124 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	record.Observations = timings
 	missing, samples := timingSamples(timings)
 	record.Fields["no_delivery"], record.Fields["next_delivery"], record.Fields["partitions_resumed_ms"] = missing, latencySummary(samples), resumed
-	takeovers, longest, err := partitionTakeovers(ctx, mailboxes, partitions, renewals, mailboxesOf, target.InstanceID, killed)
+	takeovers, longest, err := partitionTakeovers(ctx, mailboxes, partitions, renewals, mailboxesOf, kill.killed, killed)
 	if err != nil {
 		return err
 	}
 	record.Fields["partition_takeovers"], record.Fields["partition_takeover_max_ms"] = takeovers, longest
-	takeover, err := w.takeTakeover(ctx, survivors)
+	takeover, err := w.takeWindow(ctx, window, survivors)
 	if err != nil {
 		return err
 	}
-	record.Fields["takeover_requests"] = takeover
+	record.Fields["takeover_requests"], record.Fields["killed_keys"] = takeover, killedKeys(kill.killed, renewals, takeover, killed)
 	after, err := w.fanoutOwners(ctx)
 	record.Fields["owners_after"] = after
 	return err
 }
 
-// takeoverRequests is what each survivor of a kill relayed through its delay proxies in the
-// takeover's window (killDeliveringReplica's takeover_requests).
+// takeoverRequests is what one replica relayed through its delay proxies in a window of the run's
+// trace: a kill's survivor in the takeover's (killDeliveringReplica's takeover_requests), or each
+// replica at the run's start (FanoutStart).
 type takeoverRequests struct {
 	Replica  string         `json:"replica"`
 	Requests []ProxyRequest `json:"requests"`
 }
 
-// recordTakeover has each running replica but target, the kill's, keep the requests through its
-// delay proxies, and answers those survivors.
-func (w *loadWorkload) recordTakeover(ctx context.Context, target string) ([]string, error) {
-	var survivors []string
-	for _, replica := range w.nativeReplicas() {
-		if replica.InstanceID != target {
-			survivors = append(survivors, replica.InstanceID)
-		}
-	}
-	for _, id := range survivors {
-		if _, err := w.replicaRequest(ctx, id, "record-requests"); err != nil {
-			return nil, fmt.Errorf("load workload: fanoutproto %s: record-requests: %w", id, err)
-		}
-	}
-	return survivors, nil
-}
-
-// takeTakeover takes each survivor's requests since recordTakeover.
-func (w *loadWorkload) takeTakeover(ctx context.Context, survivors []string) ([]takeoverRequests, error) {
-	takeover := make([]takeoverRequests, 0, len(survivors))
-	for _, id := range survivors {
-		answer, err := w.replicaRequest(ctx, id, "take-requests")
-		if err != nil {
-			return nil, fmt.Errorf("load workload: fanoutproto %s: take-requests: %w", id, err)
-		}
-		takeover = append(takeover, takeoverRequests{Replica: id, Requests: nonNilSlice(answer.Requests)})
-	}
-	return takeover, nil
-}
-
 // fanoutLivenessStream is topology.FanoutLivenessBucket's stream.
 const fanoutLivenessStream = "KV_" + topology.FanoutLivenessBucket
 
-// partitionRenewal is a partition's liveness key's newest revision, as the liveness stream's leader
+// partitionRenewal is a slot's liveness key's newest revision, as the liveness stream's leader
 // stored it, with the replica that wrote it, and the sequence of the partition's newest mailbox
-// fence, 0 where it has none.
+// fence, 0 where it has none, as the router's slot never has.
 type partitionRenewal struct {
 	at     time.Time
 	holder string
 	fence  uint64
 }
 
-// readPartitionRenewals reads each of partitions' liveness key and mailbox fence at the leaders of
-// their streams. A partition whose key is gone, or holds a delete, has no renewal.
-func readPartitionRenewals(ctx context.Context, liveness, mailboxes *bus.Client, partitions []uint32) (map[uint32]partitionRenewal, error) {
+// readRenewals reads each of slots' liveness key and a partition's mailbox fence at the leaders of
+// their streams. A slot whose key is gone, or holds a delete, has no renewal.
+func readRenewals(ctx context.Context, liveness, mailboxes *bus.Client, slots []uint32) (map[uint32]partitionRenewal, error) {
 	renewals := map[uint32]partitionRenewal{}
-	for _, p := range partitions {
-		key, err := liveness.LastBySubject(ctx, fanoutLivenessStream, "$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(p))
+	for _, slot := range slots {
+		key, err := liveness.LastBySubject(ctx, fanoutLivenessStream, livenessSubject(slot))
 		if errors.Is(err, bus.ErrNoMessage) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("partition %d's liveness key: %w", p, err)
+			return nil, fmt.Errorf("%s: %w", store.LivenessKey(slot), err)
 		}
 		if len(key.Data) == 0 {
 			continue
 		}
 		value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](key.Data)
 		if err != nil {
-			return nil, fmt.Errorf("partition %d's liveness key: %w", p, err)
+			return nil, fmt.Errorf("%s: %w", store.LivenessKey(slot), err)
 		}
 		renewal := partitionRenewal{at: key.Time.UTC(), holder: value.Holder}
-		fence, err := mailboxes.LastBySubject(ctx, native.MailboxStream, native.MailboxFenceSubject(uint64(p)))
-		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-		case err != nil:
-			return nil, fmt.Errorf("partition %d's mailbox fence: %w", p, err)
-		default:
-			renewal.fence = fence.Sequence
+		if slot != store.RouterSlot {
+			fence, err := mailboxes.LastBySubject(ctx, native.MailboxStream, native.MailboxFenceSubject(uint64(slot)))
+			switch {
+			case errors.Is(err, bus.ErrNoMessage):
+			case err != nil:
+				return nil, fmt.Errorf("partition %d's mailbox fence: %w", slot, err)
+			default:
+				renewal.fence = fence.Sequence
+			}
 		}
-		renewals[p] = renewal
+		renewals[slot] = renewal
 	}
 	return renewals, nil
 }
 
-// PartitionTakeover is one partition a native kill affected: its liveness key's last renewal before
-// the kill and the replica that made it, its first copy after the kill, and the time between them,
-// each null where the partition has none.
+// livenessSubject is slot's liveness key's subject on the liveness bucket's stream.
+func livenessSubject(slot uint32) string {
+	return "$KV." + topology.FanoutLivenessBucket + "." + store.LivenessKey(slot)
+}
+
+// PartitionTakeover is one partition a native kill affected: the liveness keys its first copy after
+// the kill waits for, the latest last renewal among them before the kill and the replica that made
+// it, its first copy after the kill, and the time between them, each null where the partition has
+// none.
 type PartitionTakeover struct {
 	Partition   uint32     `json:"partition"`
+	WaitsFor    []string   `json:"waits_for"`
 	RenewedAt   *time.Time `json:"renewed_at"`
 	RenewedBy   string     `json:"renewed_by"`
 	FirstCopyAt *time.Time `json:"first_copy_at"`
 	MS          *float64   `json:"ms"`
 }
 
-// partitionTakeovers measures each of partitions from its renewal to its first copy after killed,
-// on the mailbox of any of its sessions, and answers the rows in the order of partitions and the
+// partitionTakeovers measures each of partitions to its first copy after killed, on the mailbox of
+// any of its sessions, from the latest renewal among the keys of the killed slots that copy waits
+// for: its own where the kill took its owner, and the router's where the kill took the router, since
+// no partition copies until a router is back. It answers the rows in the order of partitions and the
 // longest time, nil where no partition has one.
-func partitionTakeovers(ctx context.Context, mailboxes *bus.Client, partitions []uint32, renewals map[uint32]partitionRenewal, sessions map[uint32][]string, target string, killed time.Time) ([]PartitionTakeover, *float64, error) {
+func partitionTakeovers(ctx context.Context, mailboxes *bus.Client, partitions []uint32, renewals map[uint32]partitionRenewal, sessions map[uint32][]string, killedSlots []uint32, killed time.Time) ([]PartitionTakeover, *float64, error) {
 	rows := make([]PartitionTakeover, 0, len(partitions))
 	var longest *float64
 	for _, p := range partitions {
-		row := PartitionTakeover{Partition: p}
-		renewal, renewed := renewals[p]
-		var dead uint64
-		if renewed {
-			row.RenewedAt, row.RenewedBy = &renewal.at, renewal.holder
-			if renewal.holder == target {
-				dead = renewal.fence
+		row := PartitionTakeover{Partition: p, WaitsFor: []string{}}
+		var waits []uint32
+		if slices.Contains(killedSlots, p) {
+			waits = append(waits, p)
+		}
+		if slices.Contains(killedSlots, store.RouterSlot) {
+			waits = append(waits, store.RouterSlot)
+		}
+		var latest *partitionRenewal
+		for _, slot := range waits {
+			row.WaitsFor = append(row.WaitsFor, store.LivenessKey(slot))
+			if renewal, ok := renewals[slot]; ok && (latest == nil || renewal.at.After(latest.at)) {
+				latest = &renewal
 			}
+		}
+		if latest != nil {
+			row.RenewedAt, row.RenewedBy = &latest.at, latest.holder
+		}
+		var dead uint64
+		if slices.Contains(killedSlots, p) {
+			dead = renewals[p].fence
 		}
 		first, err := firstCopyAfter(ctx, mailboxes, sessions[p], killed, dead)
 		if err != nil {
@@ -1430,8 +1601,8 @@ func partitionTakeovers(ctx context.Context, mailboxes *bus.Client, partitions [
 		if first != nil {
 			at := first.Time.UTC()
 			row.FirstCopyAt = &at
-			if renewed {
-				row.MS = new(float64(at.Sub(renewal.at)) / float64(time.Millisecond))
+			if latest != nil {
+				row.MS = new(float64(at.Sub(latest.at)) / float64(time.Millisecond))
 				if longest == nil || *row.MS > *longest {
 					longest = row.MS
 				}
@@ -1440,6 +1611,60 @@ func partitionTakeovers(ctx context.Context, mailboxes *bus.Client, partitions [
 		rows = append(rows, row)
 	}
 	return rows, longest, nil
+}
+
+// KilledKey is a native kill's report of one liveness key whose holder it killed: its last renewal
+// before the kill and the replica that made it, each survivor's first liveness read after the kill
+// that found it gone, and the start of its takeover, a survivor's first request after the kill that
+// reads or writes the slot's owner key, null where none came.
+type KilledKey struct {
+	Key               string        `json:"key"`
+	RenewedAt         *time.Time    `json:"renewed_at"`
+	RenewedBy         string        `json:"renewed_by"`
+	FoundGone         []KeyGoneRead `json:"found_gone"`
+	TakeoverStartedAt *time.Time    `json:"takeover_started_at"`
+	TakenBy           string        `json:"taken_by"`
+}
+
+// KeyGoneRead is a survivor's liveness read that the server answered with no such key: when its
+// proxy read the request and when the answer came.
+type KeyGoneRead struct {
+	Replica string     `json:"replica"`
+	ReadAt  time.Time  `json:"read_at"`
+	ReplyAt *time.Time `json:"reply_at"`
+}
+
+// killedKeys reports each of slots' liveness key (KilledKey) from renewals and the survivors'
+// requests. A survivor reads a liveness key with a direct get of its subject, which the server
+// answers 404 once the key aged out; the owner key's subject is the takeover's, whether a survivor
+// reads it by direct get or writes it.
+func killedKeys(slots []uint32, renewals map[uint32]partitionRenewal, survivors []takeoverRequests, killed time.Time) []KilledKey {
+	keys := make([]KilledKey, 0, len(slots))
+	for _, slot := range slots {
+		key := KilledKey{Key: store.LivenessKey(slot), FoundGone: []KeyGoneRead{}}
+		if renewal, ok := renewals[slot]; ok {
+			key.RenewedAt, key.RenewedBy = &renewal.at, renewal.holder
+		}
+		livenessRead := "$JS.API.DIRECT.GET." + fanoutLivenessStream + "." + livenessSubject(slot)
+		owner := "$KV." + topology.FanoutStateBucket + "." + store.OwnerKey(slot)
+		for _, survivor := range survivors {
+			found := false
+			for _, r := range survivor.Requests {
+				if r.ReadAt.Before(killed) {
+					continue
+				}
+				if !found && r.Subject == livenessRead && r.ReplyStatus == "404" {
+					found = true
+					key.FoundGone = append(key.FoundGone, KeyGoneRead{Replica: survivor.Replica, ReadAt: r.ReadAt, ReplyAt: r.ReplyAt})
+				}
+				if (r.Subject == owner || strings.HasSuffix(r.Subject, "."+owner)) && (key.TakeoverStartedAt == nil || r.ReadAt.Before(*key.TakeoverStartedAt)) {
+					key.TakeoverStartedAt, key.TakenBy = new(r.ReadAt), survivor.Replica
+				}
+			}
+		}
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 // firstCopyAfter is the first copy the mailbox stream stored after killed on a mailbox of any of

@@ -2,12 +2,12 @@ package envoyload
 
 import (
 	"bytes"
-	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -35,8 +35,8 @@ const (
 	// noJetStreamAccount is the control runs' account without JetStream, which RenderServerConfig
 	// adds on IncludeNOJS.
 	noJetStreamAccount = "NOJS"
-	// loopbackHost is the address each server of the harness's cluster listens on where the three
-	// servers share the driver's pod, as on the listener.
+	// loopbackHost is the address each server of the harness's cluster listens on: the three
+	// servers share the driver's pod.
 	loopbackHost = "127.0.0.1"
 	// includeKey marks an include in the config RenderServerConfig encodes, as the chart's
 	// $include key does in its render: the key and its path become `include "PATH";`.
@@ -110,15 +110,12 @@ func ParseRenderedAccounts(text string) ([]AccountInventory, string, error) {
 }
 
 // ServerConfigOptions is what one server of the harness's NATS cluster changes in the chart's
-// render.
+// render. Each server listens on loopback.
 type ServerConfigOptions struct {
 	// ServerName is the server's server_name, unique in the cluster.
 	ServerName string
 	// ClusterName is the cluster's name, the same on each server; empty keeps the render's.
 	ClusterName string
-	// Host is the address the server's client, monitor, profiling and cluster listeners bind: its
-	// pod's IP where it runs in a pod of its own, loopbackHost where empty.
-	Host string
 	// ClientPort is the server's client port.
 	ClientPort int
 	// ClusterPort is the port of the server's cluster listener, which the other servers' routes
@@ -133,9 +130,13 @@ type ServerConfigOptions struct {
 	// PIDFile is the server's pid_file; empty gives the server none, since the render's is the
 	// path in the chart's pod.
 	PIDFile string
-	// Routes are the cluster URLs the server dials, at least one: nats://HOST:PORT of the other
-	// servers' cluster listeners.
+	// Routes are the cluster URLs the server dials, at least one: nats://127.0.0.1:PORT of the
+	// other servers' cluster listeners, or of the delay proxies before them.
 	Routes []string
+	// ClusterAdvertise, where set, is the HOST:PORT the server tells its peers its routes reach it
+	// at, which a peer that learns of it from another's gossip dials: on a native run its route
+	// delay proxy's.
+	ClusterAdvertise string
 	// IncludeNOJS adds the control runs' account NOJS, without JetStream, which exports the
 	// advisory stream to AUDIT, and AUDIT's import of that stream under prefix NOJS.
 	IncludeNOJS bool
@@ -183,7 +184,7 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	}
 
 	cfg["server_name"] = opts.ServerName
-	cfg["host"] = cmp.Or(opts.Host, loopbackHost)
+	cfg["host"] = loopbackHost
 	cfg["port"] = opts.ClientPort
 	cfg["http_port"] = opts.MonitorPort
 	cfg["prof_port"] = opts.ProfPort
@@ -195,9 +196,12 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	if opts.ClusterName != "" {
 		cluster["name"] = opts.ClusterName
 	}
-	cluster["host"] = cmp.Or(opts.Host, loopbackHost)
+	cluster["host"] = loopbackHost
 	cluster["port"] = opts.ClusterPort
 	cluster["routes"] = opts.Routes
+	if opts.ClusterAdvertise != "" {
+		cluster["advertise"] = opts.ClusterAdvertise
+	}
 	jetstream["store_dir"] = opts.StoreDir
 
 	if opts.MaxConsumers > 0 {
@@ -317,6 +321,9 @@ func (o ServerConfigOptions) validate() error {
 		if u, err := url.Parse(route); err != nil || (u.Scheme != "nats" && u.Scheme != "tls") || u.Host == "" {
 			return fmt.Errorf("route %q is not a nats:// or tls:// URL with a host", route)
 		}
+	}
+	if _, _, err := net.SplitHostPort(o.ClusterAdvertise); o.ClusterAdvertise != "" && err != nil {
+		return fmt.Errorf("ClusterAdvertise %q is no HOST:PORT: %w", o.ClusterAdvertise, err)
 	}
 	if o.MaxConsumers < 0 {
 		return fmt.Errorf("MaxConsumers %d is below 0", o.MaxConsumers)

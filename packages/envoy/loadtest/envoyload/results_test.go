@@ -343,7 +343,7 @@ func TestTheRunRecordStates(t *testing.T) {
 	// A native run's cluster folder, beside its attempts, holds no attempt: an attempt read with
 	// it is the same attempt, and a run with nothing but it has no attempt.
 	cluster := bucket.at(ClusterPrefix("folder", "a7"))
-	for _, object := range []string{natsAddressObject("nats-0", "uid-0"), natsLogObject("nats-0", "uid-0"), admissionObject} {
+	for _, object := range []string{productionObject, admissionObject} {
 		if _, err := cluster.InsertOnce(ctx, object, "application/json", []byte("{}")); err != nil {
 			t.Fatal(err)
 		}

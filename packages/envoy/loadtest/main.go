@@ -105,19 +105,19 @@ commands:
   envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
                    -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
-                   -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, or a
-                   native run's four Jobs, refusing an unset private input; prints the run id; or
-                   launch -manifest <file>: submit a native run's four Jobs together and record each
-                   Job's admission and Ready times in the run's cluster folder (envoyload/job.go)
+                   -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, a
+                   native run's one pod of every container among them, refusing an unset private
+                   input; prints the run id; or launch -manifest <file>: submit a native run's Job
+                   and record its admission and Ready times in the run's cluster folder
+                   (envoyload/job.go)
   envoy-run        -run <run file> [-dry-run] [-observers <a,b>] ...: the driver of one attempt of a run
                    in its Job: check the run file, write started.json, prepare the observers, fetch or
                    build each program, run the executor and write the one end record; -dry-run prints
                    the run as the driver applies it (envoyload/run.go)
-  envoy-node       -name <server> -config <nats.conf> (-control-dir <dir> | -control-addr <addr> ...):
+  envoy-node       -name <server> -config <nats.conf> -control-dir <dir> [-proxy-file <file>] ...:
                    run one NATS server of the harness's cluster and answer the driver's control
-                   requests, through a control directory, or over HTTP in a NATS pod of its own, which
-                   fetches its nats-server and writes its address to the run's cluster folder
-                   (envoyload/node.go)
+                   requests through a control directory, behind the route delay proxies the proxy
+                   file names (envoyload/node.go)
   envoy-replica    -name <replica> -program <binary> -control-dir <dir> -log <file>: supervise one
                    replica of a native run in its own container, start its program on the driver's
                    request behind a delay proxy to each NATS server, and answer the driver's control

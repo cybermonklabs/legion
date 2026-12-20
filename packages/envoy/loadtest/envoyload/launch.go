@@ -3,6 +3,7 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,21 +11,20 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// launchPoll is how often the launcher reads each Job's Workload and pods.
+// launchPoll is how often the launcher reads the Job's Workload and pods.
 const launchPoll = 5 * time.Second
 
-// LaunchOptions are LaunchJobs's: the rendered manifest, every Job of one run; Kubectl, which runs
-// kubectl with args and stdin and answers its standard output (the issue pod's kubectl routes a
-// build namespace's Jobs and Workloads to the manager and a Job's pods to its worker); Store, the
-// store of the cluster folder Prefix of Bucket; and the bound each Job's pod must be Ready within,
-// from the submission, read Poll apart (launchPoll where 0).
+// LaunchOptions are LaunchJobs's: the rendered manifest, the one Job of a native run; Kubectl,
+// which runs kubectl with args and stdin and answers its standard output (the issue pod's kubectl
+// routes a build namespace's Jobs and Workloads to the manager and a Job's pods to its worker);
+// Store, the store of the cluster folder Prefix of Bucket; and the bound the Job's pod must be
+// Ready within, from the submission, read Poll apart (launchPoll where 0).
 type LaunchOptions struct {
 	Manifest []byte
 	Kubectl  func(ctx context.Context, stdin []byte, args ...string) ([]byte, error)
@@ -33,29 +33,26 @@ type LaunchOptions struct {
 	Poll     time.Duration
 }
 
-// launchJob is one Job of the manifest as the launcher submits and reads it: its zones, from its
-// node affinity, and a NATS Job's NATS version; podErr is the last failed read of its pods, ""
-// once one reads.
+// launchJob is the Job of the manifest as the launcher submits and reads it; podErr is the last
+// failed read of its pods, "" once one reads.
 type launchJob struct {
-	doc         []byte
-	role        string
-	zones       []string
-	natsVersion string
-	name, uid   string
-	admission   JobAdmission
-	podErr      string
+	doc       []byte
+	name, uid string
+	admission JobAdmission
+	podErr    string
 }
 
-// LaunchJobs reads production's spread and the NATS version its hub serves, and refuses, submitting
-// nothing, a run whose NATS version or Jobs' zones are not production's; it writes that reading
-// under the run's cluster folder (productionObject), where the driver's gate reads it, and only
-// then submits every Job of the manifest together. It then reads each Job's admission on the
-// manager and its first pod's Ready time, node and zone on the worker until every one is Ready or
-// the bound has passed, and writes what it read under the cluster folder (admissionObject), where
-// the driver reads it into the run's record before its end. It fails, naming each Job, where one
-// was not admitted or not Ready within the bound.
+// LaunchJobs reads production's spread and the NATS version its hub serves, and refuses,
+// submitting nothing, a run whose NATS version is not production's; it writes that reading under
+// the run's cluster folder (productionObject), where the driver's gate reads it, and only then
+// submits the run's Job. It then reads the Job's admission on the manager and its first pod's Ready
+// time and node on the worker until the pod is Ready or the bound has passed, and the node's zone,
+// compute class and machine type, and writes what it read under the cluster folder
+// (admissionObject), where the driver reads it into the run's record before its end. It fails,
+// naming the Job, where it was not admitted or not Ready within the bound, and names a node it
+// could not read.
 func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
-	jobs, bucket, folder, run, err := launchManifest(o.Manifest)
+	job, bucket, folder, run, version, err := launchManifest(o.Manifest)
 	if err != nil {
 		return AdmissionRecord{}, err
 	}
@@ -67,80 +64,63 @@ func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 	if err != nil {
 		return AdmissionRecord{}, fmt.Errorf("envoy-job launch: %w", err)
 	}
-	natsZones := make([]string, 0, len(jobs)-1)
-	for _, job := range jobs[1:] {
-		natsZones = append(natsZones, strings.Join(job.zones, ","))
-	}
-	if err := spread.check(jobs[1].natsVersion, natsZones, jobs[0].zones); err != nil {
-		return AdmissionRecord{}, fmt.Errorf("envoy-job launch: the run does not stand as production does, and nothing was submitted: %w", err)
+	if err := spread.versionCheck(version); err != nil {
+		return AdmissionRecord{}, fmt.Errorf("envoy-job launch: the run does not run production's NATS version, and nothing was submitted: %w", err)
 	}
 	store := o.Store(bucket, ClusterPrefix(folder, run))
 	if _, err := store.InsertOnce(ctx, productionObject, "application/json", workloadRaw(spread)); err != nil {
 		return AdmissionRecord{}, fmt.Errorf("envoy-job launch: write production's reading: %w", err)
 	}
 	record := AdmissionRecord{SubmittedAt: time.Now().UTC(), BoundS: o.Bound.Seconds()}
-	for _, job := range jobs {
-		out, err := o.Kubectl(ctx, job.doc, "-n", "builds", "create", "-o", "json", "-f", "-")
-		if err != nil {
-			return record, fmt.Errorf("envoy-job launch: create the %s Job: %w", job.role, err)
-		}
-		var created struct {
-			Metadata struct {
-				Name              string    `json:"name"`
-				UID               string    `json:"uid"`
-				CreationTimestamp time.Time `json:"creationTimestamp"`
-			} `json:"metadata"`
-		}
-		if err := json.Unmarshal(out, &created); err != nil || created.Metadata.Name == "" || created.Metadata.UID == "" {
-			return record, fmt.Errorf("envoy-job launch: kubectl answered the %s Job's create with no name and uid: %v", job.role, err)
-		}
-		job.name, job.uid = created.Metadata.Name, created.Metadata.UID
-		job.admission = JobAdmission{Name: job.name, Role: job.role}
-		if !created.Metadata.CreationTimestamp.IsZero() {
-			job.admission.CreatedAt = new(created.Metadata.CreationTimestamp.UTC())
-		}
+	out, err := o.Kubectl(ctx, job.doc, "-n", "builds", "create", "-o", "json", "-f", "-")
+	if err != nil {
+		return record, fmt.Errorf("envoy-job launch: create the Job: %w", err)
+	}
+	var created struct {
+		Metadata struct {
+			Name              string    `json:"name"`
+			UID               string    `json:"uid"`
+			CreationTimestamp time.Time `json:"creationTimestamp"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(out, &created); err != nil || created.Metadata.Name == "" || created.Metadata.UID == "" {
+		return record, fmt.Errorf("envoy-job launch: kubectl answered the Job's create with no name and uid: %v", err)
+	}
+	job.name, job.uid = created.Metadata.Name, created.Metadata.UID
+	job.admission = JobAdmission{Name: job.name, Role: "driver"}
+	if !created.Metadata.CreationTimestamp.IsZero() {
+		job.admission.CreatedAt = new(created.Metadata.CreationTimestamp.UTC())
 	}
 	deadline := record.SubmittedAt.Add(o.Bound)
 	for {
-		ready := true
-		for _, job := range jobs {
-			if err := launchRead(ctx, o.Kubectl, job); err != nil {
-				return record, err
-			}
-			ready = ready && job.admission.AdmittedAt != nil && job.admission.ReadyAt != nil
+		if err := launchRead(ctx, o.Kubectl, job); err != nil {
+			return record, err
 		}
-		if ready || !time.Now().Before(deadline) {
+		if (job.admission.AdmittedAt != nil && job.admission.ReadyAt != nil) || !time.Now().Before(deadline) {
 			break
 		}
 		if err := workloadSleep(ctx, min(poll, time.Until(deadline)+time.Millisecond)); err != nil {
 			return record, err
 		}
 	}
-	for _, job := range jobs {
-		if job.admission.ReadyAt == nil {
-			continue
+	var errs []error
+	if job.admission.Node != "" {
+		labels, err := nodeLabels(ctx, o.Kubectl, job.admission.Node)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("envoy-job launch: %s's node: %w", job.name, err))
 		}
-		if job.admission.Zone, err = nodeZone(ctx, o.Kubectl, job.admission.Node); err != nil {
-			return record, fmt.Errorf("envoy-job launch: %s's node: %w", job.name, err)
-		}
+		job.admission.Zone, job.admission.ComputeClass, job.admission.MachineType = labels[zoneLabel], labels[computeClassLabel], labels[machineTypeLabel]
 	}
-	record.ReadAt, record.WithinBound = time.Now().UTC(), true
-	var late []string
-	for _, job := range jobs {
-		record.Jobs = append(record.Jobs, job.admission)
-		a := job.admission
-		if a.AdmittedAt == nil || a.ReadyAt == nil || a.ReadyAt.After(deadline) {
-			record.WithinBound = false
-			late = append(late, fmt.Sprintf("%s (admitted %s, Ready %s%s)", a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt), job.podErr))
-		}
+	a := job.admission
+	record.ReadAt, record.Jobs = time.Now().UTC(), []JobAdmission{a}
+	record.WithinBound = a.AdmittedAt != nil && a.ReadyAt != nil && !a.ReadyAt.After(deadline)
+	if !record.WithinBound {
+		errs = append(errs, fmt.Errorf("envoy-job launch: within %s of the submission %s (admitted %s, Ready %s%s)", o.Bound, a.Name, launchTime(a.AdmittedAt), launchTime(a.ReadyAt), job.podErr))
 	}
 	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(record)); err != nil {
-		return record, fmt.Errorf("envoy-job launch: write the admission record: %w", err)
+		errs = append(errs, fmt.Errorf("envoy-job launch: write the admission record: %w", err))
 	}
-	if len(late) > 0 {
-		return record, fmt.Errorf("envoy-job launch: within %s of the submission %s", o.Bound, strings.Join(late, ", "))
-	}
-	return record, nil
+	return record, errors.Join(errs...)
 }
 
 func launchTime(t *time.Time) string {
@@ -212,89 +192,80 @@ func launchRead(ctx context.Context, kubectl func(context.Context, []byte, ...st
 	return nil
 }
 
-// launchManifest splits a rendered manifest into its Jobs, the driver's first, each with the zones
-// its node affinity names and a NATS Job's NATS version, and reads the run's bucket, results folder
-// and id from the driver container's environment.
-func launchManifest(manifest []byte) (jobs []*launchJob, bucket, folder, run string, err error) {
+// launchManifest reads a rendered manifest's one Job, the driver's, and the run's bucket, results
+// folder and id from the driver container's environment, and the NATS version the run runs from
+// the run file it stages.
+func launchManifest(manifest []byte) (job *launchJob, bucket, folder, run, version string, err error) {
+	refuse := func(format string, args ...any) (*launchJob, string, string, string, string, error) {
+		return nil, "", "", "", "", fmt.Errorf("envoy-job launch: "+format, args...)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	var docs []yaml.Node
 	for {
 		var doc yaml.Node
 		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, "", "", "", fmt.Errorf("envoy-job launch: the manifest is not YAML: %w", err)
+			return refuse("the manifest is not YAML: %w", err)
 		}
-		var job struct {
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Affinity struct {
-							NodeAffinity struct {
-								Required struct {
-									Terms []struct {
-										Expressions []struct {
-											Key    string   `yaml:"key"`
-											Values []string `yaml:"values"`
-										} `yaml:"matchExpressions"`
-									} `yaml:"nodeSelectorTerms"`
-								} `yaml:"requiredDuringSchedulingIgnoredDuringExecution"`
-							} `yaml:"nodeAffinity"`
-						} `yaml:"affinity"`
-						Containers []struct {
-							Name string `yaml:"name"`
-							Env  []struct {
-								Name  string `yaml:"name"`
-								Value string `yaml:"value"`
-							} `yaml:"env"`
-						} `yaml:"containers"`
-					} `yaml:"spec"`
-				} `yaml:"template"`
-			} `yaml:"spec"`
-		}
-		if err := doc.Decode(&job); err != nil || len(job.Spec.Template.Spec.Containers) == 0 {
-			return nil, "", "", "", fmt.Errorf("envoy-job launch: document %d of the manifest is no Job with a container (%v)", len(jobs)+1, err)
-		}
-		data, err := yaml.Marshal(&doc)
-		if err != nil {
-			return nil, "", "", "", err
-		}
-		first := job.Spec.Template.Spec.Containers[0]
-		j := &launchJob{doc: data, role: first.Name}
-		for _, term := range job.Spec.Template.Spec.Affinity.NodeAffinity.Required.Terms {
-			for _, e := range term.Expressions {
-				if e.Key == zoneLabel {
-					j.zones = append(j.zones, e.Values...)
-				}
-			}
-		}
-		for _, e := range first.Env {
-			switch {
-			case e.Name == "NATS_VERSION":
-				j.natsVersion = e.Value
-			case first.Name == "driver" && e.Name == "BUCKET":
-				bucket = e.Value
-			case first.Name == "driver" && e.Name == "RESULTS_FOLDER":
-				folder = e.Value
-			case first.Name == "driver" && e.Name == "RUN_ID":
-				run = e.Value
-			}
-		}
-		jobs = append(jobs, j)
+		docs = append(docs, doc)
 	}
-	if len(jobs) == 0 || jobs[0].role != "driver" || bucket == "" || folder == "" || run == "" {
-		return nil, "", "", "", errors.New("envoy-job launch: the manifest's first Job is no driver naming BUCKET, RESULTS_FOLDER and RUN_ID")
+	if len(docs) != 1 {
+		return refuse("the manifest holds %d documents, not a native run's one Job", len(docs))
 	}
-	if slices.ContainsFunc(jobs[1:], func(j *launchJob) bool { return j.role == "driver" }) {
-		return nil, "", "", "", errors.New("envoy-job launch: the manifest holds two driver Jobs")
+	var parsed struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name string `yaml:"name"`
+						Env  []struct {
+							Name  string `yaml:"name"`
+							Value string `yaml:"value"`
+						} `yaml:"env"`
+					} `yaml:"containers"`
+				} `yaml:"spec"`
+			} `yaml:"template"`
+		} `yaml:"spec"`
 	}
-	if len(jobs) != 1+len(jobServers) || slices.ContainsFunc(jobs[1:], func(j *launchJob) bool { return j.natsVersion == "" || len(j.zones) != 1 }) {
-		return nil, "", "", "", errors.New("envoy-job launch: the manifest is no native run's four Jobs, each NATS Job naming its NATS version and its one zone")
+	if err := docs[0].Decode(&parsed); err != nil || len(parsed.Spec.Template.Spec.Containers) == 0 || parsed.Spec.Template.Spec.Containers[0].Name != "driver" {
+		return refuse("the manifest is no Job whose first container is the driver (%v)", err)
 	}
-	return jobs, bucket, folder, run, nil
+	var staged string
+	for _, e := range parsed.Spec.Template.Spec.Containers[0].Env {
+		switch e.Name {
+		case "BUCKET":
+			bucket = e.Value
+		case "RESULTS_FOLDER":
+			folder = e.Value
+		case "RUN_ID":
+			run = e.Value
+		case "RUN_FILE_B64":
+			staged = e.Value
+		}
+	}
+	data, decodeErr := base64.StdEncoding.DecodeString(staged)
+	rf, parseErr := ParseRunFile(data)
+	if decodeErr != nil || parseErr != nil || rf.Driver != DriverNative {
+		return refuse("the driver stages no native run file (%v)", errors.Join(decodeErr, parseErr))
+	}
+	for _, b := range rf.Builds {
+		if b.Program == programNATSServer {
+			version = b.Version
+		}
+	}
+	if bucket == "" || folder == "" || run == "" || version == "" {
+		return refuse("the driver names no BUCKET, RESULTS_FOLDER, RUN_ID or nats-server version")
+	}
+	doc, err := yaml.Marshal(&docs[0])
+	if err != nil {
+		return refuse("%w", err)
+	}
+	return &launchJob{doc: doc}, bucket, folder, run, version, nil
 }
 
 // launchUsage is `loadgen envoy-job launch`'s usage.
-const launchUsage = `usage: loadgen envoy-job launch -manifest <rendered Jobs> [-bound 30m]`
+const launchUsage = `usage: loadgen envoy-job launch -manifest <rendered Job> [-bound 30m]`
 
 // runKubectl runs the issue pod's plain kubectl with args and stdin and answers its standard
 // output; its error holds kubectl's.
@@ -312,15 +283,15 @@ func runKubectl(ctx context.Context, stdin []byte, args ...string) ([]byte, erro
 	return out, nil
 }
 
-// runLaunchCommand is `loadgen envoy-job launch`: it checks the rendered Jobs of -manifest against
-// production and submits them through the issue pod's plain kubectl, which routes them and their
-// Workloads to the manager and their pods to their worker, and records production's reading and
-// each Job's admission, Ready time, node and zone under the run's cluster folder with the metadata
-// server's credential.
+// runLaunchCommand is `loadgen envoy-job launch`: it checks the rendered Job of -manifest against
+// production and submits it through the issue pod's plain kubectl, which routes it and its
+// Workload to the manager and its pods to its worker, and records production's reading and the
+// Job's admission, Ready time and node under the run's cluster folder with the metadata server's
+// credential.
 func runLaunchCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-job launch", flag.ContinueOnError)
-	manifest := fs.String("manifest", "", "the rendered Jobs of one run (envoy-job render -out)")
-	bound := fs.Duration("bound", NativeNATSWaitBound, "how long after the submission each Job's pod must be Ready")
+	manifest := fs.String("manifest", "", "the rendered Job of one run (envoy-job render -out)")
+	bound := fs.Duration("bound", NativePodReadyBound, "how long after the submission the Job's pod must be Ready")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -340,7 +311,8 @@ func runLaunchCommand(args []string) error {
 		Bound: *bound,
 	})
 	for _, job := range record.Jobs {
-		fmt.Printf("%s %s created %s admitted %s Ready %s on %s in %s\n", job.Role, job.Name, launchTime(job.CreatedAt), launchTime(job.AdmittedAt), launchTime(job.ReadyAt), job.Node, job.Zone)
+		fmt.Printf("%s %s created %s admitted %s Ready %s on %s in %s, class %s, machine type %s\n", job.Role, job.Name, launchTime(job.CreatedAt),
+			launchTime(job.AdmittedAt), launchTime(job.ReadyAt), job.Node, job.Zone, job.ComputeClass, job.MachineType)
 	}
 	return err
 }

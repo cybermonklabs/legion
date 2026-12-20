@@ -47,8 +47,7 @@ const (
 	baselineMainRef = "origin/main"
 )
 
-// jobServers are the NATS servers of a run, one server each: containers of the driver's pod on the
-// listener, and a Job each on a native run.
+// jobServers are the NATS servers of a run, one container of the driver's pod each.
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
 
 // DefaultNATSMemory is each NATS container's memory request and limit where the run file sets
@@ -63,14 +62,11 @@ const jobNATSCPU = "2"
 // inputs for a NATS server and for a replica. The run measures each layout against 60% of a
 // replica's, and a layout above that mark is the run's result, never a reason to raise them. The
 // inputs name no ephemeral storage and no GOMEMLIMIT for a replica, so its container sets neither.
-// A NATS server's pod builds loadgen for its supervisor beside its JetStream store, so its
-// container's ephemeral storage is the driver's.
 const (
-	nativeNATSCPU       = "5"
-	nativeNATSMemory    = "32Gi"
-	nativeNATSEphemeral = "16Gi"
-	jobReplicaCPU       = "2"
-	jobReplicaMemory    = "8Gi"
+	nativeNATSCPU    = "5"
+	nativeNATSMemory = "32Gi"
+	jobReplicaCPU    = "2"
+	jobReplicaMemory = "8Gi"
 )
 
 // natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
@@ -104,9 +100,9 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   -owner <owner> -project <project> -image <image>@sha256:<digest>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
   [-profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster>
-   [-nats-image <image>@sha256:<digest> -nats-version <version>]]
+   [-nats-image <image>@sha256:<digest> -nats-version <version>] [-gate-only]]
   [-observers <a,b>] [-run-id <id>] -out <file>
-       loadgen envoy-job launch -manifest <rendered Jobs> [-bound 30m]`
+       loadgen envoy-job launch -manifest <rendered Job> [-bound 30m]`
 
 var (
 	runIDPattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
@@ -120,7 +116,7 @@ var (
 	templateHostPattern = regexp.MustCompile(`\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|internal|goog)\b`)
 	// publicTemplateHosts are the hosts and key domains of Google Cloud, Kubernetes and Kueue that
 	// the template may name.
-	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io", "topology.kubernetes.io", "kueue.x-k8s.io"}
+	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io", "kueue.x-k8s.io"}
 )
 
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.
@@ -131,11 +127,9 @@ var (
 // where it is nil. A native run's external inputs are Profiles, the measured profiles file
 // (ProfilesFile its name), BenchmarkCommit, the commit whose cmd/fanoutproto it builds, NATSImage
 // and NATSVersion, the NATS image and the version it runs (benchmarkNATSImage and
-// benchmarkNATSVersion where empty; stageNativeInputs), Worker, the cluster its four Jobs are
-// pinned to, NATSZones, the zone of each of production's hub servers in server order, where each
-// NATS Job stands, ReplicaZones, the zones of production's listener pods, where the replicas' Job
-// stands (RunJobCommand reads both from production), and GateOnly, which stops the run after the
-// gate.
+// benchmarkNATSVersion where empty; stageNativeInputs), Worker, the cluster its Job is pinned to,
+// RouteRTT, production's route round trip, which RunJobCommand reads from production and the run
+// adds on each route of its cluster, and GateOnly, which stops the run after the gate.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -161,8 +155,7 @@ type JobRenderOptions struct {
 	NATSImage        string
 	NATSVersion      string
 	Worker           string
-	NATSZones        []string
-	ReplicaZones     []string
+	RouteRTT         *ProductionRouteRTT
 	GateOnly         bool
 }
 
@@ -395,47 +388,32 @@ type jobTemplateData struct {
 	ReadyWaitSeconds    int64
 	ReserveSeconds      int64
 	FinalizationSeconds int64
-	// Servers are the NATS containers of the driver's pod: the listener's three, none on a native
-	// run, whose servers run in NATSJobs.
+	// Servers are the NATS containers of the driver's pod.
 	Servers        []string
 	NATSCPU        string
 	NATSMemory     string
 	NATSGoMemLimit string
 	// NATSSizePurpose is where each NATS container's size annotation says its size comes from.
 	NATSSizePurpose string
-	// NATSBin is the nats-server each node runs: a native run's, fetched from the NATS image, or ""
-	// for the worker image's own.
+	// NATSBin is the nats-server each node runs: a native run's, which the driver fetches from the
+	// NATS image, or "" for the worker image's own.
 	NATSBin string
 	// Replicas are a native run's fan-out replicas, one container each, none on the listener.
 	Replicas      []string
 	ReplicaCPU    string
 	ReplicaMemory string
-	// Native says the run is four Jobs: the driver's, and NATSJobs, each pinned to Worker by its
-	// pod template's annotation, and each held by Kueue to PodsReadyTimeoutSeconds.
+	// Native says the run is native: its Job is pinned to Worker by its pod template's annotation
+	// and held by Kueue to PodsReadyTimeoutSeconds, and each NATS server runs behind the route
+	// delay proxy its control directory's RouteProxyFile names.
 	Native                  bool
 	Worker                  string
 	PodsReadyTimeoutSeconds int64
-	NATSJobs                []nativeNATSJobData
-	NATSEphemeral           string
-	NATSImage               string
-	NATSVersion             string
-	ClusterPrefix           string
-	NATSControlPort         int
-	// ReplicaZones are the zones the driver's Job, which holds the replicas, stands in.
-	ReplicaZones []string
+	RouteProxyFile          string
 }
 
-// nativeNATSJobData is one NATS server's Job of a native run and the zone it stands in.
-type nativeNATSJobData struct {
-	Job    string
-	Server string
-	Zone   string
-}
-
-// RenderJobManifest fills the Jobs of one run: the listener's one Job, or a native run's four. It
-// refuses an unset or malformed input, a run file that breaks a rule the Jobs depend on, and a
-// committed template that names a private value. The driver's Job stages the run file with each
-// build's head and baseline commit resolved.
+// RenderJobManifest fills the one Job of a run. It refuses an unset or malformed input, a run file
+// that breaks a rule the Job depends on, and a committed template that names a private value. The
+// Job stages the run file with each build's head and baseline commit resolved.
 func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := checkTemplateLiterals(jobTemplate); err != nil {
 		return "", err
@@ -510,13 +488,8 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		for i := range plan.Native.Settings.Replicas {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
-		data.Native, data.Worker, data.Servers, data.ReplicaZones = true, opts.Worker, nil, opts.ReplicaZones
-		data.PodsReadyTimeoutSeconds = int64(NativeNATSWaitBound.Seconds())
-		data.NATSEphemeral, data.NATSImage, data.NATSVersion = nativeNATSEphemeral, opts.NATSImage, opts.NATSVersion
-		data.ClusterPrefix, data.NATSControlPort = ClusterPrefix(opts.ResultsFolder, opts.RunID), natsControlPort
-		for i, server := range jobServers {
-			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobPrefix(opts.RunID, server), Server: server, Zone: opts.NATSZones[i]})
-		}
+		data.Native, data.Worker, data.RouteProxyFile = true, opts.Worker, routeProxyFile
+		data.PodsReadyTimeoutSeconds = int64(NativePodReadyBound.Seconds())
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
@@ -552,8 +525,8 @@ func checkTemplateLiterals(text string) error {
 	return nil
 }
 
-// podsReadyAnnotation is Kueue's annotation on a Job that holds its Workload's wait for its pods'
-// Ready past the worker's own timeout; a native run's Jobs carry it (job.yaml.tmpl).
+// podsReadyAnnotation is Kueue's annotation on a Job that holds its Workload's wait for its pod's
+// Ready past the worker's own timeout; a native run's Job carries it (job.yaml.tmpl).
 const podsReadyAnnotation = "kueue.x-k8s.io/wait-for-pods-ready"
 
 // checkRenderedKeys checks that every label and annotation key with a domain, of every rendered
@@ -613,7 +586,7 @@ func newRunID(runFile string, now time.Time) (string, error) {
 
 // RunJobCommand is `loadgen envoy-job render`: it renders a run file into the Job file -out and
 // prints the run id it gives the run; `loadgen envoy-job launch` submits a native run's rendered
-// Jobs together and records their admission (runLaunchCommand).
+// Job and records its admission (runLaunchCommand).
 func RunJobCommand(args []string) error {
 	if len(args) > 0 && args[0] == "launch" {
 		return runLaunchCommand(args[1:])
@@ -641,8 +614,8 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.BenchmarkCommit, "benchmark-commit", "", "the commit whose cmd/fanoutproto a native run builds (required for driver native)")
 	fs.StringVar(&opts.NATSImage, "nats-image", "", "a native run's NATS image by its digest (testnats.HubImage's where empty)")
 	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version of -nats-image ("+benchmarkNATSVersion+" where empty)")
-	fs.StringVar(&opts.Worker, "worker", "", "the cluster a native run's four Jobs are pinned to (required for driver native)")
-	fs.BoolVar(&opts.GateOnly, "gate-only", false, "a native run that stops once every NATS pod is up and reached, before any phase")
+	fs.StringVar(&opts.Worker, "worker", "", "the cluster a native run's Job is pinned to (required for driver native)")
+	fs.BoolVar(&opts.GateOnly, "gate-only", false, "a native run that stops once every NATS server serves and is reached, before any phase")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")
@@ -666,11 +639,20 @@ func RunJobCommand(args []string) error {
 		}
 	}
 	if runFileDriver(data) == DriverNative {
-		spread, err := ReadProductionSpread(context.Background(), runKubectl)
+		ctx := context.Background()
+		spread, err := ReadProductionSpread(ctx, runKubectl)
 		if err != nil {
-			return fmt.Errorf("envoy-job render: production's zones: %w", err)
+			return fmt.Errorf("envoy-job render: production's route round trip: %w", err)
 		}
-		opts.NATSZones, opts.ReplicaZones = spread.natsZones(), spread.listenerZones()
+		project, err := metadataProject(ctx)
+		if err != nil {
+			return fmt.Errorf("envoy-job render: production's route round trip: %w", err)
+		}
+		reading, err := ReadProductionRouteRTT(ctx, promQLClient{Project: project, Tokens: MetadataTokenSource{}}.Query, spread)
+		if err != nil {
+			return fmt.Errorf("envoy-job render: %w", err)
+		}
+		opts.RouteRTT = &reading
 	}
 	opts.BaselineResolver = func(program string) (string, error) {
 		return ResolveBaselineCommit(context.Background(), "", baselineMainRef, opts.HarnessCommit, program)

@@ -1,0 +1,237 @@
+package envoyload
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// nativeStartTestSink is a listener that reads and drops whatever each connection sends.
+func nativeStartTestSink(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+// At a native run's start the driver waits until each slot of the arm, each partition and on the
+// read-once arm the router, has its owner key and its fences, the copy fence and a partition's
+// mailbox fence, and then takes the requests each replica's proxies kept from its program's first
+// start, so the record traces each slot's first acquisition: the owner key's creation and the first
+// fence installs. Past the ready timeout it fails naming each slot it still lacks, and the record
+// holds what was read and kept.
+func TestTheRunsStartTracesEachSlotsFirstAcquisition(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: topology.FanoutStateBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []jetstream.StreamConfig{
+		{Name: native.MailboxStream, Subjects: []string{native.MailboxFencePrefix + ">"}},
+		{Name: bus.Stream, Subjects: []string{native.CopyFencePrefix + ">"}},
+	} {
+		if _, err := js.CreateStream(ctx, stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{Setup: NativeSetup{Layout: NativeLayoutRouter, Partitions: 2},
+		RouteRTT: nativeTestRouteRTT}, storeConns: map[string]*nats.Conn{}}}
+	for _, account := range nativeaccounts.StoreAccounts {
+		w.native.storeConns[account] = conn
+	}
+	w.opts.ReadyTimeout = 300 * time.Millisecond
+	w.opts.Servers = []WorkloadServer{{Name: "nats-0"}}
+	w.startNativeCluster()
+	if err := w.startRequestTrace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		w.native.trace.stop()
+		<-w.native.trace.stopped
+	})
+	window := w.native.trace.open(time.Time{})
+	sink := nativeStartTestSink(t)
+	var programs sync.WaitGroup
+	for i, id := range []string{"fanoutproto-0", "fanoutproto-1"} {
+		dir := w.replicaControlDir(id)
+		proxies, _ := w.replicaProxies(i)
+		proxies.Routes[0].Listen, proxies.Routes[0].Target = freeLoopbackAddr(t), sink
+		writeTestFiles(t, dir, map[string][]byte{"env": []byte(`{}`), "proxy.json": workloadRaw(proxies)})
+		program := `exec 3<>/dev/tcp/` + strings.Replace(proxies.Routes[0].Listen, ":", "/", 1) + `; printf 'PUB $KV.envoy_fanout.` + store.OwnerKey(uint32(i)) + ` 0\r\n\r\n' >&3; sleep 30`
+		s := &NodeSupervisor{Args: []string{"/bin/bash", "-c", program}, EnvFile: filepath.Join(dir, "env"), ProxyFile: filepath.Join(dir, "proxy.json"), Grace: time.Second}
+		t.Cleanup(func() {
+			_, _ = s.Shutdown(context.Background())
+			s.closeProxies()
+		})
+		programs.Go(func() { _ = s.serveControl(ctx, dir, "", 10*time.Millisecond) })
+		if _, err := w.replicaRequest(ctx, id, "start"); err != nil {
+			t.Fatal(err)
+		}
+		w.native.replicas = append(w.native.replicas, id)
+	}
+	put := func(slot uint32, holder string) {
+		value, err := listenerwire.EncodeFanout(listenerwire.FanoutOwner{Term: 1, Holder: holder, Phase: listenerwire.FanoutPhaseActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.Put(ctx, store.OwnerKey(slot), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fence := func(subject string) {
+		if _, err := js.Publish(ctx, subject, []byte("fence")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(0, "fanoutproto-0")
+	put(1, "fanoutproto-1")
+	fence(native.CopyFenceSubject(0))
+	fence(native.MailboxFenceSubject(0))
+	fence(native.CopyFenceSubject(1))
+	err = w.traceAcquisition(ctx, window)
+	if err == nil || !strings.Contains(err.Error(), native.MailboxFenceSubject(1)) || !strings.Contains(err.Error(), store.OwnerKey(store.RouterSlot)) ||
+		strings.Contains(err.Error(), native.MailboxFenceSubject(0)) {
+		t.Errorf("a start with no mailbox fence of partition 1 and no router answers %v, want a failure naming both alone", err)
+	}
+	started := w.fanoutStart()
+	if started == nil || started.AcquiredAt != nil || !slices.Contains(started.Missing, native.MailboxFenceSubject(1)) {
+		t.Fatalf("the record of the failed start is %s, want what it lacks", workloadRaw(started))
+	}
+	kept := map[string][]string{}
+	for _, r := range started.Requests {
+		for _, request := range r.Requests {
+			kept[r.Replica] = append(kept[r.Replica], request.Subject)
+		}
+	}
+	for i, id := range []string{"fanoutproto-0", "fanoutproto-1"} {
+		if want := "$KV.envoy_fanout." + store.OwnerKey(uint32(i)); !slices.Contains(kept[id], want) {
+			t.Errorf("%s's trace is %v, want its program's first request %s", id, kept[id], want)
+		}
+	}
+	put(store.RouterSlot, "fanoutproto-1")
+	fence(native.CopyFencePrefix + "router")
+	fence(native.MailboxFenceSubject(1))
+	if err := w.traceAcquisition(ctx, w.native.trace.open(time.Time{})); err != nil {
+		t.Fatal(err)
+	}
+	started = w.fanoutStart()
+	if started == nil || started.AcquiredAt == nil || len(started.Missing) != 0 || started.Owners[store.OwnerKey(store.RouterSlot)] != "fanoutproto-1" {
+		t.Fatalf("the record of the start is %s, want every slot acquired", workloadRaw(started))
+	}
+}
+
+// Fan-out's user may delete from ENVOY_MAILBOXES, where it replaces its mailbox fences, and may
+// not delete from ENVOY_NOTIFICATIONS, which refuses every delete and purge; the record keeps the
+// grant fan-out ran with.
+func TestFanOutsUserDeletesFromItsMailboxesAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	n := newNativeWorkload(&EffectiveRun{Native: &EffectiveNative{Setup: NativeSetup{Layout: NativeLayoutScan, Partitions: 2}}})
+	if err := n.prepareUsers(nil); err != nil {
+		t.Fatal(err)
+	}
+	notificationsDelete, mailboxesDelete := "$JS.API.STREAM.MSG.DELETE."+bus.Stream, "$JS.API.STREAM.MSG.DELETE."+native.MailboxStream
+	grant := n.fanoutGrant()
+	if slices.Contains(grant.Publish, notificationsDelete) || !slices.Contains(grant.Publish, mailboxesDelete) {
+		t.Errorf("fan-out's grant publishes %v, want %s and not %s", grant.Publish, mailboxesDelete, notificationsDelete)
+	}
+	workDir := t.TempDir()
+	ports := authFreePorts(t, 4)
+	config, err := RenderServerConfig(natsConfTemplate, ServerConfigOptions{ServerName: "nats-0", ClusterName: "envoy-load", ClientPort: ports[0],
+		MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3], StoreDir: filepath.Join(workDir, "store"),
+		Routes: []string{"nats://127.0.0.1:" + strconv.Itoa(ports[3])}, NativeAccounts: n.accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(workDir, "nats-0.conf")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authStartServer(t, path)
+	sign, err := n.fanout.option()
+	if err != nil {
+		t.Fatal(err)
+	}
+	violations := make(chan string, 4)
+	fanout, err := nats.Connect("nats://127.0.0.1:"+strconv.Itoa(ports[0]), sign, nats.CustomInboxPrefix(nativeaccounts.FanoutInboxPrefix), nats.NoReconnect(),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			if errors.Is(err, nats.ErrPermissionViolation) {
+				violations <- err.Error()
+			}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fanout.Close)
+	// The server answers each publish in order, so a refusal of the mailbox delete, sent first,
+	// would be the first refusal the handler sees.
+	for _, subject := range []string{mailboxesDelete, notificationsDelete} {
+		if err := fanout.Publish(subject, []byte(`{"seq":1}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fanout.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case violation := <-violations:
+		if !strings.Contains(violation, notificationsDelete) {
+			t.Errorf("the server first refused %s, want %s alone", violation, notificationsDelete)
+		}
+	case <-ctx.Done():
+		t.Fatal("the server refused no delete of ENVOY_NOTIFICATIONS")
+	}
+}
+
+// The native setup's ENVOY_NOTIFICATIONS refuses each delete and purge and every message TTL.
+func TestTheNativeNotificationStreamRefusesDeletesPurgesAndTTLs(t *testing.T) {
+	t.Parallel()
+	config := nativeNotificationsConfig(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20}, "stream-1")
+	if !config.DenyDelete || !config.DenyPurge || config.AllowMsgTTL || config.MaxBytes != 2<<20 || config.Name != bus.Stream ||
+		config.Metadata[bus.StreamIDMetadataKey] != "stream-1" {
+		t.Errorf("the notification stream is %+v, want deletes and purges denied, no message TTL, its byte limit and its identity", config)
+	}
+}

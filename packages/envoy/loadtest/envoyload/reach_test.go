@@ -1,14 +1,12 @@
 package envoyload
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -40,24 +38,26 @@ func reachTestNATS(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// reachTestControl is a NATS pod's supervisor control that answers status.
-func reachTestControl(t *testing.T) string {
+// reachTestControl is a NATS server's control directory, which a supervisor serves until the test
+// ends.
+func reachTestControl(ctx context.Context, t *testing.T) string {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(rw).Encode(nodeAnswer{Command: strings.TrimPrefix(r.URL.Path, "/")})
-	}))
-	t.Cleanup(s.Close)
-	return strings.TrimPrefix(s.URL, "http://")
+	dir := t.TempDir()
+	s := &NodeSupervisor{Args: []string{"/bin/true"}}
+	go func() { _ = s.serveControl(ctx, dir, "", 10*time.Millisecond) }()
+	return dir
 }
 
-// A replica's supervisor reaches each NATS address it is given, and each NATS server through its
-// delay proxy, which it starts for that where its program has not started it: a client or cluster
-// port is reached when it greets with an INFO line, a control when it answers status, and one that
-// does not answer is unreached, with its error.
+// A replica's supervisor reaches each NATS address it is given, and each NATS server's client port
+// through its delay proxy, which it starts for that where its program has not started it: a client
+// or cluster port, or a route delay proxy, is reached when it greets with an INFO line, a control
+// directory when its supervisor answers status, and one that does not answer is unreached, with its
+// error.
 func TestAReplicaSupervisorReachesEachNATSAddressThroughItsProxyAndDirectly(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	client, cluster, control := reachTestNATS(t), reachTestNATS(t), reachTestControl(t)
+	client, cluster, route := reachTestNATS(t), reachTestNATS(t), reachTestNATS(t)
+	control := reachTestControl(ctx, t)
 	dir := t.TempDir()
 	listen := freeLoopbackAddr(t)
 	writeTestFiles(t, dir, map[string][]byte{
@@ -65,7 +65,8 @@ func TestAReplicaSupervisorReachesEachNATSAddressThroughItsProxyAndDirectly(t *t
 	})
 	s := &NodeSupervisor{Args: []string{"/bin/true"}, ProxyFile: filepath.Join(dir, "proxy.json")}
 	t.Cleanup(s.closeProxies)
-	targets := []reachTarget{{"nats-0", "client", client}, {"nats-0", "cluster", cluster}, {"nats-0", "control", control}, {"nats-1", "client", freeLoopbackAddr(t)}}
+	targets := []reachTarget{{"nats-0", "client", client}, {"nats-0", "cluster", cluster}, {"nats-0", "cluster_via_proxy", route},
+		{"nats-0", "control", control}, {"nats-1", "client", freeLoopbackAddr(t)}}
 	body, err := json.Marshal(map[string]any{"targets": targets})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +79,7 @@ func TestAReplicaSupervisorReachesEachNATSAddressThroughItsProxyAndDirectly(t *t
 	for _, r := range a.Reach {
 		got[r.Server+"/"+r.Port] = r
 	}
-	for _, key := range []string{"nats-0/client_via_proxy", "nats-0/client", "nats-0/cluster", "nats-0/control"} {
+	for _, key := range []string{"nats-0/client_via_proxy", "nats-0/client", "nats-0/cluster", "nats-0/cluster_via_proxy", "nats-0/control"} {
 		if r, ok := got[key]; !ok || !r.OK || r.Error != "" || r.MS < 0 {
 			t.Errorf("%s was reached as %+v, want reached", key, r)
 		}
@@ -92,25 +93,35 @@ func TestAReplicaSupervisorReachesEachNATSAddressThroughItsProxyAndDirectly(t *t
 	}
 }
 
-// A gate-only run reaches each NATS pod's client, cluster and control addresses from the driver,
-// and from each replica's supervisor through its delay proxy and directly, and the record holds each
-// reach beside the pods, with the run's gate-only mode.
-func TestTheGateOnlyRunReachesEachNATSPodFromTheDriverAndEachReplica(t *testing.T) {
+// A gate-only run reaches each NATS server's client and cluster ports, each of its route delay
+// proxies and its control directory from the driver, and from each replica's supervisor, which
+// reaches the client port through its own delay proxy too, and the record holds each reach with the
+// run's gate-only mode.
+func TestTheGateOnlyRunReachesEachNATSServerFromTheDriverAndEachReplica(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{GateOnly: true, Settings: NativeSettings{Replicas: 1}}},
-		opts: WorkloadRuntimeOptions{NATSPods: &NativeNATSPods{Run: "run-1", Bound: NativeNATSWaitBound}}}
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{GateOnly: true, Settings: NativeSettings{Replicas: 1},
+		RouteRTT: nativeTestRouteRTT}}}
 	for _, server := range jobServers {
-		client, cluster, control := reachTestNATS(t), reachTestNATS(t), reachTestControl(t)
-		host, clientPort, _ := net.SplitHostPort(client)
-		_, clusterPort, _ := net.SplitHostPort(cluster)
-		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: server, Host: host, ClientPort: atoiTest(t, clientPort), ClusterPort: atoiTest(t, clusterPort), ControlURL: "http://" + control})
+		_, clientPort, _ := net.SplitHostPort(reachTestNATS(t))
+		_, clusterPort, _ := net.SplitHostPort(reachTestNATS(t))
+		proxies := map[string]int{}
+		for _, peer := range jobServers {
+			if peer != server {
+				_, routePort, _ := net.SplitHostPort(reachTestNATS(t))
+				proxies[peer] = atoiTest(t, routePort)
+			}
+		}
+		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: server, ClientPort: atoiTest(t, clientPort), ClusterPort: atoiTest(t, clusterPort),
+			RouteProxyPorts: proxies, ControlDir: reachTestControl(ctx, t)})
 	}
 	dir := w.replicaControlDir(fanoutInstanceID(0))
 	s := &NodeSupervisor{Args: []string{"/bin/true"}, ProxyFile: filepath.Join(dir, "proxy.json")}
 	t.Cleanup(s.closeProxies)
 	go func() { _ = s.serveControl(ctx, dir, "", 10*time.Millisecond) }()
-	w.reachNATSPods(ctx)
+	if err := w.reachNATSServers(ctx); err != nil {
+		t.Fatal(err)
+	}
 	w.recordMu.Lock()
 	got := w.nativeJobsRecord(nil)
 	w.recordMu.Unlock()
@@ -125,11 +136,15 @@ func TestTheGateOnlyRunReachesEachNATSPodFromTheDriverAndEachReplica(t *testing.
 		seen[r.From+" "+r.Server+" "+r.Port] = true
 	}
 	for _, server := range jobServers {
-		for _, want := range []string{"driver " + server + " client", "driver " + server + " cluster", "driver " + server + " control",
-			"fanoutproto-0 " + server + " client_via_proxy", "fanoutproto-0 " + server + " client", "fanoutproto-0 " + server + " cluster", "fanoutproto-0 " + server + " control"} {
-			if !seen[want] {
-				t.Errorf("the record holds no reach %q: %s", want, workloadRaw(got.Reach))
+		for _, from := range []string{"driver", "fanoutproto-0"} {
+			for _, port := range []string{"client", "cluster", "cluster_via_proxy", "control"} {
+				if !seen[from+" "+server+" "+port] {
+					t.Errorf("the record holds no reach of %s's %s from %s: %s", server, port, from, workloadRaw(got.Reach))
+				}
 			}
+		}
+		if !seen["fanoutproto-0 "+server+" client_via_proxy"] {
+			t.Errorf("the record holds no reach of %s's client through fanoutproto-0's proxy", server)
 		}
 	}
 }

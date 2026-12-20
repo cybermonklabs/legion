@@ -89,6 +89,10 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 			c.add("native.stopped_replicas %d is below 0", rf.Native.StoppedReplicas)
 		}
 		native.Setup, native.StoppedReplicas, native.GateOnly = rf.Native.NativeSetup, rf.Native.StoppedReplicas, rf.Native.GateOnly
+		native.RouteRTT = rf.Native.RouteRoundTrip
+		if err := native.RouteRTT.problem(); err != nil {
+			c.add("native.route_round_trip: %w", err)
+		}
 	}
 	var fanout, server bool
 	for i, b := range rf.Builds {

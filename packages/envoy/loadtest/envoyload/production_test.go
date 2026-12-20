@@ -35,17 +35,16 @@ func (k *productionTestKubectl) run(_ context.Context, _ []byte, args ...string)
 		if !ok {
 			return nil, fmt.Errorf("node %s not found", args[2])
 		}
-		return fmt.Appendf(nil, `{"metadata":{"labels":{"topology.kubernetes.io/zone":%q}}}`, zone), nil
+		return fmt.Appendf(nil, `{"metadata":{"labels":{"topology.kubernetes.io/zone":%q,"cloud.google.com/compute-class":"build-nosandbox-c4d","node.kubernetes.io/instance-type":"c4d-highmem-32"}}}`, zone), nil
 	}
 	return nil, fmt.Errorf("kubectl %v: not a read of production", args)
 }
 
 // The issue pod reads production's spread as itself: each hub NATS pod, in server order, with its
 // node, its node's zone and the version of the NATS image its nats container runs, and each
-// listener pod with its node and zone. The rig is checked against it: its NATS Jobs' zones must be
-// the hub's, server by server, its replicas' Job must run in the listeners' zones, and the run's
-// NATS version must be the one production serves; each difference is refused by name.
-func TestTheProductionSpreadIsReadAndTheRigCheckedAgainstIt(t *testing.T) {
+// listener pod with its node and zone. A run is checked against it: its NATS version must be the
+// one each hub server serves, and each difference is refused by name.
+func TestTheProductionSpreadIsReadAndTheRunsVersionCheckedAgainstIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	image := "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:" + strings.Repeat("fa", 32)
@@ -66,28 +65,11 @@ func TestTheProductionSpreadIsReadAndTheRigCheckedAgainstIt(t *testing.T) {
 	if l := spread.Listeners[0]; l.Pod != "envoy-listener-67bf74d8c9-tb4fd" || l.Node != "node-l" || l.Zone != "us-west1-b" {
 		t.Errorf("the production listener is %+v", l)
 	}
-	if got, want := spread.natsZones(), []string{"us-west1-c", "us-west1-b", "us-west1-a"}; !slices.Equal(got, want) {
-		t.Errorf("production's NATS zones are %v, want %v", got, want)
+	if err := spread.versionCheck("2.15.4"); err != nil {
+		t.Errorf("a run of production's version is refused: %v", err)
 	}
-	if got := spread.listenerZones(); !slices.Equal(got, []string{"us-west1-b"}) {
-		t.Errorf("production's listener zones are %v", got)
-	}
-
-	if err := spread.check("2.15.4", []string{"us-west1-c", "us-west1-b", "us-west1-a"}, []string{"us-west1-b"}); err != nil {
-		t.Errorf("a rig with production's spread and version is refused: %v", err)
-	}
-	for _, row := range []struct {
-		name, version string
-		nats, replica []string
-		want          string
-	}{
-		{"another NATS version", "2.15.3", []string{"us-west1-c", "us-west1-b", "us-west1-a"}, []string{"us-west1-b"}, "2.15.3"},
-		{"a NATS server in another zone", "2.15.4", []string{"us-west1-c", "us-west1-c", "us-west1-a"}, []string{"us-west1-b"}, "nats-1"},
-		{"the replicas in another zone", "2.15.4", []string{"us-west1-c", "us-west1-b", "us-west1-a"}, []string{"us-west1-a"}, "listener"},
-	} {
-		if err := spread.check(row.version, row.nats, row.replica); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("%s answers %v, want a refusal naming %s", row.name, err, row.want)
-		}
+	if err := spread.versionCheck("2.15.3"); err == nil || !strings.Contains(err.Error(), "2.15.3") || !strings.Contains(err.Error(), "envoy-nats-1") {
+		t.Errorf("a run of 2.15.3 answers %v, want a refusal naming it and each hub server", err)
 	}
 
 	untagged := &productionTestKubectl{natsImage: "mirror.gcr.io/library/nats@sha256:" + strings.Repeat("fa", 32), zones: kubectl.zones}
