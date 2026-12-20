@@ -491,6 +491,15 @@ theorem releasedTask_of_ne {T : Task} (hv : T.wait ≠ WaitVerifying) : released
   unfold releasedTask
   rw [if_pos (by simp [hv])]
 
+/-- The end of the hold leaves no task waiting for a verifying. -/
+theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
+  unfold releasedTask
+  split
+  · rename_i h
+    simpa using h
+  · show (if (t.state == TaskRunning) = true then WaitAttestation else "") ≠ WaitVerifying
+    split <;> decide
+
 /-- Every task carries in its own state what the end of the hold leaves of it. -/
 theorem Carried.released_self {s : State} {T : Task} (h : Carried s T) : Carried s (releasedTask T) := by
   by_cases hv : T.wait = WaitVerifying

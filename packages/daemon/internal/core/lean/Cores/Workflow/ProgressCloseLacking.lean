@@ -857,7 +857,8 @@ settle mints ids above 0 (`CloseOK`), so it did not, and no task is held for its
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
   have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
-  have h1 : ProgressEntry.Keeps [] (settleFix s «at») := ProgressReport.settleAttestations_keeps _ h0
+  have h1 : ProgressEntry.Keeps [] (settleFix s «at») :=
+    ProgressReport.settleAttestations_keeps _ (ProgressEntry.releaseVerifying_keeps h0)
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=
     ProgressSettle.endOverRuns_keeps h1 (fun x hx => hx) (fun p hp => by cases hp)
   rcases h2 with hb | hi
@@ -891,7 +892,7 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
   obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
   have he : settleInput s «at» = joinCarried (endOverRuns (settleFix s «at») none) := by
     unfold settleInput
-    rw [show settleAttestations { s, effects := [], «at» := «at» } = settleFix s «at» from rfl,
+    rw [show settleAttestations (releaseVerifying { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
       release_none s «at» hs hid]
   rw [he, hJ (by rw [hE]; exact hl), hE]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩

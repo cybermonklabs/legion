@@ -764,15 +764,6 @@ theorem verifyingStands_of {s : State}
   · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
     exact absurd (by simpa [List.getD_eq_getElem?_getD, hk] using hw) (h k)
 
-/-- The end of the hold leaves no task waiting for a verifying. -/
-theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
-  unfold releasedTask
-  split
-  · rename_i h
-    simpa using h
-  · show (if (t.state == TaskRunning) = true then WaitAttestation else "") ≠ WaitVerifying
-    split <;> decide
-
 /-- **The settle's first pass** (`releaseVerifying`) leaves a task that verifies, or no task that waits for a verifying:
 where no task verifies it ends every such wait. -/
 theorem releaseVerifying_stands (C : Stepping) :
@@ -780,16 +771,17 @@ theorem releaseVerifying_stands (C : Stepping) :
       ∀ j, ((releaseVerifying C).s.tasks.getD j default).wait ≠ WaitVerifying := by
   rw [releaseVerifying_eq]
   cases h : aTaskVerifies C.s.tasks
-  · rw [if_neg (by decide)]
+  · rw [if_neg (show ¬ (false = true) by decide)]
     right
     intro j
     show ((C.s.tasks.map releasedTask).getD j default).wait ≠ WaitVerifying
     by_cases hj : j < C.s.tasks.length
     · rw [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem hj]
       exact releasedTask_wait _
-    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simpa using Nat.le_of_not_gt hj)]
+    · have hj' : (C.s.tasks.map releasedTask).length ≤ j := by simpa using Nat.le_of_not_gt hj
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj']
       decide
-  · rw [if_pos rfl]
+  · rw [if_pos (show true = true from rfl)]
     exact Or.inl h
 
 /-- The carried joins write a task's `joinUnqueued` alone. -/
@@ -799,12 +791,12 @@ theorem joinedTask_state_wait (t : Task) :
 
 /-- A verifying task is no task the verifying guard holds: the hold leaves it as it was. -/
 theorem verifyingHeld_verifying {X : Task} (h : X.state = TaskVerifying) : verifyingHeld X = X := by
+  have hh : ¬ holdable X = true := fun hh => by
+    rcases holdable_state hh with hp | ⟨hr, -⟩
+    · rw [h] at hp; exact absurd hp (by decide)
+    · rw [h] at hr; exact absurd hr (by decide)
   unfold verifyingHeld
-  rw [if_neg]
-  intro hh
-  rcases holdable_state hh with hp | ⟨hr, -⟩
-  · rw [h] at hp; exact absurd hp (by decide)
-  · rw [h] at hr; exact absurd hr (by decide)
+  rw [if_neg hh]
 
 /-- **Every wait for a verifying the close leaves has a task that verifies** (LEGION's rule and ruling (a), INFRA-3570).
 The settle's first pass ends every such wait where no task verifies (`releaseVerifying_stands`); the settle of the
