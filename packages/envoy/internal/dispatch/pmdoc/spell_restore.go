@@ -99,16 +99,18 @@ func (b *blockSpeller) restoreBatch(r *renderer, at blockPlace, moves []restoreM
 	return left || right, rendered, err
 }
 
-func (b *blockSpeller) rungs() []int {
-	rungs := make([]int, len(b.nodes))
+// rungs is where each of the block's nodes stands and whether the bound took it, which setRungs
+// puts back.
+func (b *blockSpeller) rungs() []nodeRung {
+	rungs := make([]nodeRung, len(b.nodes))
 	for index, n := range b.nodes {
-		rungs[index] = n.at
+		rungs[index] = nodeRung{n.at, n.bound}
 	}
 	return rungs
 }
 
-func (b *blockSpeller) setRungs(rungs []int) {
+func (b *blockSpeller) setRungs(rungs []nodeRung) {
 	for index, n := range b.nodes {
-		n.at = rungs[index]
+		n.at, n.bound = rungs[index].at, rungs[index].bound
 	}
 }

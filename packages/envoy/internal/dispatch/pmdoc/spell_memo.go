@@ -83,19 +83,26 @@ func (m *spellMemo) readsBackUnder(written []byte, prefix string, labels, signat
 		return readsBackUnder(written, prefix, labels, signature)
 	}
 	digest := sha256.New()
+	var size [binary.MaxVarintLen64]byte
+	read, copied := len(written), 0
 	part := func(bytes []byte) {
-		digest.Write(binary.AppendUvarint(nil, uint64(len(bytes))))
+		digest.Write(binary.AppendUvarint(size[:0], uint64(len(bytes))))
 		digest.Write(bytes)
 	}
-	part([]byte(prefix))
+	text := func(value string) {
+		read, copied = read+len(value), copied+len(value)
+		part([]byte(value))
+	}
+	text(prefix)
 	for _, list := range [][]string{labels, signature} {
-		digest.Write(binary.AppendUvarint(nil, uint64(len(list))))
+		digest.Write(binary.AppendUvarint(size[:0], uint64(len(list))))
 		for _, item := range list {
-			part([]byte(item))
+			text(item)
 		}
 	}
 	part(written)
-	spellScanWork.Add(uint64(len(written)))
+	spellScanWork.Add(uint64(read))
+	spellCopyWork.Add(uint64(copied))
 	var key [sha256.Size]byte
 	digest.Sum(key[:0])
 	if depth, held := m.reads[key]; held {

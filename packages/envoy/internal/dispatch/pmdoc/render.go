@@ -362,18 +362,21 @@ func renderBlocksWith(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Nod
 	if r.err != nil {
 		return r
 	}
-	// A rule opening the document is written `---`, as it always was, except where that is
-	// misread; there it is `***`, the same length. A `---` there opens front matter: a later line
-	// that is `---` - a second rule, a code line - closes it and everything up to there reads as
-	// front matter, and with no such line the browser editor's parser, having tried the front
-	// matter to the document's end, reads no list, quote, footnote definition or typed block in the
-	// rest.
+	r.openingRule(doc)
+	return r
+}
+
+// openingRule writes a rule opening doc, which r rendered, `---`, as it always was, except where
+// that is misread; there it is `***`, the same length. A `---` there opens front matter: a later
+// line that is `---` - a second rule, a code line - closes it and everything up to there reads as
+// front matter, and with no such line the browser editor's parser, having tried the front matter
+// to the document's end, reads no list, quote, footnote definition or typed block in the rest.
+func (r *renderer) openingRule(doc *Node) {
 	if doc.Children[0].Type == "hr" {
 		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || holdsAContainerTheBrowserDrops(doc) {
 			copy(r.b.Bytes(), "***")
 		}
 	}
-	return r
 }
 
 func holdsBrowserOnlyShape(markdown []byte) bool {
@@ -413,7 +416,6 @@ type footnoteLabelSet struct {
 // the parser does not need reads back as the same text. footnoteReferenceText asks only of a label
 // no longer than a defined one could fold to, so the folds of a text are linear in it.
 func (labels footnoteLabelSet) refersTo(label string) bool {
-	spellScanWork.Add(uint64(len(label)))
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
@@ -425,13 +427,12 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
 				labels.keys[FootnoteLabelKey(label)] = true
 				labels.lowered[strings.ToLower(label)] = true
-				spellScanWork.Add(uint64(2 * len(label)))
 				runeCount := 0
 				for range label {
 					runeCount++
 				}
 				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || spellContains(label, "[")
+				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
 			}
 		}
 		for _, child := range node.Children {
@@ -557,7 +558,6 @@ func (r *renderer) block(n *Node, prefix string) {
 		var text strings.Builder
 		for _, child := range n.Children {
 			text.WriteString(child.Text)
-			spellCopyWork.Add(uint64(len(child.Text)))
 		}
 		r.writeCodeLinePrefix(text.String(), prefix)
 		for _, child := range n.Children {
@@ -760,7 +760,6 @@ func (r *renderer) shorterHeading(n *Node, prefix string, level int) {
 		return
 	}
 	setext := string(r.b.Bytes()[start:])
-	spellCopyWork.Add(uint64(len(setext)))
 	r.b.Truncate(start)
 	r.writeSyntax(strings.Repeat("#", level) + " ")
 	r.headingInline(n.Children, prefix)
@@ -773,7 +772,7 @@ func (r *renderer) shorterHeading(n *Node, prefix string, level int) {
 // holdsCodeLineFeed reports whether a textblock's nodes hold a code span holding a line feed.
 func holdsCodeLineFeed(nodes []*Node) bool {
 	for _, node := range nodes {
-		if isCodeText(node) && spellIndexByte(node.Text, '\n') >= 0 {
+		if isCodeText(node) && strings.IndexByte(node.Text, '\n') >= 0 {
 			return true
 		}
 	}
@@ -783,7 +782,7 @@ func holdsCodeLineFeed(nodes []*Node) bool {
 // holdsHTMLLineFeed reports whether a textblock's nodes hold an HTML value holding a line feed.
 func holdsHTMLLineFeed(nodes []*Node) bool {
 	for _, node := range nodes {
-		if node.Type == "html" && spellIndexByte(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), '\n') >= 0 {
+		if node.Type == "html" && strings.IndexByte(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), '\n') >= 0 {
 			return true
 		}
 	}
@@ -963,7 +962,6 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 	value := node.Text
 	for offset := 0; offset < len(value); {
 		newline := strings.IndexByte(value[offset:], '\n')
-		spellScanWork.Add(indexByteWork(len(value)-offset, newline))
 		if newline < 0 {
 			r.writeText(value[offset:])
 			return
@@ -984,11 +982,9 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 // as well as a later one.
 func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
 	if frame := r.scope(); frame.footnote != nil && frame.quotes == frame.footnote.quotes && blankLineAhead(rest) {
-		spellScanWork.Add(uint64(len(prefix)))
 		switch marker := strings.LastIndex(prefix, "> "); {
 		case rest != "" && rest[0] != '\n':
 			prefix = prefix[:frame.footnote.indentAt] + prefix[frame.footnote.indentAt+len(definitionIndent):]
-			spellCopyWork.Add(uint64(len(prefix)))
 		case marker >= 0:
 			prefix = prefix[:marker+len("> ")]
 		default:
@@ -1000,11 +996,9 @@ func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
 
 func blankLineAhead(text string) bool {
 	end := strings.IndexByte(text, '\n')
-	spellScanWork.Add(indexByteWork(len(text), end))
 	if end < 0 {
 		end = len(text)
 	}
-	spellScanWork.Add(uint64(end))
 	return strings.Trim(text[:end], " \t") == ""
 }
 
@@ -1031,14 +1025,13 @@ func codeBlockFence(node *Node) string {
 // codeFenceChar is the character of the fence of a code block in language: a backtick, or a tilde
 // where language holds a backtick, which a backtick fence's info string cannot hold.
 func codeFenceChar(language string) byte {
-	if spellContains(language, "`") {
+	if strings.Contains(language, "`") {
 		return '~'
 	}
 	return '`'
 }
 
 func longestRun(text string, char byte) int {
-	spellScanWork.Add(uint64(len(text)))
 	longest, run := 0, 0
 	for index := range len(text) {
 		if text[index] != char {
@@ -1174,8 +1167,7 @@ func escapeImageSource(src string, escapePipes bool) string {
 // a pipe in a table cell is escaped. An href holding a space or a parenthesis is written between
 // angle brackets, a `<` or `>` in it escaped; any other is written bare, a `<` opening it escaped.
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
-	angle := spellContainsAny(href, " ()")
-	spellScanWork.Add(uint64(len(href)))
+	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
 	written.Grow(len(href) + 4)
 	if angle {
@@ -1203,7 +1195,6 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 	if angle {
 		written.WriteByte('>')
 	}
-	spellCopyWork.Add(uint64(written.Len()))
 	return written.String()
 }
 
@@ -1229,7 +1220,7 @@ func (r *renderer) writeTitle(title string, context inlineContext) {
 	}
 	escapePipes := context.tableCell
 	references := r.rungs.titleReferences(r.topBlock, title)
-	if !references && (r.mode == renderBase || spellIndexByte(title, '\n') < 0) {
+	if !references && (r.mode == renderBase || strings.IndexByte(title, '\n') < 0) {
 		r.writeSyntax(quotedTitle(title, '"', escapePipes))
 		return
 	}
@@ -1262,9 +1253,7 @@ func (r *renderer) writeTitle(title string, context inlineContext) {
 // quotedTitle is title as the release before writes it, a line feed as it stands, between
 // delimiter and its closer (titleText).
 func quotedTitle(title string, delimiter byte, escapePipes bool) string {
-	spelled := " " + string(delimiter) + titleText(title, 0, len(title), delimiter, escapePipes) + string(titleCloser(delimiter))
-	spellCopyWork.Add(uint64(len(spelled)))
-	return spelled
+	return " " + string(delimiter) + titleText(title, 0, len(title), delimiter, escapePipes) + string(titleCloser(delimiter))
 }
 
 func titleCloser(delimiter byte) byte {
@@ -1279,7 +1268,6 @@ func titleCloser(delimiter byte) byte {
 // character reference escaped, a carriage return as its reference, and every other character as
 // it stands.
 func titleText(title string, from, to int, delimiter byte, escapePipes bool) string {
-	spellScanWork.Add(uint64(to - from))
 	var written strings.Builder
 	written.Grow(to - from)
 	for index := from; index < to; index++ {
@@ -1297,7 +1285,6 @@ func titleText(title string, from, to int, delimiter byte, escapePipes bool) str
 		}
 		written.WriteByte(char)
 	}
-	spellCopyWork.Add(uint64(written.Len()))
 	return written.String()
 }
 
@@ -1305,7 +1292,7 @@ func titleText(title string, from, to int, delimiter byte, escapePipes bool) str
 func titleLines(title string, delimiter byte, escapePipes bool) []string {
 	var lines []string
 	for from := 0; ; {
-		end := spellIndexByte(title[from:], '\n')
+		end := strings.IndexByte(title[from:], '\n')
 		if end < 0 {
 			return append(lines, titleText(title, from, len(title), delimiter, escapePipes))
 		}
@@ -1324,7 +1311,6 @@ func (r *renderer) titleLinesReadOn(lineSoFar, title string, escapePipes bool) b
 		line := lines[index]
 		if index == len(lines)-1 {
 			line += `")`
-			spellCopyWork.Add(uint64(len(line)))
 		}
 		if !r.titleLineReadsOn(before, line) {
 			return false
@@ -1341,8 +1327,6 @@ func (r *renderer) titleLine() string {
 	written := r.b.Bytes()
 	start := markdownLineStart(written, len(written))
 	line := r.heldEscaped(start, min(len(written), start+len(r.inlinePrefix)+lineBeforeBytes))
-	spellCopyWork.Add(uint64(len(line)))
-	spellScanWork.Add(uint64(min(len(line), len(r.inlinePrefix))))
 	return strings.TrimPrefix(string(line), r.inlinePrefix)
 }
 
@@ -1359,7 +1343,6 @@ func titleHead(line, first string, delimiter byte) string {
 	head.WriteByte(' ')
 	head.WriteByte(delimiter)
 	head.WriteString(first[:min(len(first), max(lineBeforeBytes-head.Len(), 0))])
-	spellCopyWork.Add(uint64(head.Len()))
 	return head.String()[:min(head.Len(), lineBeforeBytes)]
 }
 
@@ -1370,7 +1353,6 @@ func titleHead(line, first string, delimiter byte) string {
 func (r *renderer) heldEscaped(from, to int) []byte {
 	written := r.b.Bytes()[from:to]
 	if held := r.heldLineStart; r.mode != renderBase && held != nil && held.at >= from && held.at < to {
-		spellCopyWork.Add(uint64(len(written) + 1))
 		return slices.Concat(written[:held.at-from], []byte{'\\'}, written[held.at-from:])
 	}
 	return written
@@ -1395,7 +1377,6 @@ func oneLineTitle(title string, escapePipes bool) string {
 	for _, delimiter := range []byte{'"', '\'', '('} {
 		lines := titleLines(title, delimiter, escapePipes)
 		spelled := " " + string(delimiter) + strings.Join(lines, numericEntity('\n')) + string(titleCloser(delimiter))
-		spellCopyWork.Add(uint64(2*len(spelled) - 3))
 		if written == "" || len(spelled) < len(written) {
 			written = spelled
 		}
@@ -1443,7 +1424,6 @@ func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapeP
 		before = appendToLine(before, numericEntity('\n'), next)
 	}
 	written.WriteString(closer)
-	spellCopyWork.Add(uint64(written.Len()))
 	return written.String()
 }
 
@@ -1454,13 +1434,10 @@ func titleBackslashed(line string) (string, bool) {
 	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
 		digits++
 	}
-	spellScanWork.Add(uint64(min(digits+1, len(line))))
 	if digits > 0 && digits < len(line) && (line[digits] == '.' || line[digits] == ')') {
-		spellCopyWork.Add(uint64(len(line) + 1))
 		return line[:digits] + `\` + line[digits:], true
 	}
 	if isASCIIPunctuation(line[0]) && line[0] != '\\' {
-		spellCopyWork.Add(uint64(len(line) + 1))
 		return `\` + line, true
 	}
 	return "", false
@@ -1470,24 +1447,14 @@ func escapeTablePipes(value string, escapePipes bool) string {
 	if !escapePipes {
 		return value
 	}
-	spellScanWork.Add(uint64(len(value)))
-	written := strings.ReplaceAll(value, "|", "\\|")
-	if written != value {
-		spellCopyWork.Add(uint64(len(written)))
-	}
-	return written
+	return strings.ReplaceAll(value, "|", "\\|")
 }
 
 func escapeTableHTMLPipes(value string, escapePipes bool) string {
 	if !escapePipes {
 		return value
 	}
-	spellScanWork.Add(uint64(len(value)))
-	written := strings.ReplaceAll(value, "|", "&#124;")
-	if written != value {
-		spellCopyWork.Add(uint64(len(written)))
-	}
-	return written
+	return strings.ReplaceAll(value, "|", "&#124;")
 }
 
 // escapeFootnoteLabel writes label so that the browser editor's parser, which decodes a label's
@@ -1498,7 +1465,6 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 // it would escape.
 // A label that reads back as written stays as it is.
 func escapeFootnoteLabel(label string) string {
-	spellScanWork.Add(uint64(len(label)))
 	var written strings.Builder
 	written.Grow(len(label))
 	for index, char := range label {
@@ -1515,7 +1481,6 @@ func escapeFootnoteLabel(label string) string {
 		}
 		written.WriteRune(char)
 	}
-	spellCopyWork.Add(uint64(written.Len()))
 	return written.String()
 }
 
@@ -1620,7 +1585,6 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		}
 		last := out[len(out)-1]
 		last.Text = strings.Join(run, "")
-		spellCopyWork.Add(uint64(len(last.Text)))
 		run = run[:0]
 	}
 	for index, child := range children {
@@ -1672,7 +1636,7 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 			}
 		case "text":
 			if node.Text == "" || node.Attrs.BlockID.Present() || len(node.Attrs.carried) > 0 || len(node.Children) > 0 ||
-				spellIndexByte(node.Text, '\n') >= 0 && !HasMark(node, "inlineCode") {
+				strings.IndexByte(node.Text, '\n') >= 0 && !HasMark(node, "inlineCode") {
 				return true
 			}
 		}
@@ -1694,22 +1658,19 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 // that versions it store that text, so one U+0000 left in it as it is would fail all of them, and
 // text copied from what a read serves would match nothing.
 func nulAsReplacement(text string) string {
-	if spellIndexByte(text, 0) < 0 {
+	if strings.IndexByte(text, 0) < 0 {
 		return text
 	}
-	spellScanWork.Add(uint64(len(text)))
-	written := strings.ReplaceAll(text, "\x00", "\uFFFD")
-	spellCopyWork.Add(uint64(len(written)))
-	return written
+	return strings.ReplaceAll(text, "\x00", "\uFFFD")
 }
 
 func holdsNul(node *Node) bool {
-	if spellIndexByte(node.Text, 0) >= 0 {
+	if strings.IndexByte(node.Text, 0) >= 0 {
 		return true
 	}
 	a := node.Attrs
 	id, held := a.BlockID.Get()
-	if held && spellIndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
+	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
 		return true
 	}
 	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
@@ -1728,7 +1689,7 @@ func holdsNul(node *Node) bool {
 
 func attrsHoldNul(attrs map[string]any) bool {
 	for _, value := range attrs {
-		if text, ok := value.(string); ok && spellIndexByte(text, 0) >= 0 {
+		if text, ok := value.(string); ok && strings.IndexByte(text, 0) >= 0 {
 			return true
 		}
 	}
@@ -1842,7 +1803,7 @@ func languagesAsTheBaseWrites(node *Node) *Node {
 func languageLinesAsCode(node *Node) *Node {
 	core := attrsOf[CodeBlockAttrs](node.Attrs.Core)
 	language, held := core.Language.Get()
-	if !held || !spellContainsAny(language, "\r\n") {
+	if !held || !strings.ContainsAny(language, "\r\n") {
 		return node
 	}
 	first, rest := languageLines(language)
@@ -1852,14 +1813,12 @@ func languageLinesAsCode(node *Node) *Node {
 	moved := rest
 	if !emptyCode(node) {
 		moved += "\n"
-		spellCopyWork.Add(uint64(len(moved)))
 	}
 	children := node.Children
 	switch {
 	case len(children) > 0 && children[0].Type == "text":
 		children = slices.Clone(children)
 		text := children[0]
-		spellCopyWork.Add(uint64(len(moved) + len(text.Text)))
 		children[0] = &Node{Type: text.Type, Attrs: text.Attrs, Text: moved + text.Text, Marks: text.Marks, Children: text.Children}
 	case moved != "":
 		children = append([]*Node{{Type: "text", Text: moved}}, children...)
@@ -1872,7 +1831,6 @@ func languageLinesAsCode(node *Node) *Node {
 // code's (languageLinesAsCode).
 func languageLines(language string) (first, rest string) {
 	first, rest, _ = strings.Cut(LoneCRLineFeeds(language), "\n")
-	spellScanWork.Add(uint64(min(len(first)+1, len(language))))
 	return strings.TrimSuffix(first, "\r"), rest
 }
 
@@ -1898,7 +1856,6 @@ func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 func HoldsALoneCR(text string) bool {
 	for from := 0; ; {
 		index := strings.IndexByte(text[from:], '\r')
-		spellScanWork.Add(indexByteWork(len(text)-from, index))
 		if index < 0 {
 			return false
 		}
@@ -1919,7 +1876,6 @@ func LoneCRLineFeeds(text string) string {
 		return text
 	}
 	written := []byte(text)
-	spellCopyWork.Add(uint64(2 * len(text)))
 	loneCRsAsLineFeeds(written)
 	return string(written)
 }
@@ -1955,7 +1911,6 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			spellCopyWork.Add(uint64(len(out[last].Text) + len(text)))
 			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
 			return
 		}
@@ -1966,23 +1921,18 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 	for index := len(nodes) - 1; index >= 0; index-- {
 		onlyWhitespaceAfter[index] = whitespace
 		node := nodes[index]
-		if whitespace && node.Type == "text" {
-			spellScanWork.Add(uint64(len(node.Text)))
-		}
 		whitespace = whitespace && node.Type == "text" && strings.TrimSpace(node.Text) == ""
 	}
 	for index, node := range nodes {
 		switch {
 		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
 			appendText(" ", nil)
-		case node.Type == "text" && !HasMark(node, "inlineCode") && spellContains(node.Text, "\n"):
+		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
 			value := node.Text
 			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))
-			spellScanWork.Add(uint64(len(value)))
 			lineStart := 0
 			for {
 				lineEnd := strings.IndexByte(value[lineStart:], '\n')
-				spellScanWork.Add(indexByteWork(len(value)-lineStart, lineEnd))
 				if lineEnd < 0 {
 					appendText(value[lineStart:], node.Marks)
 					break

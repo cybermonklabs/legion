@@ -417,15 +417,10 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // stored text reads a lone carriage return as a line feed in place instead (loneCRsAsLineFeeds),
 // which keeps each offset into the text it was given.
 func LineFeeds(text string) string {
-	carriage := strings.IndexByte(text, '\r')
-	spellScanWork.Add(indexByteWork(len(text), carriage))
-	if carriage < 0 {
+	if !strings.Contains(text, "\r") {
 		return text
 	}
-	normalized := lineEndings.Replace(text)
-	spellScanWork.Add(uint64(len(text)))
-	spellCopyWork.Add(uint64(len(normalized)))
-	return normalized
+	return lineEndings.Replace(text)
 }
 
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
@@ -440,7 +435,6 @@ func loneCRsAsLineFeeds(source []byte) bool {
 	wrote := false
 	for from := 0; ; {
 		index := bytes.IndexByte(source[from:], '\r')
-		spellScanWork.Add(indexByteWork(len(source)-from, index))
 		if index < 0 {
 			return wrote
 		}
@@ -885,6 +879,7 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 		return nodes, context.Get(flankingDivergenceKey) != nil, err
 	}
 	source := []byte(WithStandInDefinitions(markdown, labels))
+	spellCopyWork.Add(uint64(len(source)))
 	root, err := parseSource(reader.withDefinitions, source, context)
 	diverged = context.Get(flankingDivergenceKey) != nil
 	if err != nil {
@@ -941,6 +936,7 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
+	spellCopyWork.Add(uint64(len(source)))
 	var count *parseCount
 	if budget != nil {
 		context.Set(writeBudgetKey, budget)

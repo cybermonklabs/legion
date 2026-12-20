@@ -161,9 +161,8 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			plain := time.Since(plainStarted)
-			first := s.blocks[0]
-			t.Logf("Spell of %d bytes: %v, %d readings of the paragraph; Render of the same with no candidate: %v",
-				s.r.b.Len(), took, first.spent.readings, plain)
+			t.Logf("Spell of %d bytes: %v, %d rounds of the paragraph; Render of the same with no candidate: %v",
+				s.r.b.Len(), took, s.blocks[0].reading.rounds, plain)
 			candidate, none := spliceEdit(t, doc), spliceEdit(t, build(row.plain))
 			t.Logf("a room edit of the paragraph splices in %v, and in %v holding no candidate", candidate, none)
 		})

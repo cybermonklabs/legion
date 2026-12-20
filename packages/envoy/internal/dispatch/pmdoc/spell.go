@@ -81,7 +81,7 @@ func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
-	spelling, _, err = s.spelling(true)
+	spelling, _, err = s.spelling()
 	return spelling, err
 }
 
@@ -220,31 +220,48 @@ func asGivenRungs(tree *Node, spanCells int) (*spellRungs, error) {
 // write it on (unlinkedTitle), or a language that holds whitespace, a backslash or an ampersand or
 // opens with a tilde (languageCandidate). A tree holding none renders once and reads nothing back.
 func holdsCandidate(doc *Node) bool {
-	held := false
+	held, read := false, 0
 	Walk(doc, func(node *Node) bool {
-		held = nodeIsCandidate(node)
+		var reach int
+		held, reach = nodeIsCandidate(node)
+		read += reach
 		return !held
 	})
+	spellScanWork.Add(uint64(read))
 	return held
 }
 
-func nodeIsCandidate(node *Node) bool {
+// nodeIsCandidate reports whether node is one holdsCandidate looks for, and the bytes of its text
+// and attributes it read to tell, each whole.
+func nodeIsCandidate(node *Node) (bool, int) {
 	switch node.Type {
 	case "frontmatter", "html":
-		return true
+		return true, 0
 	case "code_block":
-		return languageCandidate(attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value())
+		language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()
+		return languageCandidate(language), len(language)
 	case "image":
 		image := attrsOf[ImageAttrs](node.Attrs.Core)
-		return holdsLineBreak(image.Title.Value()) || holdsLineBreak(image.LinkTitle.Value()) || unlinkedTitle(image)
+		title, linkTitle := image.Title.Value(), image.LinkTitle.Value()
+		return holdsLineBreak(title) || holdsLineBreak(linkTitle) || unlinkedTitle(image), len(title) + len(linkTitle)
 	case "text":
-		if HasMark(node, "inlineCode") && (holdsLineBreak(node.Text) || strings.Contains(node.Text, "``")) {
-			return true
+		read := 0
+		if HasMark(node, "inlineCode") {
+			if read = 2 * len(node.Text); holdsLineBreak(node.Text) || strings.Contains(node.Text, "``") {
+				return true, read
+			}
 		}
-		_, titled := titledLinkBreak(node)
-		return titled
+		for _, mark := range node.Marks {
+			if mark.Type == "link" {
+				title := attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()
+				if read += len(title); holdsLineBreak(title) {
+					return true, read
+				}
+			}
+		}
+		return false, read
 	}
-	return false
+	return false, 0
 }
 
 // languageCandidate reports whether a code block's language holds a character its info string may

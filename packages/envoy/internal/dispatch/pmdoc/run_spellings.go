@@ -665,6 +665,7 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 		start = next
 	}
 	source := lines.String()
+	spellCopyWork.Add(uint64(len(source)))
 	readsBack := func(reader inlineReader) (bool, bool) {
 		if readBackObserver != nil {
 			readBackObserver(source, reader)

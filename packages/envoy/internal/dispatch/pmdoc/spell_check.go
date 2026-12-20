@@ -35,22 +35,17 @@ type blockSpeller struct {
 	// removed reports that its front matter is taken out, or it is left an empty paragraph.
 	removed bool
 	reading blockReading
-	spent   blockCost
 	// misreads is each set of rungs (rungsKey) a reading in the place being spelled read otherwise:
 	// the same rungs write the same bytes there, so no later reading there renders them again.
 	misreads map[string]bool
 }
 
 // blockReading is where a block's reading of itself stands: how many forward rounds it read; done,
-// that it reads back (readsBack) or takes no more rung; parsed, that it takes its last rung, the
-// block the parse gives; and crossing, that its last reading ran past its bytes.
+// that it reads back (readsBack) or takes no more rung; and parsed, that it takes its last rung, the
+// block the parse gives.
 type blockReading struct {
-	rounds                            int
-	done, readsBack, parsed, crossing bool
-}
-
-type blockCost struct {
-	readings int
+	rounds                  int
+	done, readsBack, parsed bool
 }
 
 // nodeSpan is where a ladder node stands in its textblock's flattened text (misreadText).
@@ -642,7 +637,6 @@ func (b *blockSpeller) writeAt(r *renderer, index int) {
 
 // readAt reads the block back on its own (check) from the bytes r wrote for it.
 func (b *blockSpeller) readAt(r *renderer, at blockPlace) (blockVerdict, error) {
-	b.spent.readings++
 	spellCopyWork.Add(uint64(r.b.Len() - at.start.length))
 	verdict, err := b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
 	if err == nil && !verdict.readsBack {
@@ -652,19 +646,6 @@ func (b *blockSpeller) readAt(r *renderer, at blockPlace) (blockVerdict, error) 
 		b.misreads[b.rungsKey()] = true
 	}
 	return verdict, err
-}
-
-func (b *blockSpeller) read(r *renderer, at blockPlace) (blockVerdict, error) {
-	spellCopyWork.Add(uint64(r.b.Len() - at.start.length))
-	return b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
-}
-
-// misread records that the block's rungs read otherwise in the place being spelled (misreads).
-func (b *blockSpeller) misread() {
-	if b.misreads == nil {
-		b.misreads = make(map[string]bool)
-	}
-	b.misreads[b.rungsKey()] = true
 }
 
 // rungsKey is the rung each of the block's nodes stands at, which decides the bytes it writes.
@@ -737,7 +718,6 @@ func judgeReading(want, doc *Node, starts []int, from, to, sentinel int) blockVe
 // removal and that still reads back otherwise takes its last rung, the block the parse gives,
 // only where a parse gives one and its reading runs past none of its bytes.
 func (b *blockSpeller) step(verdict blockVerdict) bool {
-	b.reading.crossing = verdict.crossing
 	b.reading.rounds++
 	switch {
 	case verdict.readsBack:

@@ -115,7 +115,6 @@ func (r *renderer) recordMarkRuns(from, closed int) {
 		for end < to && written[end] == char {
 			end++
 		}
-		spellScanWork.Add(uint64(min(end-from+1, to-from)))
 		r.markRuns = append(r.markRuns, markRun{start: from, end: end, closes: from < closed, opens: end > closed})
 		if end == to {
 			return
@@ -126,7 +125,6 @@ func (r *renderer) recordMarkRuns(from, closed int) {
 		for start > from && written[start-1] == char {
 			start--
 		}
-		spellScanWork.Add(uint64(min(to-start+1, to-from)))
 		r.markRuns = append(r.markRuns, markRun{start: start, end: to, closes: start < closed, opens: to > closed})
 	}
 }
@@ -163,7 +161,6 @@ func (r *renderer) closesAfterPunctuation() bool {
 	for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
 		start--
 	}
-	spellScanWork.Add(uint64(min(len(written)-start+1, len(written))))
 	if start == len(written) {
 		return false
 	}
@@ -348,7 +345,6 @@ func autolinkAt(after []byte) bool {
 	for end < len(after) && after[end] > ' ' && after[end] != '<' && after[end] != '>' && after[end] != 0x7f {
 		end++
 	}
-	spellScanWork.Add(uint64(min(end+1, len(after))))
 	if end == 0 || end == len(after) || after[end] != '>' {
 		return false
 	}
@@ -438,7 +434,6 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 		}
 	}
 	if isASCIILetter(s.written[at+1]) {
-		spellScanWork.Add(uint64(len(line)))
 		return s.reader.Match(openTagPattern)
 	}
 	html := rawHTMLParser.parseWalk(nil, &s.reader, nil, kind)
@@ -468,13 +463,11 @@ func (s *rawHTMLScan) readLines() {
 // this way, since the readers read the run without it (readsBackUnder, rawHTMLScan).
 func blockLine(written []byte, start int, prefix string) (stop, next int) {
 	end := bytes.IndexByte(written[start:], '\n')
-	spellScanWork.Add(indexByteWork(len(written)-start, end))
 	if end < 0 {
 		return len(written), len(written)
 	}
 	stop = start + end + 1
 	next = stop
-	spellScanWork.Add(uint64(min(len(written)-next, len(prefix))))
 	if len(written)-next >= len(prefix) && string(written[next:next+len(prefix)]) == prefix {
 		next += len(prefix)
 	}
@@ -705,7 +698,6 @@ func (r *renderer) endLine(continues bool) {
 	written := r.b.Bytes()
 	lineFrom := markdownLineStart(written, candidate.at)
 	line := string(written[lineFrom:])
-	spellCopyWork.Add(uint64(len(line)))
 	width := utf8.RuneLen(candidate.char)
 	escape := escaped(candidate.char)
 	refused := candidate.paragraph && candidate.char == ':' && r.refusedByTheBrowserReading(written, lineFrom, candidate)
@@ -714,19 +706,16 @@ func (r *renderer) endLine(continues bool) {
 		if candidate.afterLine && lineFrom > 0 {
 			readFrom = markdownLineStart(written, lineFrom-1)
 			before = string(written[readFrom:lineFrom])
-			spellCopyWork.Add(uint64(len(before)))
 			// Raw continuation lines need their containers' prefix for lineReadsAsText to remove
 			// it. A definition's opener supplies its own indentation there; adding the prefix
 			// first would prevent that replacement.
 			if r.mode != renderBase && !quotedBy(before, candidate.prefix) &&
 				(readFrom != r.footnoteLineAt || r.footnoteLabel == "") {
 				before = candidate.prefix + before
-				spellCopyWork.Add(uint64(len(before)))
 			}
 		}
 		offset := candidate.at - lineFrom
 		judged, rewritten := line, line[:offset]+escape+line[offset+width:]
-		spellCopyWork.Add(uint64(len(rewritten)))
 		if continues {
 			next := "\n" + candidate.prefix + "x"
 			if r.mode == renderBase {
@@ -735,7 +724,6 @@ func (r *renderer) endLine(continues bool) {
 				next = "\nx"
 			}
 			judged, rewritten = judged+next, rewritten+next
-			spellCopyWork.Add(uint64(len(judged) + len(rewritten)))
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
 		var reads bool
@@ -743,11 +731,9 @@ func (r *renderer) endLine(continues bool) {
 		case htmlBlock:
 		case readFrom != lineFrom && readFrom == r.htmlLine && r.htmlLine > 0:
 			head := r.htmlProbeHead() + "\n" + before
-			spellCopyWork.Add(uint64(len(head)))
 			key := lineKey{before: head, judged: judged, rewritten: rewritten, afterHTML: true}
 			held := false
 			if reads, held = r.memo.lineReads(key); !held {
-				spellCopyWork.Add(uint64(2*len(head) + len(judged) + len(rewritten)))
 				reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
 				r.memo.keepLine(key, reads)
 			}
@@ -761,7 +747,6 @@ func (r *renderer) endLine(continues bool) {
 			// open there (`10. b`), so a paragraph line is read ahead of it.
 			if r.mode != renderBase && before != "" && readFrom > markdownLineStart(written, r.textFrom) {
 				before = candidate.prefix + "x\n" + before
-				spellCopyWork.Add(uint64(len(before)))
 			}
 			key := lineKey{before: before, judged: judged, rewritten: rewritten, prefix: candidate.prefix, footnote: footnote}
 			held := false
@@ -812,12 +797,10 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 		readFrom = r.textFrom
 	}
 	opening := bytes.TrimLeftFunc(written[readFrom:], jsWhitespace)
-	spellScanWork.Add(uint64(min(len(written)-readFrom-len(opening)+utf8.UTFMax, len(written)-readFrom)))
 	if len(written)-len(opening) != candidate.at {
 		return false
 	}
 	_, refused := browserLineReason(string(opening))
-	spellCopyWork.Add(uint64(len(opening)))
 	return refused
 }
 
@@ -882,7 +865,6 @@ func inlineCodeText(nodes []*Node, index int) string {
 			break
 		}
 		content.WriteString(node.Text)
-		spellCopyWork.Add(uint64(len(node.Text)))
 	}
 	return content.String()
 }
@@ -905,8 +887,6 @@ func inlineCodePadding(value string) bool {
 // line is written behind the prefix, which the containers take instead.
 func (r *renderer) takesCodeLineIndent(rest string) bool {
 	whitespace := len(rest) - len(strings.TrimLeft(rest, " \t"))
-	spellScanWork.Add(uint64(min(whitespace+1, len(rest))))
-	spellCopyWork.Add(uint64(whitespace))
 	columns, taken, from := columnOf([]byte(rest[:whitespace])), 0, 0
 	for _, container := range r.scopes {
 		width := len(container.prefix) - from
@@ -937,13 +917,7 @@ func (r *renderer) takesCodeLineIndent(rest string) bool {
 // the span's closing backticks end holds them after the tag, which opens no block.
 func codeLineOpensHTML(rest string) bool {
 	line, _, whole := strings.Cut(rest, "\n")
-	spellScanWork.Add(uint64(min(len(line)+1, len(rest))))
-	if !whole {
-		return false
-	}
-	bare := strings.TrimLeft(line, " \t")
-	spellScanWork.Add(uint64(min(len(line)-len(bare)+1, len(line))))
-	if !strings.HasPrefix(bare, "<") {
+	if !whole || !strings.HasPrefix(strings.TrimLeft(line, " \t"), "<") {
 		return false
 	}
 	return htmlFlowKind(line, 0) == ast.HTMLBlockType7
@@ -979,7 +953,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		endsLine := false
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
-			spellScanWork.Add(indexByteWork(len(value), lineEnd))
 			if lineEnd < 0 {
 				break
 			}
@@ -1000,7 +973,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 
 	value := node.Text
 	context.scan = newForwardScan(value)
-	spellScanWork.Add(uint64(len(value)))
 	segmentStart := 0
 	lineStart, textLineStart := -1, -1
 	if position.atLineStart {
@@ -1086,11 +1058,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 func markdownLineStart(written []byte, offset int) int {
 	for index := offset - 1; index >= 0; index-- {
 		if written[index] == '\n' {
-			spellScanWork.Add(uint64(offset - index))
 			return index + 1
 		}
 	}
-	spellScanWork.Add(uint64(offset))
 	return 0
 }
 

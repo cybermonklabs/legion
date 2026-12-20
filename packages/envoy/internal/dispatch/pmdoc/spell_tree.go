@@ -233,21 +233,17 @@ func nearestFrontmatter(text string) (string, []string) {
 	for index, line := range body {
 		if fence(line) {
 			body[index], inner = " "+line, true
-			spellCopyWork.Add(uint64(1 + len(line)))
 		}
 	}
 	if inner {
 		shapes = append(shapes, "fence-line")
 	}
 	spelled := "---\n---"
-	joined := strings.Join(body, "\n")
-	if len(body) > 1 {
-		spellCopyWork.Add(uint64(len(joined)))
-	}
-	if joined != "" {
+	if joined := strings.Join(body, "\n"); joined != "" {
 		spelled = "---\n" + joined + "\n---"
-		spellCopyWork.Add(uint64(len(spelled)))
 	}
+	// The fence lines' spaces, the join and the delimiters each copy at most the spelling's bytes.
+	spellCopyWork.Add(uint64(3 * len(spelled)))
 	if len(shapes) == 0 {
 		shapes = append(shapes, "empty-text")
 	}
@@ -571,11 +567,7 @@ func lineNodesBefore(children []*Node, index int) []*Node {
 			continue
 		}
 		newline := strings.LastIndexByte(node.Text, '\n')
-		if newline < 0 {
-			spellScanWork.Add(uint64(len(node.Text)))
-		} else {
-			spellScanWork.Add(uint64(len(node.Text) - newline))
-		}
+		spellScanWork.Add(uint64(len(node.Text)))
 		if newline >= 0 {
 			nodes = append(nodes, &Node{Type: "text", Text: "x" + node.Text[newline:], Marks: node.Marks})
 			spellCopyWork.Add(uint64(1 + len(node.Text) - newline))
@@ -599,15 +591,10 @@ func renderedLineBefore(children []*Node, index int) string {
 	if err != nil {
 		return ""
 	}
-	spellCopyWork.Add(uint64(r.b.Len()))
-	spellScanWork.Add(uint64(min(r.b.Len(), len("`x`\n"))))
 	written := strings.TrimSuffix(r.b.String(), "`x`\n")
 	newline := strings.LastIndexByte(written, '\n')
-	if newline < 0 {
-		spellScanWork.Add(uint64(len(written)))
-	} else {
-		spellScanWork.Add(uint64(len(written) - newline))
-	}
+	spellCopyWork.Add(uint64(r.b.Len()))
+	spellScanWork.Add(uint64(len(written)))
 	return written[newline+1:]
 }
 

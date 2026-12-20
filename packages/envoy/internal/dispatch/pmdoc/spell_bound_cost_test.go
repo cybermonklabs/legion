@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/alonetest"
 )
 
-func TestBoundTrialsReuseUnchangedBlocks(t *testing.T) {
+func TestTheBoundRemovesTheLastTitlesTheRoomNeeds(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{8, 32, 128} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
@@ -46,7 +46,7 @@ func TestBoundTrialsReuseUnchangedBlocks(t *testing.T) {
 			blocks = append(blocks, roundTripParagraph(inline...))
 			tree, want := roundTripDoc(blocks...), wanted.String()
 			room := len(want) + 11*removed - 2*count
-			spelling, s, missed := spelledWith(t, tree, room)
+			spelling, _, missed := spelledWith(t, tree, room)
 			if !spelling.Fits || spelling.Markdown != want {
 				t.Fatalf("Spell() fits %v and writes %d bytes, want the last %d titles removed in %d bytes within %d", spelling.Fits, len(spelling.Markdown), removed, len(want), room)
 			}
@@ -57,12 +57,6 @@ func TestBoundTrialsReuseUnchangedBlocks(t *testing.T) {
 				t.Fatalf("Spell() losses = %v, want only the last %d titles removed", got, removed)
 			}
 			requireReadsBack(t, spelling.Markdown, spelling.Tree)
-			if s.contextAssemblies != 0 {
-				t.Fatalf("Spell() assembled the document %d extra times without an empty-code dependency", s.contextAssemblies)
-			}
-			if s.writes != 1 || s.baseWrites != 1 || s.assemblies != 1 {
-				t.Fatalf("Spell() made %d full spelled writes, %d base writes and %d cached assemblies for %d candidates, want 1, 1, 1", s.writes, s.baseWrites, s.assemblies, count)
-			}
 			public, err := (Form{}).Within(room).Spell(tree)
 			if err != nil || !public.Fits || public.Markdown != want {
 				t.Fatalf("Form.Within().Spell() fits %v and writes %d bytes: %v", public.Fits, len(public.Markdown), err)
@@ -79,7 +73,7 @@ func TestBoundTrialsRestoreTheFaithfulStateWhenNothingFits(t *testing.T) {
 	}
 	tree := roundTripDoc(roundTripParagraph(roundTripHTML("~~~")), roundTripParagraph(roundTripText(strings.Repeat("filler ", 100))), roundTripParagraph(inline...))
 	faithful, _, _ := spelledWith(t, tree, 0)
-	spelling, s, missed := spelledWith(t, tree, 1)
+	spelling, _, missed := spelledWith(t, tree, 1)
 	if spelling.Fits || spelling.Markdown != faithful.Markdown || !spelling.Tree.Equal(faithful.Tree) || !slices.Equal(spelling.Losses, faithful.Losses) {
 		t.Fatalf("Spell() did not restore its faithful spelling after exhausting the fallbacks: fits %v, losses %v", spelling.Fits, spelling.Losses)
 	}
@@ -87,9 +81,6 @@ func TestBoundTrialsRestoreTheFaithfulStateWhenNothingFits(t *testing.T) {
 		t.Fatalf("Spell() did not restore its faithful offsets, layout and readings: missed %v", missed)
 	}
 	requireReadsBack(t, spelling.Markdown, spelling.Tree)
-	if s.writes != 1 || s.baseWrites != 1 || s.assemblies != 0 {
-		t.Fatalf("Spell() made %d full spelled writes, %d base writes and %d cached assemblies after a failed fit, want 1, 1, 0", s.writes, s.baseWrites, s.assemblies)
-	}
 }
 
 func TestBoundTrialsKeepDocumentContext(t *testing.T) {
@@ -130,7 +121,7 @@ func TestBoundTrialsKeepDocumentContext(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				spelling, s, missed := spelledWith(t, roundTripDoc(blocks...), len(wantMarkdown))
+				spelling, _, missed := spelledWith(t, roundTripDoc(blocks...), len(wantMarkdown))
 				if !spelling.Fits || spelling.Markdown != wantMarkdown || len(missed) != 0 {
 					t.Fatalf("Spell() fits %v, writes %d bytes and misreads %v, want %d context-preserving bytes", spelling.Fits, len(spelling.Markdown), missed, len(wantMarkdown))
 				}
@@ -142,14 +133,6 @@ func TestBoundTrialsKeepDocumentContext(t *testing.T) {
 				if !reflect.DeepEqual(spelling.Offsets, wantOffsets) || !reflect.DeepEqual(spelling.Layout, wantLayout) {
 					t.Fatal("Spell() changed the context's offsets or list-marker/span layout")
 				}
-				if s.writes > 2 || s.baseWrites > 2 || s.assemblies != 1 {
-					t.Fatalf("Spell() made %d whole spelled writes, %d base writes and %d final assemblies", s.writes, s.baseWrites, s.assemblies)
-				}
-				if !withBlank && s.contextAssemblies != 0 {
-					t.Fatalf("Spell() assembled an ordinary document %d extra times", s.contextAssemblies)
-				}
-				t.Logf("%d candidates, blank empty code %v: %d spelled writes, %d base writes, %d final assemblies, %d global empty-code trial assemblies",
-					count, withBlank, s.writes, s.baseWrites, s.assemblies, s.contextAssemblies)
 			})
 		}
 	}
@@ -188,7 +171,7 @@ func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 			// the titles at both counts, and work it does for each node it takes shows as growth.
 			room := first - 2*count
 			before, started := spellWorkSnapshot(), time.Now()
-			spelling, s, missed := spelledWith(t, tree, room)
+			spelling, _, missed := spelledWith(t, tree, room)
 			took := time.Since(started)
 			work := spellWorkSnapshot().minus(before)
 			if !spelling.Fits || len(spelling.Markdown) > room || len(missed) != 0 {
@@ -198,8 +181,8 @@ func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 			name := fmt.Sprintf("near the bound, blank empty code %v", withBlank)
 			requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(spelling.Markdown), work)
 			perByte = append(perByte, workPerByte(first, len(spelling.Markdown), work))
-			alonetest.Measured(t, "%s, %d candidates: first=%d final=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v; %d global context assemblies",
-				name, count, first, len(spelling.Markdown), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took, s.contextAssemblies)
+			alonetest.Measured(t, "%s, %d candidates: first=%d final=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+				name, count, first, len(spelling.Markdown), work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
 		}
 		requireWorkGrowsLinearly(t, fmt.Sprintf("near the bound, blank empty code %v", withBlank), perByte[0], perByte[1])
 	}

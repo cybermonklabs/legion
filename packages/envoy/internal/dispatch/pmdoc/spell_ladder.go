@@ -251,40 +251,31 @@ func (n *ladderNode) cause() string {
 	return CauseNearestSpelling
 }
 
-// toFallback takes the node to its fallback, or to its removal where it has none, and reports
-// whether that moved it.
+// fallback is the place in the node's ladder of its fallback, or of its removal where it has none,
+// -1 for neither.
+func (n *ladderNode) fallback() int {
+	if index := slices.Index(n.ladder, rungFallback); index >= 0 {
+		return index
+	}
+	return slices.Index(n.ladder, rungRemoval)
+}
+
+// movesToFallback reports whether the node stands before its fallback, which toFallback takes it to.
+func (n *ladderNode) movesToFallback() bool { return n.at < n.fallback() }
+
+// toFallback takes the node to its fallback, and reports whether that moved it.
 func (n *ladderNode) toFallback() bool {
-	target, moves := n.fallbackMove()
+	moves := n.movesToFallback()
 	if moves {
-		n.at = target
+		n.at = n.fallback()
 	}
 	return moves
 }
 
-// fallbackMove is the rung toFallback takes the node to, and whether that moves it.
-func (n *ladderNode) fallbackMove() (int, bool) {
-	target := slices.Index(n.ladder, rungFallback)
-	if target < 0 {
-		target = slices.Index(n.ladder, rungRemoval)
-	}
-	return target, target >= 0 && n.at < target
-}
-
-// pastFallback takes a node that stands at its fallback or its removal, below its last rung, one
-// byte rung on, and reports whether that moved it.
-func (n *ladderNode) pastFallback() bool {
-	moves := n.movesPastFallback()
-	if moves {
-		n.at++
-	}
-	return moves
-}
-
+// movesPastFallback reports whether the node stands at its fallback or past it, below its last
+// rung, where a step past its fallback takes it one byte rung on.
 func (n *ladderNode) movesPastFallback() bool {
-	fallback := slices.Index(n.ladder, rungFallback)
-	if fallback < 0 {
-		fallback = slices.Index(n.ladder, rungRemoval)
-	}
+	fallback := n.fallback()
 	return fallback >= 0 && n.at >= fallback && n.at < len(n.ladder)-1
 }
 
@@ -294,9 +285,9 @@ func (n *ladderNode) removes() bool {
 	return n.rung() == rungRemoval || n.kind == ladderHTML && n.rung() == rungFallback && plainText(attrsOf[HTMLAttrs](n.written[0].Attrs.Core).Value.Value()) == ""
 }
 
-// bytesAt is the markdown an inline node writes at the at-th rung of its ladder, as far as a line's
-// conditions (spell_lines.go) and the bound's savings (savedBy) read it: its delimiters, the text
-// it writes as it stands and its line breaks, with no escape of a text it holds.
+// bytesAt is the markdown an inline node writes at the at-th rung of its ladder, as far as the
+// bound's savings (savedBy) read it: its delimiters, the text it writes as it stands and its line
+// breaks, with no escape of a text it holds.
 func (n *ladderNode) bytesAt(at int) string {
 	held := n.at
 	n.at = at

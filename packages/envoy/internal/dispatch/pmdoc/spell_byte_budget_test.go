@@ -201,8 +201,8 @@ func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 		name := fmt.Sprintf("batched restore, %d candidates", count)
 		requireSpellByteBudget(t, name, first, len(spelling.Markdown), work)
 		perByte = append(perByte, workPerByte(first, len(spelling.Markdown), work))
-		alonetest.Measured(t, "%s: first=%d final=%d readings=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
-			name, first, len(spelling.Markdown), s.blocks[0].spent.readings, work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+		alonetest.Measured(t, "%s: first=%d final=%d rounds=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+			name, first, len(spelling.Markdown), s.blocks[0].reading.rounds, work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
 		requireNoListedSpellingReadsBack(t, s)
 	}
 	requireWorkGrowsLinearly(t, "batched restore", perByte[0], perByte[1])
