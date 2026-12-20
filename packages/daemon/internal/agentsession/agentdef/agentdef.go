@@ -34,7 +34,7 @@ type Definition struct {
 	// Skills are the skill names whose index the session's requests carry.
 	Skills []string
 	// Tools are the tool names the agent may call, lower-cased. Nil means the definition sets no
-	// tools key and bounds nothing; an empty list allows no tool.
+	// tools key and bounds nothing.
 	Tools []string
 	// Prompt is the body after the front matter: the role prompt.
 	Prompt string

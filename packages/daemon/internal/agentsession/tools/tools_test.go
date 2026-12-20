@@ -159,17 +159,31 @@ func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 	if got := readFile(t, at("pkg/a.go")); !strings.Contains(got, "package b") || !strings.Contains(got, "\treturn 4") {
 		t.Errorf("after two sections of one file: %q; want both changes", got)
 	}
-	conflict := strings.Join([]string{
+	for _, deletedAs := range []string{at("pkg/a.go"), dir + "/pkg/./a.go"} {
+		conflict := strings.Join([]string{
+			"*** Begin Patch",
+			"*** Update File: " + at("pkg/a.go"),
+			"@@",
+			"-package b",
+			"+package c",
+			"*** Delete File: " + deletedAs,
+			"*** End Patch",
+		}, "\n")
+		if out, code := run(t, ApplyPatch, map[string]string{"input": conflict}); code != 1 || !strings.Contains(readFile(t, at("pkg/a.go")), "package b") {
+			t.Errorf("a patch that updates pkg/a.go and deletes %s: %d %q; want a refusal that changes nothing", deletedAs, code, out)
+		}
+	}
+	ontoItself := strings.Join([]string{
 		"*** Begin Patch",
 		"*** Update File: " + at("pkg/a.go"),
+		"*** Move to: " + at("pkg/a.go"),
 		"@@",
 		"-package b",
 		"+package c",
-		"*** Delete File: " + at("pkg/a.go"),
 		"*** End Patch",
 	}, "\n")
-	if out, code := run(t, ApplyPatch, map[string]string{"input": conflict}); code != 1 || !strings.Contains(readFile(t, at("pkg/a.go")), "package b") {
-		t.Errorf("a patch that updates and deletes one file: %d %q; want a refusal that changes nothing", code, out)
+	if out, code := run(t, ApplyPatch, map[string]string{"input": ontoItself}); code != 0 || !strings.Contains(readFile(t, at("pkg/a.go")), "package c") {
+		t.Errorf("an update that moves a file onto its own path: %d %q; want the file updated in place", code, out)
 	}
 }
 

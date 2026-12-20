@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -95,9 +96,21 @@ func parsePatch(text string) ([]patchOp, error) {
 	if len(ops) == 0 {
 		return nil, errors.New("the patch changes no file")
 	}
-	for _, op := range ops {
+	// One file can be named in more than one way (a/b, a/./b), and a section's checks against the
+	// others compare names, so each is cleaned; a move onto its own path is no move.
+	for i := range ops {
+		op := &ops[i]
 		if op.path == "" {
 			return nil, errors.New("a file section names no path")
+		}
+		op.path = filepath.Clean(op.path)
+		if op.moveTo != "" {
+			if op.moveTo = filepath.Clean(op.moveTo); op.moveTo == op.path {
+				op.moveTo = ""
+			}
+		}
+		if op.kind == 'U' && len(op.hunks) == 0 && op.moveTo == "" {
+			return nil, fmt.Errorf("the update of %s changes nothing", op.path)
 		}
 	}
 	return ops, nil
