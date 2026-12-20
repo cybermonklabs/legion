@@ -117,7 +117,8 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	racing := &factPutsTheFenceAgain{Store: records, pool: pool}
 	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-	lingered := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	lingered := time.Now().Add(-time.Hour)
 	parent := "LEGION-208"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",

@@ -33,7 +33,7 @@ func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *test
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	runner := lockProbeOutbox(pool, records)
-	lingeringTree(t, pool, records, "LEGION-208", "LEGION-209", false)
+	lingerEndedTree(t, pool, records, "LEGION-208", "LEGION-209", false)
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no such issue"}
 	handOver := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-209",
 		record.HandOverStatusWrite("todo", "in_progress", "LEGION-208", 1), time.Now().UTC()))
@@ -98,8 +98,8 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	runner := lockProbeOutbox(pool, records)
-	lingeringTree(t, pool, records, "LEGION-208", "LEGION-209", false)
-	lingeringTree(t, pool, records, "LEGION-300", "LEGION-301", true)
+	lingerEndedTree(t, pool, records, "LEGION-208", "LEGION-209", false)
+	lingerEndedTree(t, pool, records, "LEGION-300", "LEGION-301", true)
 	live := record.HandOverStatusWrite("todo", "in_progress", "LEGION-208", 1)
 	liveRow := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-209", live, time.Now().UTC()))
 	cancelled := record.HandOverStatusWrite("todo", "in_progress", "LEGION-300", 1)
@@ -164,12 +164,13 @@ func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
 	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-// lingeringTree records root as a done root lingering at generation 1 and member as its testing
-// child, with member's hand-over fence on that linger, cancelled as a re-admission cancels it
-// when cancelled is true.
-func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, member string, cancelled bool) {
+// lingerEndedTree records root as a done root whose linger at generation 1 has ended and member
+// as its testing child, with member's hand-over fence on that linger, cancelled as a re-admission
+// cancels it when cancelled is true.
+func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root, member string, cancelled bool) {
 	t.Helper()
-	lingered := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	lingered := time.Now().Add(-time.Hour)
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",
 		LastDispatchSeq: 1, LingerUntil: &lingered})

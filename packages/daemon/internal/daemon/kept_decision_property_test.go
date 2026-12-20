@@ -1636,7 +1636,11 @@ func (r *keptRun) park() {
 	}
 	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
 	if lingers {
-		until := time.Now().Add(time.Hour)
+		// The hand-over steps (handOverMember) write a hand-over row, which stands only once the
+		// root's linger has ended (workflow's lingerExpired), so the deadline is the park's own
+		// moment: the linger has run out once the park is recorded, and what the root still waits
+		// for is the outbox's linger row, whose fact closes the tree (closeTree).
+		until := time.Now()
 		r.root.issue.LingerUntil = &until
 	}
 	r.putRoot()
