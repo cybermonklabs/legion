@@ -199,6 +199,7 @@ import Cores.Workflow.Faults.ApprovalBehindWaits
 import Cores.Workflow.UnstoodRules
 import Cores.Workflow.Witnesses.UnstoodReentry
 import Cores.Workflow.Faults.UnstoodWaits
+import Cores.Workflow.Witnesses.UnstoodSamePhase
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
