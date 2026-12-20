@@ -144,7 +144,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # longest CI run: 728.0 s (earlier runs; 422.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 753.1 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
@@ -163,6 +163,7 @@ go_test(
         "architect_start_test.go",
         "architect_sweep_test.go",
         "ask_mirror_test.go",
+        "attestation_onmain_test.go",
         "attestation_round_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",
@@ -311,6 +312,7 @@ go_test(
         "late_synchronize_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
+        "linger_member_pod_test.go",
         "link_read_before_the_run_test.go",
         "linked_pull_request_holds_test.go",
         "linked_pull_request_round10_reopen_test.go",
@@ -673,7 +675,7 @@ required_cases_check(
 # keep
 harness_test(
     name = "workflow_required_cases_test",
-    timeout = "short",  # longest CI run: 1.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 1.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     src = "workflow-required-cases.test.sh",
     args = ["$(rootpath :held_merge_close_check)"],
     data = [

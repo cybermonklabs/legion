@@ -53,6 +53,7 @@ go_library(
         "outbox_core_outage.go",
         "outbox_core_point.go",
         "outbox_dispatch.go",
+        "outbox_gateway_class.go",
         "outbox_lifecycle.go",
         "outbox_messages.go",
         "outbox_notice_kinds.go",
@@ -162,7 +163,7 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
     name = "record_test",
-    timeout = "moderate",  # longest CI run: 122.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 153.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
@@ -210,6 +211,7 @@ go_test(
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
+        "gateway_class_test.go",
         "hash_gate_test.go",
         "held_before_test.go",
         "held_parent_test.go",
@@ -393,7 +395,7 @@ go_test(
 # keep
 go_test_part(
     name = "record_check_states_test",
-    timeout = "short",  # longest CI run: 5.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 5.8 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "record_test",
     args = [
         "-test.run",
@@ -410,7 +412,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "record_copy_writers_test",
-    timeout = "short",  # longest CI run: 10.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 10.7 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "record_test",
     args = [
         "-test.run",

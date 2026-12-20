@@ -44,6 +44,7 @@ go_library(
         "legion_handoff.go",
         "listener_durable_names.go",
         "main.go",
+        "merge_state.go",
         "missing_buckets.go",
         "nats_start.go",
         "production_check_counters.go",
@@ -102,6 +103,7 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -334,7 +336,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "listener_test",
-    timeout = "eternal",  # longest CI run: 634.7 s (earlier runs; 197.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 634.7 s (earlier runs; 238.5 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "absence_census_live_test.go",
         "absence_census_test.go",
@@ -375,6 +377,8 @@ go_test(
         "daemon_caller_test.go",
         "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
+        "delegation_rig_test.go",
+        "delegation_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",
@@ -482,6 +486,11 @@ go_test(
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
+        "merge_state_move_test.go",
+        "merge_state_readiness_review_test.go",
+        "merge_state_rename_test.go",
+        "merge_state_start_test.go",
+        "merge_state_test.go",
         "missing_bucket_writes_test.go",
         "missing_buckets_healthz_test.go",
         "missing_buckets_known_grant_test.go",
@@ -792,6 +801,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
@@ -803,6 +813,7 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -842,7 +853,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
-    timeout = "moderate",  # longest CI run: 119.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 119.4 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     deadline = 600,
     env = {},
@@ -862,7 +873,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "listener_serverchange_test",
-    timeout = "long",  # longest CI run: 148.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 148.2 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     deadline = 900,
     services = [],
@@ -875,7 +886,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "listener_group1_test",
-    timeout = "long",  # longest CI run: 170.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 198.1 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     args = [
         "-test.run",
@@ -888,7 +899,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_group2_test",
-    timeout = "moderate",  # longest CI run: 130.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 162.5 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     args = [
         "-test.run",
@@ -901,7 +912,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_group3_test",
-    timeout = "moderate",  # longest CI run: 27.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 47.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     args = [
         "-test.run",
@@ -914,7 +925,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_group4_test",
-    timeout = "long",  # longest CI run: 234.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 234.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     args = [
         "-test.run",
@@ -932,7 +943,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
-    timeout = "long",  # longest CI run: 185.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 185.2 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "listener_test",
     args = [
         "-test.run",
@@ -965,7 +976,7 @@ go_test_part(
 # keep
 go_test(
     name = "listener_source_guards_test",
-    timeout = "short",  # longest CI run: 8.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 25.6 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "edge_link_guard_test.go",
         "inbox_prefix_test.go",

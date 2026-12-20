@@ -43,12 +43,13 @@ go_library(
 
 go_test(
     name = "githubapp_test",
-    timeout = "moderate",  # longest CI run: 47.9 s (earlier runs; 18.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 47.9 s (earlier runs; 18.9 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "artifact_test.go",
         "branch_test.go",
         "cancel_client_test.go",
         "check_run_test.go",
+        "client_catalog_fresh_test.go",
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",

@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "aws_test",
-    timeout = "long",  # longest CI run: 173.7 s (earlier runs; 77.5 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 173.7 s (earlier runs; 90.2 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "dispatch_defaults_test.go",
         "dispatch_master_secret_test.go",

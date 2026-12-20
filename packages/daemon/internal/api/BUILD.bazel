@@ -110,6 +110,7 @@ go_library(
         "contract_20261218082835_no-round-count.go",
         "contract_20261218203636_parked-tree-adoption.go",
         "contract_20261219051005_run-superseded.go",
+        "contract_20261219151642_plan-before-adoption.go",
         "contract_20261220050634_held-root-close.go",
         "contracts.go",
         "controller.go",
@@ -192,6 +193,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
@@ -211,7 +213,7 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
     name = "api_test",
-    timeout = "eternal",  # longest CI run: 645.1 s (earlier runs; 532.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 645.1 s (earlier runs; 532.4 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "acceptance_refusals_test.go",
         "acceptance_status_test.go",
@@ -357,6 +359,7 @@ go_test(
         "plan_agent_refusal_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
+        "plan_parked_at_done_test.go",
         "plan_route_codes_test.go",
         "plan_test.go",
         "plan_version_nobody_gave_test.go",
@@ -515,6 +518,7 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
@@ -546,7 +550,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
-    timeout = "short",  # longest CI run: 11.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 11.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "api_test",
     args = [
         "-test.run",
@@ -568,7 +572,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
-    timeout = "moderate",  # longest CI run: 26.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 35.4 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "api_test",
     args = [
         "-test.run",

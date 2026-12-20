@@ -38,13 +38,14 @@ go_library(
 
 go_test(
     name = "approval_test",
-    timeout = "moderate",  # longest CI run: 76.8 s (earlier runs; 26.6 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 76.8 s (earlier runs; 40.3 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "approval_test.go",
         "export_test.go",
         "groups_test.go",
         "held_test.go",
         "judge_page_test.go",
+        "page_form_test.go",
         "policy_read_page_test.go",
         "profile_page_test.go",
         "project_page_test.go",
@@ -55,6 +56,7 @@ go_test(
         "refusal_outcome_test.go",
         "replaced_account_test.go",
         "rig_test.go",
+        "scope_binding_test.go",
         "signed_out_test.go",
         "signin_unavailable_test.go",
         "status_internal_test.go",
@@ -80,6 +82,7 @@ go_test(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",

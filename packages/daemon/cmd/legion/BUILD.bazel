@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -151,7 +152,7 @@ go_binary(
 
 go_test(
     name = "legion_test",
-    timeout = "eternal",  # longest CI run: 579.7 s (earlier runs; 342.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 579.7 s (earlier runs; 342.4 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",

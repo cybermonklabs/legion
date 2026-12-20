@@ -6,6 +6,7 @@ go_library(
         "backend.go",
         "conn.go",
         "drift.go",
+        "gateway_class.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",
@@ -35,7 +36,7 @@ go_library(
 
 go_test(
     name = "runtime_test",
-    timeout = "short",  # longest CI run: 9.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 9.8 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "backend_test.go",
         "drift_test.go",

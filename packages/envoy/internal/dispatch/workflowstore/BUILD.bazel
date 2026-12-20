@@ -4,6 +4,7 @@ go_library(
     name = "workflowstore",
     srcs = [
         "acceptance.go",
+        "attestations.go",
         "plans.go",
         "read.go",
         "workflowstore.go",
@@ -25,8 +26,9 @@ go_library(
 
 go_test(
     name = "workflowstore_test",
-    timeout = "moderate",  # longest CI run: 44.0 s (earlier runs; 21.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 44.0 s (earlier runs; 24.4 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
+        "attestations_test.go",
         "commits_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",

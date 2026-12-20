@@ -156,6 +156,7 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -202,7 +203,7 @@ _EDIT_REBUILD_TESTS = [
 
 go_test(
     name = "docs_test",
-    timeout = "eternal",  # longest CI run: 905.0 s (earlier runs; 745.3 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 905.0 s (earlier runs; 745.3 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -566,6 +567,11 @@ go_test(
     # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
+    # A run whose largest process passes 8 GiB fails, also when every test passed, and
+    # bazel/tools/race_memory.py names the peak and the tests running then, which a run the
+    # out-of-memory killer ends leaves no trace of. Each race target of this package sets it; a
+    # part takes none from docs_test.
+    race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
     # resources:memory, of each race target of this package, is its measured peak plus a tenth,
     # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
@@ -625,6 +631,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -669,13 +676,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group1_test",
-    timeout = "eternal",  # longest CI run: 644.8 s (earlier runs; 404.7 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 680.8 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",
         anchored(GROUPS[0]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3600",
@@ -685,13 +693,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group2_test",
-    timeout = "eternal",  # longest CI run: 509.5 s (earlier runs; 350.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 509.5 s (earlier runs; 350.0 s in runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",
         anchored(GROUPS[1]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3700",
@@ -705,7 +714,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_block_path_test",
-    timeout = "long",  # longest CI run: 309.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 309.7 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",
@@ -719,6 +728,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = ["resources:memory:2300"],
     tools = [
         "go",
@@ -731,7 +741,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_alone_test",
-    timeout = "short",  # longest CI run: 11.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 12.5 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",
@@ -752,7 +762,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_test",
-    timeout = "long",  # longest CI run: 256.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 293.3 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",
@@ -784,7 +794,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_bench_test",
-    timeout = "long",  # longest CI run: 291.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 291.4 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = BENCH_ONCE,
     deadline = 600,
@@ -801,7 +811,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
-    timeout = "moderate",  # longest CI run: 89.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 89.6 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "docs_test",
     args = [
         "-test.run",

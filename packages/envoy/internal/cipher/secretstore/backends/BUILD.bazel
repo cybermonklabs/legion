@@ -62,7 +62,7 @@ go_test(
 # keep
 go_test_part(
     name = "backends_listing_test",
-    timeout = "moderate",  # longest CI run: 58.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 58.0 s (runs 50601219288 50613743207 50622632621 50656501393)
     of = "backends_test",
     args = [
         "-test.run",

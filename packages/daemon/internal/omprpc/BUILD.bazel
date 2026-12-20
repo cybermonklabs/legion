@@ -17,11 +17,11 @@ go_library(
 
 go_test(
     name = "omprpc_test",
-    timeout = "short",  # longest CI run: 10.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 10.6 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = ["omprpc_test.go"],
     embed = [":omprpc"],
     # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its
-    # release ships linux-x64 alone (x86_64).
+    # release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     tags = ["x86_64"],  # keep
     deps = [

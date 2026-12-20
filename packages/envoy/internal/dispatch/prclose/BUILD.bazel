@@ -26,7 +26,7 @@ go_library(
 
 go_test(
     name = "prclose_test",
-    timeout = "moderate",  # longest CI run: 94.8 s (earlier runs; 61.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 94.8 s (earlier runs; 61.0 s in runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "close_answer_test.go",
         "close_test.go",
@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

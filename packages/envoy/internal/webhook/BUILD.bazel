@@ -28,7 +28,7 @@ go_library(
 
 go_test(
     name = "webhook_test",
-    timeout = "short",  # longest CI run: 7.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 7.4 s (runs 50601219288 50613743207 50622632621 50656501393)
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
@@ -38,6 +38,7 @@ go_test(
         "github_delivery_key_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
+        "github_merge_state_test.go",
         "github_payload_digest_test.go",
         "github_test.go",
         "main_test.go",
