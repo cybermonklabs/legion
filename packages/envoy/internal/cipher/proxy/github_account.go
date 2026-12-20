@@ -12,6 +12,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -897,26 +898,28 @@ func msgpackInt(b []byte) (int64, int, bool) {
 }
 
 // githubOwnerCache is the pod's answers to the owner lookups GitHub answered 200: each repository
-// id's full name, and the routed secrets whose token it was answered under. An answer is used again
-// only for a grant holding one of those secrets, so a repository's name reaches only a grant one
-// of whose secrets GitHub showed it, rather than any grant of the pod that names its id. It holds
-// no 404: a repository nobody could read is asked again at each call naming it, since a grant's
-// next token may reach it. The pod holds it until it is rolled; a repository GitHub moves to
-// another owner meanwhile is sent under its old owner's secret, whose token GitHub then refuses.
-// Its zero value is ready, so Server holds one with no setup.
+// id's full name, and a digest of each token it was answered under. An answer is used again only
+// for a grant holding one of those tokens, so a repository's name reaches only a grant whose own
+// token GitHub showed it, rather than any grant of the pod that names its id, or one whose secret
+// has the same name but a token that reaches less. A secret's next token, as an installation's
+// is each hour, asks once again. It holds no 404: a repository nobody could read is asked again
+// at each call naming it, since a grant's next token may reach it. The pod holds it until it is
+// rolled; a repository GitHub moves to another owner meanwhile is sent under its old owner's
+// secret, whose token GitHub then refuses. Its zero value is ready, so Server holds one with no
+// setup.
 type githubOwnerCache struct {
 	mu     sync.Mutex
 	owners map[int64]githubOwner
 }
 
-// githubOwner is one answer githubOwnerCache holds: the full name, and the names of the routed
-// secrets GitHub answered it under.
+// githubOwner is one answer githubOwnerCache holds: the full name, and the SHA-256 of each token
+// GitHub answered it under, so the cache holds no token.
 type githubOwner struct {
 	fullName string
-	readers  []string
+	readers  [][sha256.Size]byte
 }
 
-// known is the full name held for id where one of routed's secrets read it.
+// known is the full name held for id where one of routed's tokens read it.
 func (c *githubOwnerCache) known(id int64, routed []routedSecret) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -925,16 +928,18 @@ func (c *githubOwnerCache) known(id int64, routed []routedSecret) (string, bool)
 		return "", false
 	}
 	for _, secret := range routed {
-		if slices.Contains(owner.readers, secret.Name) {
-			return owner.fullName, true
+		for _, token := range secret.Tokens {
+			if slices.Contains(owner.readers, sha256.Sum256([]byte(token))) {
+				return owner.fullName, true
+			}
 		}
 	}
 	return "", false
 }
 
-// keep holds GitHub's answer for id, read under reader's token. A full name that differs from the
-// one held is a repository renamed or moved since, and replaces it and its readers.
-func (c *githubOwnerCache) keep(id int64, fullName, reader string) {
+// keep holds GitHub's answer for id, read under token. A full name that differs from the one held
+// is a repository renamed or moved since, and replaces it and its readers.
+func (c *githubOwnerCache) keep(id int64, fullName, token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.owners == nil {
@@ -944,7 +949,7 @@ func (c *githubOwnerCache) keep(id int64, fullName, reader string) {
 	if owner.fullName != fullName {
 		owner = githubOwner{fullName: fullName}
 	}
-	if !slices.Contains(owner.readers, reader) {
+	if reader := sha256.Sum256([]byte(token)); !slices.Contains(owner.readers, reader) {
 		owner.readers = append(owner.readers, reader)
 	}
 	c.owners[id] = owner
@@ -995,7 +1000,7 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 			}
 			switch {
 			case err == nil && status == http.StatusOK:
-				l.s.githubOwners.keep(repositoryID, fullName, secret.Name)
+				l.s.githubOwners.keep(repositoryID, fullName, token)
 				return fullName, nil
 			case err == nil && status == http.StatusNotFound:
 			case unanswered == nil && err != nil:
