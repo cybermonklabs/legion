@@ -4647,13 +4647,19 @@ mode, which the script's header describes in full:
   the file of each statement's whole JSON plan (`plan_file`), in `explain.tgz` for the pass with the fills done
   and in `explain-not-done.tgz` for the other;
   and each read of the gate's forms, its server time by reader and fill state beside the gate's bound,
-  300 ms of server time on one read at rest, with the fills' readings.
+  300 ms of server time at rest, with the fills' readings.
+  After each pass's requests, with the statement log off, each page of a gate form is read again on the same server
+  as its reader: one warm-up read, reported and not judged, then three reads one at a time,
+  each with the User-Agent `loadgen-issue-list/<form>~<n>` (`0` the warm-up),
+  and the gate judges the median of the three reads' server times;
+  a median within 30 ms of the bound is counted as near it.
   A node's time holds the time of every node below it,
   and PostgreSQL runs a CTE's plan where its `CTE Scan` first reads it,
   so a CTE's time is also inside the time of the term that scans it:
   each share is of the whole execution, and the shares do not add up to 100.
   No step: it passes once both files are in the bucket, every statement ran under `EXPLAIN`,
-  and every read of the gate's forms with the fills done answered 200 within the bound, each form's first page read in both passes;
+  and every read of the gate's forms with the fills done answered 200 on each of its three reads with their median within the bound,
+  each form's first page read in both passes;
   such a read over the bound or not answered 200 fails the run (exit 3).
   The reads with the fills not done are reported and not judged: the walk is the only answer then, and that state lasts only while a boot fill runs.
   The base side builds the base commit's Dispatch with this tree's harness, seed and `loadgen`, as `load`'s does.

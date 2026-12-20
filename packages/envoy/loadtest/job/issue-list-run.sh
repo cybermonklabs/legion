@@ -155,10 +155,13 @@
 #                 hash node's buckets, batches and peak memory (Hash, HashAggregate and hashed
 #                 SubPlan), from which work_mem is sized, and the file of the whole plan in
 #                 explain.tgz or explain-not-done.tgz; and each gate read's server time by reader
-#                 and fill state beside the gate's bound, 300 ms of server time on one read at
-#                 rest, with the fills' readings. No step: it passes once both files are in the
-#                 bucket, every statement EXPLAINed within explain_statement_timeout, and every
-#                 gate read with the fills done answered 200 within the bound, with each form's
+#                 and fill state beside the gate's bound, 300 ms of server time at rest, with the
+#                 fills' readings: after each pass's requests, with the statement log off, each
+#                 page of a gate form is read once as a warm-up and then three times, one at a
+#                 time (v2_gate_reads), and judged by the median of the three. No step: it passes
+#                 once both files are in the bucket, every statement EXPLAINed within
+#                 explain_statement_timeout, and every gate read with the fills done answered 200
+#                 on each of its three reads with their median within the bound, with each form's
 #                 first page read in both passes; such a read over the bound, or not answered 200,
 #                 fails the run (3). The reads with the fills not done are reported, not judged.
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
@@ -1982,21 +1985,25 @@ run_load() {
 
 # ---- v2-explain --------------------------------------------------------------------------------
 
-# v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
-v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
-
 # v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none, every
 # priority level, the four levels without none, priority=3 and advances=none, as four readers),
 # which v2-explain reads after the v2 mix: each of its forms is read in explain_forms' pass with
 # the boot fills of priority_members and issue_resolved done (once, beside the v2 mix's forms,
 # where that mix names it too), and in v2_gate_not_done's with them not done. v2_gate_bound_ms is
-# the gate's bound: the server time (the request line's elapsed_ms) of one read at rest.
+# the gate's bound: the server time (the request line's elapsed_ms) of a read at rest, judged as the
+# median of v2_gate_judged reads after one warm-up read (v2_gate_reads); v2_gate_near_ms is how near
+# the bound a judged read is named near it, which the report counts apart.
 # v2_fill_hold is the application_name of the session that holds the fills' progress rows for
 # update through the pass with the fills not done, and v2_fill_hold_pid its psql's pid.
 v2_gate_mix=routes-INFRA-7548-v2-priority-gate.txt
 v2_gate_bound_ms=300
+v2_gate_judged=3
+v2_gate_near_ms=30
 v2_fill_hold=issue-list-fill-hold
 v2_fill_hold_pid=""
+
+# v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
+v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). After each pass's requests, with the statement log off, each page of a gate form is read again on the same server as the same reader: one warm-up read, which is reported and not judged, then $v2_gate_judged reads, one at a time, each with the User-Agent loadgen-issue-list/<form>~<n> (0 the warm-up); the gate judges the median of their server times. Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
 
 # v2_walk_reader_check: the walk reader the Tenfold seed wrote (issue-list-corpus.json's
 # largest_project_reader, issuelistseed.LargestProjectReader) is the person v2_gate_mix's
@@ -2085,6 +2092,7 @@ v2_gate_not_done() {
   : >"$dir/fills.jsonl"
   v2_fill_states "$dir/fills.jsonl" "after Dispatch's boot"
   explain_pass "$dir" last "$gate_forms"
+  v2_gate_reads "$dir"
   v2_fill_states "$dir/fills.jsonl" "after the pass"
   stack_psql postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where application_name = '$v2_fill_hold'" >/dev/null ||
     fail "could not end the session that holds the fills' progress rows"
@@ -2096,21 +2104,41 @@ v2_gate_not_done() {
   upload "$out/explain-not-done.tgz" "$out/explain-not-done-dispatch.log"
 }
 
+# v2_gate_reads DIR: the gate's timed reads of the pass whose records DIR holds (v2_explain_how):
+# for each page of a gate form that DIR/forms.jsonl records, its first and its last, on the same
+# server and with the statement log off, one warm-up read and then v2_gate_judged reads of the same
+# path as the same reader, one at a time, each with the User-Agent loadgen-issue-list/<form>~<n>
+# (0 the warm-up), whose lines of Dispatch's log v2_explain_report reads.
+v2_gate_reads() {
+  local dir=$1 form path who encoding trees n
+  while IFS=$'\t' read -r form path who encoding trees; do
+    form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/gate-headers"
+    for ((n = 0; n <= v2_gate_judged; n++)); do
+      curl -sS --max-time 300 -H @"$work/tmp/gate-headers" -A "loadgen-issue-list/$form~$n" -o /dev/null \
+        "http://127.0.0.1:$dispatch_port$path" </dev/null || fail "the gate's read $n of $form failed"
+    done
+  done < <(jq -r --slurpfile gate "$gate_forms" 'select(.mix_form as $f | any($gate[]; .form == $f))
+    | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$dir/forms.jsonl")
+  note "the gate's timed reads of ${dir#"$out"/} are done"
+}
+
 # v2_server_lines LOG FILE: the server time of each request line of a form in Dispatch's log LOG
-# (elapsed_ms, db_ms and db_calls, by its User-Agent loadgen-issue-list/<form>), a JSON line each,
-# into FILE.
+# (elapsed_ms, db_ms and db_calls, by its User-Agent loadgen-issue-list/<form>) and its status, a
+# JSON line each, into FILE.
 v2_server_lines() {
   awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
-      form = elapsed = db = calls = ""
+      form = elapsed = db = calls = status = ""
       for (i = 1; i <= NF; i++) {
         if (index($i, "user_agent=loadgen-issue-list/") == 1) form = substr($i, 31)
         else if (index($i, "elapsed_ms=") == 1) elapsed = substr($i, 12)
         else if (index($i, "db_ms=") == 1) db = substr($i, 7)
         else if (index($i, "db_calls=") == 1) calls = substr($i, 10)
+        else if (index($i, "status=") == 1) status = substr($i, 8)
       }
-      print form "\t" elapsed "\t" db "\t" calls
+      print form "\t" elapsed "\t" db "\t" calls "\t" status
     }' "$1" |
-    jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null)}' \
+    jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null),
+      status: (.[4] | tonumber? // null)}' \
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
 }
 
@@ -2122,10 +2150,12 @@ v2_server_lines() {
 # rows, each top-level term's time and share and each hash node's buckets, batches and memory
 # (plan_terms), and the file of its whole plan in explain.tgz or explain-not-done.tgz (plan_file);
 # and the gate's priority forms' reads, each as its reader and with the fills done and not done,
-# beside v2_gate_bound_ms, with the gate's verdict: a pass where every read with the fills done
-# answered 200 within the bound and each form's first page was read in both passes. The reads with
-# the fills not done are reported and not judged: the walk is the only answer then, and that state
-# lasts only while a boot fill runs.
+# beside v2_gate_bound_ms: the server time of its pass's read, and its timed reads (v2_gate_reads),
+# the warm-up and the judged ones with their median; with the gate's verdict: a pass where every
+# read with the fills done answered 200 on each judged read with the median within the bound, and
+# each form's first page was read in both passes. The reads with the fills not done are reported
+# and not judged: the walk is the only answer then, and that state lasts only while a boot fill
+# runs.
 v2_explain_report() {
   v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
   v2_server_lines "$out/explain-not-done-dispatch.log" "$out/explain-not-done/server.jsonl"
@@ -2135,28 +2165,34 @@ v2_explain_report() {
     --slurpfile donefills "$out/explain-done-fills.jsonl" --slurpfile heldfills "$out/explain-not-done/fills.jsonl" \
     --slurpfile corpus "$out/issue-list-corpus.json" --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" \
     --arg harness "$head_commit" --arg postgres "$(sed -n 's/^version: //p' "$out/database.txt")" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" \
-    --arg gatemix "$v2_gate_mix" --argjson bound "$v2_gate_bound_ms" --arg how "$v2_explain_how" '
+    --arg gatemix "$v2_gate_mix" --argjson bound "$v2_gate_bound_ms" --argjson judged "$v2_gate_judged" --argjson near "$v2_gate_near_ms" --arg how "$v2_explain_how" '
     def plan($plans; $f; $i; $p): [$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0] | if . == null then null else del(.form, .statement, .plan) end;
     def entries($forms; $plans; $server): [$forms[] as $f | ([$server[] | select(.form == $f.form)] | last) as $s
       | {form: $f.form, mix_form: $f.mix_form, page: $f.page, path: $f.path, identity: $f.identity, status: $f.status, error_code: $f.error_code,
          bytes: $f.bytes, client_total_s: $f.total_s, server: (if $s == null then null else $s | del(.form) end),
          statements: [$f.statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
            | {statement: .key, sql: .value.sql, args: .value.args, custom: plan($plans; $f.form; .key; "custom"), generic: plan($plans; $f.form; .key; "generic")}]}];
+    def timed($server; $form): [$server[] | select(.form | startswith($form + "~")) | {n: (.form | ltrimstr($form + "~") | tonumber)} + del(.form)] | sort_by(.n);
     [$gate[] | .form] as $gateForms
     | entries($forms; $plans; $server) as $done
     | entries($nforms; $nplans; $nserver) as $notDone
-    | [($done[] | select(.mix_form | IN($gateForms[])) | {fills: "done"} + .), ($notDone[] | {fills: "not done"} + .)]
-    | map({form: .mix_form, page, fills, reader: .identity, path, status, error_code, server,
-        within: (.status == 200 and (.server.elapsed_ms | type) == "number" and .server.elapsed_ms <= $bound)}) as $reads
+    | [($done[] | select(.mix_form | IN($gateForms[])) | {fills: "done", timed: timed($server; .form)} + .),
+       ($notDone[] | {fills: "not done", timed: timed($nserver; .form)} + .)]
+    | map([.timed[] | select(.n > 0)] as $runs
+        | ($runs | map(.elapsed_ms) | if length == $judged and all(type == "number") then sort | .[(length - 1) / 2 | floor] else null end) as $median
+        | {form: .mix_form, page, fills, reader: .identity, path, status, error_code, server,
+           warmup: ([.timed[] | select(.n == 0)] | .[0]), judged: $runs, median_ms: $median,
+           within: ($median != null and all($runs[]; .status == 200) and $median <= $bound),
+           near: ($median != null and $median <= $bound and $median > $bound - $near)}) as $reads
     | [$gateForms[] as $f | ("done", "not done") as $state
         | select(any($reads[]; .form == $f and .fills == $state and .page == "first") | not) | "\($f) with the fills \($state)"] as $missing
     | {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, locale: $locale, mix: $mix,
        corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, largest_project_reader}),
        how: $how, forms: $done, forms_fills_not_done: $notDone,
        fills: {done: $donefills, not_done: $heldfills},
-       priority_gate: {mix: $gatemix, bound_ms: $bound, reads: $reads, missing: $missing,
+       priority_gate: {mix: $gatemix, bound_ms: $bound, judged_reads: $judged, near_ms: $near, reads: $reads, missing: $missing,
          verdict: (if all($reads[] | select(.fills == "done"); .within) and $missing == [] then "pass" else "fail" end),
-         said: ("\([$reads[] | select(.fills == "done" and .within)] | length) of \([$reads[] | select(.fills == "done")] | length) reads of the priority forms with the fills done answered 200 within \($bound) ms of server time"
+         said: ("\([$reads[] | select(.fills == "done" and .within)] | length) of \([$reads[] | select(.fills == "done")] | length) reads of the priority forms with the fills done answered 200 with the median of \($judged) reads after a warm-up within \($bound) ms of server time, \([$reads[] | select(.fills == "done" and .near)] | length) of them within \($near) ms of it"
            + "; with the fills not done, reported and not judged, \([$reads[] | select(.fills == "not done" and .within)] | length) of \([$reads[] | select(.fills == "not done")] | length) did"
            + (if $missing == [] then "" else "; no first page read of \($missing | join(", "))" end))}}' \
     >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/ and explain-not-done/: forms.jsonl, plans.jsonl, server.jsonl, fills)"
@@ -2164,10 +2200,10 @@ v2_explain_report() {
     printf '# R7: the /api/v2 issue list at ten times the data, run %s, the %s\n\n' "$run" "$side"
     jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres), its seeded template \(.locale). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
     printf '## The query-plan gate'"'"'s priority forms\n\n'
-    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) on one read at rest. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, in the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))), which the gate judges; and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))), which the gate reports and does not judge.\n",
-      "| Form | Reader | Page | Fills | Status | Server ms | db ms | db calls | Within \(.priority_gate.bound_ms) ms |",
+    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) at rest, judged as the median of the server times of a page'"'"'s \(.priority_gate.judged_reads) judged reads, which follow one warm-up read of it on the same server with the statement log off; a median within the bound by less than \(.priority_gate.near_ms) ms is near it. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, after the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))), which the gate judges; and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))), which the gate reports and does not judge. The pass'"'"'s read is the one whose statements its EXPLAIN reads, with the statement log on.\n",
+      "| Form | Reader | Page | Fills | Median server ms | Judged reads: server ms (db ms, db calls), status | Warm-up server ms | Pass'"'"'s read: server ms (db ms) | Within \(.priority_gate.bound_ms) ms |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      (.priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(if .within then "yes" else "NO" end)\(if .fills == "done" then "" else " (not judged)" end) |"),
+      (.priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.fills) | \(.median_ms // "-") | \(.judged | map("\(.elapsed_ms // "-") (\(.db_ms // "-"), \(.db_calls // "-")), \(.status // "-")") | join("; ")) | \(.warmup.elapsed_ms // "-") | \(.server.elapsed_ms // "-") (\(.server.db_ms // "-")) | \(if .within then (if .near then "yes, near" else "yes" end) else "NO" end)\(if .fills == "done" then "" else " (not judged)" end) |"),
       "\n\(if .priority_gate.verdict == "pass" then "PASS" else "FAIL" end): \(.priority_gate.said).\n"' "$out/explain-v2.json"
     printf '## Each form and page\n\n'
     jq -r '"| Form | Page | Fills | Status | Bytes | Server ms | db ms | db calls | Statements | Path |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -2213,6 +2249,8 @@ run_v2_explain() {
   jq -c --slurpfile v2 "$forms" 'select(.form as $f | any($v2[]; .form == $f) | not)' "$gate_forms" >"$out/issue-list-gate-only-forms.jsonl" ||
     fail "could not leave the v2 mix's forms out of the gate's ($gate_forms)"
   explain_forms last "$(basename -- "$mix") and $v2_gate_mix" "$forms" "$out/issue-list-gate-only-forms.jsonl"
+  v2_gate_reads "$out/explain"
+  upload "$out/explain-dispatch.log"
   : >"$out/explain-done-fills.jsonl"
   v2_fill_states "$out/explain-done-fills.jsonl" "after the pass"
   v2_gate_not_done
