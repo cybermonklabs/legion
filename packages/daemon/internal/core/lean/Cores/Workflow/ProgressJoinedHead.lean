@@ -138,11 +138,12 @@ def JGt (s : State) (u : Task) : Prop :=
       attestedInputs s u u.«at» ≠ []) ∨ Unstarted u ∨ u.state = TaskDone ∨ u.state = TaskVerifying
 
 /-- **The plan contract `Progress.AttestsAtSteps`** (`Fact.lean`, which the writes that write lines carry, as they
-carry `ImplementingImplements`) **in the step-place form the heads' invariant reads** (`Heads.AttestsAtSteps`): Go's
-line puts the retro and the merge after the step places and gives neither an attesting type (`plan.Line`,
-`packages/daemon/internal/plan/plan.go:657-670`; `record.Line`, `record/plan.go:731-741`), and only a version writes a
-line. The field reads it where a task attests an input at its place: the step there is then a step place, so rule 14c
-judges the report (`AttestRules.attestCode`) rather than returning before it. -/
+carry `ImplementingImplements`) **in the step-place form the heads' invariant reads** (`Heads.AttestsAtSteps`): the
+loader reads a step as attesting only at a step place (`lineSteps`, `corerun/workflowcore/line.go:160-180` at main
+e3ffe20c, sets `Attests` only where `tp.Kind == record.PlaceStep && found`, `:175-176`, from `record.AttestingStep`,
+`record/attestations.go:18`), so a retro or merge place never attests, and only a version writes a line. The field
+reads it where a task attests an input at its place: the step there is then a step place, so rule 14c judges the
+report (`AttestRules.attestCode`) rather than returning before it. -/
 theorem attestsAtSteps_of_phases {u : Task} (h : Progress.AttestsAtSteps u) : Heads.AttestsAtSteps u := by
   intro step hs ha
   obtain ⟨h1, h2⟩ := h step hs ha

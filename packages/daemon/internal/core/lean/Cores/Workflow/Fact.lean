@@ -483,15 +483,15 @@ def ImplementingImplements (u : Task) : Prop := ∀ step ∈ u.line, step.phase 
 instance (u : Task) : Decidable (ImplementingImplements u) := by unfold ImplementingImplements; infer_instance
 
 /-- **Plan contract (L)** (ProgressProof 2026-12-20, for `JoinedHeadKept`): each step of `u`'s line that attests
-stands at a step place, that is, is neither the retro nor the merge. The line is the plan's steps, then the retro,
-then the merge (`plan.Line`, `packages/daemon/internal/plan/plan.go:657-670`; `record.Line`,
-`record/plan.go:731-741`), and neither of those two carries an attesting type: the retro is of the type retro and the
-merge of the type merge (`line.go:39-42`), while the adapter marks a step attesting only from its review types
-(`corerun/workflowcore/line.go:172-186`). Only a version writes a line, so the writes that write lines carry it, as
-they carry `ImplementingImplements`. The field reads it where a task attests an input at its place: rule 14c then
-judges the report (`AttestRules.attestCode` reads `isStepPlace`) instead of returning before it, and refuses the
-report of a task that waits for its attestation. Its Go test is `TestAnAttestingStepIsAStepPlace` (`plan/plan_test.go`,
-to be written on `infra-6532/progress-contract-tests`). -/
+stands at a step place, that is, is neither the retro nor the merge. The loader reads a step as attesting only at a
+step place: `lineSteps` (`corerun/workflowcore/line.go:160-180` at main e3ffe20c) sets `Attests` only where
+`tp.Kind == record.PlaceStep && found` (`:175-176`), from `record.AttestingStep` (`record/attestations.go:18`), so a
+retro or merge place never attests. Only a version writes a line, so the writes that write lines carry it, as they
+carry `ImplementingImplements`. The field reads it where a task attests an input at its place: rule 14c then judges
+the report (`AttestRules.attestCode` reads `isStepPlace`) instead of returning before it, and refuses the report of a
+task that waits for its attestation. Its Go tests: the merge half is `TestTheLoaderKeepsTheMergeContract`
+(`corerun/workflowcore/merge_contract_test.go:161`, its check `unattesting`, `:124-126`); the retro half's Go test is
+pending (ContractTests, `infra-6532/progress-contract-tests`). -/
 def AttestsAtSteps (u : Task) : Prop :=
   ∀ step ∈ u.line, step.attests = true → step.phase ≠ Retro ∧ step.phase ≠ Merging
 
