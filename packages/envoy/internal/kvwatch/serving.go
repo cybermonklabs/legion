@@ -11,6 +11,11 @@ import (
 // yet, or the copy has not followed the bucket for longer than the stale bound.
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
+// ErrNotFromLeader is what WaitCaughtUp answers when a copy of the bucket's stream other than its
+// leader answered its stream read (bus.StreamState.FromLeader): that copy's sequence space can lack
+// a write the stream acknowledged, so the answer proves the copy neither caught up nor behind.
+var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
+
 // defaultStaleBound is how long a copy that stopped following its bucket is still served. It is
 // under half the 5-minute live window of a session record (session.LiveWindow), so a copy within
 // it still reads a session that registers on time as live. Within it, the reconnect hook and the
@@ -156,12 +161,16 @@ type Progress struct {
 // stream read names a stream other than the one the watcher reads (as confirmStream compares),
 // when a new epoch installs during the wait, or when bound passes before applied reaches LastSeq;
 // a read installed in the same epoch during the wait starts applied again, and the wait goes on
-// for that read's progress. It returns the stream read's error when that read fails, and
-// ctx.Err() when ctx ends the wait.
+// for that read's progress. It returns the stream read's error when that read fails,
+// ErrNotFromLeader when a copy other than the stream's leader answered it, and ctx.Err() when ctx
+// ends the wait.
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
 	if err != nil {
 		return Progress{}, err
+	}
+	if !state.FromLeader {
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}
