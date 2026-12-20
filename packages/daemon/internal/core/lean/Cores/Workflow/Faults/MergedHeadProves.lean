@@ -58,7 +58,7 @@ def oldFinishPass (st : Stepping) : Stepping := Id.run do
       continue
     st := oldQueueAttestationRead st round t
     if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !oldPassedHeadCurrent t then
+        !attesterCovered round t t.id || !containsAttestationHeads round t || !oldPassedHeadCurrent t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default

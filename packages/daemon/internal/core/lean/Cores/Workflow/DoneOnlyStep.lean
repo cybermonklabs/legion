@@ -229,7 +229,7 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | moveOn c n w hp =>
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.moveOn hP.toKeeps (DoneBefore.self _ _)⟩
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w _ hp =>
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)⟩
   | settleRound row before at' c n w hp =>

@@ -276,14 +276,14 @@ theorem forIn_none_one {α β : Type} (l : List α) (f : α → Option β × Int
 theorem id_bind_eq {α β : Type} (m : Id α) (k : α → Id β) : (m >>= k) = k m := rfl
 
 /-- **What an attestation that does not cover names**: an attesting place of the task and an input its attestation
-there reads where `attesterCovered`'s check fails (`coverFails`). -/
-theorem attesterCovered_false {s : State} {t : Task} (h : attesterCovered s t = false) :
-    AtAttestedInput s t (fun p id => coverFails s t p id = true) := by
+there reads where `attesterCovered`'s check, read for `task`, fails (`coverFails`). -/
+theorem attesterCovered_false {s : State} {t : Task} {task : String} (h : attesterCovered s t task = false) :
+    AtAttestedInput s t (fun p id => coverFails s t task p id = true) := by
   refine Classical.byContradiction fun hno => ?_
   have H : ∀ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true →
-      ∀ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), coverFails s t (Int64.ofNat (k + 1)) id = false :=
+      ∀ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), coverFails s t task (Int64.ofNat (k + 1)) id = false :=
     fun k hk hp id hid => by
-      cases hc : coverFails s t (Int64.ofNat (k + 1)) id
+      cases hc : coverFails s t task (Int64.ofNat (k + 1)) id
       · rfl
       · exact absurd ⟨k, hk, hp, id, hid, hc⟩ hno
   revert h
@@ -326,9 +326,9 @@ theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h :
 
 /-- A failed check whose input passed at a recorded head is stale evidence, or a verdict other than a pass at the
 input's current head: where every pass records a read head (`PassReadHead`), a current pass fails no check
-(`not_noReadHead`). -/
-theorem stale_or_failAtHead {s : State} {t : Task} {p : Int64} {id : String} (hP : PassReadHead s)
-    (hc : coverFails s t p id = true) (hph : (taskOf s.tasks id).1.passedHead ≠ "")
+(`not_noReadHead`), whatever task the check is read for. -/
+theorem stale_or_failAtHead {s : State} {t : Task} {task : String} {p : Int64} {id : String} (hP : PassReadHead s)
+    (hc : coverFails s t task p id = true) (hph : (taskOf s.tasks id).1.passedHead ≠ "")
     (hsp : id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true) :
     EvidenceStale s t p id ∨ FailAtHead s t p id := by
   have hnr := not_noReadHead (t := t) (p := p) (id := id) hP
@@ -343,21 +343,21 @@ theorem stale_or_failAtHead {s : State} {t : Task} {p : Int64} {id : String} (hP
       · refine absurd ⟨rfl, hs, hv, ?_⟩ hnr
         have hph' : ((taskOf s.tasks id).1.passedHead == "") = false := by simpa using hph
         have hs' : (a.sourceHead != (taskOf s.tasks id).1.passedHead) = false := by simpa using hs
-        have hv' : (a.verdict != VerdictPass) = false := by simpa using hv
+        have hv' : (a.verdict == VerdictPass) = true := by simpa using hv
         have hid' : (id != t.id && !stepsPassed (taskOf s.tasks id).1) = false := by
           by_cases hid : id = t.id
           · simp [hid]
           · simp [hsp hid]
-        simp only [Bool.not_true, Bool.false_or, hph', hid', hs', hv', Bool.or_false] at hc
+        simp only [Bool.not_true, Bool.false_or, hph', hid', hs', hv', Bool.true_or, Bool.or_false] at hc
         simpa using hc
       · exact Or.inr ⟨rfl, hs, hv⟩
     · exact Or.inl (Or.inr hs)
 
 /-- A check `attesterCovered` makes that fails makes it answer false: `DoneOnly.attesterCovered_spec`'s converse. -/
-theorem attesterCovered_false_of {s : State} {t : Task}
-    (h : AtAttestedInput s t (fun p id => coverFails s t p id = true)) : attesterCovered s t = false := by
+theorem attesterCovered_false_of {s : State} {t : Task} {task : String}
+    (h : AtAttestedInput s t (fun p id => coverFails s t task p id = true)) : attesterCovered s t task = false := by
   obtain ⟨k, hk, hp, id, hid, hc⟩ := h
-  cases hcov : attesterCovered s t
+  cases hcov : attesterCovered s t task
   · rfl
   · have := DoneOnly.attesterCovered_spec hcov k hk hp id hid
     unfold DoneOnly.coverBad at this
@@ -502,15 +502,24 @@ theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u :
     attesterInputs b u = attesterInputs a u := by
   unfold attesterInputs; rw [implementationInputs_agree h u]
 
+/-- Tasks of one view are on main alike: the view holds the pull request's state and merge target and the ancestry
+fact `onMain` reads. -/
+theorem onMain_sameView {x y : Task} (h : SameView x y) : onMain y = onMain x := by
+  obtain ⟨-, -, -, -, -, -, hps, -, hpm, hpo⟩ := h
+  unfold onMain onMainByOwnPullRequest
+  rw [hps, hpm, hpo]
+
 /-- A check `attesterCovered` fails on `Z` fails on `S`, for the task of the same view there: the evidence and the
-heads are `Z`'s, and an input of another task that passed on `S`, which does not merge, passed on `Z`. -/
+heads are `Z`'s, an input of another task that passed on `S`, which does not merge, passed on `Z`, and an input is on
+main alike on both. -/
 theorem coverFails_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {v v' : Task}
-    (hv' : v' ∈ S.tasks) (hvv : SameView v v') {p : Int64} {id : String} (hid : id ∈ attestedInputs S v' p)
-    (hc : coverFails Z.s v p id = true) : coverFails S v' p id = true := by
+    (hv' : v' ∈ S.tasks) (hvv : SameView v v') {task : String} {p : Int64} {id : String}
+    (hid : id ∈ attestedInputs S v' p) (hc : coverFails Z.s v task p id = true) : coverFails S v' task p id = true := by
   have hV := hF.views
   have hN := nodup_of_inv hI
   obtain ⟨-, hsv⟩ := hV.find id
   have hph : (taskOf S.tasks id).1.passedHead = (taskOf Z.s.tasks id).1.passedHead := hsv.2.2.2.1
+  have hom : onMain (taskOf S.tasks id).1 = onMain (taskOf Z.s.tasks id).1 := onMain_sameView hsv
   have hsp : id ≠ v'.id → stepsPassed (taskOf S.tasks id).1 = true →
       stepsPassed (taskOf Z.s.tasks id).1 = true := by
     intro hne hs
@@ -526,7 +535,7 @@ theorem coverFails_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S
       taskOf_mem hN hu]
     exact hs
   unfold coverFails at hc ⊢
-  rw [hF.evidence, hvv.1, hph]
+  rw [hF.evidence, hvv.1, hph, hom]
   simp only [Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc ⊢
   rcases hc with ((((h | h) | ⟨h1, h2⟩) | h) | h) | h
   · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl h))))
@@ -541,8 +550,8 @@ theorem coverFails_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S
 
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)
-    (hc : attesterCovered Z.s (Z.s.tasks.getD j default) = false) :
-    attesterCovered S (S.tasks.getD j default) = false := by
+    {task : String} (hc : attesterCovered Z.s (Z.s.tasks.getD j default) task = false) :
+    attesterCovered S (S.tasks.getD j default) task = false := by
   have hvv : SameView (Z.s.tasks.getD j default) (S.tasks.getD j default) := (hF.moved j).view
   have hv' : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem hj
   obtain ⟨k, hk, hp, id, hid, hcf⟩ := attesterCovered_false hc
@@ -556,7 +565,7 @@ its inputs on the way, reached from `a`. -/
 theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
     (h : AttestReach Z.s a x) :
     AttestReach S a x ∨ ∃ v ∈ S.tasks, v.line.any (fun step => step.attests) = true ∧ ∃ y, AttestReach S a y ∧
-      y ∈ attesterInputs S v ∧ attesterCovered S v = false := by
+      y ∈ attesterInputs S v ∧ attesterCovered S v a = false := by
   induction h with
   | self => exact Or.inl AttestReach.self
   | @via v x y hv hl _ _ hy hx ih =>
@@ -569,7 +578,7 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
     have hai : attesterInputs S (S.tasks.getD j default) = attesterInputs Z.s v := by
       rw [attesterInputs_view _ hvv, attesterInputs_agree hF.views]
     rcases ih with hrS | hU
-    · cases hcS : attesterCovered S (S.tasks.getD j default)
+    · cases hcS : attesterCovered S (S.tasks.getD j default) a
       · exact Or.inr ⟨_, hv', hl', y, hrS, by rw [hai]; exact hy, hcS⟩
       · exact Or.inl (AttestReach.via hv' hl' hcS hrS (by rw [hai]; exact hy) (by rw [hai]; exact hx))
     · exact Or.inr hU
@@ -652,16 +661,19 @@ theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   · rw [← h]; exact hdone
   · exact absurd (hI.1.2.2.2.2.1.1 t ht _ hSu hm h).symm hne'
 
-/-- **Outside the stalls, an open attesting task whose own attestation does not cover, and whose join is ready, reads
-an input of another task that has not passed.** Else an input that passed at a recorded head fails the check on the
-attester's own evidence: a stale row, or a verdict other than a pass at the input's current head, since every pass
-records a read head (`stale_or_failAtHead`). Of an attester that implements, that is the gap `OwnAttestationStale` or
-`FailedAtHead`. Of one that implements nothing and is not on main, it is the SHARED stall `StaleOwnEvidence`: #10082's
-settle has no rerun for it. One on main has not passed, so it waits at a step; its work stands (else
-`WorkNotStanding`), so the settle's next pass would move it on (`fix_rule`), unless its merge's gate is read and shut:
-on main that gate waits only for another task not done, the SHARED stall `MainGateWaits`. -/
+/-- **Outside the stalls, an open attesting task whose attestation, read for `task`, does not cover, and whose join is
+ready, reads an input of another task that has not passed.** Else an input that passed at a recorded head fails the
+check on the attester's own evidence: a stale row, or a verdict other than a pass at the input's current head, since
+every pass records a read head (`stale_or_failAtHead`). Of an attester that implements, that is the gap
+`OwnAttestationStale` or `FailedAtHead`. Of one that implements nothing and is not on main, it is the SHARED stall
+`StaleOwnEvidence`: #10082's settle has no rerun for it. One on main has not passed, so it waits at a step; its work
+stands (else `WorkNotStanding`), so the settle's next pass would move it on (`fix_rule`), unless its merge's gate is
+read and shut: on main that gate waits only for another task not done, the SHARED stall `MainGateWaits`, whose
+coverage is the attester's own. The check read for `task` fails where the one read for the attester holds only at a
+fail of `task` itself, another task on main (`htask` excludes it for a merging attester). -/
 theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
-    (hF : FixRel Z S) {v : Task} (hv : OpenAttesting S v) (hcov : attesterCovered S v = false)
+    (hF : FixRel Z S) {v : Task} {task : String} (hv : OpenAttesting S v) (hcov : attesterCovered S v task = false)
+    (htask : task ≠ v.id → onMain (taskOf S.tasks task).1 = true → merges v = true → False)
     (hready : (joinInputs S.tasks v).2 = true) :
     ∃ w ∈ S.tasks, w.id ∈ attesterInputs S v ∧ w.id ≠ v.id ∧ stepsPassed w = false := by
   have hN := nodup_of_inv hI
@@ -716,7 +728,31 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
-      refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
+      -- its own coverage fails: where the check read for `v` holds, `id` is `task`, another task on main
+      have hcovv : attesterCovered S v v.id = false := by
+        cases hcf : coverFails S v v.id (Int64.ofNat (k + 1)) id
+        · exfalso
+          have key : (id != task) = false ∧ (id != v.id) = true ∧ onMain (taskOf S.tasks id).1 = true := by
+            unfold coverFails at hc hcf
+            revert hc hcf
+            generalize (evidenceOf S.evidence id v.id (Int64.ofNat (k + 1))).2 = b0
+            generalize ((taskOf S.tasks id).1.passedHead == "") = b1
+            generalize (id != v.id) = b2
+            generalize stepsPassed (taskOf S.tasks id).1 = b3
+            generalize ((evidenceOf S.evidence id v.id (Int64.ofNat (k + 1))).1.sourceHead !=
+              (taskOf S.tasks id).1.passedHead) = b4
+            generalize ((evidenceOf S.evidence id v.id (Int64.ofNat (k + 1))).1.verdict == VerdictPass) = b5
+            generalize ((evidenceOf S.evidence id v.id (Int64.ofNat (k + 1))).1.verdict == VerdictFail) = b6
+            generalize (id != task) = b7
+            generalize onMain (taskOf S.tasks id).1 = b8
+            generalize ((evidenceOf S.evidence id v.id (Int64.ofNat (k + 1))).1.readHead == "") = b9
+            cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;> cases b4 <;> cases b5 <;> cases b6 <;> cases b7 <;>
+              cases b8 <;> cases b9 <;> decide
+          have hidt : id = task := by simpa using key.1
+          subst hidt
+          exact htask (by simpa using key.2.1) key.2.2 hg.1
+        · exact attesterCovered_false_of ⟨k, hk, hp, id, hid, hcf⟩
+      refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcovv, ?_⟩
       refine Classical.byContradiction fun hall => hshut ⟨allDone_back hI hF hv.1 hg.1 fun u hu hne => ?_, Or.inl hon⟩
       cases hd : inputDone u
       · exact absurd ⟨u, hu, hne, hd⟩ hall
@@ -942,15 +978,15 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [himp, hDoneA, hRS, hrs, hJC, hCAH]
     rcases h with h | h <;> simp [h]
   -- its own attestation covers
-  have noCoverS : attesterCovered S t = false → False := by
+  have noCoverS : attesterCovered S t t.id = false → False := by
     intro hc
-    obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hP hX hF hOA hc hReady
+    obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hP hX hF hOA hc (fun h => absurd rfl h) hReady
     unfold attesterInputs at hwi
     split at hwi
     · exact hne (List.mem_singleton.mp hwi)
     · rw [(hIn w hw (List.mem_append_right _ hwi)).1] at hsp; exact absurd hsp (by decide)
-  have hACZ : attesterCovered Z.s t = true := by
-    cases hc : attesterCovered Z.s t
+  have hACZ : attesterCovered Z.s t t.id = true := by
+    cases hc : attesterCovered Z.s t t.id
     · exfalso
       obtain ⟨j, hj, hSj, hZj⟩ := hF.attesting ht ha
       have := covered_back hI hF (j := j) (by rw [hF.length]; exact hj) (by rw [hZj]; exact hc)
@@ -959,7 +995,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · rfl
   -- no attester its attestation reaches leaves its inputs uncovered
   have noReach : ∀ u ∈ S.tasks, u.line.any (fun step => step.attests) = true → ∀ x, AttestReach S t.id x →
-      x ∈ attesterInputs S u → attesterCovered S u = false → False := by
+      x ∈ attesterInputs S u → attesterCovered S u t.id = false → False := by
     intro u hu hatu x hx hxi hcu
     by_cases hut : u.id = t.id
     · have : u = t := C5Frames.eq_of_ids_nodup hN hu ht hut
@@ -969,7 +1005,16 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · have hw : WaitsFor S t u := WaitsFor.attester hu hut hatu hx hxi hcu hFu
         by_cases hau : Attesting u
         · by_cases hRu : (joinInputs S.tasks u).2 = true
-          · obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hP hX hF ⟨hu, hFu, hau⟩ hcu hRu
+          · -- read for `t`, `u`'s coverage fails as its own does, but at a fail of `t` on main; `t`, open, then
+            -- waits at its merge's gate, and `u`, waiting at its own, would be a second task that merges
+            have htu : t.id ≠ u.id → onMain (taskOf S.tasks t.id).1 = true → merges u = true → False := by
+              intro _ hom hmu
+              simp only [taskOf_mem hN ht] at hom
+              rcases hPM with hp | hmt
+              · rw [onMain_false_of_open hF0 (stepsPassed_of_passed hp)] at hom
+                exact absurd hom (by decide)
+              · exact hut (hI.1.2.2.2.2.1.1 t ht u hu hmt hmu).symm
+            obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hP hX hF ⟨hu, hFu, hau⟩ hcu htu hRu
             unfold attesterInputs at hwi
             split at hwi
             · exact hne (List.mem_singleton.mp hwi)

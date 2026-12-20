@@ -97,7 +97,7 @@ theorem readHead_control :
     ¬ StaleOwnEvidence { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } } ∧
       ¬ FailedAtHead { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } } ∧
       attesterCovered { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } }
-        gateMerge = true := by
+        gateMerge gateMerge.id = true := by
   decide +kernel
 
 /-- info: 'Workflow.Progress.Close.Cx.cx_selfFail' depends on axioms: [propext, Classical.choice, Quot.sound] -/

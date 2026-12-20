@@ -26,7 +26,7 @@ def oldMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     if u.id != t.id && !inputDone u then
       return (false, st)
   return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+    taskAttested st.s t.id && attesterCovered st.s t t.id && containsAttestationHeads st.s t)), st)
 
 def shutCase : Stepping := { s := shutGate PullRequestMerged, effects := [], «at» := 100 }
 

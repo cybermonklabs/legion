@@ -150,7 +150,8 @@ func TestMergedFailureTable(t *testing.T) {
 				"task t: at=1 state=running wait=join pass=1 pull=open joinAttempt=2",
 				"evidence a<-t fail", "effect join task=t attempt=2"}},
 		// Once u is done, t's gate opens: a's recorded fail holds no task, so t moves into its merge and
-		// its merger is owed. The unmarked control joins t again.
+		// its merger is owed; t's tester's run, which failed, ends failed (the fail stands, R7), as no
+		// end was emitted while the gate held t. The unmarked control joins t again.
 		{name: "a_held_attesters_gate_opens_over_a_failure_of_work_on_main",
 			start: mfHeld(true, true), controlStart: ptrTo(mfHeld(true, false)), on: []string{"a"}, event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
@@ -158,7 +159,7 @@ func TestMergedFailureTable(t *testing.T) {
 				"task t: at=2 state=running wait= pass=0 pull=open joinAttempt=1",
 				"evidence a<-t fail",
 				"effect owe_task task=t place=2", "effect open", "effect notice",
-				"effect end_step task=t result=passed returnedTo=0"},
+				"effect end_step task=t result=failed returnedTo=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task u: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task t: at=1 state=running wait=join pass=1 pull=open joinAttempt=2",

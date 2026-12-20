@@ -243,7 +243,7 @@ theorem route_stalls :
       headOf (r2.tasks.getD 2 default).joinedInputs "attestation:w:v:1" = "" ∧
       containsAttestationHeads r2 (r2.tasks.getD 2 default) = false ∧
       passedHeadCurrent r2 (r2.tasks.getD 2 default) = true ∧ joinedCurrent r2.tasks (r2.tasks.getD 2 default) = true ∧
-      taskAttested r2 "t" = true ∧ attesterCovered r2 (r2.tasks.getD 2 default) = true :=
+      taskAttested r2 "t" = true ∧ attesterCovered r2 (r2.tasks.getD 2 default) "t" = true :=
   ⟨⟨r1_inv.1, r1_inv.2, acts2_ok, by decide +kernel, by decide +kernel, by decide +kernel, t_no_move⟩,
     by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩

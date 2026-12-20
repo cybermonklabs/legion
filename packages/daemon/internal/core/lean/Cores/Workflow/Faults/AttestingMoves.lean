@@ -131,7 +131,7 @@ theorem refutes_stuck : ¬ ValidReportAdvances stuckMoves := by
   obtain ⟨-, ⟨hv, hnl, hR, hround, hN, hat, hne, hst, hw⟩, -⟩ := cases
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h20, -⟩ :=
     h.at stuckPlan 200 reviewer
-  obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h20 hv rfl hnl hR hround
+  obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h20 hv rfl hnl hR hround (by decide +kernel) (by decide +kernel)
   have hout : stuckMoves stuckPlan (NewReport 200 reviewer) = moved stuckPlan reviewer := by
     simp only [stuckMoves, and_self, ↓reduceIte]
   rw [hout] at hSF

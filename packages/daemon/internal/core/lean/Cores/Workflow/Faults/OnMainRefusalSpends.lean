@@ -1,4 +1,5 @@
 import Cores.Workflow.Witnesses.RevokeInputs
+import Cores.Workflow.Faults.RefusingAttestation
 
 /-!
 # OnMainRefusalSpends: the refusal of a failure that is main's, with the report's key spent, refuted by rule 14c
@@ -15,7 +16,8 @@ namespace Workflow.Faults.OnMainRefusalSpends
 open Workflow Workflow.Witnesses.DoneInputs Workflow.Witnesses.RevokeInputs
 
 def spendsOut : State × List Effect :=
-  refuseSpent { s := allOnMain, effects := [], «at» := 200 } tReport "FAILED_INPUTS_ON_MAIN" (onMainWords "t" ["a", "c"])
+  refuseSpent { s := allOnMain, effects := [], «at» := 200 } tReport "FAILED_INPUTS_ON_MAIN"
+    (Faults.RefusingAttestation.refusingOnMainWords "t" ["a", "c"])
 
 def spends (s : State) (e : Event) : State × List Effect :=
   if s = allOnMain ∧ e = NewReport 200 tReport then spendsOut else step s e

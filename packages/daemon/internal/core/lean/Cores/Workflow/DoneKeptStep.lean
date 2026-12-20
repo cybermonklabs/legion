@@ -129,7 +129,7 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   induction h with
   | pre hp => exact (pre_past hN hp).1
   | moveOn c n w hp => exact KeepsPast.moveOn (pre_past hN hp).1
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w _ hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.returnWork hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
   | settleRound row before at' c n w hp =>

@@ -24,9 +24,11 @@ payload, withdrawing another task's obligation, or holding the start on children
   open or the wait on open children, the phase-finished notice); then one `end_step` of the failed run, naming the
   destination.
 
-`return_whole` proves it of the copy's `returnWork`. `ReturnExactR3` and `ReturnExactR2` are the statements the
-earlier re-checks read; `returnExact_r3` and `returnExact_r2` prove `ReturnExact` implies them, so every step
-function they refused stays refused.
+`return_whole` proves it of the copy's `returnWork`. A task whose work is already on main does not return (R7): there
+each statement, as `ReturnRule` does, names the whole output, the task's defect recorded and the task gone on as after a
+pass (`goesOnFailed`). `ReturnExactR3` and `ReturnExactR2` are the statements the earlier re-checks read, with the same
+branch for work on main; `returnExact_r3` and `returnExact_r2` prove `ReturnExact` implies them, so every step function
+they refused stays refused.
 -/
 
 namespace Workflow.Rows.ReturnRule
@@ -65,7 +67,8 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
 
 /-- What `ReturnRule` leaves free of the start, of its open and of the order of what the return adds. `added` is
 what the return adds to the effects. The last clause is the exact list: the withdrawal of the place the task leaves
-(`LeftAs`), the entry (`EnteredAs`), then the `end_step`, up to its id. -/
+(`LeftAs`), the entry (`EnteredAs`), then the `end_step`, up to its id. Where the task's work is already on main, the
+output is the one `ReturnRule` names: the task's defect recorded, it goes on as after a pass. -/
 def ReturnExact (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -78,7 +81,9 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
-    (∀ i, starts i out = starts i st + one T.id i) ∧
+    (onMain T = true ∧ out = goesOnFailed
+      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+    (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
     st.effects <+: out.effects ∧
@@ -86,12 +91,13 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
       rest.map (fun e => { e with id := 0 }) =
         [{ (default : Effect) with
-            kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]
+            kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }])
 
 /-- Row 5 and R7, whole. -/
 def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
 
-/-- The statement before the exact list (commit d638ec77): `ReturnExact` without its last clause. -/
+/-- The statement before the exact list (commit d638ec77): `ReturnExact` without its last clause, the same branch for
+work on main. -/
 def ReturnExactR3 (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -104,17 +110,19 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
-    (∀ i, starts i out = starts i st + one T.id i) ∧
+    (onMain T = true ∧ out = goesOnFailed
+      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+    (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
     st.effects <+: out.effects ∧
-    OpensRight st.s.issue st.s.owner added
+    OpensRight st.s.issue st.s.owner added)
 
 /-- Row 5 and R7 as the third re-check read them. -/
 def ReturnWholeR3 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR3 rw
 
 /-- The statement the second re-check read (`review-model-sol.md`, "Rule 1 re-check 2"): each owed start followed
-by an open of its episode. -/
+by an open of its episode; the same branch for work on main. -/
 def ReturnExactR2 (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -126,10 +134,12 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
-    (∀ i, starts i out = starts i st + one T.id i) ∧
+    (onMain T = true ∧ out = goesOnFailed
+      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+    (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
-    (OpensAfter st.effects → OpensAfter out.effects)
+    (OpensAfter st.effects → OpensAfter out.effects))
 
 /-- Row 5 and R7 as the second re-check read them. -/
 def ReturnWholeR2 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR2 rw
@@ -387,13 +397,24 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 
 /-! ## The theorem -/
 
+attribute [local irreducible] returnWork goesOnFailed recordDefect
+
 theorem return_exact : ReturnExact returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  by_cases hmn : onMain T = true
+  · left
+    refine ⟨hmn, ?_⟩
+    simpa only [hTdef] using returnWork_onMain st ti rt c reason ended worked
+      (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hmn)
+  have hm' : onMain T = false := Bool.eq_false_iff.mpr hmn
+  right
+  refine ⟨hm', ?_⟩
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hm')
+    (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
@@ -493,8 +514,9 @@ theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 /-- `ReturnExact` implies the statement before its exact list. -/
 theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
+  rcases h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt with h' | ⟨hm, h'⟩
+  · exact Or.inl h'
+  · exact Or.inr ⟨hm, h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnExact_r3
@@ -523,10 +545,11 @@ theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only [] at h' ⊢
   generalize rw st ti rt c reason ended worked = out at h' ⊢
-  obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
-  have hdrop : out.effects.drop st.effects.length = m := by rw [← hm, List.drop_left]
+  rcases h' with h' | ⟨hm, hs, hwr, ⟨m, hm'⟩, ho⟩
+  · exact Or.inl h'
+  have hdrop : out.effects.drop st.effects.length = m := by rw [← hm', List.drop_left]
   rw [hdrop] at ho
-  exact ⟨hs, hwr, fun hA => by rw [← hm]; exact opensAfter_append_right hA ho⟩
+  exact Or.inr ⟨hm, hs, hwr, fun hA => by rw [← hm']; exact opensAfter_append_right hA ho⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExactR3_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnExactR3_r2

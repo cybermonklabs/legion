@@ -79,7 +79,7 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
   | pre hp => exact pre_keeps hp h
   | moveOn c n w hp =>
     exact moveOn_keeps _ _ c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt) (pre_keeps hp h)
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w _ hp =>
     exact returnWork_keeps _ _ _ c reason n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
       (pre_keeps hp h)
   | settleRound row before at' c n w hp =>

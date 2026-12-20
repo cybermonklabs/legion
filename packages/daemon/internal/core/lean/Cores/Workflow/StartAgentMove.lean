@@ -716,8 +716,8 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 
-/-- A fail's return keeps the invariant: the failed inputs returned, or the task entered at the place it returns
-to. -/
+/-- A fail's return keeps the invariant: the failed inputs returned, the task of work on main moved on after its
+defect is recorded, or the task entered at the place it returns to. -/
 theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnWork st ti returnTo carried reason ended worked).s := by
@@ -731,6 +731,10 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
   · have hP : P = st := hF rfl
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · unfold goesOnFailed recordDefect
+      split
+      exact moveOn_keeps _ ti _ _ _ hti (keeps_emit _ h)
     split
     · exact h
     · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)

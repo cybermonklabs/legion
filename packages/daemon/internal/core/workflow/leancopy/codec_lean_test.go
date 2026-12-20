@@ -188,7 +188,8 @@ func (g *codecGen) row() workflow.Row {
 		Verdict: g.text(), Summary: g.text(), Record: g.text(), Version: g.num(), Report: g.text(),
 		Session: g.text(), Completed: core.Time(g.num()), FailedTasks: codecList(g, (*codecGen).text),
 		Decision: g.reviewDecision(), Rating: g.num(), Reason: g.text(), ReviewedHead: g.text(),
-		Reviews: codecList(g, (*codecGen).reviewRead)}
+		Reviews: codecList(g, (*codecGen).reviewRead), ReportKey: g.text(), MainFailureRecorded: g.flag(),
+		MainFailureEntry: g.num(), MainFailureAttempt: g.num(), MainFailureNoRun: g.flag()}
 }
 
 func (g *codecGen) reviewRead() workflow.ReviewRead {
@@ -255,7 +256,10 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Defect: workflow.Defect{Task: g.text(), Role: g.text(), Head: g.text(), Why: g.text(),
+			SourceTask: g.text(), SourcePlace: g.num(), SourceEntry: g.num(), SourceAttempt: g.num(),
+			ReportKey: g.text(), AllOnMain: g.flag(), NoRun: g.flag()}}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

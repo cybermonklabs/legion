@@ -364,26 +364,26 @@ def addInputs (l : List String) (init : List String × Bool) : List String × Bo
     else pure (ForInStep.yield (r.fst, r.snd)))
 
 /-- One step of `attestedPass`'s loop over the attesters. -/
-def passBody (s : State) (attester : Task) (r : Option (Option (List String × Bool)) × List String × Bool) :
+def passBody (s : State) (a : String) (attester : Task) (r : Option (Option (List String × Bool)) × List String × Bool) :
     Id (ForInStep (Option (Option (List String × Bool)) × List String × Bool)) :=
   if (!attester.line.any fun step => step.attests) = true then
     pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
   else if (!(attesterInputs s attester).any fun id => r.snd.fst.contains id) = true then
     pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
-  else if (!attesterCovered s attester) = true then
+  else if (!attesterCovered s attester a) = true then
     pure (ForInStep.done (some none, r.snd.fst, r.snd.snd))
   else
     let q := addInputs (attesterInputs s attester) (r.snd.fst, r.snd.snd)
     pure (ForInStep.yield (none, q.fst, q.snd))
 
-theorem attestedPass_eq (s : State) (required : List String) :
-    attestedPass s required =
+theorem attestedPass_eq (s : State) (a : String) (required : List String) :
+    attestedPass s a required =
       match (Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
-          (passBody s))).fst with
+          (passBody s a))).fst with
       | some r => r
       | none => some ((Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
-          (passBody s))).snd.fst, (Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
-          (passBody s))).snd.snd) := by
+          (passBody s a))).snd.fst, (Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
+          (passBody s a))).snd.snd) := by
   unfold attestedPass
   simp only [Id.run]
   have hb : (fun attester (__s : Option (Option (List String × Bool)) × List String × Bool) =>
@@ -392,7 +392,7 @@ theorem attestedPass_eq (s : State) (required : List String) :
       else if (!implements attester) = true then
         if (!(implementationInputs s.tasks attester).any fun id => __s.snd.fst.contains id) = true then
           pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
-        else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
+        else if (!attesterCovered s attester a) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
         else do
           let __s ← forIn (implementationInputs s.tasks attester) (__s.snd.fst, __s.snd.snd) fun id __s =>
             if (!__s.fst.contains id) = true then pure (ForInStep.yield (__s.fst ++ [id], true))
@@ -400,21 +400,21 @@ theorem attestedPass_eq (s : State) (required : List String) :
           pure (ForInStep.yield (none, __s.fst, __s.snd))
       else if (![attester.id].any fun id => __s.snd.fst.contains id) = true then
         pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
-      else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
+      else if (!attesterCovered s attester a) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
       else do
         let __s ← forIn [attester.id] (__s.snd.fst, __s.snd.snd) fun id __s =>
           if (!__s.fst.contains id) = true then pure (ForInStep.yield (__s.fst ++ [id], true))
           else pure (ForInStep.yield (__s.fst, __s.snd))
-        pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s := by
+        pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s a := by
     funext attester r
     unfold passBody attesterInputs addInputs
     by_cases hi : implements attester = true <;> simp [hi] <;> rfl
   rw [hb]
-  generalize forIn s.tasks ((none : Option (Option (List String × Bool))), required, false) (passBody s) = st
+  generalize forIn s.tasks ((none : Option (Option (List String × Bool))), required, false) (passBody s a) = st
   rcases st with ⟨_ | _, _, _⟩ <;> rfl
 
 theorem addInputs_reach (s : State) (a : String) {v : Task} (hv : v ∈ s.tasks)
-    (hatt : v.line.any (fun step => step.attests) = true) (hcov : attesterCovered s v = true) {y : String}
+    (hatt : v.line.any (fun step => step.attests) = true) (hcov : attesterCovered s v a = true) {y : String}
     (hy : AttestReach s a y) (hyi : y ∈ attesterInputs s v) :
     ∀ (l : List String), (∀ x ∈ l, x ∈ attesterInputs s v) → ∀ (init : List String × Bool),
       (∀ x ∈ init.1, AttestReach s a x) → ∀ x ∈ (addInputs l init).1, AttestReach s a x := by
@@ -437,15 +437,15 @@ theorem addInputs_reach (s : State) (a : String) {v : Task} (hv : v ∈ s.tasks)
 `none`, an attester that reads a reached id is not covered. -/
 theorem attestedPass_reach (s : State) (a : String) (required : List String)
     (hr : ∀ x ∈ required, AttestReach s a x) :
-    (attestedPass s required = none → ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false) ∧
-      ∀ r g, attestedPass s required = some (r, g) → ∀ x ∈ r, AttestReach s a x := by
+    (attestedPass s a required = none → ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
+        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u a = false) ∧
+      ∀ r g, attestedPass s a required = some (r, g) → ∀ x ∈ r, AttestReach s a x := by
   let W : Prop := ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-    ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false
+    ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u a = false
   let I : Option (Option (List String × Bool)) × List String × Bool → Prop := fun st =>
     (∀ x ∈ st.2.1, AttestReach s a x) ∧ (st.1 = none ∨ st.1 = some none ∧ W)
   have hI : I (Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
-      (passBody s))) := by
+      (passBody s a))) := by
     refine Workflow.forIn_inv I ⟨hr, Or.inl rfl⟩ fun v hv st hst => ?_
     unfold passBody
     split
@@ -460,14 +460,14 @@ theorem attestedPass_reach (s : State) (a : String) (required : List String)
         have hy : AttestReach s a y := hst.1 y (by simpa using hyc)
         split
         · rename_i hcov
-          have hcov' : attesterCovered s v = false := by simpa using hcov
+          have hcov' : attesterCovered s v a = false := by simpa using hcov
           exact ⟨hst.1, Or.inr ⟨rfl, v, hv, hatt', y, hy, hyi, hcov'⟩⟩
         · rename_i hcov
-          have hcov' : attesterCovered s v = true := by simpa using hcov
+          have hcov' : attesterCovered s v a = true := by simpa using hcov
           exact ⟨addInputs_reach s a hv hatt' hcov' hy hyi _ (fun _ h => h) _ hst.1, Or.inl rfl⟩
   rw [attestedPass_eq]
   generalize Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
-    (passBody s)) = st at hI ⊢
+    (passBody s a)) = st at hI ⊢
   obtain ⟨h1, h2 | ⟨h2, hw⟩⟩ := hI
   · rw [h2]
     refine ⟨fun h => absurd h (by simp), fun r g h => ?_⟩
@@ -481,12 +481,12 @@ theorem attestedPass_reach (s : State) (a : String) (required : List String)
 cover its inputs. -/
 theorem uncovered_of_taskAttested {s : State} {a : String} (h : taskAttested s a = false) :
     ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-      ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false := by
+      ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u a = false := by
   unfold taskAttested at h
   have key : ∀ (fuel : Nat) (required : List String), (∀ x ∈ required, AttestReach s a x) →
-      growAttested s fuel required = false →
+      growAttested s a fuel required = false →
       ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false := by
+        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u a = false := by
     intro fuel
     induction fuel with
     | zero => intro _ _ h; exact absurd h (by simp [growAttested])
@@ -495,7 +495,7 @@ theorem uncovered_of_taskAttested {s : State} {a : String} (h : taskAttested s a
       obtain ⟨hnone, hsome⟩ := attestedPass_reach s a required hr
       unfold growAttested at hg
       revert hnone hsome hg
-      cases attestedPass s required with
+      cases attestedPass s a required with
       | none => intro hnone _ _; exact hnone rfl
       | some p =>
         obtain ⟨r, g⟩ := p

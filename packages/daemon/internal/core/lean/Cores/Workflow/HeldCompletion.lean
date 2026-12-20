@@ -87,23 +87,18 @@ theorem attestCode_settled_iff (s : State) (t : Task) (row : Row) (entry : Run) 
       current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r := by
   constructor
   · intro h
-    by_cases hO : current = true ∧ AttestRules.OwnOnMain t row r
-    · unfold AttestRules.attestCode at h
-      rw [RoundRules.ite_t hO] at h
-      exact absurd h (by decide)
     by_cases hP : current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r
     · exact hP
     exfalso
     unfold AttestRules.attestCode at h
-    rw [RoundRules.ite_f hO, RoundRules.ite_f hP] at h
+    rw [RoundRules.ite_f hP] at h
     revert h
     repeat' split
     all_goals first | decide | exact namedCode_ne _ _ _
   · rintro ⟨hc, hI, hp⟩
     unfold AttestRules.attestCode
-    have hO : ¬ (current = true ∧ AttestRules.OwnOnMain t row r) := own_off hI
     have hP : current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r := ⟨hc, hI, hp⟩
-    rw [RoundRules.ite_f hO, RoundRules.ite_t hP]
+    rw [RoundRules.ite_t hP]
 
 /-- The copy's rule 14c meets `SettledRefusalRule`. -/
 theorem attestationOf_rule : SettledRefusalRule attestationOf := by
@@ -119,14 +114,13 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
     (hp : ¬ AttestRules.Settled s.pullRequest r) (ha : s.attests = false) (hf : r.failedTasks = []) :
     AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r) =
       "" := by
-  have hO : ¬ (Case.current s r = true ∧ AttestRules.OwnOnMain (Case.task s r) (Case.row s r) r) := own_off hI
   have hP : ¬ (Case.current s r = true ∧ standing (Case.task s r) = Implementing ∧
       AttestRules.Settled s.pullRequest r) := fun h => hp h.2.2
   have hA : ¬ (Case.current s r = true ∧ s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true) :=
     fun h => by rw [ha] at h; exact absurd h.2.1 (by decide)
   have hF : ¬ (r.failedTasks ≠ []) := fun h => h hf
   unfold AttestRules.attestCode
-  rw [RoundRules.ite_f hO, RoundRules.ite_f hP, RoundRules.ite_t hA, RoundRules.ite_f hF]
+  rw [RoundRules.ite_f hP, RoundRules.ite_t hA, RoundRules.ite_f hF]
 
 /-- On a plan that does not attest, an implementer's completion while its task's pull request is not settled against
 it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, and no failed task named, it is
@@ -167,7 +161,7 @@ def HeldRule (stepFn : State → Event → State × List Effect) : Prop :=
 theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r = Implementing)
     (hm : appliesImplementation s.pullRequest = false) (ho : s.pullRequest.state ≠ PullRequestOpen) :
     Still s t r := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rintro (h | h | ⟨-, h, -⟩ | ⟨h | h, -⟩ | ⟨h, -⟩)
     · exact absurd (hI.symm.trans h) (by decide)
     · exact absurd (hI.symm.trans h) (by decide)
@@ -175,19 +169,25 @@ theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r 
     · exact absurd (hI.symm.trans h) (by decide)
     · exact absurd (hI.symm.trans h) (by decide)
     · exact absurd (hI.symm.trans h) (by decide)
-  · rintro (⟨h | h, -⟩ | ⟨h, -⟩) <;> exact absurd (hI.symm.trans h) (by decide)
+  · rintro ⟨⟨h | h, -⟩ | ⟨h, -⟩, -⟩ <;> exact absurd (hI.symm.trans h) (by decide)
   · rintro ⟨-, -, h, -⟩
     exact ho h
   · rintro ⟨h, -⟩
     exact absurd (hI.symm.trans h) (by decide)
   · rintro ⟨h, -⟩
     exact absurd (hI.symm.trans h) (by decide)
+  · rintro ⟨⟨h | h, -⟩ | h, -⟩ <;> exact absurd (hI.symm.trans h) (by decide)
+  · rintro ⟨-, -, ⟨h | h, -⟩ | ⟨h, -⟩⟩ <;> exact absurd (hI.symm.trans h) (by decide)
 
-/-- The copy holds the completion (clause 16 of `valid_report_advances`). -/
+/-- The copy holds the completion (clause 16 of `valid_report_advances`): an implementation reads no failure, so it
+records no defect (`defectsOf_nil`). -/
 theorem held_rule : HeldRule step := by
   intro s t r hv hI hm ho
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := valid_report_advances.at s t r
-  exact h16 hv (still_of hI hm ho)
+  have hd : defectsOf s t r = [] := defectsOf_nil (by rw [hI]; decide) (by rw [hI]; decide)
+  have h := h16 hv (still_of hI hm ho)
+  rw [hd, List.nil_append] at h
+  exact h
 
 /-! ## A merged pull request's head -/
 

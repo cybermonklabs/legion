@@ -29,7 +29,8 @@ act list a fact's contract admits, every fact and every run of facts (`factOf_pa
 
 The corollary (`not_noReadHead`, `coverBad_eq`, `run_no_noReadHead`): where `PassReadHead` holds, no attester's own
 evidence is a current pass with no read head, so `attesterCovered`'s check of an input (`DoneOnly.coverBad`) fails
-exactly where one of its other clauses holds: its last clause, an empty read head, adds nothing, and no state a run
+exactly where one of its other clauses holds: its last clause, an empty read head, adds nothing to a pass (only to a
+fail it takes as cover, of an input on main other than the task it is read for), and no state a run
 reaches from a `PassReadHead` state holds `ProgressCloseCx3.noReadHead`'s configuration. The control
 (`noReadHead_control`): `PassReadHead` fails of every state with `noReadHead`'s evidence, and holds where that pass
 records a read head.
@@ -1195,25 +1196,32 @@ theorem not_noReadHead {s : State} {t : Task} {p : Int64} {id : String} (h : Pas
       (evidenceOf s.evidence id t.id p).1.verdict = VerdictPass ∧ (evidenceOf s.evidence id t.id p).1.readHead = "") :=
   fun ⟨hf, _, hv, he⟩ => readHead_of_found h hf hv he
 
-/-- **The coverage's check reads no empty read head.** Where `PassReadHead` holds, `attesterCovered`'s check of an input
-(`DoneOnly.coverBad`, `Attest.lean:680-681`) fails exactly where one of its other clauses holds: the attester has no
-evidence for the input there, the input has no passed head, another task's input has not passed its steps, the evidence
-is at another head, or it is no pass. The check's last clause, an empty read head, adds nothing. -/
-theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassReadHead s) :
-    DoneOnly.coverBad s X p id =
+/-- **The coverage's check reads no empty read head of a pass.** Where `PassReadHead` holds, `attesterCovered`'s check
+of an input, read for `task` (`DoneOnly.coverBad`, `Attest.lean`), fails exactly where one of its other clauses holds:
+the attester has no evidence for the input there, the input has no passed head, another task's input has not passed its
+steps, the evidence is at another head, or it does not cover the input (no pass, and no fail of an input other than
+`task` whose work is on main). The check's last clause, an empty read head, adds nothing to a pass: it adds only an
+empty read head of a verdict other than a pass, which covers where it is a fail of such an input. -/
+theorem coverBad_eq {s : State} {X : Task} {task : String} {p : Int64} {id : String} (h : PassReadHead s) :
+    DoneOnly.coverBad s X task p id =
       (!(evidenceOf s.evidence id X.id p).snd || (taskOf s.tasks id).fst.passedHead == "" ||
         id != X.id && !stepsPassed (taskOf s.tasks id).fst ||
         (evidenceOf s.evidence id X.id p).fst.sourceHead != (taskOf s.tasks id).fst.passedHead ||
-        (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass) := by
+        !((evidenceOf s.evidence id X.id p).fst.verdict == VerdictPass ||
+          (evidenceOf s.evidence id X.id p).fst.verdict == VerdictFail && id != task &&
+            onMain (taskOf s.tasks id).fst) ||
+        (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass &&
+          (evidenceOf s.evidence id X.id p).fst.readHead == "") := by
   unfold DoneOnly.coverBad
   cases hf : (evidenceOf s.evidence id X.id p).2
   · simp
   · by_cases hv : (evidenceOf s.evidence id X.id p).1.verdict = VerdictPass
     · have hr : ((evidenceOf s.evidence id X.id p).1.readHead == "") = false := by
         simpa using readHead_of_found h hf hv
-      rw [hr, Bool.or_false]
+      have hv' : ((evidenceOf s.evidence id X.id p).1.verdict == VerdictPass) = true := by simp [hv]
+      simp only [hr, hv', Bool.true_or, Bool.not_true, Bool.or_false, Bool.and_false]
     · have hv' : ((evidenceOf s.evidence id X.id p).1.verdict != VerdictPass) = true := by simp [hv]
-      simp [hv']
+      simp only [hv', Bool.true_and]
 
 /-- **No state a run reaches from a `PassReadHead` state holds a current pass with no read head**
 (`ProgressCloseCx3.noReadHead`'s configuration): `PassReadHead` holds at every prefix of the run

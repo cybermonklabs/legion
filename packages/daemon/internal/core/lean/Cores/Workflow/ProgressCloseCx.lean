@@ -89,10 +89,10 @@ theorem progressing_two {reaches : Notice → Prop} {s : State}
   · exact h1 hF
 
 /-- `FinishedAttesterUncovered` reads a reach (`AttestReach`) that is not decided; it fails where no finished attester
-other than an open attesting task leaves its inputs uncovered, whatever it reaches. -/
+other than an open attesting task leaves its inputs uncovered for that task, whatever it reaches. -/
 theorem not_finishedAttesterUncovered {s : State}
     (h : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, OpenAttesting s t → u.id ≠ t.id →
-      u.line.any (fun step => step.attests) = true → attesterCovered s u = false → Finished u = false) :
+      u.line.any (fun step => step.attests) = true → attesterCovered s u t.id = false → Finished u = false) :
     ¬ FinishedAttesterUncovered s := by
   rintro ⟨t, u, x, ht, hu, hne, ha, -, -, hc, hf, -⟩
   have := h t ht.1 u hu ht hne ha hc

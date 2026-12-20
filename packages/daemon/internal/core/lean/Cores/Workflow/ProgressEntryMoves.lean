@@ -941,24 +941,40 @@ theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (ret
   · simp only [Option.getD_some]
     exact isStepPlace_step (firstImpl_step t t.line 1 q hf)
 
+/-- `returnWork` that returns no input, at no place to return to: the stepping as it was where the task's work is not on
+main; where it is, the task's defect recorded and the task gone on as after a pass (R7, `Rows.returnWork_onMain`). -/
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
-    returnWork st ti rt c reason n w = st := by
+    (onMain (st.s.tasks.getD ti default) = false → returnWork st ti rt c reason n w = st) ∧
+    (onMain (st.s.tasks.getD ti default) = true → returnWork st ti rt c reason n w =
+      goesOnFailed (recordDefect st (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).id w.role c.head
+        c.summary w.record "" false) ti c n w) := by
+  refine ⟨fun hm => ?_, Rows.returnWork_onMain st ti rt c reason n w h⟩
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = true := by rw [h0]; decide
-  simp only [Bool.false_eq_true, ↓reduceIte, returnPlace_eq, h0']
+  simp only [Bool.false_eq_true, ↓reduceIte, returnPlace_eq, h0', hm]
   rfl
+
+/-- The record of a defect of work on main only adds an effect. -/
+theorem grows_recordDefect (st : Stepping) (t : Task) (failed role head summary record key : String)
+    (allOnMain : Bool) : Grows st (recordDefect st t failed role head summary record key allOnMain) := by
+  unfold recordDefect
+  split
+  exact grows_emit _ _
 
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
-    · rw [returnWork_zero he h0]; exact Grows.refl _
-    · rw [returnWork_back he h0]
-      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    cases hm : onMain (st.s.tasks.getD ti default)
+    · by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
+      · rw [(returnWork_zero he h0).1 hm]; exact Grows.refl _
+      · rw [returnWork_back he hm h0]
+        exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    · rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
+      exact (grows_recordDefect _ _ _ _ _ _ _ _ _).trans (grows_moveOn _ _ _ _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -966,7 +982,8 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     · exact (grows_returnAttested st ti carried).trans (grows_emit _ _)
 
 /-- `returnWork` keeps the invariant: where `returnAttested` returns failed inputs the task waits for its attestation
-(carried); else the task leaves its place where it returns to another (`LeavesFor`: each start owed to it there is
+(carried); where the task's work is on main its defect is recorded and it moves on as after a pass (`moveOn_keeps`);
+else the task leaves its place where it returns to another (`LeavesFor`: each start owed to it there is
 mooted, LEGION 2026-12-19 04:37:14Z), is put running at its return place, a step of its line, waiting for nothing, and
 entered moved back (`enter_keeps`). Its exemptions leave the list. -/
 theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
@@ -982,8 +999,14 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hc := (invAt_iff.mp hI).1
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
+    cases hm : onMain (st.s.tasks.getD ti default)
+    case true =>
+      rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
+      unfold goesOnFailed recordDefect
+      split
+      exact moveOn_keeps (emit_keeps h _) hi (Or.inl hT) hPQ _ _ _
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
-    rw [returnWork_back he h0]
+    rw [returnWork_back he hm h0]
     dsimp only
     refine emit_keeps ?_ _
     have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi

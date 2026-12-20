@@ -326,6 +326,7 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	start.CloseHeld = agents.IntN(6) == 0
 	start = pullDraws(start, rand.New(rand.NewPCG(seed, 6539)))
 	start = refusedStartDraws(start, rand.New(rand.NewPCG(seed, 6590)))
+	start = markerDraws(start, rand.New(rand.NewPCG(seed, 6551)))
 	g.s = start
 	var events []workflow.Event
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
@@ -399,6 +400,7 @@ func seedRuns(seed uint64) []seedRun {
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
+		runs[i].start = markerDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6551+uint64(i))))
 	}
 	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
 }
@@ -825,6 +827,43 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
 		}
 		t.PassedHeadOnMain = r.IntN(4) == 0
+	}
+	return s
+}
+
+// markerDraws gives rows current or superseded defect markers on a separate random stream.
+func markerDraws(s workflow.State, r *rand.Rand) workflow.State {
+	s.Rows = slices.Clone(s.Rows)
+	for i := range s.Rows {
+		row := &s.Rows[i]
+		if r.IntN(3) != 0 {
+			continue
+		}
+		row.ReportKey = "report-" + row.Task
+		row.MainFailureRecorded = r.IntN(2) == 0
+		row.MainFailureNoRun = !slices.ContainsFunc(s.Runs, func(run workflow.Run) bool {
+			return run.Task == row.Task && run.Place == row.Place && run.Role == row.Role
+		})
+		if r.IntN(4) == 0 {
+			row.MainFailureNoRun = !row.MainFailureNoRun
+		}
+		for _, run := range s.Runs {
+			if run.Task == row.Task && run.Place == row.Place && run.Role == row.Role && run.Entry > row.MainFailureEntry {
+				row.MainFailureEntry = run.Entry
+			}
+		}
+		for _, task := range s.Tasks {
+			if task.ID == row.Task {
+				row.MainFailureAttempt = task.JoinAttempt
+				break
+			}
+		}
+		if r.IntN(3) == 0 {
+			row.MainFailureEntry++
+		}
+		if r.IntN(3) == 0 {
+			row.MainFailureAttempt++
+		}
 	}
 	return s
 }
@@ -2291,7 +2330,7 @@ var stepRules = []string{
 	"one run-end pass ends two runs of one place at a nonzero generation",
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
-	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"a failure that names only work on main stands", "a merged input stands", "the merged gate takes the merge",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2328,6 +2367,37 @@ func genMergedInputStands(before workflow.State, e workflow.Event, after workflo
 		}
 	}
 	return false
+}
+
+func TestStepAgreesWithLean_MainCoverageControl(t *testing.T) {
+	t.Parallel()
+	const rule = "a failure that names only work on main stands"
+	event := workflow.NewReport(1, workflow.Report{FailedTasks: []string{"a", "c"}})
+	defect := func(id string) workflow.Effect {
+		return workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: id}}
+	}
+	for _, tc := range []struct {
+		name    string
+		cOnMain bool
+		effects []workflow.Effect
+		want    bool
+	}{
+		{"mixed failure is not only on main", false, []workflow.Effect{defect("a")}, false},
+		{"both defects on main", true, []workflow.Effect{defect("a"), defect("c")}, true},
+		{"missing defect is not covered", true, []workflow.Effect{defect("a")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := workflow.State{Tasks: []workflow.Task{
+				{ID: "a", PullState: workflow.PullRequestMerged},
+				{ID: "c", PassedHeadOnMain: tc.cOnMain},
+			}}
+			seen := map[string]bool{}
+			reached(seen, map[string]int{})(before, event, before, tc.effects)
+			if seen[rule] != tc.want {
+				t.Fatalf("coverage %q = %v, want %v", rule, seen[rule], tc.want)
+			}
+		})
+	}
 }
 
 // reached records in seen each rule of stepRules an answer reaches, and in hits the count of each
@@ -2392,8 +2462,16 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool { return int64(w.Episode) == e.Point.Episode }):
 			seen["start work point of a busy waiter"] = true
 		}
-		if refused == "FAILED_INPUTS_ON_MAIN" {
-			seen["a failure that names only work on main is refused"] = true
+		if e.Kind == workflow.EventReport && refused == "" && len(e.Report.FailedTasks) > 0 &&
+			slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRecordDefect }) &&
+			!slices.ContainsFunc(e.Report.FailedTasks, func(id string) bool {
+				task, ok := genTask(before.Tasks, id)
+				onMain := ok && (task.PassedHeadOnMain || task.PullState == workflow.PullRequestMerged && !task.PullMergedIntoIssueBase)
+				return !onMain || !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectRecordDefect && f.Defect.Task == id
+				})
+			}) {
+			seen["a failure that names only work on main stands"] = true
 		}
 		if genMergedInputStands(before, e, after, effects, refused) {
 			seen["a merged input stands"] = true
@@ -3759,13 +3837,24 @@ func stepCases() []stepCase {
 		},
 		{
 			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
-			// the report is current and row 7 still refuses it (LEGION 2026-12-17 22:48Z, (i)(a)).
-			name:   "current_report_of_merged_input_refused",
+			// the report is current. Its failure names only a, whose work is on main: it stands (INFRA-3570 spec v129
+			// R7), records a's defect holding the report, and refuses nothing. A Go that still refuses it answers
+			// one refusal FAILED_INPUTS_ON_MAIN (#10082's dd268761).
+			name:   "current_report_of_merged_input_stands",
 			start:  lateReportOfMergedInput(true),
 			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
-					t.Fatalf("the current report's effects = %+v, want one refusal FAILED_INPUTS_ON_MAIN", effects[0])
+				var defects []workflow.Defect
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectRefuse {
+						t.Fatalf("the current report was refused %s; want it taken", e.Refuse.Code)
+					}
+					if e.Kind == workflow.EffectRecordDefect {
+						defects = append(defects, e.Defect)
+					}
+				}
+				if len(defects) != 1 || defects[0].Task != "a" || defects[0].Role != workflow.Reviewer || !strings.Contains(defects[0].Why, "task a") {
+					t.Fatalf("the current report recorded the defects %+v; want one naming a, the reviewer's, holding its report", defects)
 				}
 			},
 		},
@@ -4235,15 +4324,98 @@ func stepCases() []stepCase {
 		},
 		{
 			// Row 12, the copy's merged_input_told_to_nobody: t fails a and c, both done; a's own pull request merged
-			// to main and d, which needs a, runs: c goes back, and d is told nothing.
+			// to main and d, which needs a, runs: a's defect is recorded and a stays, c goes back, and d is told
+			// nothing. A Go that records no defect of merged work (#10082's dd268761) answers the owe first.
 			name:   "merged_input_told_to_nobody",
 			start:  integrationWithD(),
 			events: []workflow.Event{workflow.NewReport(200, integrationFails())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the failure of merged a and of c", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+				wantKinds(t, "the failure of merged a and of c", effects[0], workflow.EffectRecordDefect, workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectEndStep)
+				if effects[0][0].Defect.Task != "a" || effects[0][1].Owe.Task != "c" {
+					t.Fatalf("the failure records the defect of %s and owes %s; want a's defect and c owed", effects[0][0].Defect.Task,
+						effects[0][1].Owe.Task)
+				}
+			},
+		},
+		{
+			// Astra's F3 on #10082's spec: t fails a and c, a's own pull request merged and c's passed head on the base
+			// (PassedHeadOnMain, the loader's ancestry fact). The failure stands (INFRA-3570 spec v129 R7): each
+			// named task's defect is recorded holding the report, nothing returns, and t goes on as after a pass, past
+			// its one step, its run ending failed. A Go that refuses it (#10082's dd268761) answers one refusal.
+			name:   "attesters_failure_of_work_on_main_stands",
+			start:  integrationOnMain(),
+			events: []workflow.Event{workflow.NewReport(200, integrationFails())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				var defects []string
+				for _, e := range effects[0] {
+					switch e.Kind {
+					case workflow.EffectRefuse, workflow.EffectOweTask:
+						t.Fatalf("the failure of merged work answered %s; want it taken, nothing owed", e.Kind)
+					case workflow.EffectRecordDefect:
+						defects = append(defects, e.Defect.Task)
+					}
+				}
+				if tt := states[0].Tasks[3]; !slices.Equal(defects, []string{"a", "c"}) || tt.State != workflow.TaskPassed || tt.Pass != 0 {
+					t.Fatalf("the failure recorded %v and left t %s at Pass %d; want a's and c's defects and t passed at Pass 0",
+						defects, tt.State, tt.Pass)
+				}
+			},
+		},
+		{
+			// m's own tester fails m, whose passed head is on the base: m's defect is recorded and m goes past its
+			// tester, standing on main; a Go that refuses it answers one refusal.
+			name:   "own_testers_failure_of_work_on_main_stands",
+			start:  ownTesterOnMain(),
+			events: []workflow.Event{workflow.NewReport(200, ownTesterFails())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "m's own tester's failure of merged m", effects[0], workflow.EffectRecordDefect, workflow.EffectNotice,
 					workflow.EffectEndStep)
-				if effects[0][0].Owe.Task != "c" {
-					t.Fatalf("the failure owes %s; want c", effects[0][0].Owe.Task)
+				if m := states[0].Tasks[0]; m.State != workflow.TaskPassed || m.Pass != 0 || effects[0][0].Defect.Task != "m" {
+					t.Fatalf("the failure left m %s at Pass %d, recording %q's defect; want m passed at Pass 0 and its own defect", m.State,
+						m.Pass, effects[0][0].Defect.Task)
+				}
+			},
+		},
+		{
+			// t's own pull request merged; its failure names a and c, whose evidence of t's step is of a later attempt,
+			// so no input goes back: t never returns, its own defect is recorded and it goes on.
+			name:   "attester_on_main_that_returns_nothing_goes_on",
+			start:  integrationMergedNoClaim(),
+			events: []workflow.Event{workflow.NewReport(200, integrationFails())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				var defects []string
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectRecordDefect {
+						defects = append(defects, e.Defect.Task)
+					}
+				}
+				if tt := states[0].Tasks[3]; !slices.Equal(defects, []string{"a", "t"}) || tt.Pass != 0 || tt.State != workflow.TaskPassed {
+					t.Fatalf("the failure recorded %v and left t %s at Pass %d; want a's and t's defects and t passed at Pass 0",
+						defects, tt.State, tt.Pass)
+				}
+			},
+		},
+		{
+			// t waits for attestation at its tester, its failure of a (on main) standing, and u keeps its merge gate
+			// shut: the settle neither joins t again nor moves it. Once u is done the gate opens over a's fail and t
+			// moves into its merge. A Go that rejoins t for that failure answers a join.
+			name:   "held_attester_over_failure_of_work_on_main",
+			start:  heldOverMergedFail(false),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of t held over a's fail", effects[0])
+			},
+		},
+		{
+			name:   "gate_opens_over_failure_of_work_on_main",
+			start:  heldOverMergedFail(true),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of t's gate over a's fail", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				if tt := states[0].Tasks[2]; tt.At != 2 || tt.Pass != 0 {
+					t.Fatalf("the settle left t at %d, Pass %d; want it at its merge, 2, Pass 0", tt.At, tt.Pass)
 				}
 			},
 		},
@@ -4914,6 +5086,78 @@ func integrationFails() workflow.Report {
 		Record: "rec-t", Version: 1, Session: "s-tester", FailedTasks: []string{"a", "c"},
 		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
 			Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}}
+}
+
+// integrationOnMain is integrationWithD with c's passed head on the base (PassedHeadOnMain), so every task t's failure
+// names is on main.
+func integrationOnMain() workflow.State {
+	s := integrationWithD()
+	s.Tasks[1].PassedHeadOnMain = true
+	return s
+}
+
+// integrationMergedNoClaim is integrationWithD with t's own pull request merged and each input's evidence of t's step of
+// a later attempt than t's join, which a failure's evidence does not replace.
+func integrationMergedNoClaim() workflow.State {
+	s := integrationWithD()
+	s.Tasks[3].PullState = workflow.PullRequestMerged
+	for _, in := range []struct{ id, head string }{{"a", "a1"}, {"c", "c1"}} {
+		s.Evidence = append(s.Evidence, workflow.Attestation{Task: in.id, Attester: "t", Position: 1, Entry: 1, Attempt: 2,
+			SourceHead: in.head, ReadHead: "t1", Verdict: workflow.VerdictPass})
+	}
+	return s
+}
+
+// ownTesterOnMain: m implements at 1 and tests itself at 2, its passed head m1 on the base, its own pull request open.
+func ownTesterOnMain() workflow.State {
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "m1", Number: 12, Task: "m"},
+		Tasks: []workflow.Task{{ID: "m", At: 2, State: workflow.TaskRunning, PassedHead: "m1", PassedHeadOnMain: true, JoinedHead: "m1",
+			JoinedInputs: []workflow.Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: workflow.PullRequestOpen,
+			PullHead: "m1", Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true, Type: workflow.TypeImplementation},
+				{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true, Type: workflow.TypeTesting}}}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
+			{Task: "m", Place: 2, Role: workflow.Tester, Claim: "t", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Commit: "m1", Completed: 50}}}
+}
+
+// ownTesterFails is m's tester's failure of m at m1, naming no task.
+func ownTesterFails() workflow.Report {
+	return workflow.Report{Key: "test-1", Claim: "t", Role: workflow.Tester, Task: "m", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "m1", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: caseFailBody, Record: "rec-test", Version: 1,
+		Session: "s-test"}
+}
+
+// heldOverMergedFail: t waits for attestation at its tester, its line merging after it; its tester failed a, whose passed
+// head is on the base, and t's own read stands. u, which t does not read, is done where uDone holds, else running.
+func heldOverMergedFail(uDone bool) workflow.State {
+	impl := func(claim string) []workflow.LineStep {
+		return []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true,
+			Type: workflow.TypeImplementation}}
+	}
+	u := workflow.Task{ID: "u", Line: impl("iu"), At: 1, State: workflow.TaskRunning}
+	if uDone {
+		u = workflow.Task{ID: "u", Line: impl("iu"), At: 1, State: workflow.TaskDone, PassedHead: "u1", JoinedHead: "u1",
+			JoinedInputs: []workflow.Input{{Key: "head:u", Head: "u1"}}, ReadComparedKnown: true}
+	}
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "t1", Number: 12, Task: "t"},
+		Tasks: []workflow.Task{{ID: "a", Line: impl("ia"), At: 1, State: workflow.TaskDone, PassedHead: "a1", PassedHeadOnMain: true,
+			JoinedHead: "a1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true}, u,
+			{ID: "t", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"}, PassedHead: "t1",
+				JoinedHead: "t1", JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "head:t", Head: "t1"}},
+				ReadComparedKnown: true, ReadCompared: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
+				PullState: workflow.PullRequestOpen, PullHead: "t1", Line: []workflow.LineStep{
+					{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true, Type: workflow.TypeTesting},
+					{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}}}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Entry: 1, Given: true},
+			{Task: "u", Place: 1, Role: workflow.Implementer, Claim: "iu", Entry: 1, Given: true},
+			{Task: "t", Place: 1, Role: workflow.Tester, Claim: "t", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "t", Place: 1, Role: workflow.Tester, Claim: "t", Commit: "t1", Verdict: workflow.VerdictFail,
+			Summary: "tests fail", Record: "rec-test", Completed: 200, FailedTasks: []string{"a"}}},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "t", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "t1",
+			Verdict: workflow.VerdictFail, Report: "rec-test"}}}
 }
 
 func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {

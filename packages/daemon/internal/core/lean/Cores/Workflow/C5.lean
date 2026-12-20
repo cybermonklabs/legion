@@ -2498,6 +2498,17 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
        try simp only [C5Reach.mootOwed_tasks]
        exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
 
+theorem Ok.recordDefect {st : Stepping} {task : Task} {failed role head summary record key : String} {allOnMain : Bool}
+    (h : Ok s e A st) : Ok s e A (Workflow.recordDefect st task failed role head summary record key allOnMain) := by
+  unfold Workflow.recordDefect
+  exact ok_emit h (by
+    simp [Quiet, EffectRecordDefect, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
+      EffectOweEntry, EffectAwaitAgent])
+
+theorem Ok.goesOnFailed {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : Ok s e A st) (hmv : MovesOn s e st ti) : Ok s e A (Workflow.goesOnFailed st ti c n w) :=
+  Ok.moveOn h hmv
+
 /-- The task at the index an id finds is found by its own id, at that index. -/
 theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < l.length) :
     taskIndex l (l.getD (taskIndex l id).1 default).id = ((taskIndex l id).1, true) := by
@@ -2707,6 +2718,10 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
     repeat' ok_step2
     all_goals first
       | exact h.lines
+      | (unfold MovesOn
+         intro hd
+         obtain ⟨_, hti, _, hmv⟩ := hrt hd
+         simpa [Workflow.recordDefect, emit] using And.intro hti hmv)
       | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
       | (unfold MergeEntered
          intro hd
@@ -2999,7 +3014,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     refine Ok.moveOn (Pre.ok hT he hp) (fun hd => ?_)
     obtain ⟨hti, h1, h2, -⟩ := pre_src hT hp hd
     exact ⟨hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w hrt hp =>
     refine Ok.returnWork (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
     refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
@@ -3007,7 +3022,10 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     unfold returnPlace
     dsimp only
     split
-    · exact Or.inr (Or.inl rfl)
+    · rcases hrt with hrt | hzero
+      · exact Or.inr (Or.inl hrt)
+      · subst rt
+        contradiction
     · split
       · exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
       · exact Or.inr (Or.inr (Or.inr h2))

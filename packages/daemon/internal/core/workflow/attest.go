@@ -1120,6 +1120,10 @@ func (st *stepping) settleAttestations() {
 		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		if merged {
+			// The fail stands (R7): the run the gate held ends failed, returning nowhere.
+			worked.Result = ResultFailed
+		}
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}

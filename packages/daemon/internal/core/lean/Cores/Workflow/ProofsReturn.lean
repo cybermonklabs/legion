@@ -896,7 +896,8 @@ implementing place; else rejoined by `rejoinAttester` where the pass rejoins it 
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (rejoinsUnread s0 t && mayRejoinAttester p.s (lackingTask p t)) = true then
+    rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :

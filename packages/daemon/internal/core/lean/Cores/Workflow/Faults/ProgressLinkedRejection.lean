@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressStalls
+import Cores.Workflow.Faults.RefusingAttestation
 
 /-!
 # ProgressLinkedRejection: row 8's linked half, s2's rule as a plant of the whole step, refuted by its facts
@@ -96,7 +97,8 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
   let kept := attestationsKept s t row entry r
   if onMainFailureS2 s t entry.entry kept then
-    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id (failedOnceKeptS2 s t entry.entry kept))
+    return ([], "FAILED_INPUTS_ON_MAIN",
+      Faults.RefusingAttestation.refusingOnMainWords t.id (failedOnceKeptS2 s t entry.entry kept))
   return (kept, "", "")
 
 /-- s2's `tellLateReview` (`Attest.lean:448-464` at 324e7d84): it tells the implementer of each failed input, whether

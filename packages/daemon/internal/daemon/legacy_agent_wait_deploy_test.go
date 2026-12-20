@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,9 +26,12 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Two later
+// migrations that only add columns with defaults, which this release's plan and phase readers name
+// and its seeds write (columnsTheSeedsRead), are applied the same way out of stamp order; the
+// deploy's Migrate then skips them as recorded. Its Migrate is the deploy of this release: it
+// applies what the binary embeds at or above that stamp, and a release that ships no conversion of
+// legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -42,8 +46,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		if migration.Version >= legacyAgentWaitsMigration && !slices.Contains(columnsTheSeedsRead, migration.Version) {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
@@ -66,6 +70,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	return st
 }
+
+// columnsTheSeedsRead are 20261219223239_passed_head_on_base and 20261219232358_main_failure_defect,
+// which add plan_tasks.passed_head_on_base and the phases columns of a failure's mark.
+var columnsTheSeedsRead = []int{20261219223239, 20261219232358}
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over
 // the deploy and starts its step once the agent is free: tasks x and y each test on agent k, x runs,

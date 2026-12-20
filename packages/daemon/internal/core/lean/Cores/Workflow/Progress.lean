@@ -147,10 +147,11 @@ attester that is covered and reads an id it reads. -/
 inductive AttestReach (s : State) (a : String) : String → Prop
   | self : AttestReach s a a
   | via {v : Task} {x y : String} : v ∈ s.tasks → v.line.any (fun step => step.attests) = true →
-      attesterCovered s v = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
+      attesterCovered s v a = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
       AttestReach s a x
 
-/-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates. -/
+/-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates.
+Coverage is read for `t`; this narrows the waits counted as progress, so the guarantee is no weaker. -/
 inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R7, "Legion starts a task when each task that it needs passed its last step": an input its join takes has not
   passed (`joinInputs`, `Attest.lean:107-116`). -/
@@ -164,7 +165,7 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R24: an attester that reads an id `t`'s attestation reads (`AttestReach`) has not covered it (`taskAttested`,
   `attesterCovered`, `Attest.lean:576-618`). -/
   | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
-      AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
+      AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u t.id = false → Finished u = false →
       WaitsFor s t u
   /-- R24: an attester that reads an id `t`'s attestation reads has not covered it, and is itself finished, so no
   rerun takes it (LEGION 2026-12-18, the done attester whose input went back to running): its coverage fails on an
@@ -172,7 +173,7 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   `Attest.lean:650-661`), and `t` waits for that input. -/
   | throughFinished {u w : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
       u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
-      attesterCovered s u = false → Finished u = true →
+      attesterCovered s u t.id = false → Finished u = true →
       w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
       WaitsFor s t w
 
@@ -568,9 +569,9 @@ def WaitsForCases (s : State) (t u : Task) : Prop :=
       Finished u = false) ∨
     (u.id ∈ t.needs ∧ Finished u = false) ∨
     (merges t = true ∧ t.wait = WaitAttestation ∧ u.id ≠ t.id ∧ Finished u = false) ∨
-    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
+    (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u t.id = false ∧
       Finished u = false) ∨
-    (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
+    (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v t.id = false ∧
       Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
