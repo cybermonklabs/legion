@@ -80,6 +80,12 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"only ci-ok (not tested: the merge window holds this pull request) passed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			replaceCIOK(p, "ci-ok (not tested: the merge window holds this pull request)")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
+		// A neutral or skipped ci-ok passes the window (PassedChecks) but is no success
+		// (SuccessfulChecks), so only FirstUnsuccessfulCheck's exact name keeps this head out.
+		{"a neutral ci-ok and a successful ci-ok (run <n> tests this head) at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p, "ci-ok (run 8 tests this head)")
+			p.PassedChecks = append(p.PassedChecks, mergebot.CIOKCheck)
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		{"a failed ci-ok the repository does not require", func(p *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
 			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
