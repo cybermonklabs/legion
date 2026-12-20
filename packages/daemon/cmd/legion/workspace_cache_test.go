@@ -289,7 +289,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		if i := strings.LastIndexByte(line, ' '); i >= 0 {
 			tokenFile, held = line[:i], line[i+1:]
 		}
-		if held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+		if held != provisionToken || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
@@ -297,13 +297,13 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(check, "repo.git", "config")); err != nil {
 		t.Fatalf("the history check held at %s holds no repository config: %v", check, err)
 	}
-	holdsNoToken(t, v.root, "while the cache serves and its history check holds its repository")
+	v.holdsNoToken(t, "while the cache serves and its history check holds its repository")
 	close(release)
 	testwait.Eventually(t, "the history check's directory "+check+" to be gone", func() bool {
 		_, err := os.Stat(check)
 		return errors.Is(err, fs.ErrNotExist)
 	})
-	holdsNoToken(t, v.root, "while the cache serves, once its history check's directory is gone")
+	v.holdsNoToken(t, "while the cache serves, once its history check's directory is gone")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {

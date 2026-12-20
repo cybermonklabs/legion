@@ -91,6 +91,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
 
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
@@ -120,6 +124,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
+## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
 
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
@@ -259,6 +265,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
+## [pod-airlock.sh](docs/pod-airlock.md)
+
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
@@ -325,8 +333,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)
@@ -378,6 +384,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
+
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
