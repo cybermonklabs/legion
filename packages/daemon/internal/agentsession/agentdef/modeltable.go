@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"gopkg.in/yaml.v3"
@@ -19,12 +20,30 @@ type ModelTable struct {
 
 // TableProvider is one provider of a model table.
 type TableProvider struct {
-	API        string                `yaml:"api"`
+	API        API                   `yaml:"api"`
 	BaseURL    string                `yaml:"base_url"`
 	TokenFile  string                `yaml:"token_file"`
 	Account    string                `yaml:"account"`
 	APIVersion string                `yaml:"api_version"`
 	Models     map[string]TableModel `yaml:"models"`
+}
+
+// callableAPIs are the API kinds agentloop.Call makes a call on (agentloop's languageModel); the
+// harness calls models only through it.
+var callableAPIs = []agentloop.Kind{agentloop.AnthropicMessages, agentloop.OpenAIResponses, agentloop.OpenAIChat,
+	agentloop.AzureAnthropic}
+
+// API is a provider's API kind as a table writes it. Reading one agentloop.Call makes no call on is
+// refused, so a misspelled kind fails when the table is read rather than at each turn's call.
+type API agentloop.Kind
+
+func (a *API) UnmarshalYAML(node *yaml.Node) error {
+	kind := agentloop.Kind(node.Value)
+	if node.Kind != yaml.ScalarNode || !slices.Contains(callableAPIs, kind) {
+		return fmt.Errorf("line %d: api %q is none of %q", node.Line, node.Value, callableAPIs)
+	}
+	*a = API(kind)
+	return nil
 }
 
 // TableModel is one model of a provider: its price in USD per million tokens, whether it reads
@@ -43,7 +62,8 @@ type TableModel struct {
 	ContextWindow    int  `yaml:"context_window"`
 }
 
-// ReadModelTable reads the model table at path, refusing a key it does not know.
+// ReadModelTable reads the model table at path, refusing a key it does not know, a provider that
+// names no api, and an api agentloop.Call does not call.
 func ReadModelTable(path string) (ModelTable, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -54,6 +74,11 @@ func ReadModelTable(path string) (ModelTable, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&t); err != nil {
 		return ModelTable{}, fmt.Errorf("model table %s: %w", path, err)
+	}
+	for name, p := range t.Providers {
+		if p.API == "" {
+			return ModelTable{}, fmt.Errorf("model table %s: provider %s names no api, one of %q", path, name, callableAPIs)
+		}
 	}
 	return t, nil
 }
