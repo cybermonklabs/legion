@@ -131,17 +131,18 @@ theorem not_attesting {t : Task} (hs : t.state = TaskRunning) (hw : t.wait ≠ W
   · exact hw h
 
 /-- Every completion `w`'s run can send is refused by rule 14c: `ATTESTATION_INPUT_RUNNING`, since `u` runs. -/
-theorem w_refused : ∀ r, RunSends wRun r → ¬ Taken after r := by
+theorem w_refused : ∀ r, RunSends wRun r → ¬ Taken (loadFor after wTask) r := by
   intro r hr hT
   have hne : r.task ≠ "" := by rw [hr.1]; decide
-  obtain ⟨ht, -, -, -, hc⟩ := case_same after (sameRun_of_sends hr) hne
-  have hcur : Case.current after (sendOf wRun) = true := by decide +kernel
-  have hw : (Case.task after (sendOf wRun)).wait = "" := by decide +kernel
-  have hl : Case.late after r = false := late_idle (by rw [ht]; exact hw)
+  obtain ⟨ht, -, -, -, hc⟩ := case_same (loadFor after wTask) (sameRun_of_sends hr) hne
+  have hcur : Case.current (loadFor after wTask) (sendOf wRun) = true := by decide +kernel
+  have hw : (Case.task (loadFor after wTask) (sendOf wRun)).wait = "" := by decide +kernel
+  have hl : Case.late (loadFor after wTask) r = false := late_idle (by rw [ht]; exact hw)
   apply hT.2
   refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
-  show AttestRules.attestCode after (Case.task after r) (Case.row after r) (Case.entry after r) r
-    (Case.current after r) (Case.late after r) ≠ ""
+  show AttestRules.attestCode (loadFor after wTask) (Case.task (loadFor after wTask) r)
+    (Case.row (loadFor after wTask) r) (Case.entry (loadFor after wTask) r) r
+    (Case.current (loadFor after wTask) r) (Case.late (loadFor after wTask) r) ≠ ""
   rw [hl, hc, hcur, ht]
   exact attestCode_running (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl (by decide +kernel)
 

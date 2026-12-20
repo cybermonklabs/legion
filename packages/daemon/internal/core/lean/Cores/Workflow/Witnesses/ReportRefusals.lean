@@ -890,6 +890,7 @@ theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer :
   rw [hruns] at ho
   have ho' : o = mRun := List.mem_singleton.mp ho
   subst ho'
+  rw [loadFor_eq_self (by decide +kernel)]
   exact refused
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Headless.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1306,11 +1307,7 @@ theorem moves (reaches : Notice → Prop) : NextMove reaches after task := by
     ⟨Closed.aRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), Closed.done, hs, hTL⟩
   exact .report (by decide +kernel) (by decide +kernel) hO
 
-/--
-info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.moves' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
+/-- info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moves
 
 theorem contracts : RunsContract before ∧ ActsOweRunOpen step before acts :=
