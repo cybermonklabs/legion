@@ -350,19 +350,19 @@ func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheContro
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the
 // header: the artifact's stored name, with `.md` added where the version is Markdown (markdown) -
 // a document's version, which downloads as its Markdown - and the name ends in no Markdown
-// extension, and with `-v<number>` before the extension of a version older than latest, so it does
-// not take the latest version's name in a folder. A version that stores a file's bytes keeps the
-// name as it is, the version a document holds from before an upload made it one included
-// (serveArtifactVersion). The extension starts at the last `.` after the first byte, so `.env` and
-// `Makefile` take the suffix at their end.
-func versionFilename(name string, markdown bool, number, latest int) string {
+// extension, and with `-v<number>` before the extension of a version a newer version follows
+// (newer), so it does not take the latest version's name in a folder. A version that stores a
+// file's bytes keeps the name as it is, the version a document holds from before an upload made it
+// one included (serveArtifactVersion). The extension starts at the last `.` after the first byte,
+// so `.env` and `Makefile` take the suffix at their end.
+func versionFilename(name string, markdown bool, number int, newer bool) string {
 	hasExtension := func(extension string) bool {
 		return len(name) >= len(extension) && strings.EqualFold(name[len(name)-len(extension):], extension)
 	}
 	if markdown && !hasExtension(".md") && !hasExtension(".markdown") {
 		name += ".md"
 	}
-	if number >= latest {
+	if !newer {
 		return name
 	}
 	suffix := "-v" + strconv.Itoa(number)

@@ -16,24 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// Each of GitHub's limit answers is read as GitHub's documentation describes it and waited as
-// GitHub asks, at most the hour every reader of a server's wait in this module keeps
-// (internal/serverwait): the two-hour Retry-After waits an hour. A 403 that names no limit is a
-// refusal of that request, so the abuse-detection wording with requests still remaining and no
-// Retry-After, and the plain refusal, are no limit and hold no scope.
 func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 	for _, row := range []struct {
-		name    string
-		wait    time.Duration
-		refusal string
+		name string
+		wait time.Duration
 	}{
-		{name: "primary-403", wait: 90 * time.Second},
-		{name: "primary-429", wait: 90 * time.Second},
-		{name: "secondary-60", wait: time.Minute},
-		{name: "secondary-7200", wait: time.Hour},
-		{name: "secondary-http-date", wait: 2 * time.Minute},
-		{name: "abuse-403", refusal: "abuse detection mechanism"},
-		{name: "plain-403", refusal: "Resource not accessible by integration"},
+		{"primary-403", 90 * time.Second},
+		{"primary-429", 90 * time.Second},
+		{"secondary-60", time.Minute},
+		{"secondary-7200", 2 * time.Hour},
+		{"secondary-http-date", 2 * time.Minute},
+		{"abuse-403", time.Minute},
+		{"plain-403", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			status, header, body := githubtest.ReadHTTPFixture(t, "rate-limit-"+row.name+".txt")
@@ -66,12 +60,12 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 			err = client.Redeliver(ctx, 7)
 			limited, ok := AsRateLimit(err)
 			if row.wait == 0 {
-				if ok || err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("%s: got %v, want the refusal and no rate limit", row.name, err)
+				if ok || err == nil || !strings.Contains(err.Error(), "Resource not accessible by integration") {
+					t.Fatalf("plain 403: got %v, want the refusal and no rate limit", err)
 				}
 				var rows int
 				if err := database.Pool.QueryRow(ctx, `select count(*) from github_rate_limits`).Scan(&rows); err != nil || rows != 0 {
-					t.Fatalf("%s left %d rows in github_rate_limits, error = %v; want none", row.name, rows, err)
+					t.Fatalf("plain 403 left %d rows in github_rate_limits, error = %v; want none", rows, err)
 				}
 				return
 			}

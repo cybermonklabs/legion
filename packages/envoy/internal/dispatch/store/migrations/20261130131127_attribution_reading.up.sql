@@ -78,24 +78,21 @@
 --   lock table pull_request_texts in share row exclusive mode;
 --   create or replace function attribution_keys(…) … ;
 --
--- The lock keeps a write of texts from spanning the change, and the census admits both
--- statements as catalog writes. A change of a comment or of white space inside the body changes
+-- The lock keeps a write of texts from spanning the change.
+-- A change of a comment or of white space inside the body changes
 -- the identity too. A migration remakes no keys, this one included: one update of every row
 -- would hold each row's lock for as long as the whole statement runs.
 --
 -- The functions are created in the schema of the migration, and the two that call another
 -- function of it keep the migration's search path rather than name the schema, which a statement
--- can only name once it is known. Writing the schema in with format('%I', current_schema()) would
--- take a DO block, and a DO block, or a body the census parses that names pg_catalog.pg_proc, takes
--- the table-size exemption and the bounded-write admission from every later migration pending in
--- the same deploy (pgmigrate's takesLaterExemptions). So every statement here is one the census
--- reads, and none of them takes a later migration's exemption.
+-- can only name once it is known.
 --
 -- No stored row can fail a statement here: each statement writes the catalog alone. The trigger
 -- runs on later writes only. Locks: create trigger takes SHARE ROW EXCLUSIVE on
 -- pull_request_texts to the commit; the functions lock no table. The release before this
 -- migration names neither the functions nor the trigger and writes no texts row, so it serves
 -- beside this one unchanged. Rolling back past this migration is an image rollback alone.
+-- replaces: 20261130131127_attribution_reading.up.sql sha256:9e684ba9c21944bd3831431c0cb37c150c64653f0743012892316b616cd18a76
 create function attribution_keys(repo text, head_ref text, title text, body text, messages text[],
 	out title_keys text[], out cited_issues text[], out branch_keys text[], out commit_keys text[],
 	out body_trailer_keys text[], out commit_trailer_keys text[])

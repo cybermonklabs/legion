@@ -334,7 +334,7 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 		records := record.NewStore()
 		seedPlanningRoot(t, pool, records, issue)
 		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, nil),
-			now: time.Now, log: quietLogger()}
+			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	}
 	write := func(t *testing.T, runner *outbox, issue, status, observed string) {
 		t.Helper()

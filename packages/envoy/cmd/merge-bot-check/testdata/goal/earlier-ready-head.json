@@ -45,7 +45,7 @@
   "runs": [
     {
       "id": 201,
-      "event": "push",
+      "event": "workflow_dispatch",
       "head_sha": "staged-c",
       "conclusion": "success",
       "status": "completed",
@@ -94,7 +94,7 @@
       "evidence": {
         "run": {
           "id": 201,
-          "event": "push",
+          "event": "workflow_dispatch",
           "head_sha": "staged-c",
           "conclusion": "success",
           "status": "completed",

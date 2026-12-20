@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A catch-up of a document room that holds a guarded range (a part of a page update stored with
+  a marker in `doc_guarded_ranges` until it lands) now keeps one plan of its read of the stored
+  rows per database session, as the catch-up of any other room does. Before, Postgres priced each
+  plan of that read from the room and the cursor the catch-up bound, so a cursor near the head of
+  a long history could make a session plan the read again on every catch-up of such a room. The
+  read now passes each value it binds through a subquery of its own, as the catch-up of a room
+  with no guarded range already did. Once a catch-up on a process has found that a room holds a
+  guarded range, that process reads the room's later catch-ups in one statement on one
+  connection, where each took two, and it resolves only the ranges that can name a row past the
+  room's cursor.
+time: 2026-12-17T18:48:23Z
+custom:
+    Issue: guarded-catch-up-plan

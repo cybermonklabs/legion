@@ -71,10 +71,12 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 // answer, with the broker's own refusal, and logs its cause beside the caller and the operation:
 // a caller that left first, 503 REQUEST_ENDED, counted cancelled with no line; a caller no binding
 // names, 503 APP_OPERATIONS_UNBOUND; a binding the broker cannot make, 503 APP_SOURCE_UNSERVED,
-// APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web Token to send, 502 APP_JWT_UNSIGNED:
-// the key signed none, and the operation itself was not sent; a request GitHub gave no answer to,
-// 502 UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; and an answer not read whole,
-// 502 GITHUB_ANSWER_INCOMPLETE.
+// APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web Token because Cloud KMS signed none,
+// 503 KMS_UNAVAILABLE, with no other key signing in its place; no JSON Web Token for another cause,
+// 502 APP_JWT_UNSIGNED: the key signed none, or GitHub's GET /app did not answer the check of a new
+// binding; in either the operation itself was not sent; a request GitHub gave no answer to, 502
+// UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; and an answer not read whole, 502
+// GITHUB_ANSWER_INCOMPLETE.
 func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName, operation string, err error) {
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
@@ -87,13 +89,16 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 		writeError(w, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND", fmt.Sprintf("BROKER_GITHUB_APP_OPERATIONS binds the caller %q to no App", callerName))
 	case errors.Is(err, appops.ErrSourceUnserved):
 		logUnavailable(op, err, attrs...)
-		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED", "the policy serves the source the caller's binding names as no github-app secret")
+		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED", "the policy serves the source the caller's binding names as no github-app or github-app-kms secret")
 	case errors.Is(err, appops.ErrSourceUnreadable):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", "the secret store did not answer the value of the source the caller's binding names")
 	case errors.Is(err, secrets.ErrAppNotBound):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusServiceUnavailable, "APP_BINDING_MISMATCH", "the source the caller's binding names is not the App that binding names")
+	case errors.Is(err, secrets.ErrKMSUnsigned):
+		logUnavailable(op, err, attrs...)
+		writeError(w, http.StatusServiceUnavailable, "KMS_UNAVAILABLE", "Cloud KMS signed no App JSON Web Token for the operation, and no other key signs in its place, so the operation was not sent to GitHub")
 	case errors.Is(err, secrets.ErrAppUnsigned):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusBadGateway, "APP_JWT_UNSIGNED", "no App JSON Web Token could be signed for the operation, so the operation was not sent to GitHub")

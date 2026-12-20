@@ -80,6 +80,7 @@ type FetchedRun struct {
 	Repository          string
 	ReferencedWorkflows []ReferencedWorkflow
 	DisplayTitle        string
+	Actor               string // GitHub's actor.login, the account whose event started the run; empty where it names none
 }
 
 // ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
@@ -158,6 +159,9 @@ type workflowRunItem struct {
 	HeadCommit *struct {
 		Timestamp time.Time `json:"timestamp"`
 	} `json:"head_commit"`
+	Actor *struct {
+		Login string `json:"login"`
+	} `json:"actor"`
 }
 
 // repositoryItem is a repository a run names, as far as the run reads read it.
@@ -189,6 +193,9 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		DisplayTitle:        item.DisplayTitle,
 		Repository:          item.Repository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
+	}
+	if item.Actor != nil {
+		run.Actor = item.Actor.Login
 	}
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp

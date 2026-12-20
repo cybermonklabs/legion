@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Dispatch reads an issue key by one rule everywhere: its number starts at 1 with no leading zero, as Dispatch numbers its issues. So `GET /api/v1/issues/resolve?ref=` answers `400 INVALID_ISSUE_REF` for `CORE-0` or `INFRA-007`, where it answered 404; `GET /api/v2/issues?ref=` refuses them likewise, where it answered an empty list; the server refuses to start when `DISPATCH_SPEC_ROOTS` names one; and neither the near-copy gate nor a result line reads one as a key. The load test reads a fence line indented four spaces as code, as the server does.'
+time: 2026-12-18T06:55:24.852949979Z
+custom:
+    Issue: INFRA-7366

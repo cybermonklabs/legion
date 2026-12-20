@@ -28,12 +28,14 @@ export async function pinnedUser(
 }
 
 /** The pid of Dispatch A of this worker's stack: the one server process whose own port
- *  (`DISPATCH_PORT`, which run-server.sh hands it) is the stack's `DISPATCH_E2E_PORT_A`. */
+ *  (`DISPATCH_PORT`, which run-server.sh hands it) is the stack's `DISPATCH_E2E_PORT_A`. Each name
+ *  of `/proc` is read once: under gVisor a read of `/proc` can give one name several times
+ *  (`processTable` in `__tests__/bounded-subprocess.ts`), which would count A more than once. */
 export function pidOfDispatchA(): number {
   const port = stackValue(process.env, harnessVariables.dispatchA);
   expect(port, "this stack's DISPATCH_E2E_PORT_A").toMatch(/^[0-9]+$/);
   const found: number[] = [];
-  for (const entry of readdirSync("/proc")) {
+  for (const entry of new Set(readdirSync("/proc"))) {
     if (!/^[0-9]+$/.test(entry)) continue;
     let environ: string[];
     try {

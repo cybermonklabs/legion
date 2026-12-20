@@ -37,11 +37,10 @@
 -- only the insert trigger; the update, delete and truncate triggers keep issue_sessions exact for
 -- seeds and tests.
 --
--- Its own migration of only create function and create trigger statements, so the pre-deploy
--- census exempts it from pgmigrate.CensusTableLimit (internal/pgmigrate/exempt.go): none of these
--- statements reads a row of events. create trigger takes SHARE ROW EXCLUSIVE on events under the
--- runner's lock_timeout, waiting only for in-flight writers of events. No reviewedTriggers entry
--- is added in internal/pgmigrate/bounded_writes.go, as events_session_title has none.
+-- This migration has only create function and create trigger statements; none reads an events
+-- row. create trigger takes SHARE ROW EXCLUSIVE on events under the runner's lock_timeout,
+-- waiting only for in-flight writers of events.
+-- replaces: 20261204124951_events_issue_sessions.up.sql sha256:715a4415c9d525731e5a8c096c005875f53315efaee20135b4b78b0aefb3364b
 create function recompute_issue_session(p_issue_key text, p_session_id text) returns void language plpgsql as $$
 declare
   earliest timestamptz;
