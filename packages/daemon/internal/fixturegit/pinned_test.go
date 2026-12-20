@@ -17,7 +17,7 @@ import (
 func TestPinnedJJAnswersARelativeEntryAsAnAbsolutePath(t *testing.T) {
 	// Not parallel: it sets the test process's PATH and changes its working directory.
 	pinned := PinnedJJ(t)
-	here, err := os.Getwd()
+	found, relative, err := findJJPins()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,23 +28,13 @@ func TestPinnedJJAnswersARelativeEntryAsAnAbsolutePath(t *testing.T) {
 	if err := os.Symlink(pinned, filepath.Join(root, "relative-bin", "jj")); err != nil {
 		t.Fatal(err)
 	}
-	// readJJPin walks up from the working directory to .github/ci-tools.yaml, so the lookup's
-	// working directory is a copy of the path to this package's: a directory under root whose
-	// .github holds a link to the repository's ci-tools.yaml.
-	if err := os.Mkdir(filepath.Join(root, ".github"), 0o755); err != nil {
+	// readJJPin walks up from the working directory to the jj rows (findJJPins), so the lookup's
+	// working directory is root, which holds a link to the rows this test's own lookup found, at
+	// the same path relative to it.
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(relative)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	found := ""
-	for dir := here; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, ".github", "ci-tools.yaml")); err == nil {
-			found = filepath.Join(dir, ".github", "ci-tools.yaml")
-			break
-		}
-		if filepath.Dir(dir) == dir {
-			t.Fatal("no .github/ci-tools.yaml above the package's directory")
-		}
-	}
-	if err := os.Symlink(found, filepath.Join(root, ".github", "ci-tools.yaml")); err != nil {
+	if err := os.Symlink(filepath.Join(found, relative), filepath.Join(root, relative)); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(root)

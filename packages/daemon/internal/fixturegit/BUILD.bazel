@@ -1,4 +1,16 @@
+load("//bazel:ci_tools.bzl", "ci_tools_rows")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The jj rows of .github/ci-tools.yaml, which readJJPin reads under Bazel for every test that runs
+# the pinned jj: a change to any other row re-keys none of the tests that link this package.
+ci_tools_rows(
+    name = "jj_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = [
+        "jj",
+        "jj-aarch64",
+    ],
+)
 
 go_library(
     name = "fixturegit",
@@ -13,9 +25,9 @@ go_library(
         "pinned.go",
         "subcommands.go",
     ],
-    # readJJPin reads the jj pin from the checkout's .github/ci-tools.yaml for every test that
-    # runs the pinned jj.
-    data = ["//:.github/ci-tools.yaml"],  # keep
+    # readJJPin reads the jj pin from :jj_rows under Bazel, and from the checkout's
+    # .github/ci-tools.yaml in a plain go test.
+    data = [":jj_rows"],  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

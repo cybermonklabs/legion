@@ -76,26 +76,44 @@ func PinnedJJ(tb testing.TB) string {
 	return ""
 }
 
-// readJJPin reads the version and digest of row from the .github/ci-tools.yaml of the repository
-// the test runs in, found by walking up from the test's working directory.
-func readJJPin(row string) (version, digest string, err error) {
-	dir, err := os.Getwd()
+// jjPinFiles are the files readJJPin takes the jj rows from, each relative to the directory it is
+// found in, in the order it looks for them there: under Bazel a test's runfiles hold this package's
+// :jj_rows, the jj rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of
+// the tests that link this package; a plain go test reads the checkout's whole manifest.
+var jjPinFiles = []string{
+	filepath.Join("packages", "daemon", "internal", "fixturegit", "jj_rows.yaml"),
+	filepath.Join(".github", "ci-tools.yaml"),
+}
+
+// findJJPins is the first of jjPinFiles found walking up from the test's working directory: the
+// directory it is in, and its path relative to that directory.
+func findJJPins() (dir, relative string, err error) {
+	dir, err = os.Getwd()
 	if err != nil {
 		return "", "", err
 	}
-	var path string
 	for {
-		candidate := filepath.Join(dir, ".github", "ci-tools.yaml")
-		if _, err := os.Stat(candidate); err == nil {
-			path = candidate
-			break
+		for _, candidate := range jjPinFiles {
+			if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
+				return dir, candidate, nil
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", "", fmt.Errorf("no .github/ci-tools.yaml in the test's working directory or any above it")
+			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it", strings.Join(jjPinFiles, ", "))
 		}
 		dir = parent
 	}
+}
+
+// readJJPin reads the version and digest of row from the jj rows of the repository the test runs
+// in (findJJPins).
+func readJJPin(row string) (version, digest string, err error) {
+	dir, relative, err := findJJPins()
+	if err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(dir, relative)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", err

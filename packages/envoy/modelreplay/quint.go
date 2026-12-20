@@ -20,7 +20,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const pinsPath = ".github/ci-tools.yaml"
+// pinFiles are the files the Quint pins are read from, each relative to the repository's root, in
+// the order repoRoot looks for them: under Bazel a test's runfiles hold this package's :quint_rows,
+// the Quint rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of the
+// tests that replay a model; a plain go test reads the checkout's whole manifest.
+var pinFiles = []string{
+	filepath.Join("packages", "envoy", "modelreplay", "quint_rows.yaml"),
+	filepath.Join(".github", "ci-tools.yaml"),
+}
+
 const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
 	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
 
@@ -48,11 +56,11 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, err := repoRoot()
+	root, pins, err := repoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	version, evaluator, err := readQuintPins(pins)
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -138,20 +146,25 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-func repoRoot() (string, error) {
+// repoRoot is the repository's root, the first directory walking up from the test's working
+// directory that holds one of pinFiles, and the path of the first of them it holds.
+func repoRoot() (root, pins string, err error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, pinsPath)); err == nil {
-			return dir, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+		for _, candidate := range pinFiles {
+			path := filepath.Join(dir, candidate)
+			if _, err := os.Stat(path); err == nil {
+				return dir, path, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("cannot find %s above the test package", pinsPath)
+			return "", "", fmt.Errorf("cannot find any of %s above the test package", strings.Join(pinFiles, ", "))
 		}
 		dir = parent
 	}

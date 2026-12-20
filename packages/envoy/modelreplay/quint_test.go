@@ -12,11 +12,11 @@ import (
 
 func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
-	root, err := repoRoot()
+	_, pins, err := repoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, _, err := readQuintPins(filepath.Join(root, pinsPath))
+	pinned, _, err := readQuintPins(pins)
 	if err != nil {
 		t.Fatal(err)
 	}
