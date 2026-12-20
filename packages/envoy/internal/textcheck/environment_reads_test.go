@@ -19,14 +19,20 @@ import (
 	"testing"
 )
 
-// storetestImport is the package under internal/dispatch that reads the process environment for
-// itself, test support that only test files may import: the Postgres fixture of Dispatch's tests
-// (DISPATCH_TEST_DATABASE_URL).
-const storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+// The packages under internal/dispatch that read the process environment for themselves, test
+// support that only test files may import: storetestImport, the Postgres fixture of Dispatch's
+// tests (DISPATCH_TEST_DATABASE_URL), and telemetrytestImport, the event store's servers and reader
+// of the store's tests (telemetrytest.EnvOptions' TELEMETRY_* settings), whose reader subprocess
+// inherits the test's environment.
+const (
+	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
 
 // testSupport is the tree of each such package, by its import path.
 var testSupport = map[string]string{
-	storetestImport: "store/storetest/",
+	storetestImport:     "store/storetest/",
+	telemetrytestImport: "telemetry/telemetrytest/",
 }
 
 // environmentReaders are the functions that read the process environment, by package.

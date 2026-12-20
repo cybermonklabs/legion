@@ -65,7 +65,6 @@ docs/kubernetes/selecting-the-store.md	no
 docs/kubernetes/session-store.md	no
 docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md	no
 docs/kubernetes/the-controller.md	no
-docs/kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md	no
 docs/kubernetes/the-daemons-kubernetes-request-rate.md	no
 docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md	no
 docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md	no
