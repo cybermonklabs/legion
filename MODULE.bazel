@@ -403,15 +403,21 @@ ci_tools_archive(
     strip_prefix = "lean-{version}-linux_aarch64",
 )
 
-# PyYAML's yaml package, the source distribution's lib/ directory: pure Python, so one repository
-# serves both CPUs. Its root, the directory of ci_tools_row.txt, is what PYTHONPATH names
-# (bazel/tools/defs.bzl's pyyaml tool).
+# PyYAML's CPython 3.12 wheel for each CPU, unpacked: its root holds the yaml package with the
+# libyaml binding, and is what PYTHONPATH names (bazel/tools/defs.bzl's pyyaml tool), the directory
+# of ci_tools_row.txt.
 ci_tools_archive(
-    name = "pyyaml",
+    name = "pyyaml_linux_amd64",
     build_file_content = 'filegroup(name = "yaml", srcs = glob(["yaml/**"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "pyyaml",
-    strip_prefix = "pyyaml-{version}/lib",
+)
+
+ci_tools_archive(
+    name = "pyyaml_linux_arm64",
+    build_file_content = 'filegroup(name = "yaml", srcs = glob(["yaml/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyyaml-aarch64",
 )
 
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as

@@ -1189,22 +1189,44 @@ tools:
   # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
   # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
   # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
-  # tool). It is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads
-  # this row for the repository pyyaml and keeps the distribution's lib/ directory, the yaml
-  # package without the optional libyaml binding, which no script here asks for. Its own pin. The
-  # digest is the one PyPI records for this file.
+  # tool): the release's CPython 3.12 wheel, the python3 of the ubuntu-24.04 runners and of the
+  # build pods, with the libyaml binding (yaml/_yaml.cpython-312-*.so, libyaml linked in, so it
+  # loads no library but libc and libpthread). ci_tools_archive reads this row and the -aarch64 row
+  # below for the repositories pyyaml_linux_amd64 and pyyaml_linux_arm64 and unpacks the wheel. The
+  # tree checks parse with yaml.safe_load, yaml.BaseLoader or subclasses of the Python SafeLoader
+  # (most keep each node's line), which the binding does not speed; //.github/scripts:ci_route_test
+  # parses ci.yaml anew in nearly every check, with the binding's CSafeLoader. On a 16-CPU build pod
+  # (2026-12-20, five runs a sample, the samples interleaved) it ran in 16.2 s and 19.2 s with the
+  # binding, and in 32.7 s and 35.5 s with the source distribution's pure Python, the earlier pin.
+  # Its own pin. The digest is the one PyPI records for this file.
   - name: pyyaml
     version: 6.0.3
-    digest: d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
-    digest_of: the source distribution pyyaml-6.0.3.tar.gz, whole
+    digest: ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+    digest_of: the wheel pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl, whole
     primary_source: pypi
-    primary: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    primary: https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    mirror_from: https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+    mirror_member: ""
+
+  # PyYAML for an arm64 machine: the release of the row above, its CPython 3.12 wheel for arm64.
+  # The digest is the one PyPI records for this file.
+  - name: pyyaml-aarch64
+    version: 6.0.3
+    digest: 9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28
+    digest_of: the wheel pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl, whole
+    primary_source: pypi
+    primary: https://files.pythonhosted.org/packages/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://files.pythonhosted.org/packages/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl
     mirror_member: ""
 
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is

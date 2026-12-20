@@ -172,13 +172,12 @@ linux_tool(
     target = "toolchain",
 )
 
-# PyYAML's row, the line naming the release @pyyaml holds: one repository for both CPUs, since the
-# package is pure Python. Its directory is the repository's root, which the pyyaml tool puts on
-# PYTHONPATH.
-alias(
-    name = "pyyaml_row",
-    actual = "@pyyaml//:ci_tools_row.txt",
-    visibility = ["//visibility:public"],
+# PyYAML's yaml package, with its libyaml binding, from the wheel for the target platform's CPU.
+# pyyaml_row's directory is the repository's root, which the pyyaml tool puts on PYTHONPATH.
+linux_tool(
+    name = "pyyaml",
+    repository = "pyyaml",
+    target = "yaml",
 )
 
 linux_tool(

@@ -14,7 +14,8 @@
 #   18.18.6-sami.<date>);
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
-#   release its row file names, whether or not the host holds a yaml of its own;
+#   release its row file names, whether or not the host holds a yaml of its own, with the libyaml
+#   binding of that directory, whose CSafeLoader parses;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
@@ -147,7 +148,12 @@ case $tool in
     [ "$got" = "$release" ] || fail "python3 imported yaml $got, and the row pins $release"
     loaded=$(python3 -c 'import yaml; print(yaml.safe_load("a: [1, 2]"))') || fail "yaml.safe_load failed"
     [ "$loaded" = "{'a': [1, 2]}" ] || fail "yaml.safe_load read 'a: [1, 2]' as $loaded"
-    echo "tools.test.sh $tool: python3 imports yaml $got from $file"
+    # The binding: yaml._yaml loads from the declared directory, built for this python3, and its
+    # CSafeLoader parses what the Python loader does.
+    binding=$(python3 -c 'import yaml, yaml._yaml as c; print(yaml.__with_libyaml__, c.__file__, yaml.load("a: [1, 2]", Loader=yaml.CSafeLoader))' 2>&1) ||
+      fail "python3 $(python3 -c 'import sys; print(sys.version.split()[0])') could not load the declared libyaml binding: $binding"
+    case $binding in "True $PYTHONPATH/yaml/_yaml."*".so {'a': [1, 2]}") ;; *) fail "the libyaml binding answered '$binding', not one loaded from $PYTHONPATH/yaml whose CSafeLoader reads 'a: [1, 2]'" ;; esac
+    echo "tools.test.sh $tool: python3 imports yaml $got from $file, with the libyaml binding ${binding#True }"
     ;;
   quint)
     declared quint >/dev/null

@@ -91,7 +91,10 @@ def legs_needs(counts):
 
 
 def load(text):
-    return yaml.safe_load(text)
+    # libyaml's loader, which the declared PyYAML carries (bazel/tools/defs.bzl's pyyaml tool): this
+    # file parses ci.yaml anew in nearly every check, and with the Python SafeLoader the run took
+    # twice as long (34 s against 18 s on a 16-CPU build pod).
+    return yaml.load(text, Loader=yaml.CSafeLoader)
 
 
 def mutate(*replacements):
