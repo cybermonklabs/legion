@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -123,8 +122,8 @@ const (
 // between its two runs, so the gate reads c1 ambiguous there, not passing, and the server logs the
 // head with the fact "earlier attempts not recorded". Every gate line of ACME-1 names the five
 // heads its read selected, one watch of the keys of the one pull request at its head and one get
-// of each key there; with the two other loops that read a head's record so held off by their
-// leases, the consumers the bucket's stream is asked for at each of those heads, which the test
+// of each key there; with the one other loop that reads a head's record so held off by its lease,
+// the consumers the bucket's stream is asked for at each of those heads, which the test
 // counts on its own NATS connection, are one for each gate read there and as many as the lines
 // name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of ACME-2's, which the
 // gate reads by its ordinary read. The bot's step line counts the heads a listing would have
@@ -162,15 +161,13 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		scenario.Issues[lower], scenario.SameFile[lower] = gateLowerIssue, higher
 	}
 	// Before any pull request is published, so before any read of a head: the map in force, the
-	// leases of the two loops that read a head's record as the gate does, through the settler's
-	// reader, at ACME-1's heads (the check-state settler's of ACME-1 and the CI reconcile's), so
-	// each consumer of a head's keys on the bucket is a gate read's, and the test's own count of
-	// those consumers.
+	// lease of the one other loop that reads a head's record as the gate does, through the
+	// settler's reader, at ACME-1's heads (the check-state settler's of ACME-1), so each consumer
+	// of a head's keys on the bucket is a gate read's, and the test's own count of those consumers.
 	var creates *runtimeConsumerCreates
 	scenario.BeforePublish = func(h *mergeBotRuntime) {
 		storeRuntimeCIChecksMap(h)
 		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
-		holdRuntimeLease(h, cireconcile.Lease)
 		creates = watchRuntimeConsumerCreates(h)
 	}
 	h := startMergeBotRuntime(t, "print", scenario, true)
