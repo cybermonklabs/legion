@@ -18,6 +18,7 @@ EVENT_STORE = [
 go_library(
     name = "listener_lib",
     srcs = [
+        "absence_census.go",
         "api.go",
         "apiauth.go",
         "body_limit.go",
@@ -85,6 +86,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/census",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -318,6 +320,8 @@ go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
     srcs = [
+        "absence_census_live_test.go",
+        "absence_census_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
