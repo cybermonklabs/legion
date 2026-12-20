@@ -296,9 +296,16 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 				issue.run(test.convert)
 			}
 			opener := ":::" + test.typ + "{#" + block + " "
+			// holdsReading looks inside the block alone: a block that holds a reading opens and closes
+			// with a fence one colon longer than the reading's.
 			holdsReading := func(markdown string) bool {
-				at := strings.Index(markdown, opener)
-				return at >= 0 && strings.Contains(markdown[at:], ":::reading{") && strings.Contains(markdown[at:], test.reading)
+				at := strings.Index(markdown, ":"+opener)
+				if at < 0 {
+					return false
+				}
+				body := markdown[at:]
+				end := strings.Index(body, "\n::::\n")
+				return end >= 0 && strings.Contains(body[:end], ":::reading{") && strings.Contains(body[:end], test.reading)
 			}
 			markdown := issue.latest(issue.spec)
 			if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {

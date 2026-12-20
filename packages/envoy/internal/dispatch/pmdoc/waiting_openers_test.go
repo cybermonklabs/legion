@@ -25,8 +25,8 @@ func useWaitingCopy(t *testing.T) {
 // renderer writes it: at the top, in a list item, in a blockquote, and in a typed block, whose own
 // fence the renderer writes one colon longer. It finds none in a plan document's, whose
 // `:::plan_task{` opener holds `ask{`. Under a manifest where poll waits on a person and ask does
-// not, it finds a poll block in each of those places, and neither an ask block nor a plan
-// document.
+// not, it finds a poll block in each of those places and beside a plan task, and neither an ask
+// block nor a plan document.
 func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.T) {
 	type row struct {
 		name, markdown string
@@ -72,6 +72,7 @@ func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.
 		check(t, append(placements("poll"),
 			row{name: "an ask block alone", markdown: ":::ask{#a1}\nShip it?\n:::\n"},
 			row{name: "a plan document", markdown: plan},
+			row{name: "a plan task beside a poll block", markdown: plan + "\n:::poll{#a1}\nShip it?\n:::\n", holdsWaiting: true},
 		))
 	})
 }
@@ -82,8 +83,9 @@ func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.
 // opener may hold no other attribute, and the rendering writes each attribute's default after the
 // id, so the written form with the id alone is the one that ends at the closing brace. No opener
 // stands in the markdown of the same block under a longer id that begins with the id, or of a plan
-// task under the id. Under a manifest where poll waits on a person and ask does not, the same
-// holds of poll blocks, and no opener stands in an ask block's markdown.
+// task under the id, even with no fence before it, as the copies read looks for one. Under a
+// manifest where poll waits on a person and ask does not, the same holds of poll blocks, and no
+// opener stands in an ask block's markdown.
 func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.T) {
 	ids := []string{"q1", "a b", `a"b`, "100%_done", "q:1"}
 	written := func(typeName, id, rest string) string {
@@ -92,8 +94,8 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 	forms := func(typeName, id string) []string {
 		return []string{written(typeName, id, ""), written(typeName, id, ` urgency="med"`)}
 	}
-	// holds reports whether markdown and its rendering each hold an opener of id.
-	holds := func(t *testing.T, markdown, id string) (inWritten, inRendered bool) {
+	// holds reports whether markdown and its rendering each hold an opener of id after fence.
+	holds := func(t *testing.T, markdown, id, fence string) (inWritten, inRendered bool) {
 		t.Helper()
 		tree, err := Parse(markdown)
 		if err != nil {
@@ -104,8 +106,8 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 			t.Fatalf("render %q: %v", markdown, err)
 		}
 		for _, opener := range WaitingOpeners(id) {
-			inWritten = inWritten || strings.Contains(markdown, "::"+opener)
-			inRendered = inRendered || strings.Contains(rendered, "::"+opener)
+			inWritten = inWritten || strings.Contains(markdown, fence+opener)
+			inRendered = inRendered || strings.Contains(rendered, fence+opener)
 		}
 		return inWritten, inRendered
 	}
@@ -113,7 +115,7 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 		t.Helper()
 		for _, id := range ids {
 			for _, markdown := range forms(waiting, id) {
-				if inWritten, inRendered := holds(t, markdown, id); !inWritten || !inRendered {
+				if inWritten, inRendered := holds(t, markdown, id, "::"); !inWritten || !inRendered {
 					t.Errorf("an opener of %q stands in the written %q: %t, and in its rendering: %t; want both", id, markdown, inWritten, inRendered)
 				}
 			}
@@ -122,7 +124,7 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 				refused = append(refused, forms(other, id)...)
 			}
 			for _, markdown := range refused {
-				if inWritten, inRendered := holds(t, markdown, id); inWritten || inRendered {
+				if inWritten, inRendered := holds(t, markdown, id, ""); inWritten || inRendered {
 					t.Errorf("an opener of %q stands in the written %q: %t, and in its rendering: %t; want neither", id, markdown, inWritten, inRendered)
 				}
 			}

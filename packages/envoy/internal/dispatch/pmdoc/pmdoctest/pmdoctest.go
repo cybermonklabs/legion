@@ -68,12 +68,7 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 	return schema
 }
 
-// WaitingCopySchema is the block schema in use with a type of the given name, a copy of the one
-// type that schema makes wait on a person (ask, in the shipped one), waiting on a person in its
-// place and a parent of reading, and the copied type waiting on nobody
-// (pmdoc.WaitingCopySchemaForTest). A code path that finds the blocks that wait on a person by a
-// type name it holds, rather than through the installed manifest (pmdoc.WaitingTypes,
-// pmdoc.TypeWaitsOnPerson), finds the wrong block under it.
+// WaitingCopySchema is pmdoc.WaitingCopySchemaForTest(name), panicking on its error.
 func WaitingCopySchema(name string) pmdoc.BlockSchema {
 	schema, err := pmdoc.WaitingCopySchemaForTest(name)
 	if err != nil {

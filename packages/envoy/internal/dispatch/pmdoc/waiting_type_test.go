@@ -31,7 +31,10 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		replacement json.RawMessage
 		// outsideReading leaves the copy out of the parents of reading.
 		outsideReading bool
-		wantError      string
+		// beforeAsk lists the copy just before ask, and so before reading, where a store lists
+		// ask; the copy is listed last otherwise.
+		beforeAsk bool
+		wantError string
 	}{
 		{name: "same-shape"},
 		{name: "explicit-markdown-default", attribute: "state", property: "markdown", replacement: json.RawMessage(`true`)},
@@ -42,6 +45,7 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		{name: "invalid-in-markdown", attribute: "invalid", property: "markdown", replacement: json.RawMessage(`true`), wantError: `attribute "invalid" must have markdown`},
 		{name: "different-enum-choices", attribute: "state", property: "choices", replacement: json.RawMessage(`["open","answered","archived"]`), wantError: `attribute "state" must have choices`},
 		{name: "outside-reading", outsideReading: true, wantError: `must be a parent of "reading"`},
+		{name: "outside-reading-before-ask", outsideReading: true, beforeAsk: true, wantError: `must be a parent of "reading"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Keep the new field in raw JSON so the test does not need the generated Go field.
@@ -67,7 +71,7 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, typ := range types {
+			for at, typ := range types {
 				if string(typ["name"]) != `"ask"` {
 					continue
 				}
@@ -98,7 +102,11 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 					}
 				}
 				typ["waits_on_person"] = json.RawMessage(`true`)
-				types = append(types, typ)
+				if row.beforeAsk {
+					types = slices.Insert(types, at, typ)
+				} else {
+					types = append(types, typ)
+				}
 				var err error
 				if manifest["types"], err = json.Marshal(types); err != nil {
 					t.Fatal(err)

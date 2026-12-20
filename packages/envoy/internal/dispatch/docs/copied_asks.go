@@ -553,12 +553,7 @@ func copiesStatement(document documentAsks) (string, []any, bool) {
 // (pmdoc.WaitingOpeners), and the block's id once for each pattern.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	for _, blockID := range blockIDs {
-		openers := pmdoc.WaitingOpeners(blockID)
-		if ids == nil {
-			// WaitingOpeners gives every id as many openers as it gives this one.
-			ids, patterns = make([]string, 0, len(openers)*len(blockIDs)), make([]string, 0, len(openers)*len(blockIDs))
-		}
-		for _, opener := range openers {
+		for _, opener := range pmdoc.WaitingOpeners(blockID) {
 			ids = append(ids, blockID)
 			patterns = append(patterns, "%"+likeLiteral(opener)+"%")
 		}

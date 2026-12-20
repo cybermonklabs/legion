@@ -336,8 +336,8 @@ func EmbeddedWaitingTypes() []string {
 	return embedded.waitingOrder
 }
 
-// readingType is the typed block that holds a reading of a decision, which the decisions step
-// writes into a decision block and into a block that waits on a person.
+// readingType is the typed block that holds a reading of a decision, which stands in a decision
+// block and in a block that waits on a person.
 const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
@@ -479,7 +479,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	if _, declared := compiled.types[readingType]; declared {
 		for _, name := range compiled.waitingOrder {
 			if !compiled.admitted[name][readingType] {
-				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, which holds the readings the decisions step writes into its blocks", name, readingType)
+				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, since a reading stands in a block that waits on a person", name, readingType)
 			}
 		}
 	}
