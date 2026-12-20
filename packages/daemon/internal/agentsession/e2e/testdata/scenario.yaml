@@ -38,7 +38,7 @@ rules:
     steps:
       - calls:
           - name: bash
-            input: {command: "echo start >> e2e-dup.marks; sleep 3; echo dup-finished"}
+            input: {command: "echo start >> e2e-dup.marks; sleep 8; echo dup-finished"}
       - text: e2e-dup done
 
   # Recovery: a tool still running, one that exited, and one whose record is lost.
@@ -98,5 +98,5 @@ rules:
       - calls:
           - name: bash
             input: {command: "true step {{step}}"}
-        repeat: 199
+        repeat: 49
       - text: e2e-short-steps done

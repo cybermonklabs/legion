@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
@@ -34,7 +37,8 @@ func startMockModel(t *testing.T, dir string) *mockModel {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary(t, "mockmodel"), "--scenario", scenario, "--listen", "127.0.0.1:0", "--record", m.record)
+	listen := net.JoinHostPort(testport.LoopbackIP().String(), "0")
+	cmd := exec.Command(binary(t, "mockmodel"), "--scenario", scenario, "--listen", listen, "--record", m.record)
 	cmd.Stderr = logFile
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

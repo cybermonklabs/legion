@@ -15,18 +15,17 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
-# The tests each control must fail, and the message their failure must hold. The whole-log control
-# runs TestDriverMemory alone: TestStepOverhead's 200 steps on 200 MiB of history would each read
-# the whole log several times against that mutant, for hours.
+# The tests each control must fail, and the messages their failure must hold, separated by |:
+# the log must hold each one.
 declare -A runs=(
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory$'
-	[driver-reads-whole-log]='^TestDriverMemory$'
+	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 )
 declare -A messages=(
 	[driver-ignores-record]="want the tool's own result"
 	[driver-keeps-history]='an idle session must cost it nothing'
-	[driver-reads-whole-log]='must not grow with the history'
+	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 )
 
 controls=("$@")
@@ -40,7 +39,7 @@ failed=0
 for control in "${controls[@]}"; do
 	patch=$here/controls/$control.patch
 	run=${runs[$control]:?"control $control names no tests to run"}
-	message=${messages[$control]}
+	IFS='|' read -ra wanted <<<"${messages[$control]}"
 	work=$(mktemp -d "${TMPDIR:-/tmp}/harness-control.XXXXXX")
 	replace=()
 	while IFS= read -r file; do
@@ -62,15 +61,23 @@ for control in "${controls[@]}"; do
 		failed=1
 		continue
 	fi
-	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion go test -count=1 -timeout 60m -run "$run" .) >"$work/test.log" 2>&1; then
+	if (cd "$here" && LEGION_HARNESS_E2E_LEGION=$work/legion go test -count=1 -timeout 120m -run "$run" .) >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
-	elif ! grep -qF -- "$message" "$work/test.log"; then
-		echo "control $control: FAILED: $run failed against the mutant, but not with \"$message\" ($work/test.log)"
-		failed=1
-	else
-		echo "control $control: $run failed against the mutant, as it must ($work/test.log):"
-		grep -F -- "$message" "$work/test.log"
+		continue
 	fi
+	missing=()
+	for message in "${wanted[@]}"; do
+		grep -qF -- "$message" "$work/test.log" || missing+=("$message")
+	done
+	if [ "${#missing[@]}" -gt 0 ]; then
+		echo "control $control: FAILED: $run failed against the mutant, but without: ${missing[*]} ($work/test.log)"
+		failed=1
+		continue
+	fi
+	echo "control $control: $run failed against the mutant, as it must ($work/test.log):"
+	for message in "${wanted[@]}"; do
+		grep -F -- "$message" "$work/test.log"
+	done
 done
 exit "$failed"

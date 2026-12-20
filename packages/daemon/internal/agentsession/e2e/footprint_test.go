@@ -29,6 +29,10 @@ const (
 	stepP99Target       = 20 * time.Millisecond
 )
 
+// settleWindow is how long a reading of idle memory watches for its least value: over the Go
+// runtime's two-minute forced collection, after which freed memory goes back to the kernel.
+const settleWindow = 130 * time.Second
+
 // TestDriverMemory (c-footprint): one driver serves 1,000 sessions, each left idle after a turn
 // that leaves 64 KiB of tool output in its log, then 8 turns at once, then sessions with 20, 50
 // and 200 MiB of history behind the same checkpoint. It reports each reading against its target,
@@ -44,17 +48,25 @@ func TestDriverMemory(t *testing.T) {
 		driver := r.proc(r.driverRole())
 
 		r.idleSessions(50)
-		at50 := r.idleMemory(driver)
+		at50 := r.idleMemory(driver, settleWindow)
 		r.idleSessions(950)
-		at1000 := r.idleMemory(driver)
+		at1000 := r.idleMemory(driver, settleWindow)
 		t.Logf("%s: the idle driver holds %s anonymous after 50 sessions and %s after 1,000 (target %s)", m, mib(at50), mib(at1000), mib(driverIdleTarget))
-		// The Go runtime gives freed memory back to the kernel over minutes, so the least idle
-		// reading from here on is the one that tells what the 1,000 sessions left behind.
-		settled := at1000
+		if at1000 > driverIdleTarget {
+			t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
+		}
+		if grew := at1000 - at50; grew > 16<<20 {
+			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
+		}
 
 		busy := r.busyMemory(driver, 8)
+		perTurn := (busy - at1000) / 8
+		t.Logf("%s: with 8 turns running the driver held %s, %s a turn over its idle %s (target %s)", m, mib(busy), mib(perTurn), mib(at1000), mib(driverPerTurnTarget))
+		if perTurn > driverPerTurnTarget {
+			t.Logf("REPORT: over target: a running turn costs the driver %s, above %s", mib(perTurn), mib(driverPerTurnTarget))
+		}
 		if m == apart {
-			exec := anonMemory(t, r.proc("executor").pid())
+			exec := r.idleMemory(r.proc("executor"), 30*time.Second)
 			t.Logf("%s: the idle executor holds %s anonymous (target %s)", m, mib(exec), mib(executorIdleTarget))
 			if exec > executorIdleTarget {
 				t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
@@ -76,21 +88,8 @@ func TestDriverMemory(t *testing.T) {
 			if end.Code != string(event.CodeDone) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
-			after := r.idleMemory(driver)
-			settled = min(settled, after)
+			after := r.idleMemory(driver, 10*time.Second)
 			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
-		}
-
-		perTurn := (busy - settled) / 8
-		t.Logf("%s: with 8 turns running the driver held %s, %s a turn over its settled idle %s (target %s)", m, mib(busy), mib(perTurn), mib(settled), mib(driverPerTurnTarget))
-		if perTurn > driverPerTurnTarget {
-			t.Logf("REPORT: over target: a running turn costs the driver %s, above %s", mib(perTurn), mib(driverPerTurnTarget))
-		}
-		if settled > driverIdleTarget {
-			t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(settled), mib(driverIdleTarget))
-		}
-		if grew := settled - at50; grew > 16<<20 {
-			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 		}
 		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
 			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
@@ -100,13 +99,13 @@ func TestDriverMemory(t *testing.T) {
 
 // TestStepOverhead (c-footprint), in the split mode as the check names it: 1,000 model steps of
 // one turn against a mock model that answers at once, each step calling a tool that ends at once,
-// then 200 steps on a session with 200 MiB of history. It reports the harness's time between the
-// end of one model answer and the next model request at p50 and p99, how much of it starting the
-// tool's process takes (tool_planned to tool_started), and the bytes the driver reads from
-// Postgres per step.
+// then 50 steps on a session with 200 MiB of history. It reports the harness's time between the
+// end of one model answer and the next model request at p50 and p99, its parts, and the bytes
+// the driver reads from Postgres per step.
 //
-// It fails when a step on the long history reads more or takes longer than one on a new session
-// (control: a driver that reads the whole log at each step).
+// It fails when a step on the long history reads more than one on a new session, or when the
+// driver's own part of a step costs more there (control: a driver that reads the whole log at
+// each step).
 func TestStepOverhead(t *testing.T) {
 	r := newRig(t, apart)
 	r.startAll()
@@ -114,38 +113,42 @@ func TestStepOverhead(t *testing.T) {
 	fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
 	t.Logf("1,000 steps on a new session: %s", fresh)
 	long, _ := r.fixture(200)
-	c.load(t, long, r.workDir)
-	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 200)
-	t.Logf("200 steps on 200 MiB of history: %s", deep)
-	for _, s := range []stepStats{fresh, deep} {
-		if s.p99 > stepP99Target {
-			t.Logf("REPORT: over target: p99 step overhead %s, above %s", s.p99, stepP99Target)
-		}
+	if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
+		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
+	}
+	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
+	t.Logf("50 steps on 200 MiB of history: %s", deep)
+	if fresh.p99 > stepP99Target {
+		t.Logf("REPORT: over target: p99 step overhead %s, above %s", fresh.p99, stepP99Target)
 	}
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
 		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
 	}
-	if deep.p50 > 2*fresh.p50+10*time.Millisecond {
-		t.Errorf("a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.p50, fresh.p50)
+	if deep.driverP50 > 2*fresh.driverP50+10*time.Millisecond {
+		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.driverP50, fresh.driverP50)
 	}
 }
 
+// stepStats are the readings of a turn's steps. A step's overhead is from the end of one model
+// answer to the next request; of it, start is tool_planned to tool_started (toolwrap's start and
+// the fenced write), run is tool_started to tool_result (toolwrap's release, the record, the
+// executor's follow and the result write; the tool itself takes about a millisecond), and driver
+// is tool_result to the next request (the driver reading the result and building the request).
 type stepStats struct {
-	steps             int
-	p50, p99          time.Duration
-	startP50, toolP50 time.Duration
-	bytesPerStep      int64
+	steps                       int
+	p50, p99                    time.Duration
+	startP50, runP50, driverP50 time.Duration
+	bytesPerStep                int64
 }
 
 func (s stepStats) String() string {
-	return fmt.Sprintf("%d steps, overhead p50 %s p99 %s (target p99 %s); starting the tool's process p50 %s, the tool's process p50 %s; %d bytes read from Postgres a step",
-		s.steps, s.p50, s.p99, stepP99Target, s.startP50, s.toolP50, s.bytesPerStep)
+	return fmt.Sprintf("%d steps, overhead p50 %s p99 %s (target p99 %s); of a step at p50: the tool's start %s, its run as the executor reports it %s, the driver's part %s; %d bytes read from Postgres a step",
+		s.steps, s.p50, s.p99, stepP99Target, s.startP50, s.runP50, s.driverP50, s.bytesPerStep)
 }
 
-// steps runs prompt's turn on sid, whose model steps the mock model's rule answers, and measures
-// each step: from the end of one answer to the next request, the harness's own time, with the
-// start of the tool's process (tool_planned to tool_started) and its run (tool_started to
-// tool_result) apart. It reads only the turn's own events, from its input on.
+// steps runs prompt's turn on sid, whose model steps the mock model's rule answers, one tool call
+// a step but the last, and measures each step as stepStats says, from the turn's own events. The
+// log's times are the database's clock_timestamp() and the mock's its time.Now(), on one host.
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
 	t := r.t
 	t.Helper()
@@ -168,7 +171,7 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	for _, ev := range ofKind(evs, event.KindToolPlanned) {
 		planned[decode[event.ToolPlanned](t, ev).CallID] = ev.At
 	}
-	var start, tool []time.Duration
+	var start, run, driver []time.Duration
 	for _, ev := range ofKind(evs, event.KindToolStarted) {
 		call := decode[event.ToolStarted](t, ev).CallID
 		started[call] = ev.At
@@ -176,10 +179,15 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 			start = append(start, ev.At.Sub(at))
 		}
 	}
-	for _, ev := range ofKind(evs, event.KindToolResult) {
+	results := ofKind(evs, event.KindToolResult)
+	if len(results) != want-1 {
+		t.Fatalf("the turn holds %d tool results, want one for each of its %d steps but the last", len(results), want)
+	}
+	for k, ev := range results {
 		if at, ok := started[decode[event.ToolResult](t, ev).CallID]; ok {
-			tool = append(tool, ev.At.Sub(at))
+			run = append(run, ev.At.Sub(at))
 		}
+		driver = append(driver, reqs[k+1].Received.Sub(ev.At))
 	}
 	var gaps []time.Duration
 	for i := range len(reqs) - 1 {
@@ -187,7 +195,8 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	}
 	return stepStats{
 		steps: len(reqs), p50: percentile(gaps, 50), p99: percentile(gaps, 99),
-		startP50: percentile(start, 50), toolP50: percentile(tool, 50), bytesPerStep: read / int64(len(reqs)),
+		startP50: percentile(start, 50), runP50: percentile(run, 50), driverP50: percentile(driver, 50),
+		bytesPerStep: read / int64(len(reqs)),
 	}
 }
 
@@ -255,18 +264,16 @@ func (r *rig) quickTurn(text string) error {
 	return nil
 }
 
-// idleMemory waits until the driver holds no lease, then reads its anonymous memory: the least of
-// a few readings over two seconds, since the Go runtime hands freed memory back to the kernel in
-// the background.
-func (r *rig) idleMemory(p *proc) int64 {
+// idleMemory waits until no session's lease is held, then reads p's anonymous memory once a second
+// for window and answers the least reading, since the Go runtime hands freed memory back to the
+// kernel in the background.
+func (r *rig) idleMemory(p *proc, window time.Duration) int64 {
 	r.t.Helper()
 	testwait.Eventually(r.t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
-	least := int64(-1)
-	for range 5 {
-		time.Sleep(500 * time.Millisecond)
-		if n := anonMemory(r.t, p.pid()); least < 0 || n < least {
-			least = n
-		}
+	least := anonMemory(r.t, p.pid())
+	for end := time.Now().Add(window); time.Now().Before(end); {
+		time.Sleep(time.Second)
+		least = min(least, anonMemory(r.t, p.pid()))
 	}
 	return least
 }

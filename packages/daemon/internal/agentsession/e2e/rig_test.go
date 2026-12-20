@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -96,10 +97,14 @@ const (
 
 var modes = []mode{together, apart}
 
-// forEachMode runs test once in each mode.
+// forEachMode runs test once in each mode, the two at once: each has its own database, ports and
+// processes.
 func forEachMode(t *testing.T, test func(t *testing.T, m mode)) {
 	for _, m := range modes {
-		t.Run(string(m), func(t *testing.T) { test(t, m) })
+		t.Run(string(m), func(t *testing.T) {
+			t.Parallel()
+			test(t, m)
+		})
 	}
 }
 
@@ -205,7 +210,7 @@ func (r *rig) file(name, content string) string {
 // freeAddr is a loopback address with a port nothing listens on now.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,14 +235,6 @@ func (r *rig) driverRole() string {
 		return "run"
 	}
 	return "driver"
-}
-
-// executorRole is the process that runs tools.
-func (r *rig) executorRole() string {
-	if r.mode == together {
-		return "run"
-	}
-	return "executor"
 }
 
 // startAll starts the harness's processes and waits until clients can reach it.
@@ -588,7 +585,7 @@ func newCountingProxy(t *testing.T, dsn string) *countingProxy {
 		t.Fatal(err)
 	}
 	upstream := parsed.Host
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

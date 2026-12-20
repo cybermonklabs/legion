@@ -93,6 +93,9 @@ func TestATurnWithBashReadEditAndASubagent(t *testing.T) {
 		if second.Code != event.CodeDone || !containsSeq(second.InputSeqs, wake.Seq) {
 			t.Errorf("the parent's second turn %+v, want done and taking the child's end %d", second, wake.Seq)
 		}
+		testwait.Eventually(t, "the client to get the turn_ended notification of the turn no prompt waited for", func() bool {
+			return c.gotTurnEnded(sid, 2)
+		})
 		if got := r.model.forRule(t, "child-end"); len(got) != 1 {
 			t.Errorf("the model answered the child's end %d times, want once", len(got))
 		}
@@ -112,6 +115,9 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 		r.waitEvent(sid, "the turn's tool to start", event.KindToolStarted, nil)
 		second := r.dial().prompt(sid, text, id)
 		again := c.submit(t, sid, text, id)
+		if n := len(ofKind(r.events(sid), event.KindToolResult)); n != 0 {
+			t.Fatalf("the turn's tool had ended (%d results) when the repeats were in: they must land while the turn runs", n)
+		}
 		one, two := first.wait(t, time.Minute), second.wait(t, time.Minute)
 
 		evs := r.events(sid)

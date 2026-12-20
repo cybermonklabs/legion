@@ -42,5 +42,8 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
+| [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
+
+The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

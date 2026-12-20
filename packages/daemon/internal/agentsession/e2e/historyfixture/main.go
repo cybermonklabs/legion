@@ -1,19 +1,21 @@
 // Command historyfixture writes a harness session with a long history into a harness log, for
 // tests and trials of resume, memory and step cost:
 //
-//	go run ./packages/daemon/internal/agentsession/e2e/historyfixture --dsn-file F --mib N
+//	go run ./packages/daemon/internal/agentsession/e2e/historyfixture --dsn-file F --mib N [--executor-id ID --dir D]
 //
 // It prints the new session's id on standard output and what it wrote on standard error. Its
 // history is --mib MiB of what the log holds of it: event bodies, raw provider output and tool
-// output chunks. The session is a root of the agent --agent, idle, with no lease: closed turns of
-// a bash call and its output, a soft checkpoint each --checkpoint-mib of history, and after the
-// newest checkpoint one more turn. Every checkpoint has the same summary, and the core state it
-// holds covers the same number of turns, so sessions of any size resume from a checkpoint and tail
-// of the same size.
+// output chunks. The session is a root of the agent --agent, idle, with no lease, and with the
+// workspace D on executor ID when --executor-id names one: closed turns of a bash call and its
+// output, a soft checkpoint each --checkpoint-mib of history, and after the newest checkpoint one
+// more turn. Every checkpoint has the same summary, and the core state it holds covers the same
+// number of turns, so sessions of any size resume from a checkpoint and tail of the same size.
 //
-// It writes as the harness does: through the log's own writes, under a lease it takes, with the
+// It writes the log's events through the log's own writes, under a lease it takes, with the
 // core's Step deciding each write from the events before it, so the core state of each checkpoint
-// is the one a driver would have saved.
+// is the one a driver would have saved. Unlike a driver's, its checkpoints carry no window head
+// and the session opens with no open checkpoint, so a driver that resumes it builds its requests'
+// head from the agent definition as it is then.
 package main
 
 import (

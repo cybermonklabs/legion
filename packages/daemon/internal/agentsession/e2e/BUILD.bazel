@@ -1,5 +1,12 @@
 load("//bazel/controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# The long tests, each a part of its own with a deadline of its own.
+# keep
+STEP_TESTS = ["TestStepOverhead"]
+
+# keep
+MEMORY_TESTS = ["TestDriverMemory"]
 
 go_test(
     name = "e2e_test",
@@ -12,14 +19,17 @@ go_test(
         "smoke_test.go",
         "turn_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(STEP_TESTS + MEMORY_TESTS),
+    ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = glob(["testdata/**"]) + [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/internal/agentsession/e2e/historyfixture",
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
     ],  # keep
-    # TestStepOverhead's 1,200 model steps each start a tool under legion harness toolwrap.
-    deadline = 3600,  # keep
+    deadline = 900,  # keep
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
         "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
@@ -33,12 +43,37 @@ go_test(
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# 1,050 model steps, each starting a tool under legion harness toolwrap: 2,300 s on a loaded pod.
+# keep
+go_test_part(
+    name = "e2e_steps_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(STEP_TESTS),
+    ],
+    deadline = 4200,
+)
+
+# 1,000 sessions and three history fixtures in each mode, the two modes at once.
+# keep
+go_test_part(
+    name = "e2e_memory_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(MEMORY_TESTS),
+    ],
+    deadline = 2400,
 )
 
 # The control patches controls.sh runs against the driver, each applied to a copy of the driver

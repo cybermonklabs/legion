@@ -239,6 +239,18 @@ func (c *client) HandleExtensionMethod(_ context.Context, method string, params 
 	return nil, nil
 }
 
+// gotTurnEnded reports whether the client got the Legion turn_ended notification of sid's turn.
+func (c *client) gotTurnEnded(sid uuid.UUID, turn int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, end := range c.ends {
+		if end.SessionID == sid.String() && end.Turn == turn {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
 }
