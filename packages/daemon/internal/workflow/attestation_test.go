@@ -1415,8 +1415,9 @@ func TestARejectedReviewOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 // C reviews A alone, and A's own pull request merged. A maintainer requests changes on C's review,
 // and C's reviewer then completes naming no task. A request for changes on GitHub decides nothing of
 // work on main (INFRA-3570 spec v135, "A review round", as LEGION ruled at 2026-12-20 12:06:10Z): the
-// completion records no defect and A is not returned, and C's round waits as a round of work not on
-// main does, its reviewer told once. The control is the test above, whose reviewer names A.
+// completion records no defect and A is not returned. A's work is on main, so C's report decides its
+// step (LEGION 18:41Z): C's pass moves it on to its merge's gate, waiting for attestation, and its
+// reviewer is told once. The control is the test above, whose reviewer names A.
 //
 // The fault it catches is a request for changes on GitHub read as the failure of work on main, under
 // which the request alone records a defect of A.
@@ -1439,8 +1440,8 @@ func TestARequestForChangesOfMergedWorkRecordsNoDefect(t *testing.T) {
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("A after the request and the completion = %+v, want it passed and not returned", a)
 	}
-	if c := tasks["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait == record.StepWaitAttestation {
-		t.Fatalf("C after its reviewer's completion naming no task = %+v, want it running at its review, its round waiting", c)
+	if c := tasks["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitAttestation {
+		t.Fatalf("C after its reviewer's completion naming no task = %+v, want its pass waiting at its merge's gate for attestation", c)
 	}
 	if messages := attestationMessages(t, f.pool, f.issue.Key); len(messages) != 1 || !strings.Contains(messages[0].Body, "is already on main") {
 		t.Fatalf("the messages = %+v, want one to C's reviewer that the work is on main", messages)
