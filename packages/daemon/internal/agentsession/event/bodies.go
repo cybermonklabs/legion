@@ -136,9 +136,16 @@ type CancelRequested struct {
 	DeliveryID string `json:"delivery_id"`
 }
 
-// CompactionFailed is the body of KindCompactionFailed: the driver's compaction by Method failed
-// for Reason, after spending Usage.
+// CompactionFailed is the body of KindCompactionFailed, written once when no method of Order
+// produced a checkpoint: each method's attempt, and what they spent together.
 type CompactionFailed struct {
+	Order    []Method  `json:"order"`
+	Attempts []Attempt `json:"attempts"`
+	Usage    Usage     `json:"usage"`
+}
+
+// Attempt is one compaction method that fell through, why, and what it spent.
+type Attempt struct {
 	Method Method `json:"method"`
 	Reason string `json:"reason"`
 	Usage  Usage  `json:"usage"`
@@ -225,6 +232,8 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
+	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	Attempts []Attempt `json:"attempts,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the

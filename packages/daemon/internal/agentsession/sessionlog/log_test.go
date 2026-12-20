@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"slices"
@@ -502,6 +503,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		history   = 200 << 20
@@ -782,6 +786,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return now
 	}
+	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
+	// notification restarted would never run.
+	stop := make(chan struct{})
+	var chatter sync.WaitGroup
+	chatter.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+				t.Errorf("chatter: %v", err)
+				return
+			}
+		}
+	})
 	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
 		if id != third {
 			return false
@@ -791,6 +812,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+	close(stop)
+	chatter.Wait()
 
 	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
@@ -825,5 +848,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil || unfinished {
+		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
 	}
 }
