@@ -72,7 +72,8 @@ def guardSettle (st : Stepping) : Stepping :=
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
 def guardStep (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardSettle st) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardSettle st) none))))) none
   (st.s, st.effects)
 
 /-! ## The states -/

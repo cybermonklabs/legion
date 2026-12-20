@@ -51,7 +51,8 @@ def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))) none
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/

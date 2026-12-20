@@ -80,7 +80,8 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
 def plant (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (oldSettleAttestations st) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (oldSettleAttestations st) none))))) none
   (st.s, st.effects)
 
 def taskIn (s : State) (id : String) : Task := (taskOf s.tasks id).1
