@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts b/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
+index 04863df93d..6a3ee409fc 100644
+--- a/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
++++ b/packages/dispatch/e2e/inbox-thread-parity-snapshot.ts
+@@ -420,13 +420,6 @@ async function watchThreadSurface(
+                 stages?.pane === true
+                   ? "the pane draws no result, fall-back, document or words of its own"
+                   : "the selected result is not drawn";
+-            else if (
+-              stages?.pane === true &&
+-              pane.querySelector(
+-                "article.dispatch-doc:not([data-document-drawn]):not([hidden])"
+-              ) !== null
+-            )
+-              state.waiting = "the pane's document stands undrawn, its editor not yet built";
+             else if (
+               (stages?.pane === true ? [pane] : results).some((result) =>
+                 result.querySelector("[data-markdown-pending]")
