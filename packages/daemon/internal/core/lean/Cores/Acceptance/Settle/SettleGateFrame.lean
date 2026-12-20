@@ -41,13 +41,15 @@ def w0 : AgentWaiter :=
   { generation := 0, task := "o", place := 1, role := Implementer, claim := "c", agent := "a", claimAgent := "a",
     since := 1, episode := 3, childrenHeld := false, start := default }
 
-/-- `gateCase` with an issue key and owner, a read of `m`'s own head `h` standing, `o` waiting for its agent with its
-held start `w0`, the allocator at 3. -/
+/-- `gateCase` with an issue key and owner, `m` passed at no commit with a read of its joined head `h` standing, its
+row completed at no commit, `o` waiting for its agent with its held start `w0`, the allocator at 3. -/
 def gateBase : Stepping :=
   { gateCase with
     s.issue := "L-7", s.owner := "L-1/architect", s.agentWaiters := [w0], s.lastEffect := 3,
+    s.rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }],
     s.tasks := [{ gateCase.s.tasks.getD 0 default with
-        joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true },
+        passedHead := "", joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }],
+        readComparedKnown := true },
       { gateCase.s.tasks.getD 1 default with wait := WaitAgent }] }
 
 /-- Controls: the copy's settle of the attestations is the identity at `gateBase`: `m` moves on by the rule, the gate

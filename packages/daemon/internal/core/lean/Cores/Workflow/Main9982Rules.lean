@@ -84,13 +84,13 @@ theorem answers_only_compared : AnswersOnlyCompared readLacksInput passedHeadCur
   · unfold passedHeadCurrent
     simp [hr]
 
-/-- Where the read of `t`'s own head did not compare the inputs `t` needs now, `t`'s needs are done and its step has
-run, the read of its head is due again (`ReadDue`): the rounds and the merge's gate ask it (`queue_reads`), where the
-copy before read the old answer as lacking an input and returned `t` (main's `queueAttestationRead`,
-`workflow/attestation.go:1009-1012`). -/
+/-- Where the read of `t`'s own head did not compare the inputs `t` needs now, `t`'s needs are done, its step has
+run and it passed at a commit, the read of its head is due again (`ReadDue`): the rounds and the merge's gate ask it
+(`queue_reads`), where the copy before read the old answer as lacking an input and returned `t` (main's
+`queueAttestationRead`, `workflow/attestation.go:1009-1012`). -/
 theorem uncompared_read_due {s : State} {t : Task} (h : ¬ ComparedNow s t) (hd : inputsDone s.tasks t = true)
-    (hr : (latestRunAt s.runs t.id t.«at»).2 = true) : ReadDue s t :=
-  ⟨hd, readStands_false_of h, hr⟩
+    (hr : (latestRunAt s.runs t.id t.«at»).2 = true) (hh : t.passedHead ≠ "") : ReadDue s t :=
+  ⟨hd, readStands_false_of h, hr, hh⟩
 
 /-! ## Row 15: completion inputs leave out `read:<task>` -/
 
@@ -205,7 +205,7 @@ theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
   intro st ti h
   rw [mergeAttested_reads]
   dsimp only
-  rw [if_pos h]
+  rw [if_pos (by rw [h]; rfl)]
 
 /-! ## Row 12: nobody is told that merged work failed -/
 

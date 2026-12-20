@@ -26,17 +26,17 @@ On b66fed97 the plant's run from (b1) looped and did not stall: the stale-eviden
 2026-12-18 07:39Z) rejoined `c` after each fresh fail, so every state of the loop had a next move and that module
 witnessed the loop (`round1`, `round2`, `each_round_has_a_move`). #10082's settle has no stale-evidence rerun
 (`Step.lean:469-509` rejoins a waiting attester only where its row failed or its join is stale), so the report's
-settle leaves `c` waiting at its merge's gate with its read due, never in the loop's rejoined state (`Rejoined 1`):
-those theorems are dropped, and the run stalls, as on the copy before the rerun. The facts are row8-check.md's from
-case (b1) (`b1`, its fixture with the running steps known and `c`'s reviewer's run open): the reviewer's report
-(`acts1`), then the read's answer the first fact asks (`acts2`, main's rule E1, `EngineWrite.readAnswer`), each closed
-by `Settle` and `AgentAvailable`.
+settle leaves `c` waiting at its merge's gate, never in the loop's rejoined state (`Rejoined 1`): those theorems are
+dropped, and the run stalls, as on the copy before the rerun. `c` implements nothing, so it passed its review at no
+commit: its gate asks no read of its head (`mergeAttested`, LEGION 2026-12-20 18:32Z) and none is due (M4 bound, 20:40Z),
+so the stall comes at the first fact. The fact is row8-check.md's from case (b1) (`b1`, its fixture with the running
+steps known and `c`'s reviewer's run open): the reviewer's report (`acts1`), closed by `Settle` and `AgentAvailable`.
 
-- `planted1_waits`: s2's rule on the reviewer's report writes the fail of `a` and leaves `c` waiting for attestation,
-  its read due (M4); the state keeps `Inv` and `Kept`.
-- `refutes : ¬ FactKeepsProgress stepWith`: from `planted1`, the read's answer leaves `c` open with no next move
-  (`stuck`). `run_refutes : ¬ RunKeepsProgress stepWith`: the same over the run of both facts from `b1`.
-- `planted2_staleOwnEvidence`: the stall is the configuration of the SHARED stall `StaleOwnEvidence`
+- `planted1_stuck`: s2's rule on the reviewer's report writes the fail of `a` and leaves `c` open, waiting for
+  attestation at its gate with no next move; the state keeps `Inv` and `Kept`.
+- `refutes : ¬ FactKeepsProgress stepWith`: from `b1`, the reviewer's report leaves `c` open with no next move.
+  `run_refutes : ¬ RunKeepsProgress stepWith`: the same over the run of that fact from `b1`.
+- `planted1_staleOwnEvidence`: the stall is the configuration of the SHARED stall `StaleOwnEvidence`
   (`ProgressClose.lean`; after-cutover PR: stale evidence): `c`'s own evidence for `a` is the fail the planted rule
   wrote, at `a`'s current passed head, and #10082 never runs `c`'s review again for it. The plant leads into it: the
   copy writes no such fail (`control_reviewRoundOpen`).
@@ -454,23 +454,8 @@ def reported : Event := NewReport 200 reviewerReport
 /-- The first fact: the reviewer's report; then its close. -/
 def acts1 : List Act := [.event reported]
 
-/-- What the read of `c`'s head that the first fact asks answers: `a` at `a1` and `c`'s own head `c1`. -/
-def answer : List Input := [{ key := "a", head := "a1" }, { key := "head:c", head := "c1" }]
-
-/-- The digest of the inputs the read of `c1` compared, which the engine writes beside its answer (`readKey`). -/
-def digest : String := "digest-c"
-
-/-- The engine's write of the read's answer into `c` (E1, `answeredTask`). -/
-def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 default) answer digest)
-
-/-- The second fact: the read's answer; then its close. -/
-def acts2 (s : State) : List Act := [.write (readOf s)]
-
 /-- The state the first fact leaves with the plant. -/
 def planted1 : State := factOf stepWith b1 acts1 210 [] []
-
-/-- The state the second fact leaves with the plant. -/
-def planted2 : State := factOf stepWith planted1 (acts2 planted1) 300 [] []
 
 /-- The first fact with the copy's step. -/
 def copied1 : State := factOf step b1 acts1 210 [] []
@@ -507,60 +492,42 @@ theorem acts1_copy : FactActs step 210 [] [] b1 [] acts1 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- s2's rule on the first fact: the report writes a fail of `a`, whose own pull request merged to main, from `c`'s
-own row's approval; `a` is not returned (`revocable`) and stands as on main (finished); `c` waits for attestation, its
-reviewer's run ends, and the reads of `c`'s head and of `a`'s are asked, so `c` has a next move after the first fact
-(M4), and the state keeps `Inv` and `Kept`. -/
-theorem planted1_waits (reaches : Notice → Prop) :
-    (stepWith b1 reported).2.map (·.kind) = [EffectEndStep, EffectReadInputs, EffectReadInputs] ∧
+own row's approval; `a` is not returned (`revocable`) and stands as on main (finished); `c`'s reviewer's run ends and
+`a`'s read is asked. `c` implements nothing and passed its review at no commit, so no read of its head is asked and
+none is due: `c` is open, waits for attestation at its gate, and has no next move, whatever notices reach. Its gate
+needs a pass of `a` by `c`, and `c`'s evidence holds a fail of `a` that no rule of #10082 returns, rejoins or tells.
+The state keeps `Inv` and `Kept`. -/
+theorem planted1_stuck (reaches : Notice → Prop) :
+    (stepWith b1 reported).2.map (·.kind) = [EffectEndStep, EffectReadInputs] ∧
       planted1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictFail)] ∧
-      Finished (planted1.tasks.getD 0 default) = true ∧
-      (planted1.tasks.getD 1 default).wait = WaitAttestation ∧ Inv planted1 ∧ Progress.Kept planted1 ∧
-      NextMove reaches planted1 (planted1.tasks.getD 1 default) :=
-  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by unfold planted1; inv_dec rank,
-    by decide +kernel, .read (by decide +kernel) (by decide +kernel)⟩
+      Finished (planted1.tasks.getD 0 default) = true ∧ Inv planted1 ∧ Progress.Kept planted1 ∧
+      planted1.outOfWorkflow = false ∧ planted1.tasks.getD 1 default ∈ planted1.tasks ∧
+      Finished (planted1.tasks.getD 1 default) = false ∧
+      (planted1.tasks.getD 1 default).id = "c" ∧ (planted1.tasks.getD 1 default).wait = WaitAttestation ∧
+      ¬ NextMove reaches planted1 (planted1.tasks.getD 1 default) :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by unfold planted1; inv_dec rank, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
-/-- The read's answer is a write of the engine of a read due that its guard takes (`ReadAnswerOK`: of `c`'s joined
-head, the join ready, the answer `a` at the head the read expects and `c`'s own head, the pull request at the joined
-head), which leaves the loader's contract, no hold and the running steps as they were. -/
-theorem acts2_plant : FactActs stepWith 300 [] [] planted1 [] (acts2 planted1) := by
-  refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
-
-/-- With the plant, after the read's answer `c` is open and has no next move, whatever notices reach: it waits for
-attestation, so it is neither idle nor waiting for its agent or a join; the read of its head stands, so none is due;
-`a`, its one input and the other task, stands as on main, and no other task attests. Its gate needs a pass of `a` by
-`c`, and `c`'s evidence holds a fail of `a` that no rule of #10082 returns, rejoins or tells. -/
-theorem stuck (reaches : Notice → Prop) :
-    planted2.outOfWorkflow = false ∧ planted2.tasks.getD 1 default ∈ planted2.tasks ∧
-      Finished (planted2.tasks.getD 1 default) = false ∧
-      (planted2.tasks.getD 1 default).id = "c" ∧ (planted2.tasks.getD 1 default).wait = WaitAttestation ∧
-      ¬ NextMove reaches planted2 (planted2.tasks.getD 1 default) := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
-  exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
-/-- Row 8's linked rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): the read's answer, one fact
-from the state the reviewer's report left, which keeps the invariant and `Kept`, leaves `c` with no next move. -/
+/-- Row 8's linked rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): the reviewer's report, one
+fact from `b1`, which keeps the invariant and `Kept`, leaves `c` with no next move. -/
 theorem refutes : ¬ FactKeepsProgress stepWith := by
-  obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  obtain ⟨-, -, -, -, hI, hK, -⟩ := planted1_waits (fun _ => True)
-  exact refute_of hI hK acts2_plant hout hm hf hn
+  obtain ⟨-, -, -, -, -, hout, hm, hf, -, -, hn⟩ := planted1_stuck (fun _ => True)
+  exact refute_of b1_inv b1_kept acts1_plant hout hm hf hn
 
-/-- The same over the run of row8-check.md's two facts from case (b1), which keeps the invariant and `Kept`: the
-reviewer's report, then the read's answer (`RunKeepsProgress`, `ProgressStated.lean`). -/
+/-- The same over the run of row8-check.md's first fact from case (b1), which keeps the invariant and `Kept`: the
+reviewer's report (`RunKeepsProgress`, `ProgressStated.lean`). -/
 theorem run_refutes : ¬ RunKeepsProgress stepWith := by
   intro h
-  obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact hn (h (fun _ => True) b1 [(acts1, 210, [], []), (acts2 planted1, 300, [], [])] (invL_of b1_inv) b1_kept
-    ⟨factActsL_of acts1_plant, factActsL_of acts2_plant, trivial⟩ 2 (by decide) (by decide) (fun _ _ _ => trivial)
-    hout _ ⟨hm, hf⟩)
+  obtain ⟨-, -, -, -, -, hout, hm, hf, -, -, hn⟩ := planted1_stuck (fun _ => True)
+  exact hn (h (fun _ => True) b1 [(acts1, 210, [], [])] (invL_of b1_inv) b1_kept
+    ⟨factActsL_of acts1_plant, trivial⟩ 1 (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
 
 /-- The planted stall is the configuration of the SHARED stall `StaleOwnEvidence` (`ProgressClose.lean`): `c`, open,
 waiting at its gate, implements nothing and is not on main, `a` passed at a recorded head, and `c`'s own evidence for
 `a` is a fail at `a`'s current passed head (`FailAtHead`). #10082's settle never runs `c`'s review again for it (the
 stale-evidence rerun is absent); s2's rule is what writes that fail. -/
-theorem planted2_staleOwnEvidence : Close.StaleOwnEvidence planted2 := by decide +kernel
+theorem planted1_staleOwnEvidence : Close.StaleOwnEvidence planted1 := by decide +kernel
 
 /-- The control, restated for #10082: the copy's step (row 8 fixed) meets the first fact's contract; on the reviewer's
 report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role message), opens
@@ -584,11 +551,11 @@ theorem control_reviewRoundOpen :
 /-- info: 'Workflow.Faults.ProgressLinkedRejection.run_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_refutes
 /--
-info: 'Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence' depends on axioms: [propext,
+info: 'Workflow.Faults.ProgressLinkedRejection.planted1_staleOwnEvidence' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms planted2_staleOwnEvidence
+#guard_msgs in #print axioms planted1_staleOwnEvidence
 /--
 info: 'Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen' depends on axioms: [propext,
  Classical.choice,

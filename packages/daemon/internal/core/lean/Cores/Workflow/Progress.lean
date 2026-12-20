@@ -29,7 +29,11 @@ lemmas, `ProgressRelease.lean`):
   or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
   no move (Main, 2026-12-19): the close's last `AgentAvailable` leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
-- M4 `read`: the read of its own head is due (R24).
+- M4 `read`: the read of its own head is due (R24), and that head can stand: the task passed at a commit (`ReadDue`;
+  LEGION 2026-12-20 20:40Z, bound as M3 is). A read of an empty head never stands, so it is no move. The hollow case, a
+  task that implements nothing passed at no commit and a tester needs it, has a real move instead: the finish asks no
+  read of a task that passed at no commit and makes it done on its join and attestation alone (`finishPass`,
+  `mergeAttested`; `Faults.EmptyPassJoin.finish_empty_done`).
 - M5 `join`: its join is asked (R8, R24).
 - M6 `waitsOn`: it waits for another open task's milestone (R7, R24), and that task can move. `NextMove` is inductive,
   so a chain of waits is finite: a cycle has no next move (R29: "complete event waits have no cycle").
@@ -244,7 +248,7 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       NextMove reaches s t
   /-- M3 -/
   | report {t : Task} : Idle t → ReportOwed s t → NextMove reaches s t
-  /-- M4 -/
+  /-- M4, bound to a head that can stand (`ReadDue`: the task passed at a commit). -/
   | read {t : Task} : Attesting t → ReadDue s t → NextMove reaches s t
   /-- M5 -/
   | join {t : Task} : t.state = TaskRunning → t.wait = WaitJoin → NextMove reaches s t

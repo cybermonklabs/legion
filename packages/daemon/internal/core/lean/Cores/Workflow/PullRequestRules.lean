@@ -173,10 +173,18 @@ def atMerge (s : State) (t : Core.Time) (p : PullRequestEvent) (T : Task) : Stat
 
 /-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
 of a task that stands as on main (`StandsOnMain`), its rulings of 2026-12-18 15:40Z, 16:29Z, 17:48Z and 20:12Z on
-a pull request that can change no more, and its rule 2 at a task's merge (`atMerge`). -/
+a pull request that can change no more, its rule 2 at a task's merge (`atMerge`), and R13's merge with nothing of its
+own to merge (LEGION 2026-12-20 17:31Z): the merge of a pull request the issue links finishes the merge of the task it
+names, where that task has nothing left to merge (`mergeFinishes`, `finishMerge`). -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
-  -- "changes nothing where p is not Own"
-  if p.own = false then (s, [])
+  -- "changes nothing where p is not Own", but a linked merge that finishes a merge with nothing left to merge
+  if p.own = false then
+    let (ti, found) := taskIndex s.tasks p.task
+    if !found || p.pullRequest.state != PullRequestMerged || !mergeFinishes s (s.tasks.getD ti default) then (s, [])
+    else
+      let st := finishMerge { s := { s with movedAt := t }, effects := [], «at» := t } ti
+        { repo := p.pullRequest.repo, number := p.pullRequest.number }
+      (st.s, st.effects)
   else match namedTask s p with
     -- no task p.Task names: "Anything else changes nothing more"
     | none => (recorded s p, [])

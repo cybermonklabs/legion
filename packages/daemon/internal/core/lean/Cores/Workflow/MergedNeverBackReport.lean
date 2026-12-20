@@ -131,6 +131,9 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (settleRound st (Case.index s r) row before at' c n w)
+  | finishMerge {st : Stepping} (merge : PullRequestKey) :
+      (r.role == Merger && mergeFinishes st.s (st.s.tasks.getD (Case.index s r) default)) = true → C5Reach.Pre s t r st →
+      MReach s t r (finishMerge st (Case.index s r) merge)
   | plain {st : Stepping} (f : Effect) : Quiet f → MReach s t r st → MReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : MReach s t r a → MReach s t r b →
       MReach s t r (if p then a else b)
@@ -219,6 +222,7 @@ elab "mreach_step" : tactic => do
     | some ``Workflow.moveOn, false => `(tactic| apply MReach.moveOn)
     | some ``Workflow.returnWork, false => `(tactic| apply MReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply MReach.settleRound)
+    | some ``Workflow.finishMerge, false => `(tactic| apply MReach.finishMerge)
     | _, false => `(tactic| apply MReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -293,6 +297,7 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | (apply C5Reach.Pre.base'; rfl)
     | exact moves_of_one g3 ‹_› (by decide)
     | exact moves_of_two g3 ‹_› (by decide) (by decide)
+    | assumption
     | skip
   all_goals exact notMerged_of_fail hR fc ‹_› ‹_›
 
@@ -388,6 +393,9 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl
+  | finishMerge merge hcond hp =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+    exact KeepsMerged.finishMerge (pre_keeps hc.1 hp) (C5Reach.mergeFinishes_facts hcond.2).1
   | ite _ _ iha ihb =>
     split
     · exact iha
@@ -475,7 +483,13 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
   simp only [Id.run_pure, Id.run_bind]
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    exact mout_same hN []
+    split
+    · exact mout_same hN []
+    · rename_i hcnd
+      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false] at hcnd
+      exact mout_keeps (t := t) (KeepsMerged.finishMerge (KeepsMerged.mk (x := { s, effects := [], «at» := t })
+        (S := { s with movedAt := t }) (E := []) (t := t) (KeepsMerged.refl _ hN) rfl)
+        (C5Reach.mergeFinishes_facts hcnd.2).1)
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true

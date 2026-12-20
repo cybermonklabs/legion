@@ -63,7 +63,8 @@ theorem onMainFacts_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
 it, with the loader's ancestry fact only where `a`'s task holds it at the same passed head (the fact falls where the
 pass records a new passed head, `passAttested`, ProgressProof's control_flag_outlives_head, LEGION 20:47Z MNB-F), not
 passed where it merges, not waiting for its attestation at a merge, and, where it merges and is verifying or done, so
-in `a` or on main by its own pull request. -/
+in `a`, on main by its own pull request, or with no pull request of its own in `a` where no link holds `a`'s close and
+none closed unmerged (the merge's finish, `finishMerge`). -/
 def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
     (onMainByOwnPullRequest T = onMainByOwnPullRequest (a.tasks.getD i default) ∧
@@ -73,7 +74,8 @@ def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
     (merges T = true → T.state ≠ TaskPassed) ∧
     (T.wait = WaitAttestation → (stepAt T T.«at»).1.phase ≠ Merging) ∧
     (merges T = true → isDone T = true →
-      isDone (a.tasks.getD i default) = true ∨ onMainByOwnPullRequest T = true)
+      isDone (a.tasks.getD i default) = true ∨ onMainByOwnPullRequest T = true ∨
+        (a.tasks.getD i default).pullState = "" ∧ a.closeHeld = false ∧ a.linkedClosed = false)
 
 theorem merges_of_shape {T T' : Task} (h : shape T' = shape T) : merges T' = merges T := by
   unfold merges; rw [(shape_eq h).2.2]
@@ -110,9 +112,10 @@ theorem TaskMain.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T)
   refine ⟨hsh.trans hT.1, hT.facts hps, hpm.trans hT.2.2.1, fun hm => ?_, fun hwt => ?_, fun hm hd => ?_⟩
   · rw [hst]; exact hT.2.2.2.1 (by rwa [merges_of_shape hsh] at hm)
   · rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
-  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
+  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [own_of_facts hps]; exact h)
+    · exact Or.inr (Or.inl (by rw [own_of_facts hps]; exact h))
+    · exact Or.inr (Or.inr h)
 
 /-- A task that keeps its state and waits for no attestation. -/
 theorem TaskMain.waitOff {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -121,9 +124,10 @@ theorem TaskMain.waitOff {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i 
   refine ⟨hsh.trans hT.1, hT.facts hps, hpm.trans hT.2.2.1, fun hm => ?_, fun hwt => absurd hwt hw,
     fun hm hd => ?_⟩
   · rw [hst]; exact hT.2.2.2.1 (by rwa [merges_of_shape hsh] at hm)
-  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
+  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [own_of_facts hps]; exact h)
+    · exact Or.inr (Or.inl (by rw [own_of_facts hps]; exact h))
+    · exact Or.inr (Or.inr h)
 
 /-- A task in a state that is not passed, verifying or done, waiting for no attestation. -/
 theorem TaskMain.plain {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T) (hsh : shape T' = shape T)
@@ -150,7 +154,7 @@ theorem TaskMain.ofOnMain {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i
     (hs : T'.state ≠ TaskPassed) (hw : T'.wait = T.wait) (hat : T'.«at» = T.«at»)
     (hon : onMainByOwnPullRequest T' = true) : TaskMain a i T' := by
   refine ⟨hsh.trans hT.1, hT.facts hps, hpm.trans hT.2.2.1, fun _ => hs, fun hwt => ?_,
-    fun _ _ => Or.inr hon⟩
+    fun _ _ => Or.inr (Or.inl hon)⟩
   rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
 
 /-- A task that does not merge, in any state, its wait and place kept. -/
@@ -190,9 +194,10 @@ theorem TaskMain.record {a : State} {i : Nat} {T T' : Task} (hT : TaskMain a i T
     exact ⟨ha, hh.trans hh'⟩
   · rw [hst]; exact hT.2.2.2.1 (by rwa [merges_of_shape hsh] at hm)
   · rw [hat, stepAt_shape hsh]; exact hT.2.2.2.2.1 (hw ▸ hwt)
-  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h
+  · rcases hT.2.2.2.2.2 (by rwa [merges_of_shape hsh] at hm) (by rwa [isDone_of_state hst] at hd) with h | h | h
     · exact Or.inl h
-    · exact Or.inr (by rw [hown]; exact h)
+    · exact Or.inr (Or.inl (by rw [hown]; exact h))
+    · exact Or.inr (Or.inr h)
 theorem TaskMain.refl {a : State} {i : Nat} (hp : merges (a.tasks.getD i default) = true →
       (a.tasks.getD i default).state ≠ TaskPassed)
     (hw : (a.tasks.getD i default).wait = WaitAttestation →
@@ -911,6 +916,19 @@ theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim
   ok_unfold [Workflow.takeMerge]
   repeat' kmn_step
   all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by kmn_dec) rfl rfl hon
+
+/-- The merge's finish, of the task at `ti`, waiting for nothing, with no pull request of its own in `a`, where no
+link holds `a`'s close and none closed unmerged. -/
+theorem KeepsMain.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : KeepsMain a x)
+    (hw : (x.s.tasks.getD ti default).wait = "") (hps : (a.s.tasks.getD ti default).pullState = "")
+    (hcl : a.s.closeHeld = false) (hlc : a.s.linkedClosed = false) :
+    KeepsMain a (finishMerge x ti merge) := by
+  have hT' : TaskMain a.s ti { x.s.tasks.getD ti default with state := TaskVerifying } :=
+    ⟨(h.task ti).1, (h.task ti).2.1, (h.task ti).2.2.1, fun _ => by kmn_dec,
+      fun hwt => absurd (hw.symm.trans hwt) (by kmn_dec), fun _ _ => Or.inr (Or.inr ⟨hps, hcl, hlc⟩)⟩
+  ok_unfold [Workflow.finishMerge]
+  repeat' kmn_step
+  all_goals exact hT'
 
 theorem KeepsMain.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMain a (waitAgent x t step start since) := by

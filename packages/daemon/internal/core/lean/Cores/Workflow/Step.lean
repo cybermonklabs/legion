@@ -230,23 +230,29 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
 
 /-- Go's `mergeFinishes`: `t`, at its merge, has nothing left to merge, so its merge finishes. `t` runs there with no
 wait (a task its merge's gate holds has no merger yet), holds no pull request of its own (`pullState` empty: the record
-holds no row of it; an own pull request closed unmerged is still a row, whose branch can hold work main lacks), and no
-link of the issue's set holds its close (`closeHeld` false). -/
+holds no row of it; an own pull request closed unmerged is still a row, whose branch can hold work main lacks), no link
+of the issue's set holds its close (`closeHeld` false), and no pull request the issue links closed unmerged
+(`linkedClosed` false). -/
 def mergeFinishes (s : State) (t : Task) : Bool :=
-  t.state == TaskRunning && t.wait == "" && standing t == Merging && t.pullState == "" && !s.closeHeld
+  t.state == TaskRunning && t.wait == "" && standing t == Merging && t.pullState == "" && !s.closeHeld &&
+    !s.linkedClosed
 
 /-- Go's `finishMerge`: the merge of the task at `ti`, which has nothing left to merge (`mergeFinishes`), finishes at
 its merger's report or at the merge of `merge`, a pull request the issue links. Each start still owed to the task at
-its place is mooted, no longer wanted; the task stands in verifying at its merge; the merger's completion is owed where
-a run of the merger given the task stands there and its row holds no completion; and the runner takes the merge
+its place is mooted, no longer wanted; the merger's completion is owed where a run of the merger given the task stands
+there and its row holds no completion; the task stands in verifying at its merge and runs no step, so its agent leaves
+the running agents, as a task done past its last place leaves them (`moveOn`; Go's
+`TestTheFinishOfAMergeFreesItsMergersAgent`, red at daemon-go-20261220T195541Z-9fe051eb8ceb-f18facdcb0066e3d, green at
+daemon-go-20261220T195916Z-9fe051eb8ceb-3ff981080ced341d, Go at 9fcc6a3c); and the runner takes the merge
 (`finish_merge`), whose move tells the close-waits notice, so the core tells none. -/
 def finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let step := (stepAt t t.«at»).1
   let mut st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
-  st := { st with s.mergerOwed := ran && entry.given && (rowAt st.s.rows t.id t.«at» step.role).completed == 0,
-                  s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+  st := { st with s.mergerOwed := ran && entry.given && (rowAt st.s.rows t.id t.«at» step.role).completed == 0 }
+  st := forgetRunningAgent st t.id
+  st := { st with s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
   return (emit st { (default : Effect) with
     kind := EffectFinishMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role }

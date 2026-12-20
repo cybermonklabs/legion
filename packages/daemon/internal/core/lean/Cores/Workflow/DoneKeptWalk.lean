@@ -624,6 +624,12 @@ theorem KeepsPast.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim
   repeat' kp_step
   all_goals exact TaskPast.notDone hti rfl (by dsimp only; decide)
 
+theorem KeepsPast.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : KeepsPast a x) :
+    KeepsPast a (finishMerge x ti merge) := by
+  ok_unfold [Workflow.finishMerge]
+  repeat' kp_step
+  all_goals exact TaskPast.notDone (h.2.2.2 ti) rfl (by dsimp only; decide)
+
 theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]

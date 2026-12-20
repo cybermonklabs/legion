@@ -131,11 +131,17 @@ theorem attestKR_finishPass (st : Stepping) : AttestKR st (finishPass st) := by
     · exact ⟨_, rfl, rfl, hK, hlen, fun k hk => hpos k (by omega)⟩
     · rename_i hp
       have hp' : (st.s.tasks.getD i default).state = TaskPassed := by simpa using hp
-      have hq := fr_queueAttestationRead x st.s (st.s.tasks.getD i default)
-      have hql : (queueAttestationRead x st.s (st.s.tasks.getD i default)).s.tasks.length = st.s.tasks.length := by
+      have hq : Fr x (if ((st.s.tasks.getD i default).passedHead == "") = true then x
+          else queueAttestationRead x st.s (st.s.tasks.getD i default)) := by
+        split
+        · exact Fr.refl _
+        · exact fr_queueAttestationRead x st.s (st.s.tasks.getD i default)
+      generalize (if ((st.s.tasks.getD i default).passedHead == "") = true then x
+          else queueAttestationRead x st.s (st.s.tasks.getD i default)) = Q at hq ⊢
+      have hql : Q.s.tasks.length = st.s.tasks.length := by
         rw [length_of_view hq.1.tasks, hlen]
-      have hqs : ∀ k, ((queueAttestationRead x st.s (st.s.tasks.getD i default)).s.tasks.getD k default).state =
-          (x.s.tasks.getD k default).state := fun k => (view_eq (view_getD hq.1.tasks k)).2.2.2.2.1
+      have hqs : ∀ k, (Q.s.tasks.getD k default).state = (x.s.tasks.getD k default).state :=
+        fun k => (view_eq (view_getD hq.1.tasks k)).2.2.2.2.1
       split
       · exact ⟨_, rfl, rfl, hK.trans hq.attestKR, hql, fun k hk => by rw [hqs]; exact hpos k (by omega)⟩
       · refine ⟨_, rfl, rfl, hK.trans (hq.attestKR.trans (attestKR_doneTask _ (by rw [hql]; exact hn)
@@ -167,11 +173,12 @@ theorem finishAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : K
 
 /-! ## `mergeAttested` -/
 
-/-- `mergeAttested`'s stepping is `finishAttested`'s, then, where the task is not on main, the read of the task's head,
-whatever the gate answers: `SettleAttest.mergeAttested_reads`. -/
+/-- `mergeAttested`'s stepping is `finishAttested`'s, then, where the task is not on main and passed at a commit, the
+read of the task's head, whatever the gate answers: `SettleAttest.mergeAttested_reads`. -/
 theorem mergeAttested_snd (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
-      if onMain ((finishAttested st).s.tasks.getD ti default) = true then finishAttested st
+      if (onMain ((finishAttested st).s.tasks.getD ti default) ||
+          ((finishAttested st).s.tasks.getD ti default).passedHead == "") = true then finishAttested st
       else queueAttestationRead (finishAttested st) (finishAttested st).s
         ((finishAttested st).s.tasks.getD ti default) :=
   SettleAttest.mergeAttested_reads st ti

@@ -240,16 +240,16 @@ def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t
 
-/-- Every open attesting task reads its passed inputs and the inputs of its own attestation at a recorded head. Its
-negation, **a pass at no head**, is a **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED")**: `passAttested`
-records the row's commit, the review's approved head, or the task's pull request head (`Attest.lean`); a step that
-passes at no commit with no pull request records "". Then `joinInputs` is never ready, so the task's finish, its join
-and its gate wait forever, and a finished input with no head gives no `WaitsFor` edge. After-cutover PR: the review
-handler as an engine write (`infra-6532/review-handler`: a hand-off needs a head). -/
+/-- Every open attesting task reads the inputs of its own attestation at a recorded head. Its negation, **a pass at no
+head**, is a **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED")**: `passAttested` records the row's commit,
+the review's approved head, or the task's pull request head (`Attest.lean`); a step that passes at no commit with no
+pull request records "". An attester's check of such an input (`attesterCovered`) never passes, so the task's finish
+and its gate wait forever. A need that passed at no commit is none: it finished with no work, so the join takes no head
+of it (`joinInputs`). After-cutover PR: the review handler as an engine write (`infra-6532/review-handler`: a hand-off
+needs a head). -/
 def HeadsRecorded (s : State) : Prop :=
   ∀ t, OpenAttesting s t → ∀ u ∈ s.tasks,
-    (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
-      (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
+    u.id ∈ attesterInputs s t ∧ (stepsPassed u = true ∨ u.id = t.id) → u.passedHead ≠ ""
 
 /-- **SHARED stall (row "mainGate stall and the close over an unmerged head").** An open task whose own work is on main
 waits for its attestation at its merge's gate, its own attestation not covering its inputs, while another task is not

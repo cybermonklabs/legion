@@ -47,7 +47,7 @@ def gatedState : State := { (default : State) with
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
   tasks := [
     { (default : Task) with
-      id := "a", «at» := 2, state := TaskRunning,
+      id := "a", «at» := 2, state := TaskRunning, passedHead := "h2",
       line := [lineStep Implementing Implementer "i" true, lineStep Testing Tester "t", lineStep Merging Merger "m"] },
     { (default : Task) with
       id := "z", «at» := 1, state := TaskRunning, line := [lineStep Planning Planner "q"] }],

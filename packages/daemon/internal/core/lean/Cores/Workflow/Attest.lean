@@ -127,12 +127,18 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
+/-- Go's `joinInputs`: the heads `t`'s join takes, its direct needs' and its implementation inputs' passed heads and the
+joined work of a direct need beyond its pass, and whether each has passed its steps. An input that passed at no commit
+finished with no work to join: it gives no head, so the join takes the other inputs' heads, or the base where none has
+one (main's `record.StoredPlan.JoinInputs`). -/
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || !stepsPassed need then
       return ([], false)
+    if need.passedHead == "" then
+      continue
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
@@ -838,7 +844,8 @@ def doneTasks (tasks : List Task) : Nat := Id.run do
       n := n + 1
   return n
 
-/-- One pass of Go's `for` loop in `finishAttested`. -/
+/-- One pass of Go's `for` loop in `finishAttested`. A task that passed at no commit finished with no work: it has no
+head of its own to read, to be current or to hold anything, so it is done on the rest. -/
 def finishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st
@@ -853,9 +860,10 @@ def finishPass (st : Stepping) : Stepping := Id.run do
     if t.state != TaskPassed then
       i := i + 1
       continue
-    st := queueAttestationRead st round t
+    st := if t.passedHead == "" then st else queueAttestationRead st round t
     if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
+        !attesterCovered round t ||
+        !(t.passedHead == "") && (!containsAttestationHeads round t || !passedHeadCurrent round t) then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -888,16 +896,18 @@ coverage, or where its work is on main (`onMain`): such a task stands as merged 
 own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
 (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
 asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
+`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). A task that passed
+at no commit has no head of its own: no read of it is asked, and its gate opens on its join and attestation alone, as
+its finish does (`finishPass`). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
-  st := if onMain t then st else queueAttestationRead st st.s t
+  st := if onMain t || t.passedHead == "" then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+  return ((onMain t || (inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+    attesterCovered st.s t && (t.passedHead == "" || passedHeadCurrent st.s t && containsAttestationHeads st.s t))), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a

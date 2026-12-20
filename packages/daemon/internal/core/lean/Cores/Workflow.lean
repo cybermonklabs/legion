@@ -184,6 +184,8 @@ import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.Faults.MergeFinishStalls
+import Cores.Workflow.Faults.EmptyPassJoin
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

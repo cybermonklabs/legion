@@ -504,6 +504,7 @@ MODULES = {
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.DropsTasks",
         "Cores.Workflow.Faults.EmptyFailedStays",
+        "Cores.Workflow.Faults.EmptyPassJoin",
         "Cores.Workflow.Faults.EndHoldOnMain",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FirstStartRejoin",
@@ -522,6 +523,7 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
+        "Cores.Workflow.Faults.MergeFinishStalls",
         "Cores.Workflow.Faults.MergePullIgnored",
         "Cores.Workflow.Faults.MergeTakenOffMain",
         "Cores.Workflow.Faults.MergedGateReads",
@@ -819,6 +821,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.NoFailedInputs",
     ],
+    "Cores.Workflow.Faults.EmptyPassJoin": [
+        "Cores.Workflow.ProgressCloseRead",
+        "Cores.Workflow.ProgressStalls",
+    ],
     "Cores.Workflow.Faults.EndHoldOnMain": [
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.MergedNeverBackStep",
@@ -883,6 +889,11 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
+    ],
+    "Cores.Workflow.Faults.MergeFinishStalls": [
+        "Cores.Workflow.MergeDoneStep",
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.MergePullIgnored": [
         "Cores.Workflow.MergePullRules",
@@ -1770,9 +1781,11 @@ ENTRIES = {
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
+            "Cores.Workflow.Faults.EmptyPassJoin",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.MergeFinishStalls",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",

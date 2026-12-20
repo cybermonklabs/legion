@@ -15,13 +15,16 @@ read of its own head stands. In generation 3 (`readableGate`) the run of its tes
 The close of a fact is the core's `Settle`, the engine's acts, the starts the settle handed given, then `AgentAvailable`
 at the issue's generation (`HeldRelease.closeFact`); with no engine acts and no hand-off it is `closeOf` here.
 
-- `close_rejoins`: the close of `unreadableGate` at 300 rejoins `m`: running at place 1, waiting for its join, its
-  Pass and JoinAttempt raised; the `Settle` asks its join (attempt 1, place 1, the tester's). So `m` has the next move
-  M5 (`NextMove.join`: `t.state = TaskRunning` and `t.wait = WaitJoin`). Before the decision the close left the state as
-  it was (the sheet's `unreadableGate_close`); `Faults/GateAttesterUnreadWaits.lean` plants that pass.
-- `readable_close_reads`, the control: in generation 3, where the run of `m`'s test stands, the close asks the read of
-  `m`'s head and leaves `m` waiting at its gate, as before the decision: the rejoin takes only a task no run of which
-  stands.
+`m` passed its test at no commit, so it has no head of its own: the gate asks no read of it and opens on its join and
+attestation alone (`mergeAttested`, LEGION 2026-12-20 18:32Z), and a read of its empty head is no move (M4 bound,
+LEGION 20:40Z).
+
+- `close_moves_on`: the close of `unreadableGate` at 300 opens `m`'s gate and moves `m` to its merge, place 2,
+  running, waiting for nothing: the `Settle` owes its merger, opens the run, tells the move and ends the test's step.
+  So `m` has a next move. Before the decision the close left the state as it was (the sheet's `unreadableGate_close`);
+  `Faults/GateAttesterUnreadWaits.lean` plants that pass.
+- `readable_close_moves_on`, the control: in generation 3, where the run of `m`'s test stands, `m` is not in the
+  rejoin's case, and the close moves it to its merge the same way, asking no read of its empty head.
 -/
 
 namespace Workflow.Witnesses.GateUnreadable
@@ -59,35 +62,33 @@ def closeOf (s : State) («at» : Core.Time) : State :=
 
 def settleOut : State × List Effect := step unreadableGate (NewSettle 300)
 
-/-- **The sheet's state has a next move.** The close of `unreadableGate` rejoins `m` (the decided case,
-`UnreadGateAttesterCase`): it runs at place 1 and waits for its join (M5), and the `Settle` asks that join, its one
-effect; nothing else of the state changes but the effect count. -/
-theorem close_rejoins :
+/-- **The sheet's state has a next move.** The close of `unreadableGate` moves `m` to its merge (it is in the decided
+case, `UnreadGateAttesterCase`, but passed at no commit, so its gate opens): `m` runs at place 2 waiting for nothing,
+and the `Settle` owes the merger, opens the run, tells the move and ends the test's step. -/
+theorem close_moves_on :
     UnreadGateAttesterCase unreadableGate unreadMerge ∧
-    closeOf unreadableGate 300 = { unreadableGate with tasks := [Rejoined unreadMerge], lastEffect := 1 } ∧
+    ((closeOf unreadableGate 300).tasks.getD 0 default).«at» = 2 ∧
     ((closeOf unreadableGate 300).tasks.getD 0 default).state = TaskRunning ∧
-    ((closeOf unreadableGate 300).tasks.getD 0 default).wait = WaitJoin ∧
-    settleOut.2.map (·.kind) = [EffectJoin] ∧ (settleOut.2.getD 0 default).join.task = "m" ∧
-    (settleOut.2.getD 0 default).join.attempt = 1 ∧ (settleOut.2.getD 0 default).join.place = 1 ∧
-    (settleOut.2.getD 0 default).join.role = Tester := by
+    ((closeOf unreadableGate 300).tasks.getD 0 default).wait = "" ∧
+    settleOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] := by
   decide +kernel
 
 def readableOut : State × List Effect := step readableGate (NewSettle 300)
 
-/-- The control: in generation 3, where the run of `m`'s test stands, `m` is not in the decided case, the close asks
-the read of its head, its one effect, and leaves it waiting at its gate. -/
-theorem readable_close_reads :
+/-- The control: in generation 3, where the run of `m`'s test stands, `m` is not in the rejoin's case, and the close
+moves it to its merge the same way, asking no read of its empty head. -/
+theorem readable_close_moves_on :
     ¬ UnreadGateAttesterCase readableGate unreadMerge ∧
-    closeOf readableGate 300 = { readableGate with lastEffect := 1 } ∧
-    readableOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (readableOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
+    ((closeOf readableGate 300).tasks.getD 0 default).«at» = 2 ∧
+    ((closeOf readableGate 300).tasks.getD 0 default).wait = "" ∧
+    readableOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.GateUnreadable.close_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_rejoins
+/-- info: 'Workflow.Witnesses.GateUnreadable.close_moves_on' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_moves_on
 /--
-info: 'Workflow.Witnesses.GateUnreadable.readable_close_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.GateUnreadable.readable_close_moves_on' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms readable_close_reads
+#guard_msgs in #print axioms readable_close_moves_on
 
 end Workflow.Witnesses.GateUnreadable

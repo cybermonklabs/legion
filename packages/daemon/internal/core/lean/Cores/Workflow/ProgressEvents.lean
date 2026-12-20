@@ -534,7 +534,19 @@ theorem eventKeeps_pullRequest_of
   simp only [Id.run_bind, id_bind, id_pure, id_run]
   by_cases hown : (!e.pullRequest.own) = true
   · rw [if_pos hown]
-    exact hK _ h0
+    try simp only [↓pairMatch]
+    split
+    · exact hK _ h0
+    · rename_i hc
+      have hf : (taskIndex s.tasks e.pullRequest.task).2 = true :=
+        Classical.byContradiction fun hx => hc (by simp [hx])
+      have hfin : mergeFinishes s (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true :=
+        Classical.byContradiction fun hx => hc (by rw [Bool.eq_false_iff.mpr hx]; simp)
+      have hm : ProgressEntry.Keeps P { s := { s with movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
+        h0.frame ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          (ProgressEntry.grows_of_eq rfl rfl)
+      exact hK _ (ProgressEntry.finishMerge_keeps hm (C5Frames.taskIndex_found hf).1
+        (C5Reach.mergeFinishes_facts hfin).2.1 (fun x hx _ => hx) _)
   rw [if_neg hown]
   have hown' : e.pullRequest.own = true := by simpa using hown
   obtain ⟨hps, hpb, hmg⟩ := hpr hown'

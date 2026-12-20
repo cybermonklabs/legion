@@ -135,6 +135,7 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | settleRound row before at' c n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
+  | finishMerge merge _ hp => exact KeepsPast.finishMerge (pre_past hN hp).1
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
@@ -203,7 +204,9 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     Id.run_bind]
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    exact pastOut_same hN []
+    split
+    · exact pastOut_same hN []
+    · exact pastOut_keeps (KeepsPast.finishMerge (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true

@@ -19,7 +19,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 
 | Stall (the plan's stall list; the predicate of `ProgressClose.lean`) | Control |
 | --- | --- |
-| A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | `mergeAtClosedPull_stalls` |
+| A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | the merger's report finishes the merge (`mergeAtClosedPull_finished`); the routes that still reach it, `Witnesses/MergeOwnPullRoutes.lean` |
 | A non-implementing attester not on main whose own evidence for an input is stale (`StaleOwnEvidence`) | `staleEvidence_stalls` |
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
@@ -27,7 +27,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
 | `MergeMissingAttestationHead` | `mergeMissingHead_stalls` |
 | A wait for attestation whose work does not stand (`WorkNotStanding`) | `workNotStanding_stalls` |
-| A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
+| A pass at no head (`HeadsRecorded` false), an attested implementation input | none yet (a need passed at no commit moves: `Faults.EmptyPassJoin.sE_moves`) |
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
 | The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
@@ -255,8 +255,8 @@ def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role :
 def ran (id role claim : String) (place entry : Int64) : Run :=
   { (default : Run) with task := id, place := place, role := role, claim := claim, entry := entry, given := true }
 
-/-! ## The merge at rest on no pull request of its own (the `classification-2026-12-18` row "Merger report with no
-pull request", SHARED; after-cutover PR: the merge's finish, `infra-6532/merger-no-pull-refused-main`) -/
+/-! ## The merge with nothing to merge (the `classification-2026-12-18` row "Merger report with no pull request",
+SHARED): the merge's finish -/
 
 /-- Task `m` of an issue in generation 3 stands idle at its merge, the only step of its line, and has no pull request
 of its own (`pullState` empty); the run of its merger is open at place 1 in the generation. -/
@@ -284,23 +284,17 @@ def mergeFact : List Act := [.event (NewReport 200 mergerReport)]
 /-- The fact's result. -/
 def mergeAtRest : State := factOf step mergeOwed mergeFact 300 [] []
 
-/-- **Stall: a task idle at its merge whose own pull request the record does not hold, its report taken**
-(`MergeAtClosedPull` on the task's own pull request; the classification's row "Merger report with no pull request",
+/-- **The merge with nothing to merge finishes** (the classification's row "Merger report with no pull request",
 ClassifyB's test `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove` at
-`origin/infra-6532/classify-merge-closed-pull` e7e63fbe). From `mergeOwed`, where `m`'s report is owed (M3), the
-merger's report meets the fact's contract; `report` takes it (the row completed at 200) and moves nothing: #10082's
-`report` has no branch for a merge (`Step.lean`, `report`). The close keeps the run (its task stands idle at its place)
-and moves nothing. No case of `NextMove` reads the configuration: the report is taken (M3 needs it owed), M8 needs
-`m`'s own pull request open, M7's merge notices need it merged or closed. -/
-theorem mergeAtClosedPull_stalls :
-    Stalls mergeOwed mergeFact 300 [] [] mergeTask ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
-      Inv mergeAtRest ∧ Kept mergeAtRest ∧ Close.MergeAtClosedPull mergeAtRest mergeTask ∧
-      ¬ Close.NoMergeAtClosedPull mergeAtRest := by
-  refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
-    fun _ => idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
-    NextMove.report (by decide +kernel) (by decide +kernel), by unfold mergeAtRest; inv_dec (fun _ => 0),
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
+`origin/infra-6532/classify-merge-closed-pull` e7e63fbe). From `mergeOwed`, where `m`'s report is owed (M3) and `m`
+holds no pull request of its own, no link holds the close and none closed unmerged, the merger's report meets the
+fact's contract; `report` takes it and finishes the merge (`finishMerge`): `m` stands verifying, and no task stands in
+`MergeAtClosedPull`. The report taken with nothing finishing, the stall this configuration was before the finish, is
+`Faults.MergeFinishStalls.today_stalls`. -/
+theorem mergeAtClosedPull_finished :
+    FactActs step 300 [] [] mergeOwed [] mergeFact ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
+      (mergeAtRest.tasks.getD 0 default).state = TaskVerifying ∧ Close.NoMergeAtClosedPull mergeAtRest := by
+  refine ⟨?_, NextMove.report (by decide +kernel) (by decide +kernel), by decide +kernel, by decide +kernel⟩
   simp only [mergeFact, FactActs, ActsOK, CloseOK]
   decide +kernel
 
@@ -598,24 +592,9 @@ def tE : Task := { (default : Task) with
   id := "t", line := [implStep], «at» := 1, state := TaskPassed, needs := ["u"], passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }] }
 
+/-- The state that stalled before a pass at no commit finished with no work: `t`'s join was never ready. The copy's
+settle moves it (`Faults.EmptyPassJoin.sE_moves`). -/
 def sE : State := { (default : State) with attests := true, tasks := [uE, tE], runningAgentsKnown := true }
-
-/-- `t` needs `u`. -/
-def rankE (x : String) : Nat := if x = "t" then 1 else 0
-
-/-- **Stall: a pass at no head** (`HeadsRecorded` false; the classification's row "Review handler:
-HANDOFF_HEAD_REQUIRED"; after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). `u` is
-done with an empty passed head: its implementation passed at no commit and with no pull request. So `t`'s join is
-never ready (`joinInputs`): its finish waits for a current join, no read of its head is asked, and `returnLacking`
-returns it only where its join is ready. The close changes no task. `u` is done, so `t` waits for no task (M6 needs
-`u` open), and no run of `t` stands, so no read is due. -/
-theorem headsUnrecorded_stalls :
-    Stalls sE [] 5 [] [] tE ∧ factOf step sE [] 5 [] [] = sE ∧ Kept sE ∧ ¬ Close.HeadsRecorded sE := by
-  have hc : factOf step sE [] 5 [] [] = sE := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec rankE) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel,
-    fun h => h tE (by decide +kernel) uE (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel)⟩
 
 /-! ## A task on main at its merge's gate (row: mainGate stall) -/
 
@@ -923,9 +902,9 @@ theorem readmit_needs_noMergeWaits :
 /-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Stalls.refutes
 /--
-info: 'Workflow.Progress.Stalls.mergeAtClosedPull_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Stalls.mergeAtClosedPull_finished' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms mergeAtClosedPull_stalls
+#guard_msgs in #print axioms mergeAtClosedPull_finished
 /-- info: 'Workflow.Progress.Stalls.staleEvidence_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms staleEvidence_stalls
 /--
@@ -950,10 +929,6 @@ info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [pro
 info: 'Workflow.Progress.Stalls.workNotStanding_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms workNotStanding_stalls
-/--
-info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms headsUnrecorded_stalls
 /-- info: 'Workflow.Progress.Stalls.mainGate_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mainGate_stalls
 /-- info: 'Workflow.Progress.Stalls.reviewRound_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/

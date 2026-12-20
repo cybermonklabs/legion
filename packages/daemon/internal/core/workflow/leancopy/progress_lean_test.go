@@ -53,7 +53,7 @@ func TestLean_Faults_ProgressLackingWaits_control(t *testing.T) {
 var progressModFaultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
 	"Workflow.Faults.ProgressLinkedRejection.refutes",
 	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
-	"Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
+	"Workflow.Faults.ProgressLinkedRejection.planted1_staleOwnEvidence",
 	"Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen")
 
 func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
@@ -64,8 +64,8 @@ func TestLean_Faults_ProgressLinkedRejection_run_refutes(t *testing.T) {
 	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.run_refutes")
 }
 
-func TestLean_Faults_ProgressLinkedRejection_planted2_staleOwnEvidence(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence")
+func TestLean_Faults_ProgressLinkedRejection_planted1_staleOwnEvidence(t *testing.T) {
+	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted1_staleOwnEvidence")
 }
 
 func TestLean_Faults_ProgressLinkedRejection_control_reviewRoundOpen(t *testing.T) {
@@ -248,7 +248,6 @@ func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
 	"Workflow.Progress.Close.Cx.closeCx_static",
-	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
 	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
@@ -263,10 +262,6 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
-}
-
-func TestLean_Progress_Close_Cx_cx_mergeAtClosedPull(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mergeAtClosedPull")
 }
 
 func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
@@ -315,15 +310,10 @@ func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
 
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
 	"Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
-	"Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
 	"Workflow.Progress.Close.CxOrdering.close_static")
 
 func TestLean_Progress_Close_CxOrdering_cx_mergeMissingAttestationHead(t *testing.T) {
 	progressModProgressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead")
-}
-
-func TestLean_Progress_Close_CxOrdering_cx_headsRecorded(t *testing.T) {
-	progressModProgressCloseCx2.Check(t, "Workflow.Progress.Close.CxOrdering.cx_headsRecorded")
 }
 
 func TestLean_Progress_Close_CxOrdering_close_static(t *testing.T) {
@@ -1398,7 +1388,7 @@ func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
 	"Workflow.Progress.Stalls.Stalls.refutes",
-	"Workflow.Progress.Stalls.mergeAtClosedPull_stalls",
+	"Workflow.Progress.Stalls.mergeAtClosedPull_finished",
 	"Workflow.Progress.Stalls.staleEvidence_stalls",
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.pullMoved_stalls",
@@ -1406,7 +1396,6 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.attestHeadScope_stalls",
 	"Workflow.Progress.Stalls.mergeMissingHead_stalls",
 	"Workflow.Progress.Stalls.workNotStanding_stalls",
-	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
 	"Workflow.Progress.Stalls.settleFixpoint_stalls",
@@ -1419,8 +1408,8 @@ func TestLean_Progress_Stalls_Stalls_refutes(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.Stalls.refutes")
 }
 
-func TestLean_Progress_Stalls_mergeAtClosedPull_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.mergeAtClosedPull_stalls")
+func TestLean_Progress_Stalls_mergeAtClosedPull_finished(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.mergeAtClosedPull_finished")
 }
 
 func TestLean_Progress_Stalls_staleEvidence_stalls(t *testing.T) {
@@ -1449,10 +1438,6 @@ func TestLean_Progress_Stalls_mergeMissingHead_stalls(t *testing.T) {
 
 func TestLean_Progress_Stalls_workNotStanding_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.workNotStanding_stalls")
-}
-
-func TestLean_Progress_Stalls_headsUnrecorded_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.headsUnrecorded_stalls")
 }
 
 func TestLean_Progress_Stalls_mainGate_stalls(t *testing.T) {

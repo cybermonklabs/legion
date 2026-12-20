@@ -5,7 +5,8 @@ import Cores.Workflow.ProgressStalls
 
 `Close.MergeAtClosedPull` (`ProgressClose.lean`): a task idle at its merge whose run's report is taken
 (`ReportTaken`), its own pull request neither open, merged nor closed. The merger's current report of a merge whose
-task holds no pull request of its own reaches it (`Stalls.mergeAtClosedPull_stalls`). Each route below reaches it
+task holds nothing to merge finishes it (`Stalls.mergeAtClosedPull_finished`); before the finish it reached it
+(`Faults.MergeFinishStalls.today_stalls`). Each route below reaches it
 another way: it starts from a state that keeps `Inv` and `Kept`, holds no completed row and no `MergeAtClosedPull`,
 and its fact meets the fact's contract (`FactActs`) and leaves `MergeAtClosedPull` with no next move (`Stalls`). Each
 item names what excludes the route in Go, or that nothing does yet.

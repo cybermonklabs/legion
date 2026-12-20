@@ -831,6 +831,15 @@ theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {cla
   repeat' km_step
   all_goals exact TaskOK.low hti hlo rfl rfl rfl rfl rfl
 
+/-- The merge's finish of a running task: made verifying at its place, which a running task the reference may be. -/
+theorem KeepsMerged.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : KeepsMerged a x)
+    (hrun : (x.s.tasks.getD ti default).state = TaskRunning) : KeepsMerged a (finishMerge x ti merge) := by
+  have hT' : TaskOK a.s ti { x.s.tasks.getD ti default with state := TaskVerifying } :=
+    TaskOK.low (h.task ti) (TaskOK.low_of (h.task ti) (stepsPassed_running hrun)) rfl rfl rfl rfl rfl
+  ok_unfold [Workflow.finishMerge]
+  repeat' km_step
+  all_goals exact hT'
+
 theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]

@@ -139,7 +139,9 @@
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "Cores.Workflow.Witnesses.MergeOwnPullRoutes"
+      "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "Cores.Workflow.Faults.MergeFinishStalls",
+      "Cores.Workflow.Faults.EmptyPassJoin"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5077,11 +5079,6 @@
       "test": "TestLean_runsStep_iff"
     },
     {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_before",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_before"
@@ -6377,14 +6374,14 @@
       "test": "TestLean_GateUnreadRules_merged_stays"
     },
     {
-      "name": "Workflow.Witnesses.GateUnreadable.close_rejoins",
+      "name": "Workflow.Witnesses.GateUnreadable.close_moves_on",
       "module": "Cores.Workflow.Witnesses.GateUnreadable",
-      "test": "TestLean_Witnesses_GateUnreadable_close_rejoins"
+      "test": "TestLean_Witnesses_GateUnreadable_close_moves_on"
     },
     {
-      "name": "Workflow.Witnesses.GateUnreadable.readable_close_reads",
+      "name": "Workflow.Witnesses.GateUnreadable.readable_close_moves_on",
       "module": "Cores.Workflow.Witnesses.GateUnreadable",
-      "test": "TestLean_Witnesses_GateUnreadable_readable_close_reads"
+      "test": "TestLean_Witnesses_GateUnreadable_readable_close_moves_on"
     },
     {
       "name": "Workflow.HeldRelease.agent_available_none_ready",
@@ -6467,9 +6464,9 @@
       "test": "TestLean_Faults_ProgressLinkedRejection_run_refutes"
     },
     {
-      "name": "Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
+      "name": "Workflow.Faults.ProgressLinkedRejection.planted1_staleOwnEvidence",
       "module": "Cores.Workflow.Faults.ProgressLinkedRejection",
-      "test": "TestLean_Faults_ProgressLinkedRejection_planted2_staleOwnEvidence"
+      "test": "TestLean_Faults_ProgressLinkedRejection_planted1_staleOwnEvidence"
     },
     {
       "name": "Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen",
@@ -6642,11 +6639,6 @@
       "test": "TestLean_Progress_Close_Cx_closeCx_static"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
-      "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_cx_mergeAtClosedPull"
-    },
-    {
       "name": "Workflow.Progress.Close.Cx.factKeepsProgress_false",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_factKeepsProgress_false"
@@ -6705,11 +6697,6 @@
       "name": "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
       "module": "Cores.Workflow.ProgressCloseCx2",
       "test": "TestLean_Progress_Close_CxOrdering_cx_mergeMissingAttestationHead"
-    },
-    {
-      "name": "Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
-      "module": "Cores.Workflow.ProgressCloseCx2",
-      "test": "TestLean_Progress_Close_CxOrdering_cx_headsRecorded"
     },
     {
       "name": "Workflow.Progress.Close.CxOrdering.close_static",
@@ -7732,9 +7719,9 @@
       "test": "TestLean_Progress_Stalls_Stalls_refutes"
     },
     {
-      "name": "Workflow.Progress.Stalls.mergeAtClosedPull_stalls",
+      "name": "Workflow.Progress.Stalls.mergeAtClosedPull_finished",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_mergeAtClosedPull_stalls"
+      "test": "TestLean_Progress_Stalls_mergeAtClosedPull_finished"
     },
     {
       "name": "Workflow.Progress.Stalls.staleEvidence_stalls",
@@ -7770,11 +7757,6 @@
       "name": "Workflow.Progress.Stalls.workNotStanding_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_workNotStanding_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.headsUnrecorded_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_headsUnrecorded_stalls"
     },
     {
       "name": "Workflow.Progress.Stalls.mainGate_stalls",
@@ -8090,6 +8072,61 @@
       "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
       "module": "Cores.Workflow.Faults.MergePullIgnored",
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.case_holds",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_case_holds"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.today_stalls",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_today_stalls"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.copy_finishes",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_copy_finishes"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.linked_finishes",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_linked_finishes"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.all_merged_on_main",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_all_merged_on_main"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishStalls.closed_fires",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "test": "TestLean_Faults_MergeFinishStalls_closed_fires"
+    },
+    {
+      "name": "Workflow.Faults.EmptyPassJoin.copy_joinReady",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "test": "TestLean_Faults_EmptyPassJoin_copy_joinReady"
+    },
+    {
+      "name": "Workflow.Faults.EmptyPassJoin.old_fires",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "test": "TestLean_Faults_EmptyPassJoin_old_fires"
+    },
+    {
+      "name": "Workflow.Faults.EmptyPassJoin.finish_empty_done",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "test": "TestLean_Faults_EmptyPassJoin_finish_empty_done"
+    },
+    {
+      "name": "Workflow.Faults.EmptyPassJoin.finish_control",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "test": "TestLean_Faults_EmptyPassJoin_finish_control"
+    },
+    {
+      "name": "Workflow.Faults.EmptyPassJoin.sE_moves",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "test": "TestLean_Faults_EmptyPassJoin_sE_moves"
     }
   ],
   "faults": [
@@ -10321,6 +10358,36 @@
       "test": "TestLean_Faults_MergePullIgnored_refutes",
       "valid": "Workflow.Faults.MergePullIgnored.control",
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
+    },
+    {
+      "id": "merge-finish-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergeFinishStalls.refutes",
+      "test": "TestLean_Faults_MergeFinishStalls_refutes",
+      "valid": "Workflow.Faults.MergeFinishStalls.controls",
+      "valid_test": "TestLean_Faults_MergeFinishStalls_controls"
+    },
+    {
+      "id": "merge-finish-closed-link",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishStalls",
+      "refutes": "Workflow.merging_done_on_main",
+      "witness": "Workflow.Faults.MergeFinishStalls.closed_refuted",
+      "test": "TestLean_Faults_MergeFinishStalls_closed_refuted",
+      "valid": "Workflow.Faults.MergeFinishStalls.none_linked_on_main",
+      "valid_test": "TestLean_Faults_MergeFinishStalls_none_linked_on_main"
+    },
+    {
+      "id": "empty-pass-join",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EmptyPassJoin",
+      "refutes": "Workflow.Faults.EmptyPassJoin.copy_joinReady",
+      "witness": "Workflow.Faults.EmptyPassJoin.old_refuted",
+      "test": "TestLean_Faults_EmptyPassJoin_old_refuted",
+      "valid": "Workflow.Faults.EmptyPassJoin.control",
+      "valid_test": "TestLean_Faults_EmptyPassJoin_control"
     }
   ]
 }

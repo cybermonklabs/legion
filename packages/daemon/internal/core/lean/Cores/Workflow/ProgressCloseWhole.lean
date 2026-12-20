@@ -718,9 +718,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Progress.Stalls.settleFixpoint_stalls`
     sorry
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
-  · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). After-cutover
-    -- PR: the merge's finish (`infra-6532/merger-no-pull-refused-main`). Reached by:
-    -- `Workflow.Progress.Stalls.mergeAtClosedPull_stalls`
+  · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). The merger's
+    -- report finishes a merge with nothing to merge (`Stalls.mergeAtClosedPull_finished`); the routes that still
+    -- reach it are open, each named with what excludes it in Go: `Witnesses/MergeOwnPullRoutes.lean`. Reached by:
+    -- `Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls`
     sorry
   by_cases h2 : ∃ t ∈ (closeFact step s «at» mid post).tasks, ReviewRoundOpen (closeFact step s «at» mid post) t
   · -- SHARED stall: Review round. After-cutover PR: the round's runner effect (`infra-6532/s3-round`). Reached by:
@@ -761,8 +762,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Progress.Stalls.workNotStanding_stalls`
     sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
-  · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
-    -- an engine write (`infra-6532/review-handler`). Reached by: `Workflow.Progress.Stalls.headsUnrecorded_stalls`
+  · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (an attested implementation input passed at no head; a need
+    -- passed at no commit finishes with no work, `Workflow.Faults.EmptyPassJoin.sE_moves`). After-cutover PR: the review
+    -- handler as an engine write (`infra-6532/review-handler`). Reached by: no witness yet; the attester half of
+    -- `HeadsRecorded` stands unchanged in Go.
     sorry
   by_cases h11 : MainGateWaits (closeFact step s «at» mid post)
   · -- SHARED stall: mainGate stall and the close over an unmerged head. After-cutover PR: mainGate's workflow half

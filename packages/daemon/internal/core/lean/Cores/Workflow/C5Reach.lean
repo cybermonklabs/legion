@@ -65,6 +65,9 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
+  | finishMerge {st : Stepping} (merge : PullRequestKey) :
+      (r.role == Merger && mergeFinishes st.s (st.s.tasks.getD (Case.index s r) default)) = true →
+      Pre s t r st → ReachAt s t r (finishMerge st (Case.index s r) merge)
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
@@ -95,10 +98,43 @@ theorem Pre.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f :
 theorem ReachAt.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : ReachAt s t r st) (hq : Quiet f) : ReachAt s t r (emit st f).2 := ReachAt.plain f hq h
 
+theorem reachAt_ite {s : State} {t : Core.Time} {r : Report} {a b : Stepping} {p : Prop} [Decidable p]
+    (ha : p → ReachAt s t r a) (hb : ¬ p → ReachAt s t r b) : ReachAt s t r (if p then a else b) := by
+  split
+  · exact ha ‹_›
+  · exact hb ‹_›
+
+/-- A task that stands at its merge stands at a merging step of its line. -/
+theorem merging_of_standing {T : Task} (h : standing T = Merging) : (stepAt T T.«at»).1.phase = Merging := by
+  unfold standing at h
+  split at h
+  · rcases hs : stepAt T T.«at» with ⟨step, ok⟩
+    rw [hs] at h
+    cases ok
+    · exact absurd (show Admitted = Merging from h) (by decide)
+    · exact h
+  · split at h
+    · exact absurd h (by decide)
+    · split at h
+      · exact absurd h (by decide)
+      · split at h
+        · exact absurd h (by decide)
+        · exact absurd h (by decide)
+
+/-- What `mergeFinishes` reads of a task at its merge with nothing left to merge. -/
+theorem mergeFinishes_facts {x : State} {T : Task} (h : mergeFinishes x T = true) :
+    T.state = TaskRunning ∧ T.wait = "" ∧ standing T = Merging ∧ T.pullState = "" ∧ x.closeHeld = false ∧
+      x.linkedClosed = false := by
+  unfold mergeFinishes at h
+  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
+  obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6⟩
+
 open Lean Elab Tactic Meta in
 /-- One step of `ReachAt` or `Pre` by the head of the stepping the goal names. -/
 elab "reach_at_step" : tactic => do
   let tgt ← instantiateMVars (← getMainTarget)
+  unless tgt.isApp do throwError "reach_at_step: no stepping in {tgt}"
   let pre := tgt.getAppFn.constName? == some ``Workflow.C5Reach.Pre
   let x := tgt.appArg!
   let n := match x with
@@ -107,17 +143,19 @@ elab "reach_at_step" : tactic => do
   let plainStep : TacticM (TSyntax `tactic) := do
     let inner := match x with
       | .proj _ _ e => e
-      | _ => x.appArg!
+      | _ => if x.isApp then x.appArg! else x
+    unless inner.isApp do throwError "reach_at_step: no effect in {x}"
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
     else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
   let ctor ← (match n, pre with
     | some ``ite, true => `(tactic| apply Pre.ite)
-    | some ``ite, false => `(tactic| apply ReachAt.ite)
+    | some ``ite, false => `(tactic| refine reachAt_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
     | some ``Workflow.returnWork, false => `(tactic| apply ReachAt.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
+    | some ``Workflow.finishMerge, false => `(tactic| apply ReachAt.finishMerge)
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
@@ -178,7 +216,7 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals first | (apply Pre.base'; rfl) | assumption
 
 set_option maxHeartbeats 1000000 in
 /-- `report_takenAt` where the report is not of the task's current run. -/
@@ -203,7 +241,7 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
-  all_goals (apply Pre.base'; rfl)
+  all_goals first | (apply Pre.base'; rfl) | assumption
 
 /-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
 settled. Its two cases are separate lemmas, so they elaborate in parallel. -/
@@ -299,6 +337,67 @@ theorem Kept.getD {s : State} {st : Stepping} (h : Kept s st) (i : Nat) :
 theorem Kept.ids {s : State} {st : Stepping} (h : Kept s st) : st.s.tasks.map (·.id) = s.tasks.map (·.id) := by
   have h1 := congrArg (fun l => l.map Prod.fst) h.1
   simpa [Places, List.map_map, Function.comp_def] using h1
+
+/-- What the merge's finish reads of a `Pre` stepping beside the task's place: the links' facts and each task's own
+pull request, as the input holds them. -/
+def FinishKept (s : State) (st : Stepping) : Prop :=
+  st.s.closeHeld = s.closeHeld ∧ st.s.linkedClosed = s.linkedClosed ∧
+    st.s.tasks.map (·.pullState) = s.tasks.map (·.pullState)
+
+theorem pullStates_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).pullState = x.pullState) :
+    (l.set i x).map (·.pullState) = l.map (·.pullState) := by
+  rw [List.map_set]
+  conv => rhs; rw [← C5Frames.set_getD_self l i, List.map_set]
+  rw [h]
+
+theorem keepAttestations_finishKept {s : State} {st : Stepping} (h : FinishKept s st) (ti : Nat) (r : Report)
+    (kept : List Attestation) : FinishKept s (keepAttestations st ti r kept) := by
+  unfold keepAttestations
+  simp only [Id.run_bind]
+  generalize hX : Id.run (forIn kept st fun a r' => ForInStep.yield { r' with s.evidence := putAttestation r'.s.evidence a }) = X
+  have hX' : FinishKept s X := by
+    rw [← hX]
+    exact forIn_keep (FinishKept s) h fun _ _ b hb => hb
+  split
+  · exact hX'
+  · refine ⟨hX'.1, hX'.2.1, ?_⟩
+    show (X.s.tasks.set ti _).map (·.pullState) = _
+    rw [pullStates_set, hX'.2.2]
+    refine forIn_keep (fun x : Task => (X.s.tasks.getD ti default).pullState = x.pullState) rfl ?_
+    intro _ _ b hb
+    split
+    · exact hb
+    · exact hb
+
+theorem tellLateReview_finishKept {s : State} {st : Stepping} (h : FinishKept s st) (ti : Nat) (entry : Int64)
+    (c : Handoff) (row : Row) : FinishKept s (tellLateReview st ti entry c row) := by
+  unfold tellLateReview
+  simp only [Id.run_bind]
+  refine forIn_keep (FinishKept s) h ?_
+  intro _ _ b hb
+  repeat' split
+  all_goals exact hb
+
+theorem Pre.finishKept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Pre s t r st) :
+    FinishKept s st := by
+  induction h with
+  | base row h =>
+    subst h
+    simp [FinishKept, takenWith, closeOwed_eq]
+  | keep ti kept _ ih => exact keepAttestations_finishKept ih ti r kept
+  | merger entry _ ih => exact ih
+  | plain f _ _ ih => exact ih
+  | rows rows _ ih => exact ih
+  | lateReview ti entry c row _ ih => exact tellLateReview_finishKept ih ti entry c row
+  | pullRequest T commit pr _ ih => exact ih
+  | ite _ _ iha ihb => split <;> assumption
+
+theorem FinishKept.pullState {s : State} {st : Stepping} (h : FinishKept s st) (i : Nat) :
+    (st.s.tasks.getD i default).pullState = (s.tasks.getD i default).pullState := by
+  have h1 := congrArg (fun l => l[i]?) h.2.2
+  simp only [List.getElem?_map] at h1
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD]
+  cases ha : st.s.tasks[i]? <;> cases hb : s.tasks[i]? <;> simp_all
 
 /-! ## A move keeps the place of the task it holds -/
 
@@ -923,6 +1022,32 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) 
     | (rw [openRound_tasks])
     | rfl
 
+theorem finishMerge_tasks (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
+    (finishMerge st ti merge).s.tasks =
+      putTask st.s.tasks ti { st.s.tasks.getD ti default with state := TaskVerifying } := by
+  unfold finishMerge forgetRunningAgent
+  simp only [Id.run_pure, emit_tasks, mootOwed_tasks]
+  repeat' split
+  all_goals rfl
+
+theorem finishMerge_frame (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
+    (finishMerge st ti merge).s.runs = st.s.runs ∧ (finishMerge st ti merge).s.applied = st.s.applied ∧
+      (finishMerge st ti merge).s.movedAt = st.s.movedAt ∧ (finishMerge st ti merge).s.attests = st.s.attests := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;>
+  · unfold finishMerge forgetRunningAgent
+    simp only [Id.run_pure, ↓pairMatch, Workflow.mootOwed_eq, emit]
+    repeat' split
+    all_goals rfl
+
+/-- The finish of a merge tells the runner to take the merge of the task at its place (`finish_merge`). -/
+theorem finishMerge_effect (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
+    ∃ f ∈ (finishMerge st ti merge).effects, f.kind = EffectFinishMerge ∧
+      f.step.task = (st.s.tasks.getD ti default).id ∧ f.step.place = (st.s.tasks.getD ti default).«at» := by
+  unfold finishMerge forgetRunningAgent
+  simp only [Id.run_pure, ↓pairMatch, emit]
+  repeat' split
+  all_goals exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
+
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
 theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :
     Waits s r X.s.tasks ∧ (C5Frames.DistinctTasks s → ids X.s.tasks = ids s.tasks) := by
@@ -948,6 +1073,11 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
+  | finishMerge merge _ hp =>
+    have hk := hp.kept
+    rw [finishMerge_tasks]
+    refine ⟨Waits.set hk.waits (fun h => absurd (show TaskVerifying = TaskRunning from h) (by decide)),
+      fun hd => ids_put rfl hk.ids⟩
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 

@@ -643,6 +643,12 @@ theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim
   repeat' kd_step
   all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide)
 
+theorem KeepsDone.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : KeepsDone a x) :
+    KeepsDone a (finishMerge x ti merge) := by
+  ok_unfold [Workflow.finishMerge]
+  repeat' kd_step
+  all_goals exact TaskOK.notDone (h.2.2.2.2 ti) rfl (by dsimp only; decide)
+
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
@@ -718,7 +724,10 @@ theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
     refine kd_foldl hT fun y t hy => ?_
     split
     · exact hy
-    · exact KeepsDone.queueAttestationRead hy
+    · unfold SettleAttest.queueIf
+      split
+      · exact hy
+      · exact KeepsDone.queueAttestationRead hy
   rw [SettleAttest.finishPass_eq]
   unfold SettleAttest.roundWritten SettleAttest.roundOf
   refine ⟨h.1, hR.2.1, hR.2.2.1, by simp [h.2.2.2.1], fun i => ?_⟩

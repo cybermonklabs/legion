@@ -63,17 +63,18 @@ theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm 
 
 /-- Every other case of the gate is as it was: for a task whose own pull request did not merge to main (it is open,
 closed, or merged into another issue's branch), the gate opens exactly where each other task is done or stands as on
-main and the task's attestation is complete; and wherever the gate is read, its stepping is the rounds, then the task's
-ancestry read, whatever the task's pull request. -/
+main and the finish reads the task ready (`FinishReady`); and wherever the gate is read, its stepping is the rounds,
+then the task's ancestry read where it passed at a commit, whatever the task's pull request. -/
 theorem gate_frame (st : Stepping) (ti : Nat)
     (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
     ((mergeAttested st ti).1 = true ↔
       (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
         inputDone u = true) ∧
-      AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
+      FinishReady (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
     (mergeAttested st ti).2 =
-      (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
-  refine ⟨?_, by rw [mergeAttested_reads]; simp only [hm, Bool.false_eq_true, ↓reduceIte]⟩
+      (let F := finishAttested st; let t := F.s.tasks.getD ti default;
+        if (t.passedHead == "") = true then F else queueAttestationRead F F.s t) := by
+  refine ⟨?_, by rw [mergeAttested_reads]; simp only [hm, Bool.false_or]⟩
   rw [gate_iff]
   unfold GateOpensAt GateOpen
   rw [hm]

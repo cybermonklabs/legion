@@ -713,6 +713,11 @@ theorem KeepsStarts.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {cla
   ok_unfold [Workflow.takeMerge]
   repeat' keeps_step
 
+theorem KeepsStarts.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : KeepsStarts a x) :
+    KeepsStarts a (finishMerge x ti merge) := by
+  ok_unfold [Workflow.finishMerge]
+  repeat' keeps_step
+
 theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsStarts a x) :
     KeepsStarts a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
@@ -1025,6 +1030,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
+  | finishMerge merge _ hp => exact KeepsStarts.finishMerge (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
@@ -1072,7 +1078,10 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
     Id.run_bind]
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    exact keptBy_same rfl
+    split
+    · exact keptBy_same rfl
+    · exact keptBy_of (a := { s := { s with movedAt := t }, effects := [], «at» := t })
+        (KeepsStarts.finishMerge (KeepsStarts.refl _)) rfl
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true

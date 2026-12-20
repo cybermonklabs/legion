@@ -572,7 +572,14 @@ theorem pullRequest_keeps_of
     fun X h1 h2 h3 h4 h5 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)) h
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    exact h
+    try simp only [↓pairMatch]
+    split
+    · exact h
+    · rename_i hcnd
+      have hf : (taskIndex s.tasks p.task).2 = true := Classical.byContradiction fun hx => hcnd (by simp [hx])
+      exact finishMerge_keeps { s := { s with movedAt := at_ }, effects := [], «at» := at_ } _
+        { repo := p.pullRequest.repo, number := p.pullRequest.number } (C5Frames.taskIndex_found hf).1
+        (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h)
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true

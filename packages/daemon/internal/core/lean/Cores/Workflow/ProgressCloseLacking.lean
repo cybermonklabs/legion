@@ -606,7 +606,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
-        ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
+        ¬ SettleAttest.FinishReady Z.s (Z.s.tasks.getD j default)) ∧
       ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
           SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false) ∧

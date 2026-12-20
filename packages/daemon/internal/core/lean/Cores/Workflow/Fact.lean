@@ -70,9 +70,12 @@ instance (s : State) (t : Task) : Decidable (StartOwed s t) := by unfold StartOw
 
 /-- R24: the read of the task's own head is due and the core asks it (`queueAttestationRead`, `Attest.lean`): its needs
 are done, no read of its own current head stands for the inputs it needs now (`readStands`, main's #9982 rule, a
-REGRESSION fix #10082 carries), and a run of the current generation stands at its place, whose entry the read names. -/
+REGRESSION fix #10082 carries), a run of the current generation stands at its place, whose entry the read names, and
+its head can stand: it passed at a commit (LEGION 2026-12-20 20:40Z, M4 bound as M3 is; the finish and the gate ask no
+read of a task that passed at no commit, `finishAttested`, `mergeAttested`). -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true ∧
+    t.passedHead ≠ ""
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 

@@ -85,7 +85,7 @@ func (g *codecGen) state() workflow.State {
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
-		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
+		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(), LinkedClosed: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),

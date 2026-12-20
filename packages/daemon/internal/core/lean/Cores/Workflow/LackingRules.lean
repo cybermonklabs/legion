@@ -166,18 +166,39 @@ theorem finishAttested_keeps_read (st : Stepping) :
     rw [hy]
     exact this
 
-/-- The settle's finish makes no task done whose own head's read lacks an input. -/
+/-- The finish keeps each task's passed head. -/
+theorem finishAttested_passedHead (st : Stepping) (j : Nat) :
+    ((finishAttested st).s.tasks.getD j default).passedHead = (st.s.tasks.getD j default).passedHead := by
+  unfold finishAttested
+  refine finishRounds_inv
+    (fun x => ∀ j, (x.s.tasks.getD j default).passedHead = (st.s.tasks.getD j default).passedHead) ?_ _ _
+    (fun _ => rfl) j
+  intro x hx k
+  obtain ⟨ht, -⟩ := SettleAttest.finishPass_tasks x
+  by_cases hk : k < x.s.tasks.length
+  · rw [ht, getD_map_task _ _ hk]
+    have hf : (finished x.s (x.s.tasks.getD k default)).passedHead = (x.s.tasks.getD k default).passedHead := by
+      unfold finished; split <;> rfl
+    rw [hf]; exact hx k
+  · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
+    rw [← hx k, List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), List.getD_eq_getElem?_getD,
+      List.getElem?_eq_none (by omega)]
+
+/-- The settle's finish makes no task done whose own head's read lacks an input, of a task that passed at a commit (a
+task that passed at no commit has no head of its own to read, and the finish makes it done on its join and
+attestation alone). -/
 theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
-    (hp : (st.s.tasks.getD j default).state ≠ TaskDone)
+    (hp : (st.s.tasks.getD j default).state ≠ TaskDone) (hph : (st.s.tasks.getD j default).passedHead ≠ "")
     (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) :
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone := by
   intro hd
-  have hR := finishAttested_reads_own_head st j hd hp
   obtain ⟨he, hv, hf⟩ := finishAttested_keeps_read st
   obtain ⟨f1, f2, f3, f4⟩ := hf j
-  have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
-  rw [readFound_not_lacking hR'] at hl
-  exact absurd hl (by decide)
+  rcases finishAttested_reads_own_head st j hd hp with hR | hR
+  · have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
+    rw [readFound_not_lacking hR'] at hl
+    exact absurd hl (by decide)
+  · exact hph (by rw [← finishAttested_passedHead st j]; exact hR)
 
 /-! ## The merge's gate -/
 
@@ -186,11 +207,13 @@ main: where the copy's `mergeAttested` lets such a task at `ti` through, its own
 the finish, lacks none. A task whose own pull request merged to main stands as merged at its gate whatever its read
 says (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). -/
 theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true)
-    (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
+    (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false)
+    (hph : ((finishAttested st).s.tasks.getD ti default).passedHead ≠ "") :
     readLacksInput (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) = false := by
-  rcases gate_opens_on_own_head_read st ti h with h' | h'
+  rcases gate_opens_on_own_head_read st ti h with h' | h' | h'
   · rw [hm] at h'; exact absurd h' (by decide)
   · exact readFound_not_lacking h'
+  · exact absurd h' hph
 
 /-! ## The settle's last pass -/
 
@@ -519,7 +542,7 @@ done. The issue reaches verifying, whose checks raise the defect. -/
 theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
     (hm : onMain (st.s.tasks.getD j default) = true)
-    (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) :
+    (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) (hph : (st.s.tasks.getD j default).passedHead ≠ "") :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
@@ -537,7 +560,7 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
     unfold standsOnMain stepsPassed
     rw [hp, hm]
     simp
-  refine ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, finishAttested_not_lacking st j (by rw [hp]; decide) hl,
+  refine ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, finishAttested_not_lacking st j (by rw [hp]; decide) hph hl,
     inputDone_of_standsOnMain hs, fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
 
 /-- info: 'Workflow.LackingRules.returnLacking_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/

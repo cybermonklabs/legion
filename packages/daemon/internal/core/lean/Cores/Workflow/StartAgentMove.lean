@@ -440,6 +440,13 @@ theorem tellInputHead_gate (st : Stepping) (input source verdict head : String) 
   obtain ⟨⟨told, L, h⟩, -⟩ := tellInputHead_state st input source verdict head
   exact ⟨st.s.tasks, told, L, h⟩
 
+/-- The finish's read of a passed task: none where it passed at no commit. -/
+theorem queueIf_gate (st : Stepping) (s : State) (T : Task) :
+    GateFrame st (if (T.passedHead == "") = true then st else queueAttestationRead st s T) := by
+  split
+  · exact GateFrame.refl _
+  · exact queueAttestationRead_gate _ _ _
+
 theorem finishPass_gate (st : Stepping) : GateFrame st (finishPass st) := by
   unfold finishPass
   show GateFrame st (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1
@@ -449,8 +456,8 @@ theorem finishPass_gate (st : Stepping) : GateFrame st (finishPass st) := by
     split
     · exact ⟨_, rfl, hx⟩
     · split
-      · exact ⟨_, rfl, hx.trans (queueAttestationRead_gate _ _ _)⟩
-      · exact ⟨_, rfl, (hx.trans (queueAttestationRead_gate _ _ _)).tasks _⟩
+      · exact ⟨_, rfl, hx.trans (queueIf_gate _ _ _)⟩
+      · exact ⟨_, rfl, (hx.trans (queueIf_gate _ _ _)).tasks _⟩
   · show GateFrame st (Id.run (forIn (m := Id) st.s.tasks st _))
     refine forIn_yields (GateFrame st) _ ?_ _ _ (GateFrame.refl _)
     intro _ x hx
@@ -614,6 +621,28 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     split
     · exact keeps_emit _ (hP.1 rfl)
     · exact hP.1 rfl
+
+/-- The finish of a merge (`finishMerge`) keeps the invariant: the starts owed at the task's place mooted, the merger's
+owe set, the task's occupant forgotten and the task verifying, which runs no step. -/
+theorem finishMerge_keeps (st : Stepping) (ti : Nat) (merge : PullRequestKey) (hti : ti < st.s.tasks.length)
+    (h : AgentInv st.s) : AgentInv (finishMerge st ti merge).s := by
+  obtain ⟨b, f, he⟩ := finishMerge_eq st ti merge
+  rw [he]
+  refine keeps_emit _ ?_
+  generalize hT : st.s.tasks.getD ti default = T
+  have hMt := C5Reach.mootOwed_tasks st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+  have h1 : AgentInvBut (mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
+    calm_keeps_but' (StartAgentMove.mootOwed_calm st (fun o => o.task == T.id && o.place == T.«at»)
+      Core.NoLongerWanted) (h.but T.id)
+  have hB : AgentInvBut ({ mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted with
+      s.mergerOwed := b } : Stepping).s T.id :=
+    calm_keeps_but' (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h1
+  have hl : ti < (mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s.tasks.length := by
+    rw [hMt]; exact hti
+  have hid : ((mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s.tasks.getD ti
+      default).id = T.id := by
+    rw [hMt, hT]
+  exact finish_keeps _ ti { T with state := TaskVerifying } hl hid hB (by dsimp only; decide)
 
 /-! ## The returns -/
 

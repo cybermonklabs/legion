@@ -56,10 +56,13 @@ def ReadFound (s : State) (T : Task) : Prop :=
       T.joinedHead = a.readHead ∨ headOf T.joinedInputs (attestationKey a) = a.readHead
 
 /-- The statement over a finish `finish` (the copy's `finishAttested`, or a planted one): from every stepping, every
-task the finish holds done that its input did not hold done reads `ReadFound` in the finish's output. -/
+task the finish holds done that its input did not hold done reads `ReadFound` in the finish's output, or passed at no
+commit: it has no head of its own to read (LEGION 2026-12-20 18:32Z). -/
 def FinishesOnOwnHeadRead (finish : Stepping → Stepping) : Prop :=
   ∀ (st : Stepping) (j : Nat), ((finish st).s.tasks.getD j default).state = TaskDone →
-    (st.s.tasks.getD j default).state ≠ TaskDone → ReadFound (finish st).s ((finish st).s.tasks.getD j default)
+    (st.s.tasks.getD j default).state ≠ TaskDone →
+    ReadFound (finish st).s ((finish st).s.tasks.getD j default) ∨
+      ((finish st).s.tasks.getD j default).passedHead = ""
 
 /-! ## What the gate's parts say -/
 
@@ -251,10 +254,16 @@ theorem finished_fields (s : State) (T : Task) :
 
 /-! ## The finish and the merge's gate -/
 
-/-- Every task `x` holds done that `st` does not reads `ReadFound` in `x`. -/
+/-- Every task `x` holds done that `st` does not reads `ReadFound` in `x`, or passed at no commit. -/
 def FinishInv (st x : Stepping) : Prop :=
   ∀ j, (x.s.tasks.getD j default).state = TaskDone → (st.s.tasks.getD j default).state ≠ TaskDone →
-    ReadFound x.s (x.s.tasks.getD j default)
+    ReadFound x.s (x.s.tasks.getD j default) ∨ (x.s.tasks.getD j default).passedHead = ""
+
+/-- What the finish reads ready reads `ReadFound`, or passed at no commit. -/
+theorem readFound_of_ready {s : State} {T : Task} (h : FinishReady s T) : ReadFound s T ∨ T.passedHead = "" := by
+  rcases h.2.2.2.2 with hph | ⟨hcah, hphc⟩
+  · exact Or.inr hph
+  · exact Or.inl (readFound_of_complete ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, hcah, hphc⟩)
 
 theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv st (finishPass x) := by
   intro j hd hn
@@ -265,15 +274,17 @@ theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv
   have hview : (finishPass x).s.tasks.map view = x.s.tasks.map view := by rw [ht, map_view_finished]
   by_cases hj : j < x.s.tasks.length
   · rw [ht, getD_map_task _ _ hj] at hd
-    have hT : ReadFound x.s (x.s.tasks.getD j default) := by
+    have hT : ReadFound x.s (x.s.tasks.getD j default) ∨ (x.s.tasks.getD j default).passedHead = "" := by
       unfold finished at hd
       split at hd
       · rename_i hc
-        exact readFound_of_complete hc.2
+        exact readFound_of_ready hc.2
       · exact hx j hd hn
     obtain ⟨f1, f2, f3, f4⟩ := finished_fields x.s (x.s.tasks.getD j default)
+    have hph : (finished x.s (x.s.tasks.getD j default)).passedHead = (x.s.tasks.getD j default).passedHead := by
+      unfold finished; split <;> rfl
     rw [ht, getD_map_task _ _ hj]
-    exact ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm hT
+    exact hT.imp (ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm) fun h => hph.trans h
   · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hd
     exact absurd hd (by decide)
@@ -288,13 +299,14 @@ theorem finishAttested_reads_own_head : FinishesOnOwnHeadRead finishAttested := 
 
 /-- The merge's gate (doc.go lines 562-569), which attests the task that merges: where the copy's `mergeAttested` lets
 the task at `ti` through, that task, as the gate reads it after the finish, has a read of its own current head
-standing, which found every input its attesters need, or its own pull request merged to main: it stands as merged at
-its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the one case in which a
-merged pull request lets a task through the gate. -/
+standing, which found every input its attesters need, or passed at no commit, or its own pull request merged to main:
+it stands as merged at its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the
+one case in which a merged pull request lets a task through the gate. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
     onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
-      ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
-  ((gate_iff st ti).1 h).2.imp id readFound_of_complete
+      ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) ∨
+      ((finishAttested st).s.tasks.getD ti default).passedHead = "" :=
+  ((gate_iff st ti).1 h).2.imp id readFound_of_ready
 
 /-- #9982's third case as the finish's input: the read of `head-c` found `a`. -/
 def holdingCase : Stepping :=

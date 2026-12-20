@@ -237,13 +237,15 @@ theorem returnLacking_frame (st : Stepping)
 /-! ## A task whose own pull request merged to main -/
 
 /-- A passed task no read of whose own current head stands and whose own pull request merged to main, whether it
-implements or not: the settle's last pass neither returns nor rejoins it, the finish does not make it done, and it
-holds no task, as it counts as done for every task that needs it and for the merge's gate (`inputDone`): it stands as
-on main (LEGION's decision of 2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/
+implements or not: the settle's last pass neither returns nor rejoins it, the finish does not make it done where it
+passed at a commit (one that passed at no commit has no head of its own to read), and it holds no task, as it counts as
+done for every task that needs it and for the merge's gate (`inputDone`): it stands as on main (LEGION's decision of
+2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/
 theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
     (hm : onMain (st.s.tasks.getD j default) = true)
-    (ho : ownHeadCovered (st.s.tasks.getD j default) = false) :
+    (ho : ownHeadCovered (st.s.tasks.getD j default) = false)
+    (hph : (st.s.tasks.getD j default).passedHead ≠ "") :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
@@ -263,7 +265,11 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     simp
   have hnd : ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone := by
     intro hd
-    obtain ⟨h1, h2, -⟩ := finishAttested_reads_own_head st j hd (by rw [hp]; decide)
+    have hR : ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD j default) := by
+      rcases finishAttested_reads_own_head st j hd (by rw [hp]; decide) with hR | hR
+      · exact hR
+      · exact absurd (by rw [← LackingRules.finishAttested_passedHead st j]; exact hR) hph
+    obtain ⟨h1, h2, -⟩ := hR
     obtain ⟨-, -, hf⟩ := finishAttested_keeps_read st
     obtain ⟨f1, -, f3, f4⟩ := hf j
     have hcov : ownHeadCovered (st.s.tasks.getD j default) = true := by

@@ -146,15 +146,12 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
 
 theorem incomplete_iff (s : State) (t : Task) :
     (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-      !containsAttestationHeads s t || !passedHeadCurrent s t) = true ↔ ¬ AttestationComplete s t := by
-  unfold AttestationComplete
-  simp only [Bool.or_eq_true, Bool.not_eq_true']
-  constructor
-  · rintro (((((h | h) | h) | h) | h) | h) ⟨h1, h2, h3, h4, h5, h6⟩ <;> simp_all
-  · intro h
-    refine Decidable.byContradiction fun hc => h ?_
-    simp only [not_or, Bool.not_eq_false] at hc
-    exact ⟨hc.1.1.1.1.1, hc.1.1.1.1.2, hc.1.1.1.2, hc.1.1.2, hc.1.2, hc.2⟩
+      !(t.passedHead == "") && (!containsAttestationHeads s t || !passedHeadCurrent s t)) = true ↔
+      ¬ FinishReady s t := by
+  unfold FinishReady
+  cases h1 : inputsDone s.tasks t <;> cases h2 : joinedCurrent s.tasks t <;> cases h3 : taskAttested s t.id <;>
+    cases h4 : attesterCovered s t <;> cases h5 : containsAttestationHeads s t <;>
+    cases h6 : passedHeadCurrent s t <;> by_cases h7 : t.passedHead = "" <;> simp [h7]
 
 theorem rows_tellInputHead (st : Stepping) (input source verdict head : String) :
     (tellInputHead st input source verdict head).s.rows = st.s.rows := by
@@ -172,6 +169,12 @@ theorem rows_queue (st : Stepping) (s : State) (T : Task) : (queueAttestationRea
   dsimp only
   repeat' split
   all_goals first | rfl | simp only [emit]
+
+theorem rows_queueIf (st : Stepping) (s : State) (T : Task) :
+    (if (T.passedHead == "") = true then st else queueAttestationRead st s T).s.rows = st.s.rows := by
+  split
+  · rfl
+  · exact rows_queue st s T
 
 /-- `finishPass` makes done, in the round's state, each passed task whose attestation is complete, and keeps the
 rows. -/
@@ -238,8 +241,8 @@ theorem finishPass_tasks (st : Stepping) :
       simp only [finished, hnp', false_and, ↓reduceIte]
     · rename_i hp
       have hp' : (st.s.tasks.getD i default).state = TaskPassed := by simpa using hp
-      have hq := same_queue x st.s (st.s.tasks.getD i default)
-      have hqr := rows_queue x st.s (st.s.tasks.getD i default)
+      have hq := same_queueIf x st.s (st.s.tasks.getD i default)
+      have hqr := rows_queueIf x st.s (st.s.tasks.getD i default)
       split
       · rename_i hc
         have hnc := (incomplete_iff st.s _).mp hc
@@ -248,9 +251,10 @@ theorem finishPass_tasks (st : Stepping) :
         rw [hq.1, hxn]
         simp only [finished, hnc, and_false, ↓reduceIte]
       · rename_i hc
-        have hcomp : AttestationComplete st.s (st.s.tasks.getD i default) :=
+        have hcomp : FinishReady st.s (st.s.tasks.getD i default) :=
           Decidable.byContradiction fun h => hc ((incomplete_iff st.s _).mpr h)
-        have hil : i < (queueAttestationRead x st.s (st.s.tasks.getD i default)).s.tasks.length := by
+        have hil : i < (if ((st.s.tasks.getD i default).passedHead == "") = true then x
+            else queueAttestationRead x st.s (st.s.tasks.getD i default)).s.tasks.length := by
           rw [hq.1, hl]; exact hn
         refine ⟨_, rfl, hstep _ (hqr.trans hr) (by simp only [putTask, List.length_set]; rw [hq.1, hl])
           (fun k hk => by simp only [putTask]; rw [getD_set_ne (by omega), hq.1]; exact hpos k (by omega))
@@ -305,17 +309,24 @@ theorem queue_with_tasks (R : Stepping) (s : State) (t : Task) (ts : List Task) 
   repeat' split
   all_goals first | rfl | simp [emit]
 
+theorem queueIf_with_tasks (R : Stepping) (s : State) (t : Task) (ts : List Task) :
+    queueIf { R with s.tasks := ts } s t = { queueIf R s t with s.tasks := ts } := by
+  unfold queueIf
+  split
+  · rfl
+  · exact queue_with_tasks R s t ts
+
 theorem reads_with_tasks (s : State) : ∀ (L : List Task) (R : Stepping) (ts : List Task),
-    L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t)
+    L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueIf st s t)
       { R with s.tasks := ts } =
-    { L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) R with
+    { L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueIf st s t) R with
       s.tasks := ts }
   | [], _, _ => rfl
   | t :: L, R, ts => by
     simp only [List.foldl_cons]
     split
     · exact reads_with_tasks s L R ts
-    · rw [queue_with_tasks]
+    · rw [queueIf_with_tasks]
       exact reads_with_tasks s L _ ts
 
 theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
@@ -323,14 +334,14 @@ theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
       if (t.state != TaskPassed) = true then pure (ForInStep.yield (r.fst, r.snd + 1))
       else
         if (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-            !containsAttestationHeads s t || !passedHeadCurrent s t) = true then
-          pure (ForInStep.yield (queueAttestationRead r.fst s t, r.snd + 1))
+            !(t.passedHead == "") && (!containsAttestationHeads s t || !passedHeadCurrent s t)) = true then
+          pure (ForInStep.yield (queueIf r.fst s t, r.snd + 1))
         else
-          pure (ForInStep.yield ({ queueAttestationRead r.fst s t with
-            s.tasks := putTask (queueAttestationRead r.fst s t).s.tasks r.snd
-              { (queueAttestationRead r.fst s t).s.tasks.getD r.snd default with state := TaskDone, wait := "" } },
+          pure (ForInStep.yield ({ queueIf r.fst s t with
+            s.tasks := putTask (queueIf r.fst s t).s.tasks r.snd
+              { (queueIf r.fst s t).s.tasks.getD r.snd default with state := TaskDone, wait := "" } },
             r.snd + 1))).fst =
-      { L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) st with
+      { L.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueIf st s t) st with
         s.tasks := ts }
   | [], st, _ => ⟨st.s.tasks, rfl⟩
   | t :: L, st, i => by
@@ -339,9 +350,9 @@ theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
     · exact reads_loop s L st (i + 1)
     · split
       · exact reads_loop s L _ (i + 1)
-      · obtain ⟨ts, h⟩ := reads_loop s L { queueAttestationRead st s t with
-          s.tasks := putTask (queueAttestationRead st s t).s.tasks i
-            { (queueAttestationRead st s t).s.tasks.getD i default with state := TaskDone, wait := "" } } (i + 1)
+      · obtain ⟨ts, h⟩ := reads_loop s L { queueIf st s t with
+          s.tasks := putTask (queueIf st s t).s.tasks i
+            { (queueIf st s t).s.tasks.getD i default with state := TaskDone, wait := "" } } (i + 1)
         refine ⟨ts, h.trans ?_⟩
         rw [reads_with_tasks]
 
@@ -386,10 +397,10 @@ theorem finishAttested_rows_view (st : Stepping) :
   obtain ⟨ht, hr'⟩ := finishPass_tasks x
   exact ⟨hr'.trans hr, by rw [ht, map_view_finished, hv]⟩
 
-/-- A passed task whose attestation is complete is made done. -/
+/-- A passed task the finish reads ready (`FinishReady`) is made done. -/
 theorem finishAttested_done (st : Stepping) {j : Nat} (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hc : AttestationComplete st.s (st.s.tasks.getD j default)) :
+    (hc : FinishReady st.s (st.s.tasks.getD j default)) :
     (finishAttested st).s.tasks.getD j default =
       { st.s.tasks.getD j default with state := TaskDone, wait := "" } := by
   have h1 : (finishPass st).s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } := by
@@ -418,7 +429,7 @@ theorem finishAttested_keeps (st : Stepping) {j : Nat} (hj : j < st.s.tasks.leng
   have hjx : j < x.s.tasks.length := by rw [length_of_ids (ids_of_view hv)]; exact hj
   refine ⟨by rw [ht, map_view_finished, hv], ?_⟩
   rw [ht, getD_map_task _ _ hjx, hx]
-  have hnc : ¬ AttestationComplete x.s (st.s.tasks.getD j default) := fun h => by
+  have hnc : ¬ FinishReady x.s (st.s.tasks.getD j default) := fun h => by
     have := h.2.1
     rw [joinedCurrent_view hv, hcur] at this
     exact absurd this (by decide)
@@ -929,14 +940,26 @@ theorem complete_upd (s : State) (ts : List Task) (T : List Told) (L : Core.Effe
   rw [h1]
   exact Iff.rfl
 
+theorem finishReady_upd (s : State) (ts : List Task) (T : List Told) (L : Core.EffectID) (t : Task) :
+    FinishReady { s with tasks := ts, told := T, lastEffect := L } t ↔ FinishReady { s with tasks := ts } t := by
+  unfold FinishReady
+  have h1 : taskAttested { s with tasks := ts, told := T, lastEffect := L } t.id =
+      taskAttested { s with tasks := ts } t.id := by
+    unfold taskAttested
+    rw [show ({ s with tasks := ts, told := T, lastEffect := L } : State) =
+      { ({ { s with tasks := ts } with told := T } : State) with lastEffect := L } from rfl,
+      growAttested_lastEffect, growAttested_told]
+  rw [h1]
+  exact Iff.rfl
+
 theorem finished_rest {s a : State} (h : Rest s a) : finished a = finished { s with tasks := a.tasks } := by
   obtain ⟨T, L, ha⟩ := h
   generalize a.tasks = ts at ha ⊢
   subst ha
   funext t
-  have hc := complete_upd s ts T L t
+  have hc := finishReady_upd s ts T L t
   unfold finished
-  by_cases hp : t.state = TaskPassed ∧ AttestationComplete { s with tasks := ts } t
+  by_cases hp : t.state = TaskPassed ∧ FinishReady { s with tasks := ts } t
   · rw [ite_eq_left ⟨hp.1, hc.mpr hp.2⟩, ite_eq_left hp]
   · rw [ite_eq_right (fun h => hp ⟨h.1, hc.mp h.2⟩), ite_eq_right hp]
 
@@ -969,6 +992,12 @@ theorem keeps3_queue (x : Stepping) (s : State) (T : Task) : Keeps3 x.s (queueAt
   · exact Keeps3.refl _
   · rfl
 
+theorem keeps3_queueIf (x : Stepping) (s : State) (T : Task) :
+    Keeps3 x.s (if (T.passedHead == "") = true then x else queueAttestationRead x s T).s := by
+  split
+  · exact Keeps3.refl _
+  · exact keeps3_queue x s T
+
 theorem keeps3_finishPass (X : Stepping) : Keeps3 X.s (finishPass X).s := by
   unfold finishPass
   refine forIn_pos (P := fun _ (p : Stepping × Nat) => Keeps3 X.s p.1.s) _ _ _ ?_ ?_
@@ -987,8 +1016,8 @@ theorem keeps3_finishPass (X : Stepping) : Keeps3 X.s (finishPass X).s := by
     split
     · exact ⟨_, rfl, hy⟩
     · split
-      · exact ⟨_, rfl, hy.trans (keeps3_queue _ _ _)⟩
-      · exact ⟨_, rfl, (hy.trans (keeps3_queue _ _ _)).trans rfl⟩
+      · exact ⟨_, rfl, hy.trans (keeps3_queueIf _ _ _)⟩
+      · exact ⟨_, rfl, (hy.trans (keeps3_queueIf _ _ _)).trans rfl⟩
 
 theorem doneTasks_eq (ts : List Task) : doneTasks ts = doneCount ts := by
   unfold doneTasks doneCount
@@ -1161,6 +1190,12 @@ theorem roundsFrame_tellInputHead (x : Stepping) (input source head : String) :
     | (rename_i hc
        exact roundsFrame_tell_emit hp _ rfl (not_mem_of_contains (Bool.eq_false_iff.mpr hc)) _ rfl ⟨_, _, _, rfl⟩)
 
+theorem roundsFrame_queueIf (x : Stepping) (s : State) (T : Task) :
+    RoundsFrame x (if (T.passedHead == "") = true then x else queueAttestationRead x s T) := by
+  split
+  · exact RoundsFrame.refl _
+  · exact roundsFrame_queue x s T
+
 theorem roundsFrame_finishPass (X : Stepping) : RoundsFrame X (finishPass X) := by
   unfold finishPass
   refine forIn_pos (P := fun _ (p : Stepping × Nat) => RoundsFrame X p.1) _ _ _ ?_ ?_
@@ -1179,8 +1214,8 @@ theorem roundsFrame_finishPass (X : Stepping) : RoundsFrame X (finishPass X) := 
     split
     · exact ⟨_, rfl, hy⟩
     · split
-      · exact ⟨_, rfl, hy.trans (roundsFrame_queue _ _ _)⟩
-      · exact ⟨_, rfl, (hy.trans (roundsFrame_queue _ _ _)).trans (roundsFrame_tasks _ _)⟩
+      · exact ⟨_, rfl, hy.trans (roundsFrame_queueIf _ _ _)⟩
+      · exact ⟨_, rfl, (hy.trans (roundsFrame_queueIf _ _ _)).trans (roundsFrame_tasks _ _)⟩
 
 theorem roundsFrame_finishAttested (X : Stepping) : RoundsFrame X (finishAttested X) :=
   finishRounds_inv (fun y => RoundsFrame X y) (fun y hy => hy.trans (roundsFrame_finishPass y)) _ _
@@ -1333,10 +1368,10 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
   unfold GateOpensAt GateOpen
   generalize (finishAttested X).s = F at hT hK ⊢
   generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
-  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
+  have hc : ∀ t, FinishReady F t ↔ FinishReady { st.s with tasks := R } t := fun t => by
     unfold Keeps3 at hK
     rw [hK, hT]
-    exact complete_upd st.s R F.told F.lastEffect t
+    exact finishReady_upd st.s R F.told F.lastEffect t
   rw [hT]
   exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
 
@@ -1398,8 +1433,12 @@ theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests =
       · exact hz
   · rintro n hn ⟨y, i⟩ hy
     dsimp only at hy ⊢
-    have hq : ∀ (q : Stepping) (s : State) (T : Task), (queueAttestationRead q s T).s.attests = q.s.attests :=
-      fun q s T => by rcases queue_state q s T with h | h <;> rw [h]
+    have hq : ∀ (q : Stepping) (s : State) (T : Task),
+        (if (T.passedHead == "") = true then q else queueAttestationRead q s T).s.attests = q.s.attests :=
+      fun q s T => by
+        split
+        · rfl
+        · rcases queue_state q s T with h | h <;> rw [h]
     split
     · exact ⟨_, rfl, hy⟩
     · split
@@ -2308,7 +2347,7 @@ theorem grows_queue (x : Stepping) (s : State) (T : Task) : Grows x (queueAttest
 
 theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     AsksRead s T (queueAttestationRead x s T).effects := by
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, h2, h3, -⟩ := h
   have hc : (!inputsDone s.tasks T || readStands s T) = false := by
     simp only [h1, h2, Bool.not_true, Bool.or_self]
   unfold queueAttestationRead
@@ -2326,6 +2365,19 @@ theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     simp only [Bool.and_eq_true, beq_iff_eq] at hfk
     exact ⟨f, hf, hfk.1, hfk.2.trans hread⟩
   · exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hread⟩
+
+theorem grows_queueIf (x : Stepping) (s : State) (T : Task) :
+    Grows x (if (T.passedHead == "") = true then x else queueAttestationRead x s T) := by
+  split
+  · exact grows_of_eq rfl
+  · exact grows_queue x s T
+
+/-- The finish asks the read of a passed task whose read is due: it passed at a commit. -/
+theorem queueIf_reads (x : Stepping) (s : State) (T : Task) (hp : T.state = TaskPassed) (h : ReadDue s T) :
+    AsksRead s T (if (T.passedHead == "") = true then x else queueAttestationRead x s T).effects := by
+  have hne : (T.passedHead == "") = false := by simpa using h.2.2.2
+  rw [if_neg (by simp [hne])]
+  exact queue_reads x s T h
 
 /-- The first round asks the ancestry read of each passed task whose read is due in the settle's input. -/
 theorem finishPass_reads (st : Stepping) :
@@ -2347,15 +2399,17 @@ theorem finishPass_reads (st : Stepping) :
     by_cases hki : k = i
     · subst hki; exact absurd hp (by simpa using hnp)
     · exact hpre k (by omega) hp hd
-  · have hg := grows_queue x st.s (st.s.tasks.getD i default)
+  · have hg := grows_queueIf x st.s (st.s.tasks.getD i default)
+    rename_i hnp
+    have hpi : (st.s.tasks.getD i default).state = TaskPassed := by simpa using hnp
     split
     · refine ⟨_, rfl, rfl, fun k hk hp hd => ?_⟩
       by_cases hki : k = i
-      · subst hki; exact queue_reads _ _ _ hd
+      · subst hki; exact queueIf_reads _ _ _ hpi hd
       · exact (hpre k (by omega) hp hd).grow hg
     · refine ⟨_, rfl, rfl, fun k hk hp hd => ?_⟩
       by_cases hki : k = i
-      · subst hki; exact queue_reads _ _ _ hd
+      · subst hki; exact queueIf_reads _ _ _ hpi hd
       · exact (hpre k (by omega) hp hd).grow hg
 
 theorem grows_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
@@ -2435,7 +2489,7 @@ reading, by its own move, or by the rounds the merge's gate runs at another task
 def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
-  (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
+  (T.state = TaskPassed → FinishReady s T → outT = { T with state := TaskDone, wait := "" }) ∧
   ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
     outT = Rejoined T ∧ AsksJoin T m) ∧
   (MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
@@ -2699,16 +2753,16 @@ def rejoinCase : Stepping :=
     effects := [], «at» := 0 }
 
 /-- An attesting plan where `m` waits for attestation at its implementing place, its last step, before its merge, its
-implementer row completed, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
+implementer row completed at `m1`, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
 def gateCase : Stepping :=
   { s := { (default : State) with
       attests := true,
       tasks := [
         { (default : Task) with
-          id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation,
+          id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, passedHead := "m1", joinedHead := "m1",
           line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] },
         { (default : Task) with id := "o", line := [dupStep], «at» := 1, state := TaskRunning }],
-      rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }] },
+      rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1, commit := "m1" }] },
     effects := [], «at» := 0 }
 
 /-- `gateCase` with `o` done and `m`'s attestation complete, its head passed and joined at `h`: `m`'s move reads the

@@ -6,8 +6,9 @@ import Cores.Workflow.Proofs
 The earlier acceptance's B1 was that a valid report on an attesting plan had no required outcome. `partition` shows
 that every report falls under one of the hypotheses of the attesting clauses of `ValidReportAdvancesAt`
 (`Proofs.lean:7056-7083`): `PassingStep` (clauses 24 and 34, split by `GateLets` and its negation `GateHoldsAny`),
-`HeldImplementation` (27), `StillAttest` (28), a stuck round at reviewing (29), `FailedAttest` (31 to 33, split by
-`NormalReturnAttest` and `EmptyFailedAttest`, `fail_split`), `ReviewAttestRefused` (35) and `ReviewRejectRefused` (36).
+`HeldImplementation` (27), `StillAttest` (28) or the merger's report of a merge with nothing to merge (`FinishesMerge`,
+R13), a stuck round at reviewing (29), `FailedAttest` (31 to 33, split by `NormalReturnAttest` and `EmptyFailedAttest`,
+`fail_split`), `ReviewAttestRefused` (35) and `ReviewRejectRefused` (36).
 With `LateReviewed` (clause 20) this covers every valid report on an attesting plan. What each clause pins is the
 frame question of `StuckForgesApproval.lean`, `StillDropsMergerOwed.lean` and `StuckForgetsHeldStart.lean`.
 -/
@@ -17,10 +18,16 @@ namespace AccWf.AttestingPartition
 open Workflow
 
 theorem partition (s : State) (t : Core.Time) (r : Report) :
-    PassingStep s t r ∨ HeldImplementation s r ∨ StillAttest s t r ∨
+    PassingStep s t r ∨ HeldImplementation s r ∨ (StillAttest s t r ∨ FinishesMerge s r) ∨
     (Case.stands s r = Reviewing ∧
       (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck) ∨
     FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r := by
+  have still : StillAttest s t r → PassingStep s t r ∨ HeldImplementation s r ∨
+      (StillAttest s t r ∨ FinishesMerge s r) ∨
+      (Case.stands s r = Reviewing ∧
+        (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck) ∨
+      FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r :=
+    fun h => Or.inr (Or.inr (Or.inl (Or.inl h)))
   by_cases hP : Case.stands s r = Planning ∨ Case.stands s r = Retro
   · rcases hP with h | h
     · exact Or.inl (Or.inl h)
@@ -29,17 +36,17 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
   · by_cases hh : r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
     · exact Or.inr (Or.inl ⟨hI, hh.1, hh.2.1, hh.2.2⟩)
     · cases hl : appliesImplementation s.pullRequest
-      · exact Or.inr (Or.inr (Or.inl (Or.inl ⟨hI, hl, hh⟩)))
+      · exact still (Or.inl ⟨hI, hl, hh⟩)
       · exact Or.inl (Or.inr (Or.inr (Or.inl ⟨hI, hl, hh⟩)))
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
   · by_cases hp : r.verdict = VerdictPass
     · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, hp⟩))))
     by_cases hf : r.verdict = VerdictFail
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inl ⟨hT, hf⟩)))))
-    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hT, hp, hf⟩))))
+    · exact still (Or.inr (Or.inl ⟨hT, hp, hf⟩))
   by_cases hR : Case.stands s r = Reviewing
   · cases ho : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome
-    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho⟩)))))
+    · exact Or.inr (Or.inr (Or.inl (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho⟩))))))
     · cases ha : (reviewApproves s t r).1
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, ha⟩)))))
       · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, ha⟩))))
@@ -47,8 +54,10 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, rfl⟩)))
-  · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))
-    exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
+  · by_cases hF : FinishesMerge s r
+    · exact Or.inr (Or.inr (Or.inl (Or.inr hF)))
+    · exact still (Or.inr (Or.inr (Or.inr
+        ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR, hF⟩)))
 
 /-- A fail on an attesting plan falls under clause 31 (a normal return: the task implements, or its step attests no
 input), 32 (the inputs it returns, wherever some input failed: LEGION's decision of 2026-12-16 16:46Z) or 33. -/

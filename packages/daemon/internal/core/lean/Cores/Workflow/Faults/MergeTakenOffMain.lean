@@ -16,11 +16,13 @@ verifying and the take of the event's pull request added.
 - `takesTwoMerges` (the several-merges case): `u` and `a` merge, `a` needs `u`; `u` is verifying, its #21 merged; `u`'s
   merger completes, the loader gives #21, and the settle makes `a` verifying on #21 while `a`'s own #22 is open.
 
-Each input meets the contracts 7a(2) reads (`Rows.Contract`, `DoneKept.MergeContract`). Each `fires` theorem is the
-control that the plant makes the task that merges verifying while its work is not on main (`onMain`); each `copy_` theorem is
-the control that the copy's own answer on the same input moves the task into its merge and owes its merger; `control`
-is the copy meeting 7a(2) over every event (`merging_done_on_main`). `takes_own_merge` is the case the rule decides the
-other way: `m`'s own #32 merged, the state holding `x`'s open #31, and the copy takes #32, named in `take_merge`.
+Each input meets the contracts 7a(2) reads (`Rows.Contract`, `DoneKept.MergeContract`, `DoneKept.LinkContract`). Each
+`fires` theorem is the control that the plant makes the task that merges verifying while its work is not on main
+(`WorkOnMain`: its own pull request is open, so neither it nor "no pull request of its own" holds); each `copy_` theorem
+is the control that the copy's own answer on the same input moves the task into its merge and owes its merger;
+`control` is the copy meeting 7a(2) over every event (`merging_done_on_main`). `takes_own_merge` is the case the rule
+decides the other way: `m`'s own #32 merged, the state holding `x`'s open #31, and the copy takes #32, named in
+`take_merge`.
 -/
 
 namespace Workflow.Faults.MergeTakenOffMain
@@ -106,11 +108,11 @@ theorem one_at : takesOneMerge oneIn xDone = oneOut := by
 
 /-- The plant fires: `m` merges, runs in the input and is verifying in the output, its own pull request #32 open. -/
 theorem one_fires :
-    Rows.Contract oneIn ∧ MergeContract oneIn ∧ OneMergeIn oneIn ∧
+    Rows.Contract oneIn ∧ MergeContract oneIn ∧ LinkContract oneIn ∧ OneMergeIn oneIn ∧
     (oneOut.1.tasks.getD 1 default) ∈ oneOut.1.tasks ∧ (oneOut.1.tasks.getD 1 default).id = "m" ∧
     merges (oneOut.1.tasks.getD 1 default) = true ∧ isDone (oneOut.1.tasks.getD 1 default) = true ∧
     (∀ U ∈ oneIn.tasks, U.id = (oneOut.1.tasks.getD 1 default).id → isDone U = false) ∧
-    onMain (oneOut.1.tasks.getD 1 default) = false := by
+    ¬ WorkOnMain oneIn (oneOut.1.tasks.getD 1 default) := by
   refine ⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, ?_⟩
   decide +kernel
 
@@ -124,10 +126,8 @@ theorem copy_owes_one :
 
 theorem one_refuted : ¬ MergingDoneOnMain takesOneMerge := by
   intro h
-  obtain ⟨hc, hm, -, hmem, -, hg, hd, hU, hoff⟩ := one_fires
-  have hon := h oneIn xDone hc hm _ (by rw [one_at]; exact hmem) hg hd hU
-  rw [hoff] at hon
-  exact absurd hon (by decide)
+  obtain ⟨hc, hm, hL, -, hmem, -, hg, hd, hU, hoff⟩ := one_fires
+  exact hoff (h oneIn xDone hc hm hL _ (by rw [one_at]; exact hmem) hg hd hU)
 
 /-- The case the rule decides the other way: `m`'s own #32 merged, the state holding `x`'s open #31. The copy takes
 `m`'s merge, named by #32. -/
@@ -187,11 +187,11 @@ theorem two_at : takesTwoMerges twoIn mergerDone = twoOut := by
   simp only [takesTwoMerges, and_self, ↓reduceIte]
 
 theorem two_fires :
-    Rows.Contract twoIn ∧ MergeContract twoIn ∧ ¬ OneMergeIn twoIn ∧
+    Rows.Contract twoIn ∧ MergeContract twoIn ∧ LinkContract twoIn ∧ ¬ OneMergeIn twoIn ∧
     (twoOut.1.tasks.getD 1 default) ∈ twoOut.1.tasks ∧ (twoOut.1.tasks.getD 1 default).id = "a" ∧
     merges (twoOut.1.tasks.getD 1 default) = true ∧ isDone (twoOut.1.tasks.getD 1 default) = true ∧
     (∀ U ∈ twoIn.tasks, U.id = (twoOut.1.tasks.getD 1 default).id → isDone U = false) ∧
-    onMain (twoOut.1.tasks.getD 1 default) = false := by
+    ¬ WorkOnMain twoIn (twoOut.1.tasks.getD 1 default) := by
   refine ⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, ?_⟩
   decide +kernel
 
@@ -205,10 +205,8 @@ theorem copy_owes_two :
 
 theorem two_refuted : ¬ MergingDoneOnMain takesTwoMerges := by
   intro h
-  obtain ⟨hc, hm, -, hmem, -, hg, hd, hU, hoff⟩ := two_fires
-  have hon := h twoIn mergerDone hc hm _ (by rw [two_at]; exact hmem) hg hd hU
-  rw [hoff] at hon
-  exact absurd hon (by decide)
+  obtain ⟨hc, hm, hL, -, hmem, -, hg, hd, hU, hoff⟩ := two_fires
+  exact hoff (h twoIn mergerDone hc hm hL _ (by rw [two_at]; exact hmem) hg hd hU)
 
 /-- info: 'Workflow.Faults.MergeTakenOffMain.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control

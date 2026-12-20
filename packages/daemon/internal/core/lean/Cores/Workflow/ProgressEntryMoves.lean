@@ -560,6 +560,40 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
     · exact hk
     · exact emit_keeps hk _
 
+/-- The finish of a merge with nothing to merge (`finishMerge`): the task leaves its merge (`Leaves`), its running
+agent is forgotten, and it stands verifying, waiting for nothing; its exemption leaves the list. -/
+theorem finishMerge_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hw : (st.s.tasks.getD ti default).wait = "")
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (merge : PullRequestKey) :
+    Keeps Q (finishMerge st ti merge) := by
+  obtain ⟨b, f, he⟩ := finishMerge_eq st ti merge
+  rw [he, mootOwed_leaves]
+  refine emit_keeps ?_ f
+  generalize hT : st.s.tasks.getD ti default = T at hw hPQ ⊢
+  have hL : Keeps ((T.id, T.«at») :: P) { Leaves st T.id T.«at» with s.mergerOwed := b } :=
+    (leaves_keeps h T.id T.«at»).fr (fr_mergerOwed _ b)
+  generalize hLdef : ({ Leaves st T.id T.«at» with s.mergerOwed := b } : Stepping) = L at hL ⊢
+  have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; rfl
+  rcases hL with hbB | hIB
+  · exact Or.inl (hbB.grows ((grows_forgetRunningAgent L T.id).trans (grows_of_eq rfl rfl)))
+  have hcB := (invAt_iff.mp hIB).1
+  have hFt : (forgetRunningAgent L T.id).s.tasks = L.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
+  have hgetF : (forgetRunningAgent L T.id).s.tasks.getD ti default = T := by rw [hFt, hLt, hT]
+  have hTm : T ∈ L.s.tasks := by rw [hLt, ← hT]; exact getD_mem hi
+  have hgone := forgetRunningAgent_gone L T.id hcB.contract.parts.2.1 hcB.occupants.1
+  refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T.id) (by rw [hFt, hLt]; exact hi) _
+    (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ (always_of_ne (by dsimp only; decide)) ?_ ?_
+    (Or.inr fun _ => carried_finished (Or.inl rfl) hw)
+  · intro _
+    exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
+      (hcB.noHolds.2.2.2.2.1 T hTm).2.2.2⟩
+  · intro _ o ho hid
+    exact absurd hid (hgone o ho)
+  · intro x hx hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    · exact hPQ x hx hne
+
 /-! ## Exemptions of an id no task has -/
 
 /-- Exemptions of ids no task of the state has may leave the list. -/

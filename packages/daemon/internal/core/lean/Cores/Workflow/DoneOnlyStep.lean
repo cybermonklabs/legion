@@ -235,6 +235,9 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | settleRound row before at' c n w hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)
+  | finishMerge merge _ hp =>
+    have hP := pre_noNew hN hp
+    exact ⟨_, hP, KeepsDone.finishMerge hP.toKeeps⟩
   | plain f hq hr ih =>
     obtain ⟨a, ha, hk⟩ := ih
     exact ⟨a, ha, KeepsDone.emit hk⟩
@@ -318,7 +321,11 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     Id.run_bind]
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    exact doneOut_same hN []
+    have hm : NoNew s { s := { s with movedAt := t }, effects := [], «at» := t } :=
+      NoNew.same (NoNew.refl hN [] t) rfl rfl
+    split
+    · exact doneOut_same hN []
+    · exact doneOut_keeps hm (KeepsDone.finishMerge hm.toKeeps)
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true

@@ -95,10 +95,12 @@ names no read of its joined head `head-c`. -/
 theorem refutes : ¬ FinishesOnOwnHeadRead oldFinishAttested := by
   intro h
   obtain ⟨-, -, hd, -, hji, hjh, hid, hp⟩ := control
-  have hR := (h unreadCase 1 hd (by rw [hp]; decide)).2.1
-  unfold ownKey at hR
-  rw [hji, hjh, hid] at hR
-  exact absurd hR (by decide +kernel)
+  rcases h unreadCase 1 hd (by rw [hp]; decide) with hR | hR
+  · have hR := hR.2.1
+    unfold ownKey at hR
+    rw [hji, hjh, hid] at hR
+    exact absurd hR (by decide +kernel)
+  · exact absurd hR (by decide +kernel)
 
 /-- info: 'Workflow.Faults.MergedHeadProves.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control

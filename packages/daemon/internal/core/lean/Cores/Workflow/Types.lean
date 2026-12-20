@@ -424,6 +424,10 @@ structure State where
   resting : List RestingRoot
   linked : List PullRequest
   closeHeld : Bool
+  /-- Go's `LinkedClosed`: a pull request the issue links, its link not refused, whose row is the issue's, other than
+  the event task's own, is closed without merging, so a merge with nothing of its own to merge does not finish
+  (`mergeFinishes`). -/
+  linkedClosed : Bool
   entries : List RoleEntry
   agentWaiters : List AgentWaiter := []
   runningAgentsKnown : Bool := false

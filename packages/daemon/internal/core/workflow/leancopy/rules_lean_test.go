@@ -2442,15 +2442,15 @@ func TestLean_GateUnreadRules_merged_stays(t *testing.T) {
 }
 
 var witnessesGateUnreadable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GateUnreadable",
-	"Workflow.Witnesses.GateUnreadable.close_rejoins",
-	"Workflow.Witnesses.GateUnreadable.readable_close_reads")
+	"Workflow.Witnesses.GateUnreadable.close_moves_on",
+	"Workflow.Witnesses.GateUnreadable.readable_close_moves_on")
 
-func TestLean_Witnesses_GateUnreadable_close_rejoins(t *testing.T) {
-	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.close_rejoins")
+func TestLean_Witnesses_GateUnreadable_close_moves_on(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.close_moves_on")
 }
 
-func TestLean_Witnesses_GateUnreadable_readable_close_reads(t *testing.T) {
-	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.readable_close_reads")
+func TestLean_Witnesses_GateUnreadable_readable_close_moves_on(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.readable_close_moves_on")
 }
 
 var faultsGateUnreadableWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateUnreadableWaits",
@@ -2662,4 +2662,93 @@ func TestLean_Faults_MergePullIgnored_refutes(t *testing.T) {
 
 func TestLean_Faults_MergePullIgnored_control(t *testing.T) {
 	faultsMergePullIgnored.Check(t, "Workflow.Faults.MergePullIgnored.control")
+}
+
+var faultsMergeFinishStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeFinishStalls",
+	"Workflow.Faults.MergeFinishStalls.case_holds",
+	"Workflow.Faults.MergeFinishStalls.today_stalls",
+	"Workflow.Faults.MergeFinishStalls.copy_finishes",
+	"Workflow.Faults.MergeFinishStalls.refutes",
+	"Workflow.Faults.MergeFinishStalls.controls",
+	"Workflow.Faults.MergeFinishStalls.linked_finishes",
+	"Workflow.Faults.MergeFinishStalls.none_linked_on_main",
+	"Workflow.Faults.MergeFinishStalls.all_merged_on_main",
+	"Workflow.Faults.MergeFinishStalls.closed_fires",
+	"Workflow.Faults.MergeFinishStalls.closed_refuted")
+
+func TestLean_Faults_MergeFinishStalls_case_holds(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.case_holds")
+}
+
+func TestLean_Faults_MergeFinishStalls_today_stalls(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.today_stalls")
+}
+
+func TestLean_Faults_MergeFinishStalls_copy_finishes(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.copy_finishes")
+}
+
+func TestLean_Faults_MergeFinishStalls_refutes(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.refutes")
+}
+
+func TestLean_Faults_MergeFinishStalls_controls(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.controls")
+}
+
+func TestLean_Faults_MergeFinishStalls_linked_finishes(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.linked_finishes")
+}
+
+func TestLean_Faults_MergeFinishStalls_none_linked_on_main(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.none_linked_on_main")
+}
+
+func TestLean_Faults_MergeFinishStalls_all_merged_on_main(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.all_merged_on_main")
+}
+
+func TestLean_Faults_MergeFinishStalls_closed_fires(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.closed_fires")
+}
+
+func TestLean_Faults_MergeFinishStalls_closed_refuted(t *testing.T) {
+	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.closed_refuted")
+}
+
+var faultsEmptyPassJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EmptyPassJoin",
+	"Workflow.Faults.EmptyPassJoin.copy_joinReady",
+	"Workflow.Faults.EmptyPassJoin.old_fires",
+	"Workflow.Faults.EmptyPassJoin.old_refuted",
+	"Workflow.Faults.EmptyPassJoin.control",
+	"Workflow.Faults.EmptyPassJoin.finish_empty_done",
+	"Workflow.Faults.EmptyPassJoin.finish_control",
+	"Workflow.Faults.EmptyPassJoin.sE_moves")
+
+func TestLean_Faults_EmptyPassJoin_copy_joinReady(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.copy_joinReady")
+}
+
+func TestLean_Faults_EmptyPassJoin_old_fires(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.old_fires")
+}
+
+func TestLean_Faults_EmptyPassJoin_old_refuted(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.old_refuted")
+}
+
+func TestLean_Faults_EmptyPassJoin_control(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.control")
+}
+
+func TestLean_Faults_EmptyPassJoin_finish_empty_done(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.finish_empty_done")
+}
+
+func TestLean_Faults_EmptyPassJoin_finish_control(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.finish_control")
+}
+
+func TestLean_Faults_EmptyPassJoin_sE_moves(t *testing.T) {
+	faultsEmptyPassJoin.Check(t, "Workflow.Faults.EmptyPassJoin.sE_moves")
 }

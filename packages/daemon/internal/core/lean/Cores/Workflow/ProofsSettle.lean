@@ -347,6 +347,13 @@ theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttest
     | exact Same.refl _
     | exact same_emit _ _
 
+/-- The finish's read of a passed task (`finishPass`): none where it passed at no commit. -/
+theorem same_queueIf (st : Stepping) (s : State) (T : Task) :
+    Same st (if (T.passedHead == "") = true then st else queueAttestationRead st s T) := by
+  split
+  · exact Same.refl _
+  · exact same_queue st s T
+
 theorem same_tellInputHead (st : Stepping) (input source verdict head : String) :
     Same st (tellInputHead st input source verdict head) := by
   unfold tellInputHead
@@ -483,9 +490,9 @@ theorem whole_finishPass (st : Stepping) : Whole st (finishPass st) := by
     · rename_i hp
       have hp' : (st.s.tasks.getD i default).state = TaskPassed := by simpa using hp
       split
-      · exact ⟨_, rfl, rfl, hW.trans (same_queue _ _ _).whole,
-          fun k hk => by rw [(same_queue _ _ _).1]; exact hpos k (by omega)⟩
-      · obtain ⟨h1, h2⟩ := pass_done_step st x _ i hn hW hpos (same_queue _ _ _) hp'
+      · exact ⟨_, rfl, rfl, hW.trans (same_queueIf _ _ _).whole,
+          fun k hk => by rw [(same_queueIf _ _ _).1]; exact hpos k (by omega)⟩
+      · obtain ⟨h1, h2⟩ := pass_done_step st x _ i hn hW hpos (same_queueIf _ _ _) hp'
         exact ⟨_, rfl, rfl, h1, h2⟩
 
 theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishRounds fuel st)
@@ -499,9 +506,10 @@ theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishR
 
 theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := whole_finishRounds _ st
 
-/-- The gate's read (`mergeAttested`): none for a task whose work is on main, else `queueAttestationRead`. -/
+/-- The gate's read (`mergeAttested`): none for a task whose work is on main or that passed at no commit, else
+`queueAttestationRead`. -/
 theorem same_gateQueue (F : Stepping) (t : Task) :
-    Same F (if onMain t = true then F else queueAttestationRead F F.s t) := by
+    Same F (if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t) := by
   split
   · exact Same.refl _
   · exact same_queue _ _ _

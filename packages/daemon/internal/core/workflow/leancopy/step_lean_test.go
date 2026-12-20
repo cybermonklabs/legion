@@ -4251,7 +4251,109 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// The merge's finish, the copy's Faults/MergeFinishStalls.copy_finishes: m stands at its merge with no pull
+			// request of its own and none linked; its merger's report finishes the merge: m verifying, the runner told
+			// to take it, named by no pull request. A Go without the finish takes the report and moves nothing.
+			name:   "merger_report_nothing_to_merge_finishes",
+			start:  mergeNothing(),
+			events: []workflow.Event{workflow.NewReport(200, mergeNothingReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				finished := false
+				for _, f := range effects[0] {
+					finished = finished || f.Kind == workflow.EffectFinishMerge && f.Step.Task == "m" && f.Step.Place == 1 &&
+						f.Merge == (workflow.PullRequestKey{})
+				}
+				if states[0].Tasks[0].State != workflow.TaskVerifying || !finished {
+					t.Errorf("the merger's report of a merge with nothing to merge left m %s and answered %+v; want m "+
+						"verifying and its merge finished, named by no pull request", states[0].Tasks[0].State, effects[0])
+				}
+			},
+		},
+		{
+			// The controls, MergeFinishStalls.controls: a link holds the close, or the one linked pull request closed
+			// unmerged: the merger's report is taken and m stays running at its merge.
+			name:   "merger_report_close_held_stays",
+			start:  mergeNothingWith(func(s *workflow.State) { s.CloseHeld = true }),
+			events: []workflow.Event{workflow.NewReport(200, mergeNothingReport())},
+			check:  wantMergeUnfinished,
+		},
+		{
+			name: "merger_report_link_closed_stays",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Linked, s.LinkedClosed = []workflow.PullRequest{linkedPull(workflow.PullRequestClosed)}, true
+			}),
+			events: []workflow.Event{workflow.NewReport(200, mergeNothingReport())},
+			check:  wantMergeUnfinished,
+		},
+		{
+			// MergeFinishStalls.linked_finishes: the merger's report was taken while #5 was open; #5 merges, the
+			// state no longer held: m's merge finishes, named by #5.
+			name: "linked_merge_finishes",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Rows = []workflow.Row{mergeNothingRow()}
+				s.Linked = []workflow.PullRequest{linkedPull(workflow.PullRequestMerged)}
+			}),
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "m",
+				PullRequest: linkedPull(workflow.PullRequestMerged)})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				finished := false
+				for _, f := range effects[0] {
+					finished = finished || f.Kind == workflow.EffectFinishMerge && f.Step.Task == "m" && f.Merge.Number == 5
+				}
+				if states[0].Tasks[0].State != workflow.TaskVerifying || !finished {
+					t.Errorf("#5's merge left m %s and answered %+v; want m verifying and its merge finished, named by #5",
+						states[0].Tasks[0].State, effects[0])
+				}
+			},
+		},
+		{
+			// A linked pull request closes unmerged: the merge does not finish.
+			name: "linked_close_does_not_finish",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Rows = []workflow.Row{mergeNothingRow()}
+				s.Linked, s.LinkedClosed = []workflow.PullRequest{linkedPull(workflow.PullRequestClosed)}, true
+			}),
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "m",
+				PullRequest: linkedPull(workflow.PullRequestClosed)})},
+			check: wantMergeUnfinished,
+		},
+		{
+			// Faults/EmptyPassJoin.finish_empty_done: p passed its planning at no commit; the settle makes it done, and
+			// d's join is ready with no head of p.
+			name:   "empty_pass_finishes",
+			start:  emptyPassPlan(""),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if p := states[0].Tasks[0]; p.State != workflow.TaskDone {
+					t.Errorf("the settle left p, passed at no commit, %s; want done", p.State)
+				}
+			},
+		},
+		{
+			// The control of empty_pass_finishes: p passed at hp, a head no read covers; the settle leaves it passed.
+			name:   "head_pass_waits",
+			start:  emptyPassPlan("hp"),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if p := states[0].Tasks[0]; p.State != workflow.TaskPassed {
+					t.Errorf("the settle left p, passed at hp, %s; want passed", p.State)
+				}
+			},
+		},
 	}
+}
+
+// emptyPassPlan is the copy's Faults/EmptyPassJoin.planned: on an attesting plan, p passed its planning at head, and d
+// implements and needs p.
+func emptyPassPlan(head string) workflow.State {
+	plan := workflow.LineStep{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"}
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "p", Line: []workflow.LineStep{plan}, At: 1, State: workflow.TaskPassed, PassedHead: head},
+			{ID: "d", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning, Needs: []string{"p"}},
+		}}
 }
 
 // mergePullAt is the copy's Faults/MergePullIgnored.mergeAt: m stands at its merge, the only step of its line, in
@@ -4279,6 +4381,56 @@ func mergePullNoRun() workflow.State {
 func mergePull(state string, intoBase bool, n int64) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: "m", Own: true, PullRequest: workflow.PullRequest{State: state,
 		MergedIntoIssueBase: intoBase, Head: fmt.Sprintf("h%d", n), Repo: "r", Number: n}}
+}
+
+// mergeNothing is the copy's Progress.Stalls.mergeOwed: m stands at its merge, the only step of its line, in
+// generation 3, with no pull request of its own and none linked; its merger's run of entry 1 is open, its row
+// not written.
+func mergeNothing() workflow.State {
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
+	return workflow.State{Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 2,
+		PullRequest: workflow.PullRequest{Head: "hp"},
+		Tasks:       []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1, Given: true,
+			Phase: workflow.Merging}},
+		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
+	}
+}
+
+// mergeNothingWith is mergeNothing changed by edit.
+func mergeNothingWith(edit func(*workflow.State)) workflow.State {
+	s := mergeNothing()
+	edit(&s)
+	return s
+}
+
+// mergeNothingReport is the merger's completion of m's merge, entry 1 of generation 3, at hp.
+func mergeNothingReport() workflow.Report {
+	return workflow.Report{Key: "merger-1", Claim: "m", Role: workflow.Merger, Task: "m", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "hp", Record: "rec", Version: 1, Session: "s"}
+}
+
+// mergeNothingRow is m's merger's row once its report was taken at 200.
+func mergeNothingRow() workflow.Row {
+	return workflow.Row{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Commit: "hp", Completed: 200,
+		Record: "rec", Version: 1}
+}
+
+// linkedPull is o/r#5, the pull request the issue links, in state.
+func linkedPull(state string) workflow.PullRequest {
+	return workflow.PullRequest{State: state, Head: "h5", Repo: "o/r", Number: 5}
+}
+
+// wantMergeUnfinished fails where the step finished m's merge or moved m.
+func wantMergeUnfinished(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	for _, f := range effects[0] {
+		if f.Kind == workflow.EffectFinishMerge {
+			t.Errorf("the step finished m's merge: %+v", effects[0])
+		}
+	}
+	if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 1 {
+		t.Errorf("the step left m %s at %d; want m running at its merge", states[0].Tasks[0].State, states[0].Tasks[0].At)
+	}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

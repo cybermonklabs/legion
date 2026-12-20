@@ -121,6 +121,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.Resting, PutRestingRoot)
 	leancodec.List(w, s.Linked, PutPullRequest)
 	w.Bool(s.CloseHeld)
+	w.Bool(s.LinkedClosed)
 	leancodec.List(w, s.Entries, PutRoleEntry)
 	leancodec.List(w, s.AgentWaiters, PutAgentWaiter)
 	w.Bool(s.RunningAgentsKnown)
@@ -142,7 +143,8 @@ func GetState(r *leancodec.Reader) workflow.State {
 		OwnArchitect: r.String(), ChildrenWait: GetChildrenWait(r), ChildrenWaitedAt: core.Time(r.Int64()),
 		OpenChildren: leancodec.ReadList(r, GetOpenChild), Beneath: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Resting: leancodec.ReadList(r, GetRestingRoot),
-		Linked:  leancodec.ReadList(r, GetPullRequest), CloseHeld: r.Bool(), Entries: leancodec.ReadList(r, GetRoleEntry),
+		Linked:  leancodec.ReadList(r, GetPullRequest), CloseHeld: r.Bool(), LinkedClosed: r.Bool(),
+		Entries: leancodec.ReadList(r, GetRoleEntry),
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
@@ -169,10 +171,11 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Beneath:          leancodec.MarkList(at+26, s.Beneath, leancodec.MarkString),
 		Resting:          leancodec.MarkList(at+27, s.Resting, MarkRestingRoot),
 		Linked:           leancodec.MarkList(at+28, s.Linked, MarkPullRequest), CloseHeld: leancodec.MarkBool(at+29, s.CloseHeld),
-		Entries: leancodec.MarkList(at+30, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+31, s.AgentWaiters, MarkAgentWaiter),
-		RunningAgentsKnown: leancodec.MarkBool(at+32, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+33, s.RunningAgents, MarkAgentOccupant),
-		OpenRuns: leancodec.MarkList(at+34, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+35, s.TreeWaits),
-		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand)}
+		LinkedClosed: leancodec.MarkBool(at+30, s.LinkedClosed),
+		Entries: leancodec.MarkList(at+31, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+32, s.AgentWaiters, MarkAgentWaiter),
+		RunningAgentsKnown: leancodec.MarkBool(at+33, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+34, s.RunningAgents, MarkAgentOccupant),
+		OpenRuns: leancodec.MarkList(at+35, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+36, s.TreeWaits),
+		MergeCannotLand: leancodec.MarkBool(at+37, s.MergeCannotLand)}
 }
 
 func PutOpenRun(w *leancodec.Writer, o workflow.OpenRun) {

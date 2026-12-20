@@ -38,12 +38,26 @@ def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
 
+/-- The finish's reading of a passed task (`finishAttested`): its attestation complete (`AttestationComplete`), but
+that a task that passed at no commit finished with no work, so it has no head of its own to be current or to hold
+anything. -/
+def FinishReady (s : State) (t : Task) : Prop :=
+  inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
+    attesterCovered s t = true ∧
+    (t.passedHead = "" ∨ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true)
+
+instance (s : State) (t : Task) : Decidable (FinishReady s t) := by
+  unfold FinishReady; infer_instance
+
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
 
-/-- `T` made done where it passed and its attestation is complete in `s`. -/
+theorem finishReady_of_complete {s : State} {t : Task} (h : AttestationComplete s t) : FinishReady s t :=
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, Or.inr ⟨h.2.2.2.2.1, h.2.2.2.2.2⟩⟩
+
+/-- `T` made done where it passed and the finish reads it ready in `s` (`FinishReady`). -/
 def finished (s : State) (T : Task) : Task :=
-  if T.state = TaskPassed ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
+  if T.state = TaskPassed ∧ FinishReady s T then { T with state := TaskDone, wait := "" } else T
 
 /-! ## The rounds that make tasks done -/
 
@@ -76,11 +90,12 @@ instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instan
 /-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
 (`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
 main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
-and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
-each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
+and R24 at v104 and v105) or the finish reads `t` ready: its needs are done, its join is current, every attester of `t`
+and of each input they co-read covered its inputs, and, where it passed at a commit, its own head is current and its
+join holds the head at which each input was attested by an attester that does not read `t` (`FinishReady`; a task
+that passed at no commit has no head of its own). -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ FinishReady s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -134,10 +149,15 @@ def roundTells (X : Stepping) : Stepping :=
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st) X
 
-/-- doc.go:322-324 and 573-574, the reads of one round on the round's state `s`: for each passed task of `s`, in task
-order, the ancestry read its attestation waits for, once in a step (`queueAttestationRead`). -/
+/-- doc.go:322-324 and 573-574, the read of a passed task's head the finish asks (`queueAttestationRead`): none for a
+task that passed at no commit, which has no head of its own. -/
+def queueIf (st : Stepping) (s : State) (t : Task) : Stepping :=
+  if (t.passedHead == "") = true then st else queueAttestationRead st s t
+
+/-- The reads of one round on the round's state `s`: for each passed task of `s`, in task order, the read its
+attestation waits for (`queueIf`), once in a step. -/
 def roundReads (s : State) (X : Stepping) : Stepping :=
-  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) X
+  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueIf st s t) X
 
 /-- doc.go:662-663, one round from `X`: its tells, its reads, and each task whose attestation is complete made done
 (`roundOf`). -/
@@ -161,12 +181,13 @@ def RoundsWrite (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length +
 attestation is complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations),
 once in a step". The rounds, then the ancestry read `k`'s attestation waits for, wherever the gate is read, whatever
 the other tasks, but for a task whose work is on main (`onMain`), of which no read is asked: no read of its head can send
-merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
-LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested` asks the read so
-(`mergeAttested_reads`). -/
+merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1),
+and for a task that passed at no commit, which has no head to read. LEGION ruled on 2026-12-15 (22:33Z) that the code
+follows doc.go here; the copy's `mergeAttested` asks the read so (`mergeAttested_reads`). -/
 def gateRead (X : Stepping) (k : Nat) : Stepping :=
   let R := roundsWritten (X.s.tasks.length + 1) X
-  if onMain (R.s.tasks.getD k default) then R else queueAttestationRead R R.s (R.s.tasks.getD k default)
+  if onMain (R.s.tasks.getD k default) || (R.s.tasks.getD k default).passedHead == "" then R
+  else queueAttestationRead R R.s (R.s.tasks.getD k default)
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
 gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
@@ -339,9 +360,11 @@ def readOf (s : State) (t : Task) : ReadInputs :=
 /-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done, no
 read of its own current head stands for the inputs it needs now (`readStands`: a merged pull request is none,
 cybermonklabs/legion#9982; a head is read once for the inputs it compared, and again once they change, main's
-`ReadStands` at 22fa0ba1), and its step has run. -/
+`ReadStands` at 22fa0ba1), its step has run, and it passed at a commit: a task that passed at no commit has no head to
+read (`finishAttested`, `mergeAttested`). -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true ∧
+    t.passedHead ≠ ""
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 
@@ -385,6 +408,13 @@ theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
   rw [h1]
   exact Iff.rfl
 
+theorem finishReady_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
+    FinishReady { s with lastEffect := L } t ↔ FinishReady s t := by
+  unfold FinishReady
+  have h1 : taskAttested { s with lastEffect := L } t.id = taskAttested s t.id := growAttested_lastEffect s L _ _
+  rw [h1]
+  exact Iff.rfl
+
 theorem queue_state (st : Stepping) (s : State) (T : Task) :
     (queueAttestationRead st s T).s = st.s ∨
       (queueAttestationRead st s T).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
@@ -408,12 +438,14 @@ theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
-/-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`),
-else `queueAttestationRead`. It changes no task, and at most the last effect id of the state. -/
+/-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`)
+or `t` passed at no commit, else `queueAttestationRead`. It changes no task, and at most the last effect id of the
+state. -/
 theorem gateQueue_state (F : Stepping) (t : Task) :
-    (if onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
-      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by
-  by_cases hm : onMain t = true
+    (if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t).s = F.s ∨
+      (if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t).s =
+        { F.s with lastEffect := F.s.lastEffect + 1 } := by
+  by_cases hm : (onMain t || t.passedHead == "") = true
   · rw [if_pos hm]
     exact Or.inl rfl
   · rw [if_neg hm]
@@ -423,18 +455,19 @@ theorem gateQueue_state (F : Stepping) (t : Task) :
 done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
 stepping is the rounds (`finishAttested`), then `T`'s ancestry read (`queueAttestationRead`), whatever the other
 tasks: a gate that another task keeps shut asks the read too. LEGION ruled on 2026-12-15 (22:33Z) that the code
-follows doc.go here. A task whose work is on main (`onMain`) is asked no read at its gate: the gate's stepping is the
-rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1). -/
+follows doc.go here. A task whose work is on main (`onMain`), or that passed at no commit, is asked no read at its gate:
+the gate's stepping is the rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at
+cybermonklabs/legion#9982's 22fa0ba1). -/
 theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
       (let F := finishAttested st; let t := F.s.tasks.getD ti default;
-        if onMain t then F else queueAttestationRead F F.s t) := by
+        if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t) := by
   unfold mergeAttested
   simp only [Id.run_bind]
   rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
+  generalize hG : (if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t) = G
   by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
   · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
@@ -449,7 +482,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
   have hGs := gateQueue_state F t
-  generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
+  generalize (if (onMain t || t.passedHead == "") = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
   have hQt : G.s.tasks = F.s.tasks := by
     rcases hGs with h | h <;> rw [h]
   by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
@@ -470,25 +503,25 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMain t = true ∨ AttestationComplete q t)) := by
+    have hconj : ∀ q : State, ((onMain t || (inputsDone q.tasks t && joinedCurrent q.tasks t && taskAttested q t.id &&
+        attesterCovered q t && (t.passedHead == "" || passedHeadCurrent q t && containsAttestationHeads q t))) = true ↔
+        (onMain t = true ∨ FinishReady q t)) := by
       intro q
-      unfold AttestationComplete
-      simp only [Bool.or_eq_true, Bool.and_eq_true]
+      unfold FinishReady
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
       constructor
-      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
+      · rintro (h | ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩)
         · exact Or.inl h
-        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
+        · exact Or.inr ⟨h1, h2, h3, h4, h5.imp id And.symm⟩
+      · rintro (h | ⟨h1, h2, h3, h4, h5⟩)
         · exact Or.inl h
-        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+        · exact Or.inr ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5.imp id And.symm⟩
     rw [hconj]
-    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
-        (onMain t = true ∨ AttestationComplete F.s t) := by
+    have hQ : (onMain t = true ∨ FinishReady G.s t) ↔
+        (onMain t = true ∨ FinishReady F.s t) := by
       rcases hGs with h | h
       · rw [h]
-      · rw [h, complete_lastEffect]
+      · rw [h, finishReady_lastEffect]
     rw [hQ]
     exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 

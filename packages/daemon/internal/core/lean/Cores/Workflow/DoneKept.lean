@@ -18,12 +18,16 @@ every task of the state, with no filter.
    (`done_only_through_attestation`), and cited here; `Faults/DoneOnStalePass.lean` plants a settle that makes a task
    done on a pass at another head, which the statement without the head admits, and is refuted;
 2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
-   merge's take makes a task verifying (`takeMerge`), the move past a merging task's line makes it done (`moveOn`,
-   through `doneState`). "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
-   or its last passed head on main, LEGION's decision of 2026-12-18 00:51Z), read by its name. The merge's take decides
-   from the moving task's own pull request (LEGION's decision of 2026-12-18 01:51Z); before it, the copy read the
-   event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). The statement reads
-   the loader's contract on tasks that merge (`MergeContract`), and no conjunct on how many merge;
+   merge's take makes a task verifying (`takeMerge`), the merge's finish makes a task with nothing left to merge
+   verifying (`finishMerge`), the move past a merging task's line makes it done (`moveOn`, through `doneState`). "Its
+   work is on main" is one of three cases (LEGION's decision of 2026-12-20 18:50Z, `WorkOnMain`): its own pull request
+   merged, the copy's one predicate `onMain` (the task's own pull request merged to main, or its last passed head on
+   main, LEGION's decision of 2026-12-18 00:51Z); no pull request of its own and each pull request the issue links
+   merged; or no pull request of its own and none linked. A linked pull request closed unmerged meets none. The merge's
+   take decides from the moving task's own pull request (LEGION's decision of 2026-12-18 01:51Z); before it, the copy
+   read the event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). The statement
+   reads the loader's contract on tasks that merge (`MergeContract`) and on the links (`LinkContract`), and no conjunct
+   on how many merge;
 3. on a plan that does not attest: past its last step (`UnattestedDonePastLast`, `PastLast`: the move past the line,
    `moveOn`'s first branch, `Step.lean:290`).
 
@@ -50,11 +54,47 @@ instance (t : Task) : Decidable (PastLast t) := by unfold PastLast; infer_instan
 
 /-! ## 7a -/
 
+/-- R12's "its work is on main" for a task `T` that merges, read at the step's input `s`, the state the step reads:
+its own pull request merged (`onMain`); or it has no pull request of its own and each pull request the issue links
+merged; or it has no pull request of its own and the issue links none. A linked pull request closed unmerged meets none
+of the three. -/
+def WorkOnMain (s : State) (T : Task) : Prop :=
+  onMain T = true ∨
+    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linked ≠ [] ∧
+      (∀ p ∈ s.linked, p.state = PullRequestMerged) ∨
+    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linked = []
+
+instance (s : State) (T : Task) : Decidable (WorkOnMain s T) := by unfold WorkOnMain; infer_instance
+
 /-- 7a(2) at one step: each task of the output that merges and is verifying or done, and that the input `s` does
 not hold verifying or done, has its work on main. -/
 def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
   ∀ T ∈ out.1.tasks, merges T = true → isDone T = true → (∀ U ∈ s.tasks, U.id = T.id → isDone U = false) →
-    onMain T = true
+    WorkOnMain s T
+
+/-- The loader's contract on the pull requests the issue links, which 7a(2) reads (doc.go: `Linked`, `CloseHeld`,
+`LinkedClosed`): each is read open, merged or closed (`read`); one open holds the issue's close (`openHolds`, the
+engine's setHolds); and `LinkedClosed` is set where one is closed (`closed`). The loader keeps it:
+`TestPremiseTheLoaderReadsEachLinkByTheLinkContract` (`corerun/workflowcore/premise_link_contract_test.go`). -/
+structure LinkContract (s : State) : Prop where
+  read : ∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨ p.state = PullRequestClosed
+  openHolds : ∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true
+  closed : ∀ p ∈ s.linked, p.state = PullRequestClosed → s.linkedClosed = true
+
+instance (s : State) : Decidable (LinkContract s) :=
+  decidable_of_iff ((∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨
+      p.state = PullRequestClosed) ∧ (∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true) ∧
+      (∀ p ∈ s.linked, p.state = PullRequestClosed → s.linkedClosed = true))
+    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun h => ⟨h.1, h.2, h.3⟩⟩
+
+/-- Where no link holds the close and none closed unmerged, each pull request the issue links merged. -/
+theorem LinkContract.merged {s : State} (h : LinkContract s) (hc : s.closeHeld = false) (hl : s.linkedClosed = false) :
+    ∀ p ∈ s.linked, p.state = PullRequestMerged := by
+  intro p hp
+  rcases h.read p hp with ho | hm | hx
+  · rw [h.openHolds p hp ho] at hc; exact absurd hc (by decide)
+  · exact hm
+  · rw [h.closed p hp hx] at hl; exact absurd hl (by decide)
 
 /-- The loader's contract on the tasks that merge, which 7a(2) reads, each part the plan's or the record's:
 
@@ -84,10 +124,11 @@ instance (s : State) : Decidable (MergeContract s) :=
       (∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging → t.wait ≠ WaitAttestation))
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
 
-/-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contract on tasks
-that merge, a task that merges is made verifying or done only once its own work is on main. -/
+/-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contracts on tasks
+that merge and on the links, a task that merges is made verifying or done only once its work is on main. -/
 def MergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), Rows.Contract s → MergeContract s → MergingDoneOnMainAt s (stepFn s e)
+  ∀ (s : State) (e : Event), Rows.Contract s → MergeContract s → LinkContract s →
+    MergingDoneOnMainAt s (stepFn s e)
 
 /-- 7a(3) at one step: on a plan that does not attest, each task the output holds done that the input `s` does not
 holds done stands past its last step. -/
@@ -123,9 +164,11 @@ def RunDoneAsR7 (stepFn : State → Event → State × List Effect) : Prop :=
       PastLastAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
 
 /-- 7a(2) over every run from a state whose tasks meet the rows' contract and the loader's contract on tasks that
-merge. -/
+merge, at each step whose input meets the loader's contract on the links: the loader reads `Linked`, `CloseHeld` and
+`LinkedClosed` afresh at every event (doc.go), and no step writes them but a decision on a link. -/
 def RunMergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (es : List Event), Rows.Contract s → MergeContract s → ∀ k < es.length,
+    LinkContract (runOf stepFn s (es.take k)) →
     MergingDoneOnMainAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
 
 /-! ## 8a -/

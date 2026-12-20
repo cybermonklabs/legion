@@ -11,7 +11,7 @@ then settle, which cannot silently leave it neither waiting nor done.
 namespace Workflow.Faults.AttestingReviewGate
 open Workflow Workflow.Witness
 
-def reviewPlan : State := { reviewing approved with attests := true }
+def reviewPlan : State := reviewingPassed
 def broken (s : State) (e : Event) : State × List Effect :=
   if s = reviewPlan ∧ e = NewReport 200 reviewer then
     ({ s with applied := putApplied s.applied { key := e.report.key, report := e.report.body }, movedAt := e.at }, [])

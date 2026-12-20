@@ -257,20 +257,22 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hl x List.mem_cons_self, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
+/-- `joinInputs` is ready where every id it joins names a task that passed; one that passed at no commit gives no
+head. -/
 theorem joinInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
-      stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
+      stepsPassed (Workflow.taskOf tasks id).1 = true) :
     (joinInputs tasks t).2 = true := by
   unfold joinInputs
   simp only [Id.run]
   generalize t.needs ++ implementationInputs tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
-      stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") →
+      stepsPassed (Workflow.taskOf tasks id).1 = true) →
       ∃ out : List Input, (forIn (m := Id) l ((none : Option (List Input × Bool)), acc) fun id r =>
-        if (!(Workflow.taskOf tasks id).snd || !stepsPassed (Workflow.taskOf tasks id).fst ||
-            (Workflow.taskOf tasks id).fst.passedHead == "") = true then
+        if (!(Workflow.taskOf tasks id).snd || !stepsPassed (Workflow.taskOf tasks id).fst) = true then
           pure (ForInStep.done (some ([], false), r.snd))
+        else if ((Workflow.taskOf tasks id).fst.passedHead == "") = true then
+          pure (ForInStep.yield (none, r.snd))
         else if (t.needs.contains id && (Workflow.taskOf tasks id).fst.joinedHead != "" &&
             (Workflow.taskOf tasks id).fst.joinedHead != (Workflow.taskOf tasks id).fst.passedHead) = true then
           pure (ForInStep.yield (none, putInput (putInput r.snd
@@ -283,15 +285,16 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
     | nil => intro acc _; exact ⟨acc, rfl⟩
     | cons x xs ih =>
       intro acc hl
-      obtain ⟨h1, h2, h3⟩ := hl x List.mem_cons_self
-      have hg : (!(Workflow.taskOf tasks x).snd || !stepsPassed (Workflow.taskOf tasks x).fst ||
-          (Workflow.taskOf tasks x).fst.passedHead == "") = false := by
-        simp [h1, h2, h3]
+      obtain ⟨h1, h2⟩ := hl x List.mem_cons_self
+      have hg : (!(Workflow.taskOf tasks x).snd || !stepsPassed (Workflow.taskOf tasks x).fst) = false := by
+        simp [h1, h2]
       rw [List.forIn_cons]
       simp only [hg, Bool.false_eq_true, ↓reduceIte]
       split
       · exact ih _ fun id hid => hl id (List.mem_cons_of_mem _ hid)
-      · exact ih _ fun id hid => hl id (List.mem_cons_of_mem _ hid)
+      · split
+        · exact ih _ fun id hid => hl id (List.mem_cons_of_mem _ hid)
+        · exact ih _ fun id hid => hl id (List.mem_cons_of_mem _ hid)
   obtain ⟨out, hout⟩ := key L [] h
   rw [hout]
   rfl
@@ -341,7 +344,9 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
       dsimp only
       split
       · exact Or.inr ⟨_, rfl⟩
-      · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
+      · split
+        · exact Or.inl ⟨_, rfl⟩
+        · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
     rw [hv] at hr
     exact absurd hr (by decide)
   · rename_i heq
@@ -352,8 +357,10 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
     · rename_i hc
       refine Or.inl ⟨?_, ?_⟩
       · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-        simpa using hc.1.2
-      · split <;> exact ⟨_, rfl⟩
+        simpa using hc.2
+      · split
+        · exact ⟨_, rfl⟩
+        · split <;> exact ⟨_, rfl⟩
 
 /-! ## What `taskAttested` false names -/
 
