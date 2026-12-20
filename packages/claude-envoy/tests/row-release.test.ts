@@ -2,7 +2,13 @@
 // it joins it, and never takes its place. The /clear row's forcing controls run outside CI, so
 // these rows hold the rule there.
 import { expect, test } from "bun:test"
-import { afterReleases, processState, releaseInTurn, settledNaming, UNCANCELLABLE } from "./row-release"
+import {
+  afterReleases,
+  processState,
+  releaseInTurn,
+  settledNaming,
+  UNCANCELLABLE,
+} from "./row-release"
 
 /** Above the kernel's largest process id (2^22), so no process has it. */
 const NO_SUCH_PID = 42_424_242
