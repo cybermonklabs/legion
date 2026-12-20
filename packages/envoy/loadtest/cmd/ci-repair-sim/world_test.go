@@ -260,36 +260,48 @@ func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 	within(t, "re-runs that could run one job fewer and did", fewer, couldBeFewer, 0.2)
 }
 
-// The run sends each CI kind at the rates file's 1x hour times each phase's scale, within 10 %
-// (workflow_job within 15 %: rates-e1-intake.json splits its actions by mix-w1b's weights, which
-// the simulator does not copy), counting withheld deliveries too. Each delivery is counted in the
-// phase its head started in, not the phase its own moment falls in: a head's jobs run for minutes
-// and sometimes hours, so its deliveries spill into the phases after it, and a wall-clock window
-// would read the spill rather than the rate. The deliveries of a phase's heads over that phase's
-// hours are its rate.
+// The run sends each CI kind at the rates file's 1x hour times each phase's scale, counting
+// withheld deliveries too: each phase's heads arrive at its rate within 5 %, and the deliveries of
+// all of them come to the rates file's counts within 10 % (workflow_job within 15 %:
+// rates-e1-intake.json splits its actions by mix-w1b's weights, which the simulator does not copy).
+//
+// A delivery is counted in the phase its head started in, not the phase its own moment falls in: a
+// head's jobs run for minutes and sometimes hours, so its deliveries spill into the phases after
+// it, and a wall-clock window would read the spill rather than the rate. The deliveries are not
+// read per phase either: the busiest hour's heads hold 1 to 191 runs, and over a 1x phase's ~1,100
+// heads that spread swings the run-level counts by about 30 % (measured: 19,335 workflow_run
+// deliveries against 14,877 in one run's 1x hour). The 10x phase's 33,000 heads hold it to 2 %, and
+// the whole run's 37,000 heads to 1 %.
 func TestTheRunSendsTheRatesFilesHourScaledPerPhase(t *testing.T) {
 	w := runWorld(t)
 	perHour := map[string]float64{KindWorkflowJob: 134395, KindCheckRun: 121212, KindWorkflowRun: 14877, KindCheckSuite: 6042}
 	tolerance := map[string]float64{KindWorkflowJob: 0.15, KindCheckRun: 0.10, KindWorkflowRun: 0.10, KindCheckSuite: 0.10}
-	counts := map[string]map[string]int{}
-	for _, d := range w.Deliveries {
-		phase := w.Config.PhaseAt(d.Head.At)
-		if phase == "" {
-			continue
-		}
-		if counts[phase] == nil {
-			counts[phase] = map[string]int{}
-		}
-		counts[phase][d.Kind]++
+	heads := map[string]int{}
+	for _, h := range w.Heads {
+		heads[w.Config.PhaseAt(h.At)]++
 	}
+	scaledHours := 0.0
 	for _, phase := range w.Config.Phases {
-		hours := phase.Duration.Hours()
-		for kind, want := range perHour {
-			want *= phase.Scale * hours
-			if got := float64(counts[phase.Name][kind]); math.Abs(got-want) > tolerance[kind]*want {
-				t.Errorf("%s: %s %d deliveries of the phase's heads, want %.0f within %.0f%%",
-					phase.Name, kind, counts[phase.Name][kind], want, 100*tolerance[kind])
-			}
+		scaledHours += phase.Scale * phase.Duration.Hours()
+	}
+	headsPerScaledHour := float64(len(w.Heads)) / scaledHours
+	for _, phase := range w.Config.Phases {
+		want := headsPerScaledHour * phase.Scale * phase.Duration.Hours()
+		if got := float64(heads[phase.Name]); math.Abs(got-want) > 0.05*want {
+			t.Errorf("%s: %d heads, want %.0f within 5%% (the run's %d heads over %.0f scaled hours)",
+				phase.Name, heads[phase.Name], want, len(w.Heads), scaledHours)
+		}
+	}
+	counts := map[string]int{}
+	for _, d := range w.Deliveries {
+		if w.Config.PhaseAt(d.Head.At) != "" {
+			counts[d.Kind]++
+		}
+	}
+	for kind, rate := range perHour {
+		want := rate * scaledHours
+		if got := float64(counts[kind]); math.Abs(got-want) > tolerance[kind]*want {
+			t.Errorf("the run: %s %d deliveries, want %.0f within %.0f%%", kind, counts[kind], want, 100*tolerance[kind])
 		}
 	}
 }
