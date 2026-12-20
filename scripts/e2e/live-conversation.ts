@@ -75,7 +75,7 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch [--web-revision REV]] [--main-web DIR [--control NAME] [--pi-ask]]
+                                       [--older-dispatch [--web-revision REV] [--control NAME]] [--main-web DIR [--control NAME] [--pi-ask]]
        bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
                                        --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -128,7 +128,11 @@ main's web is taken as built from --plugins-from's revision.
 --control NAME: with --main-web, the run is the step 1 control NAME of
 scripts/e2e/testdata/old-clients-step1-controls.json, and passes only with the verdict and the
 failure of a case that table names. A control whose row names piAsk is one of the Oh My Pi ask's
-and runs with --pi-ask; any other runs without it.
+and runs with --pi-ask; any other runs without it. With --older-dispatch --web-dist and no
+--baseline, Codex step, focused step or native profile, the run is the step 2 control NAME of
+scripts/e2e/testdata/old-clients-step2-controls.json, from a checkout with its patch applied, and
+passes only with the verdict and exit that table names, by the failures of the reports it names
+alone.
 --pi-ask: with --main-web, only c-old-clients step 1's interactive Oh My Pi ask: in an Oh My Pi
 terminal with its built-in tools, a call that fails, then an ask form read while the person
 leaves it open, live and after a reload, then answered at the terminal; the head's page must
@@ -262,9 +266,17 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
       "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's"
     );
   }
-  if (values.control !== undefined && values["main-web"] === undefined) {
+  // c-old-clients step 2: the head's plugins on main's server and web, the regular cases alone.
+  const stepTwo =
+    values["older-dispatch"] === true &&
+    values["web-dist"] !== undefined &&
+    !values.baseline &&
+    !codexStack &&
+    focused.length === 0 &&
+    profile === undefined;
+  if (values.control !== undefined && values["main-web"] === undefined && !stepTwo) {
     throw new Error(
-      "--control names a control of c-old-clients step 1, which runs with --main-web"
+      "--control names a control of c-old-clients step 1, which runs with --main-web, or of step 2, which runs with --older-dispatch --web-dist and no --baseline, Codex step, focused step or native profile"
     );
   }
   const piAsk = values["pi-ask"] === true;
@@ -360,7 +372,14 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
     { sendOrderScenario },
     { copiedRowsScenario },
     { dispatchLogRefusals, EVENT_ROWS_FIRST, sessionWindows },
-    { OLD_CLIENTS_CONTROLS, readControl, reportLines, runVerdict },
+    {
+      OLD_CLIENTS_CONTROLS,
+      OLD_CLIENTS_STEP2_CONTROLS,
+      readControl,
+      readStepTwoControl,
+      reportLines,
+      runVerdict,
+    },
     { claudeQuestionScenario },
     { askMainViewFailures, piAskScenario },
   ] = await Promise.all([
@@ -378,8 +397,10 @@ otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its 
   const control =
     values.control === undefined
       ? undefined
-      : await readControl(OLD_CLIENTS_CONTROLS, values.control);
-  if (control !== undefined && control.piAsk !== piAsk) {
+      : values["main-web"] !== undefined
+        ? await readControl(OLD_CLIENTS_CONTROLS, values.control)
+        : await readStepTwoControl(OLD_CLIENTS_STEP2_CONTROLS, values.control);
+  if (control?.step === 1 && control.piAsk !== piAsk) {
     throw new Error(
       control.piAsk
         ? `--control ${control.name} is a control of the Oh My Pi ask: run it with --pi-ask`

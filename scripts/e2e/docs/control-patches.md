@@ -47,3 +47,14 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `old-clients-step2-no-failed-reply-notice` | `//scripts:control_live_conversation_old_clients_step2_no_failed_reply_notice` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+
+The expectation of each c-old-clients control's run lives in its step's table, which `live-conversation.ts --control <name>` reads: [`testdata/old-clients-step1-controls.json`](../testdata/old-clients-step1-controls.json) with `--main-web`, and [`testdata/old-clients-step2-controls.json`](../testdata/old-clients-step2-controls.json) on step 2's flags.
+The driver exits 3 only where the run ends as the control's row names, and 2 with the row's lines among its failures otherwise ([Old clients](live-conversation.md#old-clients)).
+Step 2's control runs from a checkout of the head with its patch applied, since the stack builds the plugins from it:
+
+```sh
+git apply scripts/e2e/testdata/old-clients-step2-no-failed-reply-notice.patch
+SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB" \
+  --web-revision "$MAIN" --control old-clients-step2-no-failed-reply-notice  # expect exit 3
+```

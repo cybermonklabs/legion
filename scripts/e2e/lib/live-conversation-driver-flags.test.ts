@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { OLD_CLIENTS_CONTROLS, readControl } from "./live-conversation-verdict";
+import {
+  OLD_CLIENTS_CONTROLS,
+  OLD_CLIENTS_STEP2_CONTROLS,
+  readControl,
+  readStepTwoControl,
+} from "./live-conversation-verdict";
 
 const temporary = temporaryDirectories("live-conversation-driver-flags");
 
@@ -134,6 +139,65 @@ test("A step-1 control of the Oh My Pi ask names piAsk in its row, and live-conv
     ],
     [[...step1, "--pi-ask", "--control", "old-clients-step1-ask-failed-call-completed"], accepted],
     [[...step1, "--control", "old-clients-step1-goal-mode-twice"], accepted],
+  ] as const) {
+    const ended = run([...flags]);
+    expect(ended.exitCode).toBe(2);
+    expect(ended.stderr.toString()).toContain(reason);
+    expect(ended.stdout.toString()).not.toContain("Conversation proof:");
+  }
+  expect(readdirSync(directory).sort()).toEqual(["web-head", "web-main"]);
+});
+
+test("A step-2 control runs with --older-dispatch --web-dist and no --baseline, from the step-2 table, and live-conversation.ts refuses a name that table does not hold, a step-1 control there, a step-2 control beside --main-web, and a control of a run of neither step, before its stack starts", async () => {
+  const control = await readStepTwoControl(
+    OLD_CLIENTS_STEP2_CONTROLS,
+    "old-clients-step2-no-failed-reply-notice"
+  );
+  expect(existsSync(join(import.meta.dir, "..", "testdata", control.patch))).toBe(true);
+  const directory = temporary();
+  const headWeb = join(directory, "web-head");
+  const mainWeb = join(directory, "web-main");
+  mkdirSync(headWeb);
+  mkdirSync(mainWeb);
+  // A revision git cannot place stops a run that passes the refusals where it asks git whether
+  // the web draws event rows, before anything is built or started.
+  const step2 = ["--older-dispatch", "--web-dist", mainWeb, "--web-revision", "no-such-revision"];
+  const step1 = [
+    "--baseline",
+    "--plugins-from",
+    "no-such-revision",
+    "--web-dist",
+    headWeb,
+    "--main-web",
+    mainWeb,
+  ];
+  const run = (flags: string[]) =>
+    Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "..", "live-conversation.ts"), ...flags],
+      {
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          TMPDIR: directory,
+          SESSION_DELIVERY_MAIN_DISPATCH_BIN: join(directory, "envoy-dispatch-main"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+  const accepted = "Cannot tell whether the web built from no-such-revision draws event rows";
+  const stepTwoTable = `--control names one of ${control.name}, the controls ${OLD_CLIENTS_STEP2_CONTROLS} holds`;
+  const stepOneTable = `the controls ${OLD_CLIENTS_CONTROLS} holds`;
+  const neither =
+    "--control names a control of c-old-clients step 1, which runs with --main-web, or of step 2, which runs with --older-dispatch --web-dist and no --baseline, Codex step, focused step or native profile";
+  for (const [flags, reason] of [
+    [[...step2, "--control", control.name], accepted],
+    [[...step2, "--control", "no-such-control"], stepTwoTable],
+    [[...step2, "--control", "old-clients-step1-drops-envoy-notice"], stepTwoTable],
+    [[...step1, "--control", control.name], stepOneTable],
+    [[...step2, "--baseline", "--control", control.name], neither],
+    [[...step2, "--copied-rows", "--control", control.name], neither],
+    [["--older-dispatch", "--control", control.name], neither],
   ] as const) {
     const ended = run([...flags]);
     expect(ended.exitCode).toBe(2);

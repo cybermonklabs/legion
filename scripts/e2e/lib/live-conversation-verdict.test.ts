@@ -6,7 +6,9 @@ import { type FailureClass, MAIN_HELD, type Report } from "./live-conversation-c
 import {
   mainViewFailures,
   OLD_CLIENTS_CONTROLS,
+  OLD_CLIENTS_STEP2_CONTROLS,
   readControl,
+  readStepTwoControl,
   runVerdict,
 } from "./live-conversation-verdict";
 
@@ -200,4 +202,149 @@ test("A control run passes, exit 3, only where it is drawn otherwise than main w
     expect(result.exitCode).toBe(2);
     expect(result.failures).toContain(missed);
   }
+});
+
+test("A step-2 controls table names each control's patch, the verdict invalid proof and exit 2, and each report that must fail with the failures it must hold, and refuses any other verdict or exit and a row that names no such report", async () => {
+  const name = "old-clients-step2-no-failed-reply-notice";
+  const control = await readStepTwoControl(OLD_CLIENTS_STEP2_CONTROLS, name);
+  expect(existsSync(join(import.meta.dir, "..", "testdata", control.patch))).toBe(true);
+  expect(control.verdict).toBe("invalid proof");
+  expect(control.exit).toBe(2);
+  await expect(readStepTwoControl(OLD_CLIENTS_STEP2_CONTROLS, "no-such-control")).rejects.toThrow(
+    `--control names one of ${name}, the controls ${OLD_CLIENTS_STEP2_CONTROLS} holds`
+  );
+  const row = {
+    patch: control.patch,
+    verdict: control.verdict,
+    exit: control.exit,
+    cases: control.cases,
+  };
+  const refused = async (changed: Record<string, unknown>, reason: string) => {
+    const table = join(temporary(), "controls.json");
+    writeFileSync(table, JSON.stringify({ changed: { ...row, ...changed } }));
+    await expect(readStepTwoControl(table, "changed")).rejects.toThrow(
+      `${table} gives changed ${reason}`
+    );
+  };
+  const verdictAndExit = (verdict: unknown, exit: unknown) =>
+    `the verdict ${JSON.stringify(verdict)} and the exit ${JSON.stringify(exit)}, where a step-2 control's are "invalid proof" and 2`;
+  // A passing run, one drawn otherwise than main's view, which step 2 has none of, and an exit
+  // that is not the verdict's would let the wrong run pass.
+  for (const [verdict, exit] of [
+    ["head passed", 0],
+    ["drawn otherwise than main", 1],
+    ["control failed as expected", 3],
+    ["invalid proof", 3],
+    ["invalid proof", "2"],
+  ] as const) {
+    await refused({ verdict, exit }, verdictAndExit(verdict, exit));
+  }
+  const noReport = "no report that must fail, or one with no failure it must hold";
+  for (const cases of [
+    {},
+    { "Oh My Pi continuation / failed-reply notice": [] },
+    { a: [1] },
+    { a: "x" },
+  ]) {
+    await refused({ cases }, noReport);
+  }
+});
+
+test("A step-2 control run passes, exit 3, only where it ends invalid proof, exit 2, by each failure its table names and no other report's, with no failure of the run's own and no browser error", async () => {
+  const control = await readStepTwoControl(
+    OLD_CLIENTS_STEP2_CONTROLS,
+    "old-clients-step2-no-failed-reply-notice"
+  );
+  // Each named report with its named failures and, as the checker gives them, more of its own.
+  const named = Object.entries(control.cases).map(([report, lines]) => {
+    const [phase = "", kind = ""] = report.split(" / ");
+    return reportOf(phase, "missing", kind, [...lines, "live: no matching frame"], {
+      "live: no matching frame": "unseen",
+    });
+  });
+  const passing = reportOf("Oh My Pi continuation", "missing", "continuation reminder", []);
+  const judged = (
+    cases: Report[],
+    {
+      failures = [],
+      errors = [],
+      main,
+    }: { failures?: string[]; errors?: string[]; main?: boolean } = {}
+  ) =>
+    runVerdict({
+      cases,
+      failures,
+      browserErrors: errors,
+      ...(main === true && { main: { view: { errors: [], recorded: [] }, log: "" } }),
+      proves: main === true ? "drawn as main draws" : "head passed",
+      control,
+    });
+  expect(judged([passing, ...named])).toEqual({
+    verdict: "control failed as expected",
+    exitCode: 3,
+    failures: [],
+  });
+  const missed = `the control ${control.name} (${control.patch}) did not end invalid proof, exit 2, by the failures its table names alone`;
+  const [first, ...rest] = named;
+  if (first === undefined) throw new Error("the table names no report");
+  const firstName = `${first.phase} / ${first.kind}`;
+  const [firstLine] = control.cases[firstName] ?? [];
+  const unclean = `the control ${control.name}: the run failed on its own or its page logged an error`;
+  for (const [result, failures] of [
+    // A named report that fails in other words than its table names.
+    [
+      judged([
+        { ...first, failures: first.failures.filter((line) => line !== firstLine) },
+        ...rest,
+      ]),
+      [missed, `the control ${control.name}: no failure ${firstName}: ${firstLine}`],
+    ],
+    // Another report fails beside the named ones.
+    [
+      judged([
+        { ...passing, failures: ["live: 0 matching rendered rows, expected one"] },
+        ...named,
+      ]),
+      [
+        missed,
+        `the control ${control.name}: Oh My Pi continuation / continuation reminder failed, which its table does not name`,
+      ],
+    ],
+    // The run failed on its own, or its page logged an error.
+    [
+      judged([passing, ...named], { failures: ["Dispatch's log refused or failed: status=500"] }),
+      ["Dispatch's log refused or failed: status=500", missed, unclean],
+    ],
+    [judged([passing, ...named], { errors: ["page crashed"] }), [missed, unclean]],
+    // Another verdict: beside main's view, which a step-2 run has none of, the reports, none of
+    // which saw nothing, are drawn otherwise than main.
+    [
+      judged([passing, ...named.map((item) => ({ ...item, failureClasses: {} }))], { main: true }),
+      [missed],
+    ],
+    // The patched plugins changed nothing.
+    [
+      judged([passing]),
+      [
+        missed,
+        ...Object.entries(control.cases).flatMap(([report, lines]) =>
+          lines.map((line) => `the control ${control.name}: no failure ${report}: ${line}`)
+        ),
+      ],
+    ],
+  ] as const) {
+    expect(result.verdict).toBe("invalid proof");
+    expect(result.exitCode).toBe(2);
+    expect(result.failures).toEqual([...failures]);
+  }
+  // A control whose exit is not its verdict's, which no run of it ends with.
+  const otherExit = runVerdict({
+    cases: [passing, ...named],
+    failures: [],
+    browserErrors: [],
+    proves: "head passed",
+    control: { ...control, exit: 3 },
+  });
+  expect(otherExit.verdict).toBe("invalid proof");
+  expect(otherExit.failures[0]).toContain("did not end invalid proof, exit 3");
 });

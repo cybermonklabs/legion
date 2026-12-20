@@ -1,7 +1,7 @@
 // A run's verdict and the lines of its log: what the run proves (`runVerdict`), why `main`'s view
 // cannot stand beside the head's (`mainViewFailures`), the history probe's answers a run may hold
-// (`historyProbeExcused`), the controls of c-old-clients step 1 (`readControl`), and each case's
-// lines (`reportLines`).
+// (`historyProbeExcused`), the controls of c-old-clients steps 1 and 2 (`readControl`,
+// `readStepTwoControl`), and each case's lines (`reportLines`).
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConversationPage } from "./live-conversation-browser";
@@ -108,11 +108,12 @@ const exitCodes: Record<Verdict, number> = {
   "control failed as expected": 3,
 };
 
-/** A control of a step (`--control`): its patch, and the verdict and the failure of one case
- *  (`<phase> / <kind>`) a run of the patched web must end with: a control's patch draws otherwise
- *  than `main`, so no other verdict is a control's. `piAsk` where the case is one of the Oh My Pi
- *  ask's (`--pi-ask`), whose run alone holds it. */
-export type Control = {
+/** A control of c-old-clients step 1 (`--main-web`, `--control`): its patch, and the verdict and
+ *  the failure of one case (`<phase> / <kind>`) a run of the patched web must end with: a
+ *  control's patch draws otherwise than `main`, so no other verdict is a control's. `piAsk` where
+ *  the case is one of the Oh My Pi ask's (`--pi-ask`), whose run alone holds it. */
+export type StepOneControl = {
+  step: 1;
   name: string;
   patch: string;
   piAsk: boolean;
@@ -120,6 +121,25 @@ export type Control = {
   case: string;
   failure: string;
 };
+
+/**
+ * A control of c-old-clients step 2 (`--older-dispatch` without `--baseline`, `--control`): its
+ * patch, the verdict and exit a run of the patched plugins must end with, and each report
+ * (`<phase> / <kind>`) that must fail, with each failure it must hold. A step-2 run has no
+ * `main`'s view to draw otherwise than, so a case that fails leaves it `invalid proof`, exit 2,
+ * which a run that fails for any other reason ends with too: the control holds the run to failing
+ * by those reports alone (`controlMisses`).
+ */
+export type StepTwoControl = {
+  step: 2;
+  name: string;
+  patch: string;
+  verdict: "invalid proof";
+  exit: number;
+  cases: Record<string, string[]>;
+};
+
+export type Control = StepOneControl | StepTwoControl;
 
 /** The controls of c-old-clients step 1, by name. */
 export const OLD_CLIENTS_CONTROLS = join(
@@ -129,8 +149,16 @@ export const OLD_CLIENTS_CONTROLS = join(
   "old-clients-step1-controls.json"
 );
 
+/** The controls of c-old-clients step 2, by name. */
+export const OLD_CLIENTS_STEP2_CONTROLS = join(
+  import.meta.dir,
+  "..",
+  "testdata",
+  "old-clients-step2-controls.json"
+);
+
 /** The control `name` of the table at `path` (`OLD_CLIENTS_CONTROLS`), or why there is none. */
-export async function readControl(path: string, name: string): Promise<Control> {
+export async function readControl(path: string, name: string): Promise<StepOneControl> {
   const table = fields(JSON.parse(await readFile(path, "utf8")));
   const { patch, piAsk = false, verdict, case: named, failure } = fields(table[name]);
   if (typeof patch !== "string" || typeof named !== "string" || typeof failure !== "string") {
@@ -148,7 +176,100 @@ export async function readControl(path: string, name: string): Promise<Control> 
       `${path} gives ${name} the verdict ${JSON.stringify(verdict)}, where a control's is "drawn otherwise than main"`
     );
   }
-  return { name, patch, piAsk, verdict, case: named, failure };
+  return { step: 1, name, patch, piAsk, verdict, case: named, failure };
+}
+
+/** The control `name` of the step-2 table at `path` (`OLD_CLIENTS_STEP2_CONTROLS`), or why there
+ *  is none. */
+export async function readStepTwoControl(path: string, name: string): Promise<StepTwoControl> {
+  const table = fields(JSON.parse(await readFile(path, "utf8")));
+  const { patch, verdict, exit, cases } = fields(table[name]);
+  if (typeof patch !== "string") {
+    throw new Error(
+      `--control names one of ${Object.keys(table).join(", ")}, the controls ${path} holds`
+    );
+  }
+  if (verdict !== "invalid proof" || exit !== exitCodes[verdict]) {
+    throw new Error(
+      `${path} gives ${name} the verdict ${JSON.stringify(verdict)} and the exit ${JSON.stringify(exit)}, where a step-2 control's are "invalid proof" and ${exitCodes["invalid proof"]}`
+    );
+  }
+  const named = Object.entries(fields(cases));
+  if (
+    named.length === 0 ||
+    named.some(
+      ([, lines]) =>
+        !Array.isArray(lines) ||
+        lines.length === 0 ||
+        lines.some((line) => typeof line !== "string")
+    )
+  ) {
+    throw new Error(
+      `${path} gives ${name} no report that must fail, or one with no failure it must hold`
+    );
+  }
+  return {
+    step: 2,
+    name,
+    patch,
+    verdict,
+    exit: exitCodes[verdict],
+    cases: Object.fromEntries(named) as Record<string, string[]>,
+  };
+}
+
+/**
+ * Why a control's run did not end as its table names (`Control`), or nothing where it did: its
+ * verdict, its reports (`cases`), and `clean` where it failed on nothing of its own and its page
+ * logged no error. A step-1 control needs its verdict and its case's failure; a step-2 control,
+ * whose verdict a run that fails for any reason ends with, needs its verdict and exit, each named
+ * report failing with each failure its table names, no other report failing, and `clean`.
+ */
+function controlMisses(
+  control: Control,
+  verdict: Verdict,
+  cases: readonly Report[],
+  clean: boolean
+): string[] {
+  const of = (item: Report) => `${item.phase} / ${item.kind}`;
+  if (control.step === 1) {
+    const named = cases.some(
+      (item) => of(item) === control.case && item.failures.includes(control.failure)
+    );
+    return verdict === control.verdict && named
+      ? []
+      : [
+          `the control ${control.name} (${control.patch}) did not end ${control.verdict} with ${control.case}: ${control.failure}`,
+        ];
+  }
+  const lacked = Object.entries(control.cases).flatMap(([name, lines]) =>
+    lines
+      .filter((line) => !cases.some((item) => of(item) === name && item.failures.includes(line)))
+      .map((line) => `${name}: ${line}`)
+  );
+  const named = Object.keys(control.cases);
+  const others = cases
+    .filter((item) => item.failures.length > 0 && !named.includes(of(item)))
+    .map(of);
+  if (
+    verdict === control.verdict &&
+    exitCodes[verdict] === control.exit &&
+    clean &&
+    lacked.length === 0 &&
+    others.length === 0
+  ) {
+    return [];
+  }
+  return [
+    `the control ${control.name} (${control.patch}) did not end ${control.verdict}, exit ${control.exit}, by the failures its table names alone`,
+    ...lacked.map((line) => `the control ${control.name}: no failure ${line}`),
+    ...others.map(
+      (name) => `the control ${control.name}: ${name} failed, which its table does not name`
+    ),
+    ...(clean
+      ? []
+      : [`the control ${control.name}: the run failed on its own or its page logged an error`]),
+  ];
 }
 
 /**
@@ -159,9 +280,9 @@ export async function readControl(path: string, name: string): Promise<Control> 
  * Dispatch's log read as empty where the run stopped before it read it) is one more failure, and
  * a head whose cases fail where the run saw all it judged is drawn otherwise than `main`; a read
  * `main`'s view drew otherwise meanwhile (`MAIN_HELD`) or a case that saw nothing
- * (`FailureClass` `unseen`) leaves the run invalid. A control's run (`control`) passes only with
- * the verdict and the failure of its case its table names, and is invalid otherwise. `failures`
- * comes back with those reasons added.
+ * (`FailureClass` `unseen`) leaves the run invalid. A control's run (`control`) passes only where
+ * it ends as its table names (`controlMisses`), and is invalid otherwise. `failures` comes back
+ * with those reasons added.
  */
 export function runVerdict({
   cases,
@@ -201,11 +322,8 @@ export function runVerdict({
           ? "drawn otherwise than main"
           : "invalid proof";
   if (control === undefined) return { verdict, exitCode: exitCodes[verdict], failures: all };
-  const named = cases.some(
-    (item) =>
-      `${item.phase} / ${item.kind}` === control.case && item.failures.includes(control.failure)
-  );
-  if (verdict === control.verdict && named) {
+  const misses = controlMisses(control, verdict, cases, browserHeld && all.length === 0);
+  if (misses.length === 0) {
     return {
       verdict: "control failed as expected",
       exitCode: exitCodes["control failed as expected"],
@@ -215,9 +333,6 @@ export function runVerdict({
   return {
     verdict: "invalid proof",
     exitCode: exitCodes["invalid proof"],
-    failures: [
-      ...all,
-      `the control ${control.name} (${control.patch}) did not end ${control.verdict} with ${control.case}: ${control.failure}`,
-    ],
+    failures: [...all, ...misses],
   };
 }

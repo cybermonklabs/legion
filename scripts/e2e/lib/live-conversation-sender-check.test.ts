@@ -159,7 +159,13 @@ import {
   turnOver,
   typedBlockCase,
 } from "./live-conversation-terminal-cases";
-import { mainViewFailures, reportLines } from "./live-conversation-verdict";
+import {
+  mainViewFailures,
+  OLD_CLIENTS_STEP2_CONTROLS,
+  readStepTwoControl,
+  reportLines,
+  runVerdict,
+} from "./live-conversation-verdict";
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
@@ -1966,7 +1972,7 @@ test("A post-mode case's journal keeps as many display-only mode records as main
   expect(displayRecordsWanted(true, "main's view recorded no such case")).toBe(0);
 });
 
-test("live-conversation.ts refuses --main-web without --baseline --plugins-from --web-dist and main's envoy-dispatch, or beside --older-dispatch, a focused step, a native profile or a Codex step, and --control without --main-web, before its stack starts", () => {
+test("live-conversation.ts refuses --main-web without --baseline --plugins-from --web-dist and main's envoy-dispatch, or beside --older-dispatch, a focused step, a native profile or a Codex step, and --control of a baseline without --main-web, before its stack starts", () => {
   const directory = temporary();
   const revision = "main";
   const mainWeb = join(directory, "web-main");
@@ -2012,7 +2018,7 @@ test("live-conversation.ts refuses --main-web without --baseline --plugins-from 
   ]);
   expect(control.exitCode).toBe(2);
   expect(control.stderr.toString()).toContain(
-    "--control names a control of c-old-clients step 1, which runs with --main-web"
+    "--control names a control of c-old-clients step 1, which runs with --main-web, or of step 2, which runs with --older-dispatch --web-dist and no --baseline, Codex step, focused step or native profile"
   );
   expect(control.stdout.toString()).not.toContain("Conversation proof:");
   expect(readdirSync(directory)).toEqual([]);
@@ -4357,62 +4363,69 @@ test("On main's web a failed reply's notice is an event row under Oh My Pi right
   ).toEqual([wrongShape]);
 });
 
-test("The failed-reply notice is judged on main's web live, after a reload and in the earlier turns, where it fails out of its place, and a phase whose cut left no failed reply fails it unseen, naming why", async () => {
-  const write = (name: string, rows: readonly Fields[]) => {
-    const file = join(temporary(), name);
-    writeFileSync(file, `${rows.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
-    return new Journal(file);
-  };
-  const journal = write("pi.jsonl", cutTurn);
-  const notice = failedReplyNotice(cutOperation);
-  const live = (from: Journal) =>
-    checkPhase({
-      baseline: false,
-      cases: [notice],
-      journal: from,
-      mode: "frame",
-      phase: "Oh My Pi continuation",
-      scope: (rows) => rows,
-      view: Object.assign(drawnTwice(cutPage, cutFrames, cutFrames), withEventRows),
-    });
-  // One of the 201 visible cards that push the turn out of the replay, which the replay draws.
+/** A journal of `records`, one a line, in a file of the test's own. */
+function cutJournalFile(name: string, records: readonly Fields[]): Journal {
+  const file = join(temporary(), name);
+  writeFileSync(file, `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  return new Journal(file);
+}
+
+/** The cut turn's phase judged on `main`'s web as the driver judges it, live and after a reload,
+ *  its case the failed-reply notice, on a page that draws `page` from the frames `sent`. */
+function judgeCut(journal: Journal, page: Row[] = cutPage, sent: Fields[] = cutFrames) {
+  return checkPhase({
+    baseline: false,
+    cases: [failedReplyNotice(cutOperation)],
+    journal,
+    mode: "frame",
+    phase: "Oh My Pi continuation",
+    scope: (rows) => rows,
+    view: Object.assign(drawnTwice(page, sent, sent), withEventRows),
+  });
+}
+
+/** That case judged again in the earlier turns, behind one of the 201 visible cards that push
+ *  the turn out of the replay, which the replay draws, the pages drawing `page` from `sent`. */
+function judgeCutEarlier(journal: Journal, page: Row[] = cutPage, sent: Fields[] = cutFrames) {
   const padId = "c1797759700000:pad";
   const padding: Reading = {
     rows: [row(padId, "Envoy message from conversation-driver: pad")],
     frames: [{ frame: frame(padId, "pad"), mode: "replay" }],
   };
-  const earlier = (page: Row[]) => {
-    const pages = {
-      rows: [...page, ...padding.rows],
-      frames: cutFrames.map((sent) => ({ frame: sent, mode: "page" as const })),
-    };
-    const [check] = earlierTurnsCases([
-      { cases: [notice], scope: (rows) => rows, failed: new Map() },
-    ]);
-    if (check === undefined) throw new Error("the phase gave no case");
-    return checkPhase({
-      baseline: false,
-      cases: [check.check],
-      journal,
-      mode: "replay",
-      pages: 1,
-      phase: "Oh My Pi, Load earlier turns",
-      scope: (rows) => rows,
-      view: Object.assign(
-        snapshotView([
-          { opening: padding, earlier: pages },
-          { opening: structuredClone(padding), earlier: structuredClone(pages) },
-        ]),
-        withEventRows
-      ),
-    });
+  const pages = {
+    rows: [...page, ...padding.rows],
+    frames: sent.map((each) => ({ frame: each, mode: "page" as const })),
   };
+  const [check] = earlierTurnsCases([
+    { cases: [failedReplyNotice(cutOperation)], scope: (rows) => rows, failed: new Map() },
+  ]);
+  if (check === undefined) throw new Error("the phase gave no case");
+  return checkPhase({
+    baseline: false,
+    cases: [check.check],
+    journal,
+    mode: "replay",
+    pages: 1,
+    phase: "Oh My Pi, Load earlier turns",
+    scope: (rows) => rows,
+    view: Object.assign(
+      snapshotView([
+        { opening: padding, earlier: pages },
+        { opening: structuredClone(padding), earlier: structuredClone(pages) },
+      ]),
+      withEventRows
+    ),
+  });
+}
+
+test("The failed-reply notice is judged on main's web live, after a reload and in the earlier turns, where it fails out of its place, and a phase whose cut left no failed reply fails it unseen, naming why", async () => {
+  const journal = cutJournalFile("pi.jsonl", cutTurn);
   // Each judgement that fails waits its bound for the rows it fails, so they wait side by side.
   const [shown, paged, misplaced, whole] = await Promise.all([
-    live(journal),
-    earlier(cutPage),
-    earlier([promptRow, replyRow, reminderRow, noticeRow, laterRow]),
-    live(write("pi-whole.jsonl", cutRecords({ stopReason: "stop" }))),
+    judgeCut(journal),
+    judgeCutEarlier(journal),
+    judgeCutEarlier(journal, [promptRow, replyRow, reminderRow, noticeRow, laterRow]),
+    judgeCut(cutJournalFile("pi-whole.jsonl", cutRecords({ stopReason: "stop" }))),
   ]);
   expect(shown.map(({ kind, failures }) => [kind, failures])).toEqual([
     ["failed-reply notice", []],
@@ -4431,6 +4444,22 @@ test("The failed-reply notice is judged on main's web live, after a reload and i
   const [report] = whole;
   expect(report?.failures).toEqual([unseen]);
   expect(report?.failureClasses).toEqual({ [unseen]: "unseen" });
+}, 90_000);
+
+test("The step-2 control's row in its table is what the checker reports of a head whose plugin sends no failed-reply notice, so that run ends control failed as expected, exit 3", async () => {
+  const journal = cutJournalFile("pi.jsonl", cutTurn);
+  const page = cutPage.filter((drawn) => drawn !== noticeRow);
+  const sent = cutFrames.filter((each) => each !== noticeFrame);
+  const reports = (
+    await Promise.all([judgeCut(journal, page, sent), judgeCutEarlier(journal, page, sent)])
+  ).flat();
+  const control = await readStepTwoControl(
+    OLD_CLIENTS_STEP2_CONTROLS,
+    "old-clients-step2-no-failed-reply-notice"
+  );
+  expect(
+    runVerdict({ cases: reports, failures: [], browserErrors: [], proves: "head passed", control })
+  ).toEqual({ verdict: "control failed as expected", exitCode: 3, failures: [] });
 }, 90_000);
 
 test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () => {
