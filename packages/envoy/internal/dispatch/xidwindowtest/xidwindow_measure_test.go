@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindowtest
 
 import (
 	"context"
@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These tests are of the rig's execution trace, which the race build does not take, so they are
-// out of it and run in the plain targets storetest_alone_test and storetest_host_test
+// out of it and run in the plain targets xidwindowtest_alone_test and xidwindowtest_host_test
 // (xidwindow_gaps_test.go says how).
 
 // A measured operation may stop its test: the docs package's runRigTransactionDoing calls
@@ -34,7 +35,7 @@ func TestAStoppedMeasureLeavesTheNextItsOwnTrace(t *testing.T) {
 	testcleanup.Add(t, trace.Stop)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
-	traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	const stopWord = "the operation stops its test inside its window"
 	transaction := func(tb testing.TB, stop bool) {
 		ctx := MarkXid(context.Background())
