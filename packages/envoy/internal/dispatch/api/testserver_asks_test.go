@@ -2,7 +2,6 @@ package api
 
 import "time"
 
-// asksTestOptions holds the asks module's part of testServerOptions.
 type asksTestOptions struct {
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that

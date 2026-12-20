@@ -11,7 +11,6 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// deliveryBootConfig holds the delivery module's part of bootConfig.
 type deliveryBootConfig struct {
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool

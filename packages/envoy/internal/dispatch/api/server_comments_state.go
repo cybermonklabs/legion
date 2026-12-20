@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // serverCommentsState holds comment-write, comment-delivery and comment-list state.
@@ -33,30 +32,13 @@ type serverCommentsState struct {
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
-	// deliveryAcceptLatency measures how long a delivery attempt took to be accepted.
-	deliveryAcceptLatency *metrics.Histogram
 }
 
-const deliveryAcceptSeconds = "envoy_dispatch_delivery_accept_seconds"
-
-func registerDeliveryAcceptLatency(registry *metrics.Registry) *metrics.Histogram {
-	if registry == nil {
-		return nil
-	}
-	return registry.NewHistogram(
-		deliveryAcceptSeconds, "Seconds from a Dispatch delivery attempt's creation to acceptance.",
-		[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60})
-}
-
-func registerCommentListsState(s *server, memory int64) {
-	s.commentLists = newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling))
+func newCommentLists(memory int64) *commentListCache {
+	return newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling))
 }
 
 func registerMentionsState(s *server, deps Deps) {
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
-}
-
-func registerDeliveryAcceptState(s *server, deps Deps) {
-	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 }

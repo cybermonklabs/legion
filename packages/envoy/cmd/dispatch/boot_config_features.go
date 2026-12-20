@@ -111,7 +111,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
+	if boot, err = resolveBootTelemetryFeatures(env, boot); err != nil {
 		return bootConfig{}, err
 	}
 	return boot, nil

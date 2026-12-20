@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 )
 
-// legionBootConfig holds the legion module's part of bootConfig.
 type legionBootConfig struct {
 	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
 	// read-only bearers the Legion state intake's whole reads present, a file per project key

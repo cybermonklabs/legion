@@ -2,7 +2,6 @@ package main
 
 import "time"
 
-// docsBootConfig holds the docs module's part of bootConfig.
 type docsBootConfig struct {
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.

@@ -2,12 +2,13 @@ package api
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // serverQuestionsState holds question-map ETag sealing, parsed blocks, the reference graph read's
-// log of its excerpts and test hooks.
+// log of its excerpts, the bound of an issue's references read and test hooks.
 type serverQuestionsState struct {
 	// questionMapSeal seals and opens GET /api/v1/references/questions ETags from
 	// Deps.QuestionMapETagKeys (question_map_etag.go).
@@ -30,6 +31,20 @@ type serverQuestionsState struct {
 	// (testServerOptions' graphExcerptLogs), to count a read's events on its own server while it
 	// runs beside the others.
 	graphExcerptLogs *slog.Logger
+	// referencesBound overrides the bound an issue's references read runs under
+	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
+	// means referencesClosureBound. Only a test sets it: a test server that sets
+	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
+	// loaded machine slows is not refused, and a test of the bound itself passes
+	// referencesClosureBound.
+	referencesBound time.Duration
+	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
+	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
+	// GET /api/v2/nodes both run), inside the transaction both reads share; nil, which every
+	// server the deployment builds leaves it, runs nothing. Only a test sets it: it is how a case
+	// commits a write between the decision and the list, to read that the list answers the
+	// snapshot the decision read.
+	betweenPersonPageReads func()
 }
 
 func registerQuestionsState(s *server, deps Deps) {

@@ -2,7 +2,6 @@ package main
 
 import "time"
 
-// redeliverBootConfig holds the redeliver module's part of bootConfig.
 type redeliverBootConfig struct {
 	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
 	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed

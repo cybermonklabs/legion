@@ -1,12 +1,7 @@
 package main
 
-import (
-	"strings"
+import "strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-)
-
-// issuesBootConfig holds the issues module's part of bootConfig.
 type issuesBootConfig struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
@@ -46,10 +41,4 @@ func resolveBootIssuesCreateScope(env settingValues, boot bootConfig) (bootConfi
 		return bootConfig{}, err
 	}
 	return boot, nil
-}
-
-func fillIssuesDepsInput(boot bootConfig, input *api.IssuesDepsInput) {
-	input.NewIssueLabel = boot.NewIssueLabel
-	input.NewIssueSession = boot.NewIssueSession
-	input.IssueCreateScope = boot.IssueCreateScope
 }

@@ -2,7 +2,6 @@ package api
 
 import "time"
 
-// serverBroadcastState holds the broadcast module's part of server.
 type serverBroadcastState struct {
 	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
 	// on the server's clock (Deps.Clock); zero, which every server the deployment builds leaves it,

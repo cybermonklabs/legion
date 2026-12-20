@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// deliveryTestOptions holds the delivery module's part of testServerOptions.
 type deliveryTestOptions struct {
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
@@ -28,10 +27,12 @@ type deliveryTestOptions struct {
 	}
 }
 
-func deliveryTestInput(options deliveryTestOptions, input *DepsInput) {
-	input.MergeWindowRepos = options.mergeWindowRepos
-	input.ConflictWorker = options.conflictWorker
-	input.MergeWindowQueueCaps = options.mergeWindowQueueCaps
+func deliveryTestInput(options deliveryTestOptions) DeliveryDepsInput {
+	return DeliveryDepsInput{
+		MergeWindowRepos:     options.mergeWindowRepos,
+		ConflictWorker:       options.conflictWorker,
+		MergeWindowQueueCaps: options.mergeWindowQueueCaps,
+	}
 }
 
 func deliveryTestDeps(options deliveryTestOptions, deps *Deps) {

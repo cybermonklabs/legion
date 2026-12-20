@@ -4,10 +4,10 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// docsTestOptions holds the docs module's part of testServerOptions.
 type docsTestOptions struct {
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
@@ -29,13 +29,16 @@ type docsTestOptions struct {
 	browserPeers bool
 }
 
-func docsTestService(options docsTestOptions, database *store.Store, deps *docs.Deps) {
-	if options.persistence != nil {
-		deps.Persistence = options.persistence(database)
+func docsTestPersistence(options docsTestOptions, database *store.Store) docs.VersionedStore {
+	if options.persistence == nil {
+		return nil
 	}
-	if options.documentSocket || options.browserPeers {
-		deps.Identity = headerIdentity(database)
+	return options.persistence(database)
+}
+
+func docsTestSocketIdentity(options docsTestOptions, database *store.Store) identity.Identity {
+	if !options.documentSocket && !options.browserPeers {
+		return nil
 	}
-	deps.Logger = options.documentLogger
-	deps.DeferBlockIndexBlocks = options.deferBlockIndexBlocks
+	return headerIdentity(database)
 }

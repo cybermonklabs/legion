@@ -7,11 +7,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// telemetryBootConfig holds the telemetry module's part of bootConfig.
 type telemetryBootConfig struct {
 	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
 	// for none, and otherwise the login its migrations run as.
 	ClickHouse telemetry.Config
+}
+
+func resolveBootTelemetryFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
+	var err error
+	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
+		return bootConfig{}, err
+	}
+	return boot, nil
 }
 
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no

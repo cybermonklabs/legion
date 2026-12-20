@@ -133,7 +133,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
-// testServerOptions configure the server an API test drives.
+// testServerOptions configure the server an API test drives. A module's new option goes in its
+// part, in testserver_<module>_test.go.
 type testServerOptions struct {
 	testHooks bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
@@ -416,10 +417,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
+	documentPersistence := docsTestPersistence(options.docsTestOptions, database)
+	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
-	documentDeps := docs.Deps{Store: database, Events: broker, Settle: settle, Clock: options.documentClock, Origins: origins}
-	docsTestService(options.docsTestOptions, database, &documentDeps)
-	documentService := docs.New(documentDeps)
+	socketIdentity := docsTestSocketIdentity(options.docsTestOptions, database)
+	documentService := docs.New(docs.Deps{
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
 	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
@@ -433,19 +438,27 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.identity != nil {
 		people = options.identity
 	}
-	input := DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+	postsInput := postsTestInput(options.postsTestOptions)
+	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
+	graphInput := graphTestInput(options.graphTestOptions)
+	deps, err := NewDeps(DepsInput{
+		Store:              database,
+		Identity:           people,
+		AgentTokens:        sharedAgentTokens(t, "agent-token"),
+		ChecksDepsInput:    checksTestInput(options.checksTestOptions),
+		IssuesDepsInput:    issuesTestInput(options.issuesTestOptions),
+		DocumentsDepsInput: documentsTestInput(t, options.documentsTestOptions, origins, documentService),
+		ServerURL:          testServerURL,
+		ServedOrigins:      options.servedOrigins,
+		FormerOrigins:      options.formerOrigins,
+		Docs:               documentService,
+		Events:             broker,
+		DeliveryDepsInput:  deliveryTestInput(options.deliveryTestOptions),
+		GitHubDepsInput:    githubTestInput(options.githubTestOptions),
+		TestHooksEnabled:   options.testHooks,
+		StreamHeartbeat:    options.streamHeartbeat,
+		EnvoyURL:           options.envoyURL,
+		EnvoyTimeout:       options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
@@ -458,30 +471,24 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		// (horizontest.WaitInProcess).
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
+		IdentityDepsInput:      identityInput,
+		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
+		PostsDepsInput:         postsInput,
+		SearchDepsInput:        searchTestInput(options.searchTestOptions),
+		GoingDepsInput:         goingTestInput(options.goingTestOptions),
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		RewriteDefine:          options.rewriteDefine,
 		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
+		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.dashboardAssets,
 		Metrics:                options.metrics,
+		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
 		Logger:                 options.logger,
-	}
-	checksTestInput(options.checksTestOptions, &input)
-	issuesTestInput(options.issuesTestOptions, &input)
-	documentsTestInput(t, options.documentsTestOptions, origins, documentService, &input)
-	deliveryTestInput(options.deliveryTestOptions, &input)
-	githubTestInput(options.githubTestOptions, &input)
-	identityTestInput(t, options.identityTestOptions, database, &input)
-	agentsTestInput(options.agentsTestOptions, &input)
-	postsTestInput(options.postsTestOptions, &input)
-	searchTestInput(options.searchTestOptions, &input)
-	goingTestInput(options.goingTestOptions, &input)
-	graphTestInput(options.graphTestOptions, &input)
-	projectsTestInput(options.projectsTestOptions, &input)
-	deps, err := NewDeps(input)
+	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -497,10 +504,15 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	maps.Copy(served.liveKinds, options.liveKinds)
 	issuesTestServed(options.issuesTestOptions, served)
 	graphTestServed(options.graphTestOptions, served)
+	issuesTestIssueMapLimit(options.issuesTestOptions, served)
 	asksTestServed(options.asksTestOptions, served)
 	searchTestServed(options.searchTestOptions, served)
+	issuesTestClaimWalk(options.issuesTestOptions, served)
 	postsTestServed(options.postsTestOptions, served)
 	checksTestServed(options.checksTestOptions, served)
+	issuesTestIssueLoad(options.issuesTestOptions, served)
+	graphTestQuestionMaps(options.graphTestOptions, served)
+	searchTestRelatedBound(options.searchTestOptions, served)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
 	registerQuietServerUntil(atEnd, database, served, documentService)

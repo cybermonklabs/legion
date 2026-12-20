@@ -795,6 +795,7 @@ go_library(
         "server_priorities_state.go",
         "server_processes.go",
         "server_questions_state.go",
+        "server_read_workers_state.go",
         "server_results_state.go",
         "server_routes_state.go",
         "server_search_state.go",

@@ -285,6 +285,7 @@ linters:
             - '!**/packages/envoy/cmd/dispatch/boot_config_redeliver.go'
             - '!**/packages/envoy/cmd/dispatch/settings_redeliver.go'
             - '!**/packages/envoy/cmd/dispatch/boot_config_telemetry.go'
+            - '!**/packages/envoy/cmd/dispatch/settings_clickhouse.go'
             - '!**/packages/envoy/cmd/dispatch/boot_config_projects.go'
             - '!**/packages/envoy/cmd/dispatch/settings_projects.go'
             - '!**/packages/envoy/cmd/dispatch/boot_config_search.go'
@@ -2171,6 +2172,7 @@ linters:
             - '**/packages/envoy/poolguard/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/cmd/dispatch/boot_config_telemetry.go'
+            - '**/packages/envoy/cmd/dispatch/settings_clickhouse.go'
             - '!**/packages/envoy/internal/dispatch/telemetry/telemetrytest/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '!**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
@@ -2894,6 +2896,7 @@ linters:
             - '**/packages/envoy/poolguard/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/cmd/dispatch/boot_config_telemetry.go'
+            - '**/packages/envoy/cmd/dispatch/settings_clickhouse.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -3135,6 +3138,7 @@ linters:
             - '**/packages/envoy/poolguard/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/cmd/dispatch/boot_config_telemetry.go'
+            - '**/packages/envoy/cmd/dispatch/settings_clickhouse.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/dispatchbody/**.go'
             - '**/packages/envoy/dispatchwire/posts/**.go'
@@ -3501,13 +3505,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^cmd/dispatch/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-github'
-      - linters: [depguard]
-        path: ^cmd/dispatch/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-identity'
-      - linters: [depguard]
-        path: ^cmd/dispatch/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-issues'
       - linters: [depguard]
         path: ^cmd/dispatch/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-projects'

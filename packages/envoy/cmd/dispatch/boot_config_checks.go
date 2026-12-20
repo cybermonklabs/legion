@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// checksBootConfig holds the checks module's part of bootConfig.
 type checksBootConfig struct {
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.

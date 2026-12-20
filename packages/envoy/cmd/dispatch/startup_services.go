@@ -360,7 +360,8 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
-	fillIssuesDepsInput(boot, &built.IssuesDepsInput)
+	built.NewIssueLabel = boot.NewIssueLabel
+	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
 	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
@@ -370,7 +371,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
-	fillGitHubDepsInput(boot, &built.GitHubDepsInput)
+	built.GitHubAPIBase = boot.GitHubAPIBase
 	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
 	// which the App's own client id then is, and app.json's where only that file names the App.
 	built.GitHubLink = boot.GitHubLink
@@ -378,6 +379,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 		built.GitHubLink.ClientID = built.App.ClientID
 	}
 	fillIdentityDepsInput(boot, &built.IdentityDepsInput)
+	built.IssueCreateScope = boot.IssueCreateScope
 	fillProjectsDepsInput(boot, &built.ProjectsDepsInput)
 	fillSearchDepsInput(boot, &built.SearchDepsInput)
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deliveryDeps holds the delivery module's part of Deps.
 type deliveryDeps struct {
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
@@ -30,7 +29,6 @@ type deliveryDeps struct {
 	ConflictWorker *ForwardMergeWorker
 }
 
-// DeliveryDepsInput holds the delivery module's part of DepsInput.
 type DeliveryDepsInput struct {
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
@@ -46,15 +44,17 @@ type DeliveryDepsInput struct {
 	ConflictWorker *ForwardMergeWorker
 }
 
-func newDeliveryDeps(input DeliveryDepsInput, database *store.Store) deliveryDeps {
-	deps := deliveryDeps{
+func newDeliveryDeps(input DeliveryDepsInput) deliveryDeps {
+	return deliveryDeps{
 		Attributor:           delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:     input.MergeWindowRepos,
 		MergeWindowQueueCaps: input.MergeWindowQueueCaps,
 		ConflictWorker:       input.ConflictWorker,
 	}
+}
+
+func (deps *deliveryDeps) setMergeBot(database *store.Store) {
 	if database != nil {
 		deps.MergeBot = mergebotstore.New(database.Pool)
 	}
-	return deps
 }

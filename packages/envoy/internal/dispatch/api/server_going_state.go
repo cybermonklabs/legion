@@ -1,6 +1,5 @@
 package api
 
-// serverGoingState holds the going module's part of server.
 type serverGoingState struct {
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its

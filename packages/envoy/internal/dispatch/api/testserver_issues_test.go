@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// issuesTestOptions holds the issues module's part of testServerOptions.
 type issuesTestOptions struct {
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
@@ -37,19 +36,30 @@ type issuesTestOptions struct {
 	parentStatusRule bool
 }
 
-func issuesTestInput(options issuesTestOptions, input *DepsInput) {
-	input.NewIssueLabel = options.newIssueLabel
-	input.NewIssueSession = options.newIssueSession
-	input.IssueCreateScope = options.issueCreateScope
-	input.ParentStatusRule = ParentStatusRule{on: options.parentStatusRule}
+func issuesTestInput(options issuesTestOptions) IssuesDepsInput {
+	return IssuesDepsInput{
+		NewIssueLabel:    options.newIssueLabel,
+		NewIssueSession:  options.newIssueSession,
+		IssueCreateScope: options.issueCreateScope,
+		ParentStatusRule: ParentStatusRule{on: options.parentStatusRule},
+	}
 }
 
 func issuesTestServed(options issuesTestOptions, served *server) {
 	served.duplicateBound = options.duplicateBound
+}
+
+func issuesTestIssueMapLimit(options issuesTestOptions, served *server) {
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
 	}
+}
+
+func issuesTestClaimWalk(options issuesTestOptions, served *server) {
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
+}
+
+func issuesTestIssueLoad(options issuesTestOptions, served *server) {
 	served.afterIssueLoad = options.afterIssueLoad
 }

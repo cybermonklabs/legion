@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// issuesDeps holds the issues module's part of Deps.
 type issuesDeps struct {
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
@@ -24,7 +23,6 @@ type issuesDeps struct {
 	ParentStatusRule ParentStatusRule
 }
 
-// IssuesDepsInput holds the issues module's part of DepsInput.
 type IssuesDepsInput struct {
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.

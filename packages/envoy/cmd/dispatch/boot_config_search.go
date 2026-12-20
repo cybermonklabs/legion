@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
-// searchBootConfig holds the search module's part of bootConfig.
 type searchBootConfig struct {
 	// SearchIndexBackground has the boot read search_items as larger than searchIndexSyncLimit,
 	// whatever its size, so it leaves the search indexes to the background task

@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// graphTestOptions holds the graph module's part of testServerOptions.
 type graphTestOptions struct {
 	// referencesBound is the bound an issue's references read runs under
 	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
@@ -29,16 +28,19 @@ type graphTestOptions struct {
 	graphExcerptLogs *slog.Logger
 }
 
-func graphTestInput(options graphTestOptions, input *DepsInput) {
+func graphTestInput(options graphTestOptions) GraphDepsInput {
 	questionMapKeys := options.questionMapETagKeys
 	if questionMapKeys == nil {
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
-	input.QuestionMapETagKeys = questionMapKeys
+	return GraphDepsInput{QuestionMapETagKeys: questionMapKeys}
 }
 
 func graphTestServed(options graphTestOptions, served *server) {
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
+}
+
+func graphTestQuestionMaps(options graphTestOptions, served *server) {
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

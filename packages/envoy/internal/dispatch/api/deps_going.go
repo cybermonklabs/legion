@@ -1,6 +1,5 @@
 package api
 
-// goingDeps holds the going module's part of Deps.
 type goingDeps struct {
 	// Answerer answers one question from what Dispatch holds, for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
@@ -9,13 +8,8 @@ type goingDeps struct {
 	Answerer Answerer
 }
 
-// GoingDepsInput holds the going module's part of DepsInput.
 type GoingDepsInput struct {
 	// Answerer answers a going request's question; nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
-}
-
-func newGoingDeps(input GoingDepsInput) goingDeps {
-	return goingDeps{Answerer: input.Answerer}
 }

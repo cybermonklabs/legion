@@ -2,7 +2,6 @@ package api
 
 import "time"
 
-// postsTestOptions holds the posts module's part of testServerOptions.
 type postsTestOptions struct {
 	// agentPublisher queues a targeted message for a session no store of the listener's holds
 	// (Deps.AgentPublisher). Nil is a recorder of the server's own, as a deployment with NATS
@@ -23,7 +22,7 @@ type postsTestOptions struct {
 	outboxPublishes bool
 }
 
-func postsTestInput(options postsTestOptions, input *DepsInput) {
+func postsTestInput(options postsTestOptions) PostsDepsInput {
 	agentPublisher := options.agentPublisher
 	switch {
 	case options.noAgentPublisher:
@@ -31,8 +30,7 @@ func postsTestInput(options postsTestOptions, input *DepsInput) {
 	case agentPublisher == nil:
 		agentPublisher = NewAgentPublishRecorder()
 	}
-	input.AgentPublisher = agentPublisher
-	input.OutboxPublishes = options.outboxPublishes
+	return PostsDepsInput{AgentPublisher: agentPublisher, OutboxPublishes: options.outboxPublishes}
 }
 
 func postsTestServed(options postsTestOptions, served *server) {

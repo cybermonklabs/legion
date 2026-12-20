@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// searchDeps holds the search module's part of Deps.
 type searchDeps struct {
 	// Embedder embeds a search request's query for meaning search, and its Identity
 	// is the only one search compares queries with; nil means Dispatch has no
@@ -28,7 +27,6 @@ type searchDeps struct {
 	SearchItemsWorkerRuns bool
 }
 
-// SearchDepsInput holds the search module's part of DepsInput.
 type SearchDepsInput struct {
 	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
@@ -36,12 +34,4 @@ type SearchDepsInput struct {
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
-}
-
-func newSearchDeps(input SearchDepsInput) searchDeps {
-	return searchDeps{
-		Embedder:              input.Embedder,
-		SearchHedgeAfter:      input.SearchHedgeAfter,
-		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
-	}
 }

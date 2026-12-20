@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// checksTestOptions holds the checks module's part of testServerOptions.
 type checksTestOptions struct {
 	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
 	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
@@ -24,10 +23,12 @@ type checksTestOptions struct {
 	checkStatesCurrentHeadExpiry bool
 }
 
-func checksTestInput(options checksTestOptions, input *DepsInput) {
-	input.CIStamps = options.ciStamps
-	input.CIRecords = options.ciRecords
-	input.CheckStatesCurrentHeadExpiry = options.checkStatesCurrentHeadExpiry
+func checksTestInput(options checksTestOptions) ChecksDepsInput {
+	return ChecksDepsInput{
+		CIStamps:                     options.ciStamps,
+		CIRecords:                    options.ciRecords,
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
+	}
 }
 
 func checksTestServed(options checksTestOptions, served *server) {

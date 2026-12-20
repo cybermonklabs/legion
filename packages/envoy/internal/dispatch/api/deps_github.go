@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// githubDeps holds the github module's part of Deps.
 type githubDeps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
@@ -22,7 +21,6 @@ type githubDeps struct {
 	GitHubOAuth *githuboauth.Client
 }
 
-// GitHubDepsInput holds the github module's part of DepsInput.
 type GitHubDepsInput struct {
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).

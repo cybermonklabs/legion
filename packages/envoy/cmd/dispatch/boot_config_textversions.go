@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// textversionsBootConfig holds the textversions module's part of bootConfig.
 type textversionsBootConfig struct {
 	// SearchFillReadTimeout is the client's own deadline on each read of the keyword fill's
 	// deferral line (searchFillTableHoldsRow), zero for the one searchFillBounds gives, four seconds

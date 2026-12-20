@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -178,6 +179,11 @@ type AppContextOptions struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations api.WriteDestinationResolver
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
+	// for the rate reading); see api.DepsInput.
+	GitHubRate *githubrate.Counter
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
@@ -226,15 +232,14 @@ type AppContextOptions struct {
 	// these origins, in this order, and no X-Frame-Options. None leaves that page with no frame
 	// protection; every other page refuses every frame (setPageHeaders).
 	ConversationFrameOrigins []string
-	// Each module's part of api.DepsInput, which BuildAppContext hands to api.NewDeps whole but for
-	// GitHubDepsInput's GitHubTokenKeys and GitHubOAuth, which it makes of SigningKey and GitHubLink.
-	// The graph module's part it makes of SigningKey alone.
+	// Each module's part of api.DepsInput that the caller sets whole, which BuildAppContext hands to
+	// api.NewDeps. The github module's part it makes of App, GitHubAPIBase and GitHubRate with
+	// SigningKey and GitHubLink, and the graph module's of SigningKey alone.
 	api.ChecksDepsInput
 	api.IssuesDepsInput
 	api.DocumentsDepsInput
 	api.SearchDepsInput
 	api.GoingDepsInput
-	api.GitHubDepsInput
 	api.DeliveryDepsInput
 	api.IdentityDepsInput
 	api.AgentsDepsInput
@@ -295,9 +300,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
-	gitHub := opts.GitHubDepsInput
-	gitHub.GitHubTokenKeys = opts.SigningKey
-	gitHub.GitHubOAuth = githubOAuth
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
@@ -333,7 +335,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DocumentsDepsInput: opts.DocumentsDepsInput,
 		SearchDepsInput:    opts.SearchDepsInput,
 		GoingDepsInput:     opts.GoingDepsInput,
-		GitHubDepsInput:    gitHub,
+		GitHubDepsInput:    api.GitHubDepsInput{App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate},
 		DeliveryDepsInput:  opts.DeliveryDepsInput,
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,

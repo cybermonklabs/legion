@@ -1,6 +1,5 @@
 package main
 
-// documentsBootConfig holds the documents module's part of bootConfig.
 type documentsBootConfig struct {
 	// SpecRoots is DISPATCH_SPEC_ROOTS: the issue keys of the roots of The Spec, separated by
 	// commas (specRootsSetting), which main builds the form of The Spec from (api.NewSpecForm).

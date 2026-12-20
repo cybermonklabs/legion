@@ -5,7 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
-// githubTestOptions holds the github module's part of testServerOptions.
 type githubTestOptions struct {
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
@@ -17,9 +16,11 @@ type githubTestOptions struct {
 	githubOAuth *githuboauth.Client
 }
 
-func githubTestInput(options githubTestOptions, input *DepsInput) {
-	input.App = options.app
-	input.GitHubAPIBase = options.githubAPIBase
-	input.GitHubTokenKeys = testSigningKey
-	input.GitHubOAuth = options.githubOAuth
+func githubTestInput(options githubTestOptions) GitHubDepsInput {
+	return GitHubDepsInput{
+		App:             options.app,
+		GitHubAPIBase:   options.githubAPIBase,
+		GitHubTokenKeys: testSigningKey,
+		GitHubOAuth:     options.githubOAuth,
+	}
 }

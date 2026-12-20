@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-// identityDeps holds the identity module's part of Deps.
 type identityDeps struct {
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
@@ -25,7 +24,6 @@ type identityDeps struct {
 	AgentSecrets *cipher.Client
 }
 
-// IdentityDepsInput holds the identity module's part of DepsInput.
 type IdentityDepsInput struct {
 	OIDC ServiceTokenVerifier
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See

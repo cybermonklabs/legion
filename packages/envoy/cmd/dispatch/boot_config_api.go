@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
-// apiBootConfig holds the api module's part of bootConfig.
 type apiBootConfig struct {
 	// DefineBound is how long one Define may run, zero for the server's own 150 seconds
 	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, under the test hooks, sets it, and only

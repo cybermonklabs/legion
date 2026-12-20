@@ -1,6 +1,5 @@
 package api
 
-// postsDeps holds the posts module's part of Deps.
 type postsDeps struct {
 	// AgentPublisher queues a person's targeted message on its session's own subject when neither
 	// the listener's registry nor its known-session store holds that session. Nil is a deployment
@@ -17,7 +16,6 @@ type postsDeps struct {
 	OutboxPublishes bool
 }
 
-// PostsDepsInput holds the posts module's part of DepsInput.
 type PostsDepsInput struct {
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
@@ -25,8 +23,4 @@ type PostsDepsInput struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events; see
 	// Deps.OutboxPublishes.
 	OutboxPublishes bool
-}
-
-func newPostsDeps(input PostsDepsInput) postsDeps {
-	return postsDeps{AgentPublisher: input.AgentPublisher, OutboxPublishes: input.OutboxPublishes}
 }

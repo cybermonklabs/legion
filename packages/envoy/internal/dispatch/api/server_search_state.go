@@ -7,16 +7,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverSearchState holds search, related-item and reference-read state shared by the server's
-// handlers.
+// serverSearchState holds search and related-item state shared by the server's handlers.
 type serverSearchState struct {
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -50,7 +47,6 @@ type serverSearchState struct {
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
 	meaningSlotsOnce sync.Once
-	adviceQueryHook  func(context.Context, pgx.Tx, string) error
 	// suggestionTimeout overrides the allowance the related-item check runs under; zero, which
 	// every server the deployment builds leaves it, means relatedCheckAllowance. Only tests set it
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
@@ -61,13 +57,6 @@ type serverSearchState struct {
 	// holds that one leg of the related-item check past its grace, holding its slot as a read
 	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
-	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
-	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
-	// GET /api/v2/nodes both run), inside the transaction both reads share; nil, which every
-	// server the deployment builds leaves it, runs nothing. Only a test sets it: it is how a case
-	// commits a write between the decision and the list, to read that the list answers the
-	// snapshot the decision read.
-	betweenPersonPageReads func()
 	// crossProjectWait overrides how long the related-item check waits for its cross-project leg
 	// once its meaning stage has answered (awaitCrossProject); zero, which every server the
 	// deployment builds leaves it, means crossProjectGrace. Only a test sets it, so a grace that
@@ -86,28 +75,6 @@ type serverSearchState struct {
 	// in pg_stat_activity
 	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
 	keepLosingKeywordRead bool
-	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
-	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
-	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
-	// duplicateBound), and a forced create whose check does not answer a short one, so a case's
-	// outcome is its own choice rather than its machine's speed.
-	duplicateBound time.Duration
-	// beforeDuplicateRead runs at the head of the near-copy gate's read, inside its bound, and its
-	// error stands in for the read failing. Only a test sets it: it is how a case holds the read
-	// until the bound ends it, so the bound and nothing else decides that case.
-	beforeDuplicateRead func(ctx context.Context) error
-	// nearCopyRowID overrides how a near_copy_checks row gets its id; nil, which every server the
-	// deployment builds leaves it, means a random uuid. Only a test sets it, to put a refused row in
-	// place under the id a create will write, as a refusal whose insert landed but whose answer the
-	// server never read.
-	nearCopyRowID func() string
-	// referencesBound overrides the bound an issue's references read runs under
-	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
-	// means referencesClosureBound. Only a test sets it: a test server that sets
-	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
-	// loaded machine slows is not refused, and a test of the bound itself passes
-	// referencesClosureBound.
-	referencesBound time.Duration
 	// searchFallbackBudget overrides the keyword fallback's allowance for a search of the present.
 	// Zero, which every server the deployment builds leaves it, keeps searchTimeoutFallbackBudget
 	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
@@ -143,9 +110,6 @@ type serverSearchState struct {
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group
-	// readWorkers is an optional test barrier for read stages that can outlive their request.
-	// A nil barrier leaves their scheduling and the production path unchanged.
-	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.

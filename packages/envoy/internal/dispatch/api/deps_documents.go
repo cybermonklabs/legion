@@ -5,7 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// documentsDeps holds the documents module's part of Deps.
 type documentsDeps struct {
 	// SpecForm is the form of The Spec the API judges with (spec_form.go): the roots that
 	// DISPATCH_SPEC_ROOTS names, under which the form gate judges the spec and the Verification
@@ -14,7 +13,6 @@ type documentsDeps struct {
 	SpecForm SpecForm
 }
 
-// DocumentsDepsInput holds the documents module's part of DepsInput.
 type DocumentsDepsInput struct {
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.

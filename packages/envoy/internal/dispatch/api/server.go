@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -78,16 +77,12 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
-// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
-// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
-type CIRecords = delivery.CIRecords
-
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
-// Deps are the API's application dependencies.
+// Deps are the API's application dependencies. A module's new field goes in its part, in
+// deps_<module>.go.
 type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
@@ -298,7 +293,8 @@ type Deps struct {
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
 const defaultStreamHeartbeat = 15 * time.Second
 
-// DepsInput contains raw boot values used to construct API dependencies.
+// DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
+// in its part, in deps_<module>.go.
 type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
@@ -441,22 +437,35 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	identityPart := newIdentityDeps(input.IdentityDepsInput)
 	heartbeat := input.StreamHeartbeat
 	if heartbeat == 0 {
 		heartbeat = defaultStreamHeartbeat
 	}
-	return Deps{
+	deps := Deps{
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		checksDeps:               checksDeps(input.ChecksDepsInput),
+		issuesDeps:               issues,
+		documentsDeps:            documents,
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
+		searchDeps:               searchDeps(input.SearchDepsInput),
+		goingDeps:                goingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
+		githubDeps:               gitHub,
+		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events),
+		deliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
+		identityDeps:             identityPart,
+		agentsDeps:               agentsDeps(input.AgentsDepsInput),
+		postsDeps:                postsDeps(input.PostsDepsInput),
+		projectsDeps:             projectsDeps(input.ProjectsDepsInput),
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
@@ -469,24 +478,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Metrics:                  input.Metrics,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
+		graphDeps:                graphDeps(input.GraphDepsInput),
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		Logger:                   input.Logger,
-
-		checksDeps:       newChecksDeps(input.ChecksDepsInput),
-		issuesDeps:       issues,
-		documentsDeps:    documents,
-		searchDeps:       newSearchDeps(input.SearchDepsInput),
-		goingDeps:        newGoingDeps(input.GoingDepsInput),
-		githubDeps:       gitHub,
-		architectureDeps: newArchitectureDeps(input.Store, gitHub.GitHub, input.Events),
-		deliveryDeps:     newDeliveryDeps(input.DeliveryDepsInput, input.Store),
-		identityDeps:     newIdentityDeps(input.IdentityDepsInput),
-		agentsDeps:       newAgentsDeps(input.AgentsDepsInput),
-		postsDeps:        newPostsDeps(input.PostsDepsInput),
-		projectsDeps:     newProjectsDeps(input.ProjectsDepsInput),
-		graphDeps:        newGraphDeps(input.GraphDepsInput),
-	}, nil
+	}
+	deps.setMergeBot(input.Store)
+	return deps, nil
 }
 
 // server holds the construction fields used by named composite literals and one embedded state
@@ -516,6 +514,7 @@ type server struct {
 	listAnswers *listAnswerCache
 	serverRouteState
 	serverSearchState
+	serverReadWorkersState
 	serverSourceMapsState
 	serverDeliveryState
 	serverCommentsState
@@ -873,11 +872,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
-		listAnswers: newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
+		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
+		commentLists: newCommentLists(memory),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
-	registerCommentListsState(s, memory)
 	registerIssueMapsState(s)
 	registerQuestionsState(s, deps)
 	registerCheckStatesState(s)

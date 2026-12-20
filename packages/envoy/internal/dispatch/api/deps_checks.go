@@ -2,7 +2,6 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/delivery"
 
-// checksDeps holds the checks module's part of Deps.
 type checksDeps struct {
 	CIStamps CIStamps
 	// CIRecords is the read interface of the listener's CI record bucket the check states settler
@@ -17,19 +16,10 @@ type checksDeps struct {
 	CheckStatesCurrentHeadExpiry bool
 }
 
-// ChecksDepsInput holds the checks module's part of DepsInput.
 type ChecksDepsInput struct {
 	CIStamps CIStamps
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
 	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
-}
-
-func newChecksDeps(input ChecksDepsInput) checksDeps {
-	return checksDeps{
-		CIStamps:                     input.CIStamps,
-		CIRecords:                    input.CIRecords,
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
-	}
 }

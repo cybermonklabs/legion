@@ -5,7 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
-// agentsDeps holds the agents module's part of Deps.
 type agentsDeps struct {
 	// AgentStream relays a live session's own conversation to a human watching it; nil is a
 	// deployment with no NATS, where an agent view is refused STREAM_UNAVAILABLE.
@@ -18,15 +17,10 @@ type agentsDeps struct {
 	AnswersLatency *sessionanswers.Latency
 }
 
-// AgentsDepsInput holds the agents module's part of DepsInput.
 type AgentsDepsInput struct {
 	// AgentStream is the live agent conversation relay; nil where the deployment has no NATS.
 	AgentStream agentstream.Source
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
-}
-
-func newAgentsDeps(input AgentsDepsInput) agentsDeps {
-	return agentsDeps{AgentStream: input.AgentStream, AnswersLatency: input.AnswersLatency}
 }

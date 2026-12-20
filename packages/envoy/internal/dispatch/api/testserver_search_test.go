@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// searchTestOptions holds the search module's part of testServerOptions.
 type searchTestOptions struct {
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
@@ -37,9 +36,8 @@ type searchTestOptions struct {
 	relatedBound time.Duration
 }
 
-func searchTestInput(options searchTestOptions, input *DepsInput) {
-	input.Embedder = options.embedder
-	input.SearchHedgeAfter = options.searchHedgeAfter
+func searchTestInput(options searchTestOptions) SearchDepsInput {
+	return SearchDepsInput{Embedder: options.embedder, SearchHedgeAfter: options.searchHedgeAfter}
 }
 
 func searchTestDeps(options searchTestOptions, deps *Deps) {
@@ -49,5 +47,8 @@ func searchTestDeps(options searchTestOptions, deps *Deps) {
 func searchTestServed(options searchTestOptions, served *server) {
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+}
+
+func searchTestRelatedBound(options searchTestOptions, served *server) {
 	served.withRelatedBound(options.relatedBound)
 }

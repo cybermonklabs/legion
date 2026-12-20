@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 )
 
-// embedqueueBootConfig holds the embedqueue module's part of bootConfig.
 type embedqueueBootConfig struct {
 	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
 	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// identityTestOptions holds the identity module's part of testServerOptions.
 type identityTestOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
@@ -26,13 +25,22 @@ type identityTestOptions struct {
 	agentSecretsURL string
 }
 
-func identityTestInput(t testing.TB, options identityTestOptions, database *store.Store, input *DepsInput) {
-	if options.brokerTokens != nil {
-		input.BrokerTokens = options.brokerTokens(database)
+func identityTestBrokerTokens(options identityTestOptions, database *store.Store) *ciphertoken.Verifier {
+	if options.brokerTokens == nil {
+		return nil
 	}
-	input.OIDC = options.oidc
-	input.AgentSecretsURL = options.agentSecretsURL
+	return options.brokerTokens(database)
+}
+
+func identityTestInput(t testing.TB, options identityTestOptions, brokerTokens *ciphertoken.Verifier) IdentityDepsInput {
+	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
-		input.AgentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+	}
+	return IdentityDepsInput{
+		OIDC:                  options.oidc,
+		BrokerTokens:          brokerTokens,
+		AgentSecretsURL:       options.agentSecretsURL,
+		AgentSecretsTokenFile: agentSecretsTokenFile,
 	}
 }

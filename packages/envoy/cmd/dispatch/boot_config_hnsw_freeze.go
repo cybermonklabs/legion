@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// hnswFreezeBootConfig holds the hnsw-freeze module's part of bootConfig.
 type hnswFreezeBootConfig struct {
 	// HNSWFreezeThreshold and HNSWFreezeInterval are absolute age and cadence overrides
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.

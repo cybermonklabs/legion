@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// identityBootConfig holds the identity module's part of bootConfig.
 type identityBootConfig struct {
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
