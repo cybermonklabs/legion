@@ -535,7 +535,7 @@ export interface StandinProvider {
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
    * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
-   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * `packages/ai/src/providers/openai-shared.ts:741-760` at the pinned tag). The pane's own
    * gateway answers only Messages requests; a case answers the others from `answer`. */
   readonly api?: "openai-completions";
 }
@@ -966,7 +966,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2470-2504` and `:3912-3922` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2478-2512` and `:3920-3930` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
