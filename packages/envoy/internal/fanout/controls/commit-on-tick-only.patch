@@ -1,0 +1,24 @@
+Control commit-on-tick-only of fanout-v-soft-limit: an owner commits its checkpoint only at its
+checkpoint interval, or in the router arm at the router's commit step, never at once when Batch
+decided sources sit above its committed checkpoint. A draining scan partition holds each full
+window until its next interval, a second a window; a draining router owner holds back the route
+past a full window, and the router, waiting for that route, sends no commit step, so it never
+drains.
+It must fail TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint and
+TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1112,7 +1112,9 @@ func (p *Partition) noteLag(now time.Time) {
+ // commitDue reports whether the owner commits a checkpoint at once: its window is full and the
+ // first source in it is settled, so a commit passes that source and makes room.
+ func (p *Partition) commitDue() bool {
+-	return p.uncommitted() >= p.batch() && p.window[0] <= p.settled
++	// Control commit-on-tick-only: the owner commits only at its checkpoint interval, or at the
++	// router's commit step, however many settled sources sit above its committed checkpoint.
++	return false
+ }
+ 
+ // receive takes the partition's next sources. Where sources wait behind a gap whose read decided

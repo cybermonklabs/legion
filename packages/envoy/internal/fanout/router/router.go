@@ -42,9 +42,12 @@
 // step. So a partition with no owner holds every later source until a replica takes it over, and an
 // owner whose core holds a source for a read confirms no later source until the read resumes it.
 // A source whose copies wait unsettled, because a full stream refuses them, holds nothing while
-// its owner holds fewer than scan.Config.Batch unsettled sources: the owner confirms its copy step
-// and keeps its checkpoint before it. An owner that holds Batch unsettled sources takes no further
-// route until an earlier one settles, so the router routes nothing past it meanwhile.
+// fewer than scan.Config.Batch decided sources sit above its owner's committed checkpoint: the
+// owner confirms its copy step and keeps its checkpoint before it. An owner that holds Batch such
+// sources commits a checkpoint at once where the first of them is settled, and otherwise takes no
+// further route until it can, so the router routes nothing past it meanwhile. It cannot wait for
+// the router's commit step: the router sends none while it waits for the route the owner holds
+// back.
 //
 // # Owners
 //
@@ -93,8 +96,8 @@ func Durable() string { return "envoy-fanout-router" }
 const AckWait = 30 * time.Second
 
 // MaxAckPending is the most deliveries the router's durable leaves unacknowledged at once: the
-// sources the router holds between two of its checkpoints, and those its owners hold unsettled
-// while a full stream refuses their copies, at most scan.Config.Batch for each partition.
+// sources the router holds between two of its checkpoints, and those above their owners'
+// committed checkpoints, at most scan.Config.Batch for each partition.
 const MaxAckPending = 10000
 
 // ConsumerConfig is the router's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
@@ -196,19 +199,8 @@ type Counts struct {
 	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
 	// RefusedSenderNotices is the addressed owners' live decoder-refusal count (scan.Counts).
 	RefusedSenderNotices uint64
-	// MaxUnsettled is, by partition, the owners' most decided sources not settled at once
-	// (scan.Counts).
-	MaxUnsettled map[uint32]int
-}
-
-// addMaxUnsettled keeps, for each partition of from, the larger of its count there and c's.
-func (c *Counts) addMaxUnsettled(from map[uint32]int) {
-	for partition, n := range from {
-		if c.MaxUnsettled == nil {
-			c.MaxUnsettled = map[uint32]int{}
-		}
-		c.MaxUnsettled[partition] = max(c.MaxUnsettled[partition], n)
-	}
+	// Maxima are the owners' largest readings, by partition (scan.Counts).
+	scan.Maxima
 }
 
 // addOwner adds an owner's counts, but its stored series, which the router counts.
@@ -220,7 +212,7 @@ func (c *Counts) addOwner(o scan.Counts) {
 	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
-	c.addMaxUnsettled(o.MaxUnsettled)
+	c.Maxima.Add(o.Maxima)
 }
 
 func (c *Counts) add(o Counts) {
@@ -234,5 +226,5 @@ func (c *Counts) add(o Counts) {
 	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
-	c.addMaxUnsettled(o.MaxUnsettled)
+	c.Maxima.Add(o.Maxima)
 }

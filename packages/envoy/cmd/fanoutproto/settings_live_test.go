@@ -34,8 +34,9 @@ func prototypeEnvironment(t *testing.T) []string {
 	}
 }
 
-// ENVOY_FANOUT_BATCH is each partition's most decided sources unsettled at once: unset, 256; a
-// whole number of at least 1 as written; anything else refused, naming the setting.
+// ENVOY_FANOUT_BATCH is each partition's most decided sources above its committed checkpoint at
+// once: unset, 256; a whole number of at least 1 as written; anything else refused, naming the
+// setting.
 func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	v, err := readSettings(prototypeEnvironment(t))
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,6 +55,12 @@ type Owner struct {
 	// those its activation read, and those it recorded since.
 	nonces    map[string]recordedNonce
 	stateRead *takeoverRead
+	// commits are the state batches the owner committed within the last second, liveNonces the
+	// most keys nonces held at once, and markers the nonce keys' purge markers it stored within
+	// the last nonceMarkerTTL, each by its clock (Peaks).
+	commits    recent
+	liveNonces atomic.Int64
+	markers    recent
 	// mailboxes is ENVOY_MAILBOXES' identity the owner's fence deletes there are sent under: its
 	// contender's opening read's, or the one its copy writer took at a recovery in place, after
 	// both fences were found the owner's (CopyWriter.RecoverInPlace).
@@ -368,6 +375,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
 	o.pending = nil
+	o.commits.add(o.clock.Now(), time.Second, 1)
 	covered := 0
 	for covered < len(o.held) && o.coversLocked(o.held[covered].seq) {
 		if err := o.held[covered].delivery.Ack(); err != nil {
@@ -378,6 +386,59 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	o.held = slices.Delete(o.held, 0, covered)
 	return o.purgeSettledNoncesLocked(ctx)
+}
+
+// Peaks are the most an owner wrote to envoy_fanout at once since its activation.
+type Peaks struct {
+	// CommitsPerSecond is the most state batches, each carrying a checkpoint, that the owner
+	// committed within one second of its clock.
+	CommitsPerSecond int
+	// LiveNonces is the most of the partition's nonce keys that held a value at once: those the
+	// owner's activation read and those it created or found created since, each until it purged
+	// the key.
+	LiveNonces int
+	// NonceMarkers is the most purge markers of the partition's nonce keys, one for each key the
+	// owner purged, that it had stored less than nonceMarkerTTL before, by its clock, as it stored
+	// more: the markers whose TTL had not lapsed, which the bucket holds until its TTL removes
+	// each. A marker a former owner stored, and one the stream removes past its TTL, is not counted.
+	NonceMarkers int
+}
+
+// Peaks are the most the owner wrote to envoy_fanout at once since its activation.
+func (o *Owner) Peaks() Peaks {
+	return Peaks{
+		CommitsPerSecond: int(o.commits.most.Load()),
+		LiveNonces:       int(o.liveNonces.Load()),
+		NonceMarkers:     int(o.markers.most.Load()),
+	}
+}
+
+// recent are an owner's writes of one kind within the last span of its clock, and the most there
+// were at once. Its writer holds the owner's lock; most is read without it.
+type recent struct {
+	writes []recentWrite
+	held   int
+	most   atomic.Int64
+}
+
+// recentWrite is n writes the owner made at at.
+type recentWrite struct {
+	at time.Time
+	n  int
+}
+
+// add takes n writes made at now into r, once those made span or more before now have left it.
+func (r *recent) add(now time.Time, span time.Duration, n int) {
+	gone := 0
+	for gone < len(r.writes) && now.Sub(r.writes[gone].at) >= span {
+		r.held -= r.writes[gone].n
+		gone++
+	}
+	r.writes = append(r.writes[gone:], recentWrite{at: now, n: n})
+	r.held += n
+	if int64(r.held) > r.most.Load() {
+		r.most.Store(int64(r.held))
+	}
 }
 
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,

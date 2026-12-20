@@ -46,8 +46,8 @@ type Owner struct {
 	// lower term is refused.
 	routerTerm uint64
 	// waiting are the copy steps answered once the owner has decided their source; held back are
-	// the copy steps of sources the owner has not taken, kept while it holds Batch unsettled
-	// (scan.Partition.Full) and served in order once an earlier source settles.
+	// the copy steps of sources the owner has not taken, kept while its window is full
+	// (scan.Partition.Full) and served in order once a commit makes room in it.
 	waiting, heldBack []waiter
 }
 
@@ -203,8 +203,9 @@ func (o *Owner) handle(msg *nats.Msg) {
 // Run serves the routes of the owner's partition until ctx ends or the owner stops, and answers
 // why: each copy and commit step in the order received, and between them a turn of the owner's
 // work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again,
-// then each copy step held back at a full window, while there is room; once each checkpoint
-// interval it checks absence (scan.Partition.CheckAbsence).
+// a commit at once where its window is full and a commit makes room in it
+// (scan.Partition.CommitIfFull), then each copy step held back at a full window, while there is
+// room; once each checkpoint interval it checks absence (scan.Partition.CheckAbsence).
 func (o *Owner) Run(ctx context.Context) error {
 	every := o.cfg.checkpointEvery()
 	absenceAt := o.clock.Now().Add(every)
@@ -221,6 +222,9 @@ func (o *Owner) Run(ctx context.Context) error {
 		}
 		if err := o.p.Turn(ctx); err != nil {
 			return err
+		}
+		if err := o.p.CommitIfFull(ctx); err != nil && o.p.Err() == nil {
+			o.log.Warn("the owner could not commit its checkpoint at a full window; it commits again at its next turn", "error", err)
 		}
 		o.answer()
 		for len(o.heldBack) > 0 && !o.p.Full() {
@@ -311,12 +315,12 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 
 // copy serves a copy step of route.Seq: a source the owner has already is answered once it is
 // decided; a route naming a source the owner has not taken is answered behind; a source past those
-// while the owner holds Batch sources unsettled (scan.Partition.Full) is held back unanswered, its
-// newest copy step kept, so the router routes nothing past it until an earlier source settles; any
-// other source is read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered
-// once decided. A source the stream no longer holds, which a read shows by answering a message
-// above it, is passed over. A read that fails, or that answers no message, is left unanswered, for
-// the router to send again.
+// while the owner's window is full (scan.Partition.Full) is held back unanswered, its newest copy
+// step kept, so the router routes nothing past it until a commit makes room; any other source is
+// read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided. A
+// source the stream no longer holds, which a read shows by answering a message above it, is passed
+// over. A read that fails, or that answers no message, is left unanswered, for the router to send
+// again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():

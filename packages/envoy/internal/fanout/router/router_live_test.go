@@ -210,6 +210,53 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	w.awaitAckFloor(t, quiet)
 }
 
+// Partition 0's owner, with a Batch of 4, drains a backlog of four hundred direct mails of a
+// session of the partition, stored before the router and the owner start, which the router routes
+// to it one by one. Whenever four decided sources sit above its committed checkpoint and the first
+// is settled, the owner commits at once, before it takes another route, rather than wait for the
+// router's commit step once each second. So the owner never holds a full window half a second after
+// its first source settled, and the backlog, a hundred windows, drains in under fifty seconds; an
+// owner that waits for the router's commit step does not drain at all, since the router sends none
+// while the route that owner holds back waits. Its checkpoint passes the last mail, and every copy
+// is stored once, in source order. The owner's counts name four as its most decided sources above
+// its committed checkpoint at once, and at least three commits within one second, past the two an
+// owner that commits once a second reaches.
+func TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint(t *testing.T) {
+	const batch, mails = 4, 400
+	w := startWorld(t, 1, fanouttest.Options{})
+	a := w.sessionIn(t, "ses_drain", 0)
+	w.register(t, a, ctxN(1))
+	var sent []uint64
+	for range mails {
+		sent = append(sent, w.directMail(t, a))
+	}
+
+	cfg := w.config("replica-a")
+	cfg.Batch = batch
+	began := time.Now()
+	owners, _ := w.startOwners(t, 0, cfg, 0)
+	w.startRouter(t, 1, cfg)
+	for w.checkpointOf(t, 0) < sent[mails-1] && time.Since(began) < 100*time.Second {
+		time.Sleep(100 * time.Millisecond)
+	}
+	took := time.Since(began)
+	c := owners[0].Counts()
+	t.Logf("the drain took %s; partition 0's owner's maxima: %+v", took, c.Maxima)
+	if took >= 50*time.Second {
+		t.Errorf("the backlog of %d mails, %d windows, took %s to drain, want under 50s", mails, mails/batch, took)
+	}
+	if got := c.MaxCommitLagMillis[0]; got >= 500 {
+		t.Errorf("partition 0's owner held a full window %dms after the window's first source settled before a commit passed it, want under 500ms", got)
+	}
+	w.requireCopies(t, "once the owner's checkpoint passed the last mail", a, ctxN(1), sent...)
+	if got := c.MaxAboveCheckpoint[0]; got != batch {
+		t.Fatalf("partition 0's owner held at most %d decided sources above its committed checkpoint, want %d, its Batch", got, batch)
+	}
+	if got := c.MaxCommitsPerSecond[0]; got < 3 {
+		t.Fatalf("partition 0's owner committed at most %d checkpoints within one second, want at least 3, past the two an owner that commits only at the router's one-second commit step reaches", got)
+	}
+}
+
 // An owner refuses a route whose term is below the router term it last read. The first router
 // routes direct mail, and crashes; a second router takes over at a higher term and routes the next
 // direct mail, so the owner reads the router's new term. With the second router crashed too, a

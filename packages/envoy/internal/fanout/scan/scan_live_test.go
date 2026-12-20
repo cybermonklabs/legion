@@ -581,3 +581,131 @@ func TestAPartitionHoldsAtMostBatchSourcesUnsettled(t *testing.T) {
 		t.Fatalf("partition 0 held %d sources unsettled at once, past its Batch of %d", got, batch)
 	}
 }
+
+// A partition with a Batch of 4 drains a backlog of four hundred direct mails of a session of the
+// partition, stored before its owner starts, each copy's id taken already by a role copy a session
+// had stored under it, so each copy is stored under a nonce whose key the owner creates first.
+// Whenever four decided sources sit above its committed checkpoint and the first is settled, the
+// owner commits at once, before it pulls another source, rather than at its one-second interval,
+// and the commit purges the nonce keys of the sources it passes. So the owner never holds a full
+// window half a second after its first source settled, and the backlog, a hundred windows, drains in
+// under fifty seconds, where an owner that commits only at its interval holds each window up to a
+// second and takes a second a window: the checkpoint passes the last mail, and every copy is stored
+// once, in source order. The owner's counts name four as its most decided sources above its
+// committed checkpoint at once and as its most live nonce keys, at least the four purge markers of
+// one commit at a full window within their TTL, and at least three commits within one second, past
+// the two an owner that commits only at its interval reaches.
+func TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint(t *testing.T) {
+	const batch, mails = 4, 400
+	w := startWorld(t, 1, fanouttest.Options{})
+	a := w.sessionIn(t, "ses_drain", 0)
+	w.register(t, a, ctxN(1))
+	ids := make([]string, mails)
+	taken := make([]string, mails)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("drain-%d", i)
+		taken[i] = native.FanoutMsgIDPrefix + mailCopyID(t, a, ctxN(1), ids[i])
+	}
+	w.roleCopies(t, taken...)
+	var sent []uint64
+	for _, id := range ids {
+		sent = append(sent, w.directMailUnder(t, a, id))
+	}
+
+	cfg := w.config("replica-a")
+	cfg.Batch = batch
+	began := time.Now()
+	p := w.startPartition(t, 0, cfg, 0)
+	for w.checkpoint(t, 0) < sent[mails-1] && time.Since(began) < 100*time.Second {
+		time.Sleep(100 * time.Millisecond)
+	}
+	took := time.Since(began)
+	c := p.Counts()
+	t.Logf("the drain took %s; partition 0's maxima: %+v", took, c.Maxima)
+	if took >= 50*time.Second {
+		t.Errorf("the backlog of %d mails, %d windows, took %s to drain, want under 50s", mails, mails/batch, took)
+	}
+	if got := c.MaxCommitLagMillis[0]; got >= 500 {
+		t.Errorf("partition 0 held a full window %dms after the window's first source settled before a commit passed it, want under 500ms", got)
+	}
+	w.requireCopies(t, "once the checkpoint passed the last mail", a, ctxN(1), sent...)
+	if got := c.MaxAboveCheckpoint[0]; got != batch {
+		t.Fatalf("partition 0 held at most %d decided sources above its committed checkpoint, want %d, its Batch", got, batch)
+	}
+	if got := c.MaxLiveNonces[0]; got != batch {
+		t.Fatalf("partition 0 held at most %d live nonce keys, want %d, one for each source of a full window", got, batch)
+	}
+	if got := c.MaxNonceMarkers[0]; got < batch {
+		t.Fatalf("partition 0's most purge markers within their TTL is %d, want at least the %d one commit at a full window purges", got, batch)
+	}
+	if got := c.MaxCommitsPerSecond[0]; got < 3 {
+		t.Fatalf("partition 0 committed at most %d checkpoints within one second, want at least 3, past the two an owner that commits only at its one-second interval reaches", got)
+	}
+}
+
+// mailBody is the body of each direct mail directMailUnder stores.
+var mailBody = []byte(`{"test":"direct"}`)
+
+// directMailUnder stores, as the test writer, a source on sid's direct subject under the tests'
+// project and the raw publication id msgID, and returns its sequence.
+func (w *world) directMailUnder(t *testing.T, sid, msgID string) uint64 {
+	t.Helper()
+	header := natsgo.Header{}
+	header.Set(jetstream.MsgIDHeader, msgID)
+	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Header: header, Data: mailBody})
+}
+
+// mailCopyID is the copy id of the copy into sid's mailbox in its context named n of a direct mail
+// directMailUnder stores under msgID.
+func mailCopyID(t *testing.T, sid, n, msgID string) string {
+	t.Helper()
+	digest, err := native.ComputePublicationDigest(native.StatedSender(mailBody), native.MsgIDPublicationID(msgID), contracts.AgentSubject(project, sid))
+	if err != nil {
+		t.Fatalf("the publication digest of the mail under %s: %v", msgID, err)
+	}
+	id, err := native.CopyID(digest, mailboxOf(t, sid, n))
+	if err != nil {
+		t.Fatalf("the copy id of the mail under %s: %v", msgID, err)
+	}
+	return id
+}
+
+// roleCopies stores, as the role-service stand-in, a role copy under each raw publication id of
+// msgIDs, in order, on a role mailbox no context of a test follows, with the header the role
+// service writes: a message of ENVOY_MAILBOXES under each id that is no copy of fan-out's.
+func (w *world) roleCopies(t *testing.T, msgIDs ...string) {
+	t.Helper()
+	mailbox, err := native.RoleMailboxSubject(project, "implementer")
+	if err != nil {
+		t.Fatalf("the role mailbox subject: %v", err)
+	}
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	var last uint64
+	if msgs := w.messagesOn(t, native.MailboxStream, mailbox); len(msgs) > 0 {
+		last = msgs[len(msgs)-1].Sequence
+	}
+	for _, msgID := range msgIDs {
+		headers, err := native.BuildRoleCopyHeader(native.RoleCopy{
+			OriginSubject:   "notifications.team.role-test",
+			Sender:          "ses_role_sender",
+			PublicationID:   native.MsgIDPublicationID(msgID),
+			OriginProject:   project,
+			MailboxSubject:  mailbox,
+			MailboxStreamID: s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey],
+			Predecessor:     last,
+		})
+		if err != nil {
+			t.Fatalf("build the role copy header: %v", err)
+		}
+		header := natsgo.Header(headers.Map())
+		header.Set(jetstream.MsgIDHeader, msgID)
+		ack, err := w.role.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: mailbox, Header: header, Data: []byte(`{"test":"role copy"}`)})
+		if err != nil || ack.Duplicate {
+			t.Fatalf("the role service's role copy under %s: %+v, %v", msgID, ack, err)
+		}
+		last = ack.Sequence
+	}
+}

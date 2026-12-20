@@ -47,7 +47,8 @@ const (
 	cipherTokenFileSetting = "ENVOY_FANOUT_CIPHER_TOKEN_FILE"
 	// agentInputAfterSetting is the agent-input cut, <source stream id>:<sequence>.
 	agentInputAfterSetting = "ENVOY_FANOUT_AGENT_INPUT_AFTER"
-	// batchSetting is each partition's most decided sources unsettled at once (scan.Config.Batch).
+	// batchSetting is each partition's most decided sources above its committed checkpoint at once
+	// (scan.Config.Batch).
 	batchSetting = "ENVOY_FANOUT_BATCH"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
@@ -79,7 +80,7 @@ func settings() []serviceboot.Setting {
 		{Name: cipherURLSetting, Type: "URL", Default: "none", RuleText: "http or https URL with a host", Required: "always", Description: "Cipher's base URL, which the authority writer reads"},
 		{Name: cipherTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file", Required: "always", Description: "the projected token the authority writer presents to Cipher"},
 		{Name: agentInputAfterSetting, Type: "position", Default: "unset, no agent-input source is routed", RuleText: "<source stream id>:<sequence>", Description: "the agent-input cut, above which the daemon's agent-input family is routed"},
-		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds unsettled at once"},
+		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
 	}
 }

@@ -30,18 +30,24 @@
 // the checkpoint and every acknowledgement stay where they were. CommitStep commits the state batch
 // with the checkpoint through the last source every copy of which is stored, and then acknowledges
 // each delivery that checkpoint covers. Run takes both steps in turn, CommitStep once each
-// checkpoint interval, so a checkpoint carries every source settled in its second.
+// checkpoint interval, so a checkpoint carries every source settled in its second, and at once
+// whenever the owner's window is full and a commit makes room in it (below).
 //
-// # Full streams and the unsettled window
+// # Full streams and the window
 //
 // A copy or marker the stream refuses, ENVOY_MAILBOXES full among the causes, leaves its source
 // unsettled under its copy id, stored again under the same id later: the partition copies nothing
 // past it, and the checkpoint stays at the last source before the first unsettled one, so nothing
 // is dropped. A control write partition 0 could not store, a write of an authority pass, holds the
 // partition the same way, past the last source it had decided when the write was refused, until a
-// pass stores. While the partition is held so, its owner goes on deciding sources until it holds
-// Config.Batch decided sources that are not settled, and pulls no further source until an earlier
-// one settles. Writes go on in source order once the stream accepts.
+// pass stores. An owner holds at most Config.Batch decided sources above its committed checkpoint,
+// settled or not, and takes no further source while it holds that many; where the first of them
+// is settled, it commits a checkpoint at once rather than at its next interval. Settled sources
+// count, since a nonce key that a source's store again created leaves envoy_fanout only at a
+// committed checkpoint that passes the source (store.Owner.Checkpoint), and a draining partition
+// settles far more sources in a second than its steady rate. So while the partition is held, its
+// owner goes on deciding sources until Batch sit above its checkpoint, and pulls no further source
+// until the first settles. Writes go on in source order once the stream accepts.
 //
 // # Context records
 //
@@ -96,9 +102,9 @@ func Durable(partition uint32) string {
 // deliveries hold directly from the stream (store.Owner.ReadSkipped) rather than wait for this.
 const AckWait = 30 * time.Second
 
-// MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: the
-// sources an owner holds between two checkpoints, and those it holds unsettled while a full stream
-// refuses their copies, at most Config.Batch.
+// MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: an owner
+// pulls no further source while the sources it has taken above its committed checkpoint, decided
+// or not, number Config.Batch.
 const MaxAckPending = 10000
 
 // ConsumerConfig is partition's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
@@ -176,9 +182,10 @@ type Config struct {
 	// RetryEvery is how long an owner waits before it stores an unsettled source's copies again,
 	// and reads again for a source the core holds; 0 for DefaultRetryEvery.
 	RetryEvery time.Duration
-	// Batch is the most decided sources each owner holds that are not settled: one that holds Batch
-	// pulls no further source until an earlier one settles, and a pull asks for no more deliveries
-	// than the room left. 0 for DefaultBatch.
+	// Batch is the most decided sources each owner holds above its committed checkpoint, settled or
+	// not: one that holds Batch pulls no further source, and commits a checkpoint at once where the
+	// first of them is settled; a pull asks for no more deliveries than the room left. 0 for
+	// DefaultBatch.
 	Batch int
 	// Clock is the clock the owners' intervals run on; nil is clock.Real.
 	Clock clock.Clock
@@ -235,9 +242,7 @@ type Counts struct {
 	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
 	// not recovery replay; each owner's activation starts at zero.
 	RefusedSenderNotices uint64
-	// MaxUnsettled is, by partition, the most decided sources that were not settled at once in any
-	// activation of the partition's owner the replica ran, which Batch bounds.
-	MaxUnsettled map[uint32]int
+	Maxima
 }
 
 func (c *Counts) add(o Counts) {
@@ -249,11 +254,47 @@ func (c *Counts) add(o Counts) {
 	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
-	for partition, n := range o.MaxUnsettled {
-		if c.MaxUnsettled == nil {
-			c.MaxUnsettled = map[uint32]int{}
+	c.Maxima.Add(o.Maxima)
+}
+
+// Maxima are, by partition, the largest readings of any activation of the partition's owner a
+// replica ran.
+type Maxima struct {
+	// MaxUnsettled is the most decided sources that were not settled at once.
+	MaxUnsettled map[uint32]int
+	// MaxAboveCheckpoint is the most decided sources above the partition's committed checkpoint at
+	// once, settled or not: the window Config.Batch bounds.
+	MaxAboveCheckpoint map[uint32]int
+	// MaxCommitLagMillis is the longest, in milliseconds, that the owner held a full window after it
+	// found the window's first source settled, until a commit passed that source: a commit at once
+	// keeps it short, and an owner that waited for its checkpoint interval would stretch it towards
+	// a second.
+	MaxCommitLagMillis map[uint32]int
+	// MaxCommitsPerSecond, MaxLiveNonces and MaxNonceMarkers are the most the owner wrote to
+	// envoy_fanout at once: checkpoint commits within one second, nonce keys holding a value, and
+	// purge markers of nonce keys whose TTL had not lapsed (store.Peaks).
+	MaxCommitsPerSecond, MaxLiveNonces, MaxNonceMarkers map[uint32]int
+}
+
+// Add keeps, for each partition of each of o's readings, the larger of its reading there and m's.
+func (m *Maxima) Add(o Maxima) {
+	for _, reading := range []struct {
+		into *map[uint32]int
+		from map[uint32]int
+	}{
+		{&m.MaxUnsettled, o.MaxUnsettled},
+		{&m.MaxAboveCheckpoint, o.MaxAboveCheckpoint},
+		{&m.MaxCommitLagMillis, o.MaxCommitLagMillis},
+		{&m.MaxCommitsPerSecond, o.MaxCommitsPerSecond},
+		{&m.MaxLiveNonces, o.MaxLiveNonces},
+		{&m.MaxNonceMarkers, o.MaxNonceMarkers},
+	} {
+		for partition, n := range reading.from {
+			if *reading.into == nil {
+				*reading.into = map[uint32]int{}
+			}
+			(*reading.into)[partition] = max((*reading.into)[partition], n)
 		}
-		c.MaxUnsettled[partition] = max(c.MaxUnsettled[partition], n)
 	}
 }
 

@@ -88,6 +88,12 @@ type Partition struct {
 	// the last source every write of which, and of each source before it, is stored.
 	queue   []*owed
 	settled uint64
+	// window are the sequences of the sources the owner took past its committed checkpoint, in
+	// stream order: each it decided, settled or not, or holds for a read, until a checkpoint it
+	// commits passes it. lowSettledAt is when Run or Turn found the first of them settled, zero
+	// until then (noteSettled).
+	window       []uint64
+	lowSettledAt time.Time
 	// retryAt is the earliest an unsettled source's writes are stored again.
 	retryAt time.Time
 	// controlHeld is whether partition 0 holds a control write it could not store, the write of an
@@ -123,8 +129,12 @@ type Partition struct {
 
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
-	// maxUnsettled is the most decided sources the owner held unsettled at once (unsettled).
-	maxUnsettled atomic.Int64
+	// maxUnsettled is the most decided sources the owner held unsettled at once (unsettled),
+	// maxAboveCheckpoint the most it held above its committed checkpoint (window), and maxCommitLag
+	// the longest it held a full window after lowSettledAt, until a commit passed that source.
+	maxUnsettled       atomic.Int64
+	maxAboveCheckpoint atomic.Int64
+	maxCommitLag       atomic.Int64
 }
 
 // delivery is one delivery of the partition's durable: its source's sequence and how it is
@@ -493,7 +503,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		waiting = append(waiting, p.held.src)
 	}
 	waiting = append(waiting, p.incoming...)
-	p.held, p.queue = nil, nil
+	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
 	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
@@ -599,7 +609,17 @@ var errNotStarted = errors.New("scan: the owner's steps run only once Start has 
 func (p *Partition) Counts() Counts {
 	c := Counts{
 		Stored: p.stored.Load(), RefusedSenderNotices: p.refusedSenderNotices.Load(),
-		MaxUnsettled: map[uint32]int{p.partition: int(p.maxUnsettled.Load())},
+		Maxima: Maxima{
+			MaxUnsettled:       map[uint32]int{p.partition: int(p.maxUnsettled.Load())},
+			MaxAboveCheckpoint: map[uint32]int{p.partition: int(p.maxAboveCheckpoint.Load())},
+			MaxCommitLagMillis: map[uint32]int{p.partition: int(time.Duration(p.maxCommitLag.Load()).Milliseconds())},
+		},
+	}
+	if p.owner != nil {
+		peaks := p.owner.Peaks()
+		c.MaxCommitsPerSecond = map[uint32]int{p.partition: peaks.CommitsPerSecond}
+		c.MaxLiveNonces = map[uint32]int{p.partition: peaks.LiveNonces}
+		c.MaxNonceMarkers = map[uint32]int{p.partition: peaks.NonceMarkers}
 	}
 	if p.positions != nil {
 		c.Receipts, c.RefusedReceipts, c.DeliveredAgain = p.positions.Receipts(), p.positions.RefusedReceipts(), p.positions.DeliveredAgain()
@@ -651,12 +671,12 @@ func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
 // CopyStep is the first of a source's two steps. It recovers in place first where a writer hold
 // came with a restore (RecoverAfterHold); otherwise it takes the partition's next source
 // (receive), or, where the core holds a source for a read, reads for it again; decides it; and
-// stores every copy and marker the queue owes, in source order, as drain says. While the owner
-// holds Config.Batch decided sources unsettled it takes no source, and only stores again. It
-// neither moves the checkpoint nor acknowledges anything: CommitStep does both. It returns once it
-// has begun a recovery in place, decided one source, read again for the held one or stored again
-// at a full window, or once ctx ends. It refuses to run while a rebuild runs: RebuildStep takes its
-// steps.
+// stores every copy and marker the queue owes, in source order, as drain says. While Config.Batch
+// decided sources sit above the committed checkpoint it takes no source, and only stores again:
+// the CommitStep after it makes room once the first of them is settled. It neither moves the
+// checkpoint nor acknowledges anything: CommitStep does both. It returns once it has begun a
+// recovery in place, decided one source, read again for the held one or stored again at a full
+// window, or once ctx ends. It refuses to run while a rebuild runs: RebuildStep takes its steps.
 func (p *Partition) CopyStep(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -677,13 +697,11 @@ func (p *Partition) CopyStep(ctx context.Context) error {
 			}
 			return p.drain(ctx)
 		}
-		if p.unsettled() >= p.batch() {
+		if p.uncommitted() >= p.batch() {
 			return p.drain(ctx)
 		}
 		if len(p.incoming) > 0 {
-			src := p.incoming[0]
-			p.incoming = p.incoming[1:]
-			if err := p.decide(ctx, src); err != nil {
+			if err := p.decideNext(ctx); err != nil {
 				return err
 			}
 			return p.drain(ctx)
@@ -775,6 +793,14 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
+	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
+		p.noteLag(p.clock.Now())
+	}
+	passed := 0
+	for passed < len(p.window) && p.window[passed] <= through {
+		passed++
+	}
+	p.window, p.lowSettledAt = p.window[passed:], time.Time{}
 	return nil
 }
 
@@ -857,8 +883,9 @@ func (p *Partition) passIfDue(ctx context.Context) error {
 // Run takes the partition's two steps until ctx ends or its owner stops, and answers why. Each
 // turn runs partition 0's pass where it is due, reads for a held source again, or decides each
 // source its last pull delivered, then stores what the queue owes; once each checkpoint interval
-// it checks absence (CheckAbsence) and takes CommitStep. A pull waits at most until the next
-// checkpoint is due.
+// it checks absence (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at
+// once wherever its window is full and a commit makes room in it (commitDue). A pull waits at most
+// until the next checkpoint is due.
 func (p *Partition) Run(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -898,27 +925,30 @@ func (p *Partition) Run(ctx context.Context) error {
 				return err
 			}
 		}
-		for len(p.incoming) > 0 && p.held == nil && p.unsettled() < p.batch() {
-			src := p.incoming[0]
-			p.incoming = p.incoming[1:]
-			if err := p.decide(ctx, src); err != nil {
+		for len(p.incoming) > 0 && p.held == nil && p.uncommitted() < p.batch() {
+			if err := p.decideNext(ctx); err != nil {
 				return err
 			}
 		}
 		if err := p.drain(ctx); err != nil {
 			return err
 		}
-		if now := p.clock.Now(); !now.Before(commitAt) {
+		p.noteSettled()
+		now := p.clock.Now()
+		interval := !now.Before(commitAt)
+		if interval {
 			if err := p.CheckAbsence(ctx, now); err != nil {
 				return err
 			}
+			commitAt = now.Add(p.checkpointEvery())
+		}
+		if interval || p.commitDue() {
 			if err := p.CommitStep(ctx); err != nil {
 				if stop := p.stopped(ctx); stop != nil {
 					return stop
 				}
-				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval", "error", err)
+				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
 			}
-			commitAt = now.Add(p.checkpointEvery())
 		}
 	}
 }
@@ -1035,9 +1065,55 @@ func (p *Partition) unsettled() int {
 
 func (p *Partition) batch() int { return cmp.Or(p.cfg.Batch, DefaultBatch) }
 
-// room is how many more sources the owner may take: Config.Batch less the decided sources it holds
-// unsettled and those it has taken and not decided yet.
-func (p *Partition) room() int { return p.batch() - p.unsettled() - len(p.incoming) }
+// uncommitted is how many sources the owner holds above its committed checkpoint (window).
+func (p *Partition) uncommitted() int { return len(p.window) }
+
+// room is how many more sources the owner may take: Config.Batch less the sources it holds above
+// its committed checkpoint and those it has taken and not decided yet.
+func (p *Partition) room() int { return p.batch() - p.uncommitted() - len(p.incoming) }
+
+// decideNext decides the first source the owner has taken and not decided yet, which joins the
+// window.
+func (p *Partition) decideNext(ctx context.Context) error {
+	src := p.incoming[0]
+	p.incoming = p.incoming[1:]
+	p.window = append(p.window, src.Seq)
+	if n := int64(len(p.window)); n > p.maxAboveCheckpoint.Load() {
+		p.maxAboveCheckpoint.Store(n)
+	}
+	return p.decide(ctx, src)
+}
+
+// noteSettled marks when the owner first finds the first source of its window settled, and, with
+// the window full, takes how long it has held it so into maxCommitLag (noteLag), so a window no
+// commit passes counts too. A commit leaves the window only sources above the checkpoint, none of
+// them settled, so the mark is found again for the next first source.
+func (p *Partition) noteSettled() {
+	if len(p.window) == 0 || p.window[0] > p.settled {
+		return
+	}
+	now := p.clock.Now()
+	if p.lowSettledAt.IsZero() {
+		p.lowSettledAt = now
+	}
+	if len(p.window) >= p.batch() {
+		p.noteLag(now)
+	}
+}
+
+// noteLag takes how long the owner has held its full window, at now, since it found the window's
+// first source settled into the longest it held one so (maxCommitLag).
+func (p *Partition) noteLag(now time.Time) {
+	if lag := int64(now.Sub(p.lowSettledAt)); lag > p.maxCommitLag.Load() {
+		p.maxCommitLag.Store(lag)
+	}
+}
+
+// commitDue reports whether the owner commits a checkpoint at once: its window is full and the
+// first source in it is settled, so a commit passes that source and makes room.
+func (p *Partition) commitDue() bool {
+	return p.uncommitted() >= p.batch() && p.window[0] <= p.settled
+}
 
 // receive takes the partition's next sources. Where sources wait behind a gap whose read decided
 // nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again

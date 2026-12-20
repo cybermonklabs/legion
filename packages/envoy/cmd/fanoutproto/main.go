@@ -164,8 +164,8 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 }
 
 // logCounts logs what a's owners, and a router arm's routers, counted, what it runs, each
-// partition's most unsettled sources (max_unsettled, a JSON object from partition to count), and
-// the replica's newest reading of its clock's skew (clockSkew).
+// partition's largest readings (maxima), and the replica's newest reading of its clock's skew
+// (clockSkew).
 func logCounts(logger *slog.Logger, a layoutArm) {
 	switch a := a.(type) {
 	case *scan.Arm:
@@ -174,7 +174,7 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
 			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
-			maxUnsettled(c.MaxUnsettled), clockSkew(a.ClockSkew()))
+			maxima(c.Maxima), clockSkew(a.ClockSkew()))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
@@ -182,17 +182,35 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
 			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
-			maxUnsettled(c.MaxUnsettled), clockSkew(a.ClockSkew()))
+			maxima(c.Maxima), clockSkew(a.ClockSkew()))
 	}
 }
 
-// maxUnsettled is the attribute max_unsettled: by partition, the most decided sources its owners
-// held unsettled at once, {} where the replica ran none.
-func maxUnsettled(byPartition map[uint32]int) slog.Attr {
-	if byPartition == nil {
-		byPartition = map[uint32]int{}
+// maxima are the attributes of m, inline, each a JSON object from partition to the largest
+// reading of its owners, {} where the replica ran none: max_unsettled, the most decided sources
+// not settled at once; max_above_checkpoint, the most above the committed checkpoint at once,
+// which ENVOY_FANOUT_BATCH bounds; max_commit_lag_ms, the longest an owner held a full window
+// after the window's first source settled, until a commit passed it; max_commits_per_second, the
+// most checkpoint commits within one second; max_live_nonces, the most nonce keys holding a value
+// at once; and max_nonce_markers, the most purge markers of nonce keys an owner had stored within
+// their one-second TTL, one for each key it purged, which the bucket holds until that TTL removes
+// them (store.Peaks).
+func maxima(m scan.Maxima) slog.Attr {
+	return slog.Group("",
+		byPartition("max_unsettled", m.MaxUnsettled),
+		byPartition("max_above_checkpoint", m.MaxAboveCheckpoint),
+		byPartition("max_commit_lag_ms", m.MaxCommitLagMillis),
+		byPartition("max_commits_per_second", m.MaxCommitsPerSecond),
+		byPartition("max_live_nonces", m.MaxLiveNonces),
+		byPartition("max_nonce_markers", m.MaxNonceMarkers))
+}
+
+// byPartition is the attribute key of readings by partition, {} for none.
+func byPartition(key string, readings map[uint32]int) slog.Attr {
+	if readings == nil {
+		readings = map[uint32]int{}
 	}
-	return slog.Any("max_unsettled", byPartition)
+	return slog.Any(key, readings)
 }
 
 // clockSkew is the gauge envoy_fanout_clock_skew_seconds: skew's newest reading, server minus
