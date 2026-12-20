@@ -4,6 +4,7 @@
   "payload": {
     "action": "created",
     "author": "octocat",
+    "author_association": "OWNER",
     "body": "Please verify the local acceptance driver.",
     "kind": "comment",
     "number": "7",

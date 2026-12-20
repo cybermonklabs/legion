@@ -1,7 +1,9 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -102,7 +104,7 @@ func githubDeliveryGUID(delivery string) bool {
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte) bool {
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload contracts.GithubEvent, raw []byte) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -115,7 +117,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		failed(errCILaneNoGUID)
 		return false
 	}
-	if _, ok := payload[event].(map[string]any); !ok {
+	if !bodyHoldsObject(raw, event) {
 		failed(errCILaneNoObject)
 		return false
 	}
@@ -138,4 +140,17 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	count(result)
 	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
 	return true
+}
+
+// bodyHoldsObject reports whether raw, a webhook body, holds a JSON object under name at its top
+// level, as a CI-lane delivery's signed body holds the object named as its event. The decoded body
+// (contracts.DecodeGithubEvent) cannot say so: its struct reads an absent object and an empty one
+// alike.
+func bodyHoldsObject(raw []byte, name string) bool {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return false
+	}
+	value := bytes.TrimLeft(top[name], " \t\r\n")
+	return len(value) > 0 && value[0] == '{'
 }
