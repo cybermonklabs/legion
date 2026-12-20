@@ -40,7 +40,7 @@ func newFieldFixture(t *testing.T, taskRequester string) *taskFixture {
 	}
 	f.m.Exchange = set
 	f.enr, f.key = newServiceEnrollment(t, f.m.Store, fixtureService, fixtureSubject, "pod-field-"+t.Name())
-	f.m.GitHubAppFieldRequesters, f.m.GitHubAppFieldSecrets = fixtureService, "TASK_APP"
+	f.m.GitHubAppFieldRequesters, f.m.GitHubAppFieldSecrets = []string{fixtureService}, []string{"TASK_APP"}
 	return f
 }
 
