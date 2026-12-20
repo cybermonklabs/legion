@@ -1,0 +1,16 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "Internal error occurred: etcdserver: request timed out",
+  "reason": "InternalError",
+  "details": {
+    "causes": [
+      {
+        "message": "etcdserver: request timed out"
+      }
+    ]
+  },
+  "code": 500
+}

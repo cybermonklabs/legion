@@ -1,538 +1,284 @@
 package mergewindow_test
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestApprovalCarry reads real Git proofs through the HTTP worker. Only base merges carry a
-// standing review to a new head, including conflict resolutions and either parent order.
-// Every required check still has to pass at that head.
-func TestApprovalCarry(t *testing.T) {
+// TestApprovalCountsAtEveryLaterHead: in review mode an approving review that GitHub has not
+// dismissed counts at every later head of its pull request, whatever commits follow the one it
+// approved, as GitHub counts it under a ruleset that neither dismisses an approval on a push nor
+// requires an approval of the last push. Each case drives the window through the harness's events
+// over real Git commits: the reviews, pushes and settlements reach the window's record of them,
+// its loader reads that record, and its evaluator judges. The required checks still decide at the
+// later head. A code owner's approval counts for the paths of that owner alone, those of the
+// files the later head changes. An approval that GitHub dismissed counts for nothing, and a
+// request for changes stands at every head until its reviewer approves or GitHub dismisses it. The
+// window asks the conflict worker about no forward merge.
+func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	t.Parallel()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	o := h.Origin
-	work := o.Clone(t)
-	main := o.SHA("main")
-	base := o.Commit(t, work, main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
-	apart := o.Commit(t, work, main, "edit q5", map[string]string{"q.txt": body("q", map[int]string{5: "q5 mine"})})
-	clean := mergeOn(t, o, work, apart, base, "merge main")
-	cleanBaseFirst := mergeWithEdits(t, o, work, clean, nil, "merge main, base first", base, apart)
-	same := o.Commit(t, work, main, "edit s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
-	resolved := mergeWithEdits(t, o, work, same, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main, resolving s5", same, base)
-	resolvedBaseFirst := mergeWithEdits(t, o, work, resolved, nil, "resolve main, base first", base, same)
-	edited := mergeWithEdits(t, o, work, clean, map[string]string{"edit.txt": "an edit the merge adds\n"}, "merge main, with an edit", apart, base)
-	octopus := mergeWithEdits(t, o, work, clean, nil, "merge main and its parent", apart, base, main)
-	nextBase := o.Commit(t, work, base, "advance main", map[string]string{"next.txt": "next\n"})
-	suffix := mergeOn(t, o, work, resolved, nextBase, "clean merge after resolving")
-	ordinary := o.Commit(t, work, clean, "ordinary edit", map[string]string{"after.txt": "after\n"})
-	for n, row := range []struct {
-		name, head, approved, checks string
-		ready                        bool
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name string
+		// later makes the later head from x's approved head, approved.
+		later func(x *laterHead, approved string) string
 	}{
-		{"clean merge", clean, apart, "", true},
-		{"clean base-first merge", cleanBaseFirst, apart, "", true},
-		{"conflict-resolving merge", resolved, same, "", true},
-		{"conflict-resolving base-first merge", resolvedBaseFirst, same, "", true},
-		{"successive base merges", suffix, same, "", true},
-		{"approval of a resolution carries", suffix, resolved, "", true},
-		{"approval at the resolution", resolved, resolved, "", true},
-		{"ordinary edit", ordinary, apart, "", false},
-		{"edited clean merge", edited, apart, "", false},
-		{"octopus merge", octopus, apart, "", false},
-		{"nonancestor approval", clean, same, "", false},
-		{"clean merge with running required check", clean, apart, "running", false},
-		{"resolution with running required check", resolved, same, "running", false},
-		{"clean merge with missing required check", clean, apart, "missing", false},
-		{"resolution with missing required check", resolved, same, "missing", false},
-		{"resolution with checks at the approved head only", resolved, same, "old", false},
+		{"an ordinary commit", func(x *laterHead, approved string) string {
+			return x.h.Commit(approved, "an ordinary commit", map[string]string{"after.txt": "after\n"})
+		}},
+		{"a clean merge of the base", func(x *laterHead, approved string) string {
+			return mergeOn(x.t, x.h.Origin, x.work, approved, x.base, "merge main")
+		}},
+		{"a merge of the base that adds an edit", func(x *laterHead, approved string) string {
+			clean := mergeOn(x.t, x.h.Origin, x.work, approved, x.base, "merge main")
+			return mergeWithEdits(x.t, x.h.Origin, x.work, clean, map[string]string{"edit.txt": "an edit the merge adds\n"}, "merge main, with an edit", approved, x.base)
+		}},
+		{"a merge of three parents", func(x *laterHead, approved string) string {
+			clean := mergeOn(x.t, x.h.Origin, x.work, approved, x.base, "merge main")
+			return mergeWithEdits(x.t, x.h.Origin, x.work, clean, nil, "merge main and its parent", approved, x.base, x.main)
+		}},
+		{"a merge of a branch other than the base", func(x *laterHead, approved string) string {
+			other := x.h.Commit(x.main, "another branch", map[string]string{"other.txt": "other\n"})
+			return mergeOn(x.t, x.h.Origin, x.work, approved, other, "merge another branch")
+		}},
+		{"a force push that replaces the approved head", func(x *laterHead, _ string) string {
+			return x.h.Commit(x.main, "edit q5 otherwise", map[string]string{"q.txt": body("q", map[int]string{5: "q5 rewritten"})})
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			p := pull(n+1, issueRank(2, "ACME", "A"), atHead(row.head))
-			p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: row.approved}}
-			switch row.checks {
-			case "running":
-				p.PassedChecks, p.RunningChecks = nil, []string{"ci-ok"}
-			case "missing":
-				p.PassedChecks = nil
-			case "old":
-				p.ChecksHead = row.approved
-			}
-			s := window(p)
-			s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
-			h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-			h.Pass()
-			posts := h.Posted()
-			if len(posts) == 0 {
-				t.Fatal("the evaluator posted no verdict")
-			}
-			posted := posts[len(posts)-1]
-			// A verdict with the same conclusion patches the existing run's output.
-			// Read its conclusion from the run at the head, not the patch request.
-			got, ok := h.GitHub.LatestCheckRun(row.head)
-			if posted.Head != row.head || !ok || got.Summary != posted.Summary {
-				t.Fatalf("the evaluator posted %+v, head %s holds %+v (present %t), want the posted summary at the new head", posted, row.head, got, ok)
-			}
-			basis := "approved at " + row.approved[:7]
-			if row.approved != row.head {
-				basis += ", carried across merges of main"
-			}
-			if row.ready {
-				if got.Conclusion != "success" || !strings.Contains(got.Summary, "; "+basis+")") || strings.Contains(got.Summary, "not ready") {
-					t.Fatalf("approval did not carry on basis %q: %+v", basis, got)
-				}
-			} else {
-				if strings.Contains(got.Summary, "; approved at ") {
-					t.Fatalf("ineligible head became ready: %+v", got)
-				}
-				switch row.checks {
-				case "running":
-					if !strings.Contains(got.Summary, "the required check ci-ok is still running at "+row.head[:7]) {
-						t.Fatalf("readiness did not require the running check at the new head: %+v", got)
-					}
-				case "missing":
-					if !strings.Contains(got.Summary, "the required check ci-ok has no passing run at "+row.head[:7]) {
-						t.Fatalf("readiness did not require a check at the new head: %+v", got)
-					}
-				case "old":
-					if got.Conclusion != "failure" || !strings.Contains(got.Summary, "the checks of #") {
-						t.Fatalf("checks at the old head made the new head ready: %+v", got)
-					}
-				default:
-					if !strings.Contains(got.Summary, "not ready") || strings.Contains(got.Summary, " not read)") {
-						t.Fatalf("ineligible carry was accepted or left unread: %+v", got)
-					}
-				}
-			}
-			if s.PullRequests[0].Approvals[0].Proof != (mergewindow.Readiness{}) {
-				t.Fatal("the evaluator mutated the loader's approval")
-			}
-			h.Pass()
-			if len(h.Posted()) != len(posts) {
-				t.Fatal("an unchanged input repeated publication")
-			}
+		t.Run("after "+row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newLaterHead(t)
+			h1 := x.h.Commit(x.main, "edit q5", map[string]string{"q.txt": body("q", map[int]string{5: "q5 mine"})})
+			x.approvedAt("alice", h1)
+			h2 := row.later(x, h1)
+			x.h.Push(1, h2)
+			x.h.Settle(1, h2)
+			x.ready(h2, h1)
 		})
 	}
-	t.Run("a pushed resolution waits for checks at its new head", func(t *testing.T) {
-		x := mergewindowtest.NewHarness(t, storetest.Open(t))
-		x.Evaluator.Worker = h.Evaluator.Worker
-		x.PushMain(x.Origin.SHA("main"), nextBase)
-		x.Issue("ACME-1", "ACME", 2, "A")
-		x.Open(1, "ACME-1", same, "b1", "main")
-		x.Approve(1, same)
-		x.Settle(1, same)
-		x.Reconcile()
-		x.Pass()
-		atApproval, ok := x.GitHub.LatestCheckRun(same)
-		if !ok || !strings.Contains(atApproval.Summary, "; approved at "+same[:7]+")") {
-			t.Fatalf("the approved head was not ready: %+v", atApproval)
-		}
-		x.Push(1, resolved)
-		x.Reconcile()
-		x.Pass()
-		beforeChecks, ok := x.GitHub.LatestCheckRun(resolved)
-		if !ok || strings.Contains(beforeChecks.Summary, "; approved at ") {
-			t.Fatalf("the approved head's checks made the new head ready: %+v", beforeChecks)
-		}
-		x.Settle(1, resolved)
-		x.Pass()
-		afterChecks, ok := x.GitHub.LatestCheckRun(resolved)
-		if !ok || afterChecks.Conclusion != "success" ||
-			!strings.Contains(afterChecks.Summary, "; approved at "+same[:7]+", carried across merges of main)") {
-			t.Fatalf("passing checks at the new head did not complete carry: %+v", afterChecks)
-		}
+
+	t.Run("after a merge of the base that resolved a conflict", func(t *testing.T) {
+		t.Parallel()
+		x := newLaterHead(t)
+		h1 := x.h.Commit(x.main, "edit s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+		x.approvedAt("alice", h1)
+		h2 := mergeWithEdits(t, x.h.Origin, x.work, h1, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main, resolving s5", h1, x.base)
+		x.h.Push(1, h2)
+		x.h.Settle(1, h2)
+		x.ready(h2, h1)
 	})
-	t.Run("a head approval needs no worker proof", func(t *testing.T) {
-		var calls atomic.Int64
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}))
-		t.Cleanup(server.Close)
-		worker := h.Evaluator.Worker
-		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-		defer func() { h.Evaluator.Worker = worker }()
-		p := pull(100, issueRank(2, "ACME", "A"), atHead(resolved))
-		s := window(p)
-		s.Repo = mergewindowtest.Repo
-		s.BaseSHA = o.Commit(t, work, nextBase, "base for unavailable proof", map[string]string{"unavailable.txt": "base\n"})
-		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-		h.Pass()
-		got, ok := h.GitHub.LatestCheckRun(resolved)
-		if !ok || !strings.Contains(got.Summary, "; approved at "+resolved[:7]+")") || calls.Load() != 0 {
-			t.Fatalf("head approval needed worker proof: calls=%d verdict=%+v", calls.Load(), got)
-		}
-		s.PullRequests[0].Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: same}}
-		h.Pass()
-		got, ok = h.GitHub.LatestCheckRun(resolved)
-		if !ok || calls.Load() != 1 || got.Conclusion != "failure" || !strings.Contains(got.Summary, "the approval carry of #100") {
-			t.Fatalf("an earlier approval bypassed unavailable proof: calls=%d verdict=%+v", calls.Load(), got)
-		}
+
+	for _, row := range []struct {
+		name string
+		// settle settles the later head's checks, or leaves them as they are.
+		settle func(x *laterHead, later string)
+		// readiness is the later head's readiness, its short SHA in place of %s.
+		readiness string
+	}{
+		{"a required check still running", func(x *laterHead, later string) {
+			x.h.CI.Running(later, "ci-ok")
+			x.h.SettleAsRecorded(1, later)
+		}, "not ready: the required check ci-ok is still running at %s"},
+		{"a required check with no run", func(x *laterHead, later string) {
+			x.h.CI.Lacks(later, "ci-ok")
+			x.h.SettleAsRecorded(1, later)
+		}, "not ready: the required check ci-ok has no passing run at %s"},
+		{"a required check failed", func(x *laterHead, later string) {
+			x.h.Settle(1, later, "ci-ok")
+		}, "not ready: the required check ci-ok failed at %s"},
+		{"no record of the checks", func(*laterHead, string) {}, "the checks of #1 at %s not read"},
+	} {
+		t.Run(row.name+" at the later head", func(t *testing.T) {
+			t.Parallel()
+			x := newLaterHead(t)
+			h1 := x.h.Commit(x.main, "edit q5", map[string]string{"q.txt": body("q", map[int]string{5: "q5 mine"})})
+			x.approvedAt("alice", h1)
+			h2 := x.h.Commit(h1, "an ordinary commit", map[string]string{"after.txt": "after\n"})
+			x.h.Push(1, h2)
+			row.settle(x, h2)
+			x.notReady(h2, strings.ReplaceAll(row.readiness, "%s", h2[:7]))
+		})
+	}
+
+	t.Run("a code owner's approval counts for that owner's paths", func(t *testing.T) {
+		t.Parallel()
+		x := newLaterHead(t)
+		x.h.RequireCodeOwnerReview("skills/ @sjawhar\ndocs/ @bob\n")
+		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
+		x.approvedAt("sjawhar", h1)
+		h2 := x.h.Commit(h1, "edit the skill again", map[string]string{"skills/x/SKILL.md": "a skill, edited\n"})
+		x.h.Push(1, h2)
+		x.h.Settle(1, h2)
+		x.ready(h2, h1)
+		h3 := x.h.Commit(h2, "add a document", map[string]string{"docs/y.md": "a document\n"})
+		x.h.Push(1, h3)
+		x.h.Settle(1, h3)
+		x.notReady(h3, "not ready: no approval by an owner of docs/y.md (@bob) stands at "+h3[:7])
+		x.h.ApproveAs(1, "bob", h3)
+		x.ready(h3, h3)
 	})
-	t.Run("an older worker still carries a clean merge", func(t *testing.T) {
-		worker := h.Evaluator.Worker
-		var calls atomic.Int64
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var req conflicts.ForwardMergeRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
+
+	// alice's approval keeps #1 a pull request the window judges once GitHub dismisses the code
+	// owner's, so its verdict says why it is no longer ready.
+	t.Run("an approval that GitHub dismissed", func(t *testing.T) {
+		t.Parallel()
+		x := newLaterHead(t)
+		x.h.RequireCodeOwnerReview("skills/ @sjawhar\n")
+		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
+		x.h.Open(1, "ACME-1", h1, "b1", "main")
+		x.h.ApproveAs(1, "alice", h1)
+		x.h.ApproveAs(1, "sjawhar", h1)
+		x.h.Settle(1, h1)
+		x.ready(h1, h1)
+		h2 := x.h.Commit(h1, "an ordinary commit", map[string]string{"after.txt": "after\n"})
+		x.h.Push(1, h2)
+		x.h.Settle(1, h2)
+		x.ready(h2, h1)
+		x.h.DismissOf(1, "sjawhar")
+		x.notReady(h2, "not ready: no approval by an owner of skills/x/SKILL.md (@sjawhar) stands at "+h2[:7])
+	})
+
+	for _, row := range []struct {
+		name string
+		// ends ends the request for changes at the later head.
+		ends func(x *laterHead, later string)
+		// approvedLater is whether the readiness then names the later head's approval, the
+		// reviewer's own, in place of the approved head's.
+		approvedLater bool
+	}{
+		{"its reviewer approves", func(x *laterHead, later string) { x.h.ApproveAs(1, "bob", later) }, true},
+		{"GitHub dismisses it", func(x *laterHead, _ string) { x.h.DismissOf(1, "bob") }, false},
+	} {
+		t.Run("a request for changes stands across pushes until "+row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newLaterHead(t)
+			h1 := x.h.Commit(x.main, "edit q5", map[string]string{"q.txt": body("q", map[int]string{5: "q5 mine"})})
+			x.h.Open(1, "ACME-1", h1, "b1", "main")
+			x.h.ApproveAs(1, "alice", h1)
+			x.h.RequestChanges(1, "bob", h1)
+			x.h.Settle(1, h1)
+			x.notReady(h1, "not ready: changes requested by bob stand at "+h1[:7])
+			h2 := x.h.Commit(h1, "an ordinary commit", map[string]string{"after.txt": "after\n"})
+			x.h.Push(1, h2)
+			x.h.Settle(1, h2)
+			x.notReady(h2, "not ready: changes requested by bob stand at "+h2[:7])
+			row.ends(x, h2)
+			approved := h1
+			if row.approvedLater {
+				approved = h2
 			}
-			answer, err := worker.ForwardMerges(r.Context(), req)
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
-			calls.Add(1)
-			// Keep the real Git verdict but encode the wire shape of the preceding worker.
-			type oldAnswer struct {
-				Pair             conflicts.ForwardMergePair `json:"pair"`
-				ForwardMergeOnly bool                       `json:"forward_merge_only"`
-				ConflictMerges   []string                   `json:"conflict_merges"`
-				Error            string                     `json:"error,omitempty"`
-			}
-			out := struct {
-				Answers []oldAnswer `json:"answers"`
-			}{}
-			for _, a := range answer.Answers {
-				out.Answers = append(out.Answers, oldAnswer{a.Pair, a.ForwardMergeOnly, a.ConflictMerges, a.Error})
-			}
-			_ = json.NewEncoder(w).Encode(out)
-		}))
-		t.Cleanup(server.Close)
-		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-		defer func() { h.Evaluator.Worker = worker }()
-		// A distinct base avoids reusing the evaluator's already-known new-worker answer.
-		olderBase := o.Commit(t, work, nextBase, "base for old worker", map[string]string{"old-worker.txt": "base\n"})
-		p := pull(101, issueRank(2, "ACME", "A"), atHead(clean))
-		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: apart}}
-		s := window(p)
-		s.Repo, s.BaseSHA = mergewindowtest.Repo, olderBase
-		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-		h.Pass()
-		got, ok := h.GitHub.LatestCheckRun(clean)
-		if !ok || calls.Load() != 1 || got.Conclusion != "success" ||
-			!strings.Contains(got.Summary, "; approved at "+apart[:7]+", carried across merges of main)") {
-			t.Fatalf("the old worker's clean proof did not carry: calls=%d verdict=%+v", calls.Load(), got)
-		}
-	})
-	t.Run("check mode asks for no approval carry", func(t *testing.T) {
-		var calls atomic.Int64
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}))
-		t.Cleanup(server.Close)
-		worker := h.Evaluator.Worker
-		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-		defer func() { h.Evaluator.Worker = worker }()
-		p := pull(400, issueRank(2, "ACME", "A"), atHead(resolved))
-		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: same}}
-		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: resolved, AppID: 7, ID: 1, Conclusion: "success"}
-		s := window(p)
-		s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
-		s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
-		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-		h.Pass()
-		got, ok := h.GitHub.LatestCheckRun(resolved)
-		if !ok || calls.Load() != 0 || !strings.Contains(got.Summary, "; approval check dispatch-approval passed at "+resolved[:7]+")") {
-			t.Fatalf("check mode asked for review proof: calls=%d verdict=%+v", calls.Load(), got)
-		}
-		s.ApprovalCheck = mergewindow.ApprovalCheck{}
-		h.Pass()
-		got, ok = h.GitHub.LatestCheckRun(resolved)
-		if !ok || calls.Load() != 1 || got.Conclusion != "failure" || !strings.Contains(got.Summary, "the approval carry of #400") {
-			t.Fatalf("review mode bypassed carry proof: calls=%d verdict=%+v", calls.Load(), got)
-		}
-	})
-	t.Run("a stacked layer carries merges of its own base", func(t *testing.T) {
-		st := stackedLayer(t, o, work, main)
-		for i, row := range []struct {
-			name, head, baseRef, approved, readiness string
-		}{
-			{"conflict resolution", st.resolved, "b300", st.upperSame, "approved at " + st.upperSame[:7] + ", carried across merges of b300"},
-			{"clean merge", st.clean, "b300", st.upperApart, "approved at " + st.upperApart[:7] + ", carried across merges of b300"},
-			{"unknown base", st.clean, "gone", st.upperApart, "not ready: the head of base branch gone is not known"},
-			{"head approval at unknown base", st.clean, "gone", st.clean, "approved at " + st.clean[:7]},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				upper := pull(301+i, issueRank(2, "ACME", "A"), atHead(row.head), layerOf(9, row.baseRef))
-				upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: row.approved}}
-				s := window(pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main")), upper)
-				s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
-				h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-				h.Pass()
-				got, ok := h.GitHub.LatestCheckRun(row.head)
-				if !ok || !strings.Contains(got.Summary, "; "+row.readiness+")") {
-					t.Fatalf("the layer's verdict did not say %q: %+v", row.readiness, got)
-				}
-			})
-		}
-	})
+			x.ready(h2, approved)
+		})
+	}
 }
 
-// TestAHeldApprovalCarryLeavesTimeForConflictQuestions proves that a worker which ignores the
-// forward-merge deadline cannot spend the questions' budget. Its unanswered carry stays unread,
-// never ready, while a lower-ranked pull request gets a success from a real conflict answer.
-func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
-	t.Parallel()
-	// The test logs where its time goes, the shared fixture's span and the rest's: the evaluator's
-	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
-	start := time.Now()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	fixture := time.Since(start)
-	o := h.Origin
-	work := h.Work()
-	main := o.SHA("main")
-	base := o.Commit(t, work, main, "advance main", map[string]string{"base.txt": "base\n"})
-	earlier := o.Commit(t, work, main, "first change", map[string]string{"one.txt": "one\n"})
-	head := mergeOn(t, o, work, earlier, base, "merge main")
-	other := o.Commit(t, work, base, "second change", map[string]string{"two.txt": "two\n"})
-	p := pull(1, issueRank(1, "ACME", "A"), atHead(head))
-	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
-	s := window(p, pull(2, issueRank(2, "ACME", "A"), atHead(other)))
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-	held := holdCarryAt(t, h, base)
-	finishHeldCarryPass(t, h, held)
-
-	// A posted success here needs the real answer comparing #2's change with unread #1.
-	run, ok := h.GitHub.LatestCheckRun(other)
-	if !ok || run.Conclusion != "success" || run.Title != freeTitle(2) {
-		t.Fatalf("the held carry left #2's conflict question unanswered: %+v", run)
-	}
-	run, ok = h.GitHub.LatestCheckRun(head)
-	if !ok || run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #1" ||
-		strings.Contains(run.Summary, "; approved at ") {
-		t.Fatalf("an unanswered carry became ready instead of staying unread: %+v", run)
-	}
-	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+// laterHead is one case of TestApprovalCountsAtEveryLaterHead: a harness whose window judges pull
+// request #1 of issue ACME-1, and the commits its cases start from. main is the origin's main,
+// where #1 branches; base is the default branch's later head, which edits s5 and which the harness
+// has pushed. work is the harness's worktree, and forwardMerges counts each forward-merge request
+// the window sent the conflict worker.
+type laterHead struct {
+	t                *testing.T
+	h                *mergewindowtest.Harness
+	work, main, base string
+	forwardMerges    *atomic.Int64
 }
 
-// TestAPartialCarryKeepsAnsweredBases proves that an answered conflict-resolution carry remains
-// usable when a request at another base exhausts the carry budget. Only that layer stays unread.
-func TestAPartialCarryKeepsAnsweredBases(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	fixture := time.Since(start)
-	o := h.Origin
-	work := h.Work()
-	main := o.SHA("main")
-	base := o.Commit(t, work, main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
-	mine := o.Commit(t, work, main, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
-	resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve main merge", mine, base)
-	p := pull(1, issueRank(2, "ACME", "A"), atHead(resolved))
-	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: mine}}
-	st := stackedLayer(t, o, work, main)
-	lower := pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main"))
-	upper := pull(301, issueRank(2, "ACME", "A"), atHead(st.clean), layerOf(9, "b300"))
-	upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: st.upperApart}}
-	s := window(p, lower, upper)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-	held := holdCarryAt(t, h, st.lowerHead)
-	finishHeldCarryPass(t, h, held)
-
-	run, ok := h.GitHub.LatestCheckRun(resolved)
-	if !ok || run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+mine[:7]+", carried across merges of main)") {
-		t.Fatalf("the answered base's conflict-resolution proof was discarded: %+v", run)
-	}
-	run, ok = h.GitHub.LatestCheckRun(st.clean)
-	if !ok || run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #301" ||
-		strings.Contains(run.Summary, "; approved at ") {
-		t.Fatalf("the stalled layer's unanswered carry did not stay unread: %+v", run)
-	}
-	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
-}
-
-// TestAPartialCarryRetriesOnlyUnansweredPairs proves that one ForwardMerges call's completed
-// 64-pair request survives a failure of its second request. In the next pass the evaluator asks
-// only that second request's pairs, and all approvals become ready.
-func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	fixture := time.Since(start)
-	base := h.Origin.SHA("main")
-	var prs []mergewindow.PullRequest
-	var pairs []conflicts.ForwardMergePair
-	for n := 1; n <= 33; n++ {
-		head, earlier, second := fmt.Sprintf("%040x", n), fmt.Sprintf("%040x", n+100), fmt.Sprintf("%040x", n+200)
-		p := pull(n, issueRank(2, "ACME", "A"), atHead(head))
-		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}, {Reviewer: "bob", Commit: second}}
-		prs = append(prs, p)
-		pairs = append(pairs, conflicts.ForwardMergePair{From: earlier, To: head}, conflicts.ForwardMergePair{From: second, To: head})
-	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-	var mu sync.Mutex
-	var requests []conflicts.ForwardMergeRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/forward-merges" {
-			t.Errorf("unexpected worker path %q", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		var req conflicts.ForwardMergeRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decode forward-merge request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		requests = append(requests, req)
-		n := len(requests)
-		mu.Unlock()
-		if n == 2 {
-			http.Error(w, "the worker is busy", http.StatusServiceUnavailable)
-			return
-		}
-		out := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, 0, len(req.Pairs))}
-		for _, pair := range req.Pairs {
-			out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}})
-		}
-		_ = json.NewEncoder(w).Encode(out)
-	}))
-	t.Cleanup(server.Close)
-	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-	h.Pass()
-	firstPosts := h.Posted()
-	mu.Lock()
-	firstRequests := slices.Clone(requests)
-	mu.Unlock()
-	if len(firstRequests) != 2 || !slices.Equal(firstRequests[0].Pairs, pairs[:64]) || !slices.Equal(firstRequests[1].Pairs, pairs[64:]) {
-		t.Fatalf("the first pass's requests = %+v, want the 66 pairs in requests of 64 and 2 at one base", firstRequests)
-	}
-	h.Clock.Advance(time.Minute)
-	h.Pass()
-	mu.Lock()
-	again := slices.Clone(requests[2:])
-	mu.Unlock()
-	if len(again) != 1 || !slices.Equal(again[0].Pairs, pairs[64:]) || again[0].Base != base {
-		t.Fatalf("the second pass re-asked completed pairs: got %+v, want only %+v at %s", again, pairs[64:], base)
-	}
-	for _, p := range prs {
-		first := slices.IndexFunc(firstPosts, func(run mergewindowtest.PostedCheckRun) bool { return run.Head == p.Head })
-		if first < 0 {
-			t.Fatalf("the first pass posted no verdict for #%d", p.Number)
-		}
-		run := firstPosts[first]
-		if p.Number == 33 {
-			if run.Conclusion != "failure" || run.Title != "Not judged: the approval carry of #33" {
-				t.Fatalf("the failed request's carry was not unread in the first pass: %+v", run)
-			}
-		} else if run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+p.Approvals[0].Commit[:7]+", carried across merges of main)") {
-			t.Fatalf("the first pass discarded a completed carry of #%d: %+v", p.Number, run)
-		}
-		latest, ok := h.GitHub.LatestCheckRun(p.Head)
-		if !ok || latest.Conclusion != "success" || !strings.Contains(latest.Summary, "; approved at ") {
-			t.Fatalf("the second pass did not prove #%d's approval: %+v", p.Number, latest)
-		}
-	}
-	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
-}
-
-// holdCarryAt puts a worker beside the harness's real worker which ignores the deadline of each
-// forward-merge request at base and holds it until its request context ends. Other requests go to
-// the real worker, so answered pairs and conflict questions still have real Git proofs.
-func holdCarryAt(t *testing.T, h *mergewindowtest.Harness, base string) <-chan conflicts.ForwardMergeRequest {
+func newLaterHead(t *testing.T) *laterHead {
 	t.Helper()
-	realWorker := h.Evaluator.Worker
-	held := make(chan conflicts.ForwardMergeRequest, 1)
-	stop := make(chan struct{})
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	x := &laterHead{t: t, h: h, work: h.Work(), main: h.Origin.SHA("main"), forwardMerges: watchForwardMerges(t, h)}
+	x.base = h.Commit(x.main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
+	h.PushMain(x.main, x.base)
+	h.Issue("ACME-1", "ACME", 2, "A")
+	return x
+}
+
+// approvedAt opens #1 at approved, has reviewer approve it there and settles its checks there,
+// where it is then ready.
+func (x *laterHead) approvedAt(reviewer, approved string) {
+	x.t.Helper()
+	x.h.Open(1, "ACME-1", approved, "b1", "main")
+	x.h.ApproveAs(1, reviewer, approved)
+	x.h.Settle(1, approved)
+	x.ready(approved, approved)
+}
+
+// judged reconciles, runs a pass and answers the window's latest check run at head, which the
+// pass must have posted with no forward-merge request.
+func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {
+	x.t.Helper()
+	x.h.Reconcile()
+	x.h.Pass()
+	run, ok := x.h.GitHub.LatestCheckRun(head)
+	if !ok {
+		x.t.Fatalf("the window posted no check run at %s", head[:7])
+	}
+	if n := x.forwardMerges.Load(); n != 0 {
+		x.t.Fatalf("the window sent the conflict worker %d forward-merge requests, want none: %+v", n, run)
+	}
+	return run
+}
+
+// ready requires #1 ready and free at head on an approval of approved.
+func (x *laterHead) ready(head, approved string) {
+	x.t.Helper()
+	run := x.judged(head)
+	if run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+approved[:7]+")") {
+		x.t.Fatalf("at %s the window posted %+v, want #1 free and ready on the approval of %s", head[:7], run, approved[:7])
+	}
+}
+
+// notReady requires #1's readiness at head to be readiness.
+func (x *laterHead) notReady(head, readiness string) {
+	x.t.Helper()
+	run := x.judged(head)
+	if !strings.Contains(run.Summary, "#1 (") || !strings.Contains(run.Summary, "; "+readiness+")") || strings.Contains(run.Summary, "; approved at ") {
+		x.t.Fatalf("at %s the window posted %+v, want #1 %q", head[:7], run, readiness)
+	}
+}
+
+// watchForwardMerges puts a stand-in before h's conflict worker that answers each request from the
+// real worker, and answers the count of the forward-merge requests among them.
+func watchForwardMerges(t *testing.T, h *mergewindowtest.Harness) *atomic.Int64 {
+	t.Helper()
+	worker := h.Evaluator.Worker
+	var asked atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var answer any
+		var err error
 		switch r.URL.Path {
 		case "/v1/forward-merges":
+			asked.Add(1)
 			var req conflicts.ForwardMergeRequest
-			err := json.NewDecoder(r.Body).Decode(&req)
-			// Reading the body to EOF lets net/http observe the client close a held request.
-			_, _ = io.Copy(io.Discard, r.Body)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+			if err = json.NewDecoder(r.Body).Decode(&req); err == nil {
+				answer, err = worker.ForwardMerges(r.Context(), req)
 			}
-			if req.Base == base {
-				held <- req
-				select {
-				case <-r.Context().Done():
-				case <-stop:
-				}
-				return
-			}
-			out, err := realWorker.ForwardMerges(r.Context(), req)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadGateway)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(out)
 		case "/v1/conflicts":
 			var req conflicts.Request
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+			if err = json.NewDecoder(r.Body).Decode(&req); err == nil {
+				answer, err = worker.Conflicts(r.Context(), req)
 			}
-			out, err := realWorker.Conflicts(r.Context(), req)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadGateway)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(out)
 		default:
 			t.Errorf("unexpected worker path %q", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(stop) })
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-	return held
-}
-
-// finishHeldCarryPass waits for a held request and an armed deadline before moving the fake to
-// the earliest deadline. With separate budgets that ends only the forward-merge work; with one
-// shared budget it ends all worker work, so the caller's verdict checks fail rather than hanging.
-func finishHeldCarryPass(t *testing.T, h *mergewindowtest.Harness, held <-chan conflicts.ForwardMergeRequest) {
-	t.Helper()
-	h.Clock = clocktest.New(h.Clock.Now())
-	h.Evaluator.Clock = h.Clock
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		h.Pass()
-	}()
-	t.Cleanup(func() {
-		testwait.Receive(t, "the held-carry pass to stop", done)
-	})
-	req := testwait.Receive(t, "the forward-merge request to reach its hold", held)
-	if len(req.Pairs) == 0 {
-		t.Fatal("the held request contains no pair")
-	}
-	armed := h.Clock.AwaitArmed(t, "the held forward-merge request's deadline", 1)
-	h.Clock.Set(armed[0])
-	testwait.Receive(t, "the pass to finish after the held request's deadline", done)
+	return &asked
 }
