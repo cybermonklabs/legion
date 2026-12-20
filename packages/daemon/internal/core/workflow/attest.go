@@ -1059,57 +1059,65 @@ func (st *stepping) settleAttestations() {
 	st.finishAttested()
 	settled := st.s
 	for _, t := range settled.Tasks {
-		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		_, ready := joinInputs(settled.Tasks, t)
-		if !implements(t) && ready && t.At != 0 &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
-			!joinedCurrent(settled.Tasks, t) {
-			st.rejoinAttester(ti)
-			continue
-		}
-		step, ok := stepAt(t, t.At)
-		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
-			continue
-		}
-		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
-		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
-		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
-			continue
-		}
-		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
-		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
-		// approval decides it, and a person's approval the row holds stays held for the new join's
-		// report (rejoinedRow).
-		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
-			st.rejoinAttester(ti)
-			continue
-		}
-		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
-		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
-		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
-		if step.Phase == Reviewing && !onMain(t) &&
-			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
-				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
-			continue
-		}
-		word, writer := handoffOf(step.Phase)
-		if writer != row.Role {
-			word = ""
-		}
-		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
-		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
-		if step.Phase == Accepting {
-			// A move out of the owner's acceptance is the owner's sign-off, which tells no
-			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
-			ended = Notice{}
-		}
-		owed := len(st.effects)
-		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
-		st.acceptedMove(step.Phase, t, owed)
+		st.settleAttestationOf(settled, t)
 	}
+}
+
+// settleAttestationOf is the attestation settle of task t as settled holds it, the state the pass
+// read after finishAttested: a task that implements nothing, its inputs ready, whose join is no
+// longer current is joined again (rejoinAttester); a task that waits for its attestation at a step
+// whose work stands moves on, or is joined again where that work is no report on its current join.
+func (st *stepping) settleAttestationOf(settled State, t Task) {
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	_, ready := joinInputs(settled.Tasks, t)
+	if !implements(t) && ready && t.At != 0 &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
+		!joinedCurrent(settled.Tasks, t) {
+		st.rejoinAttester(ti)
+		return
+	}
+	step, ok := stepAt(t, t.At)
+	if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
+		return
+	}
+	// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
+	// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
+	row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+	if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+		return
+	}
+	rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
+	// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
+	// this join: the task is joined again, whatever a person decided, unless its reviewer's own
+	// approval decides it, and a person's approval the row holds stays held for the new join's
+	// report (rejoinedRow).
+	if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
+		st.rejoinAttester(ti)
+		return
+	}
+	// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
+	// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
+	// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
+	if step.Phase == Reviewing && !onMain(t) &&
+		!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
+			(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
+		return
+	}
+	word, writer := handoffOf(step.Phase)
+	if writer != row.Role {
+		word = ""
+	}
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+	ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+	if step.Phase == Accepting {
+		// A move out of the owner's acceptance is the owner's sign-off, which tells no
+		// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
+		ended = Notice{}
+	}
+	owed := len(st.effects)
+	st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+	st.acceptedMove(step.Phase, t, owed)
 }
 
 // acceptedMove marks the move of task t out of its step of phase p, whose effects began at owed: a

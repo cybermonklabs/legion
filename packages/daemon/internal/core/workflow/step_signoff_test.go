@@ -255,3 +255,66 @@ func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 		t.Fatalf("the sign-off with no wait was refused %q; want it taken", signOffRefusal(effects))
 	}
 }
+
+// The route to a sign-off that leaves a join no longer current (CHECK's S4OnMain, 2026-12-20 07:20Z;
+// Main's ruling): t implements nothing (a review, then the owner's acceptance), needs u, and joined u
+// at h0, its join's head j0 and its joined inputs {u: h0}, as the engine's taskJoined writes them. u
+// was returned and runs its implementation again. Event by event: u's implementer reports at j0, so
+// u passes at j0 (passAttested), and t's join stays current through its joined head (j0 is u's
+// passed head). Then the owner signs t off: the sign-off pass passes t and records h2, the accepted
+// review's head, as its passed and joined head, so its join is no longer current. The same event
+// joins t again (the sign-off pass re-settles the attestations of the tasks it moved), and t is not
+// left passed with a stale join. Its control: the same sign-off where t's joined inputs hold u at j0
+// is taken and t stays passed, its join current.
+func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
+	t.Parallel()
+	start := func(uInput string) State {
+		return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
+			PullRequest: PullRequest{State: PullRequestOpen, Head: "j0", Number: 12, Task: "u"},
+			Tasks: []Task{
+				{ID: "u", Line: implementing(cImplA), At: 1, State: TaskRunning, PassedHead: "h0", JoinedHead: "h0",
+					JoinedInputs: []Input{{Key: "head:u", Head: "h0"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "j0"},
+				{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
+					At: 2, State: TaskRunning, Needs: []string{"u"}, JoinedHead: "j0", JoinedInputs: []Input{{Key: "u", Head: uInput}}, JoinAttempt: 1},
+			},
+			Runs: []Run{
+				{Task: "u", Place: 1, Role: Implementer, Claim: cImplA, Entry: 2, Given: true},
+				{Task: "t", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true},
+				{Task: "t", Place: 2, Role: Architect, Claim: owner},
+			},
+			Rows: []Row{{Task: "t", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "h2", Completed: 150,
+				Decision: ReviewDecision{State: DecisionApproved, Head: "h2"}}},
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		uInput  string
+		rejoins bool
+	}{
+		{"t's joined inputs hold u at h0: the sign-off leaves its join stale, and t is joined again", "h0", true},
+		{"control: t's joined inputs hold u at j0: its join stays current, and t stays passed", "j0", false},
+	} {
+		s := start(c.uInput)
+		u := Report{Key: "u-impl", Claim: cImplA, Role: Implementer, Task: "u", Generation: 3, Serving: 3, Entry: 2, Commit: "j0",
+			Summary: "implemented", Body: implBody, Record: "rec-u", Version: 1, Session: "s-u"}
+		s, effects := Step(s, NewReport(200, u))
+		if signOffRefusal(effects) != "" || s.Tasks[0].PassedHead != "j0" || !stepsPassed(s.Tasks[0]) {
+			t.Fatalf("%s: u's report: refused %q, u passed %v at %q; want u passed at j0\n%s", c.name, signOffRefusal(effects),
+				stepsPassed(s.Tasks[0]), s.Tasks[0].PassedHead, encoded(effects))
+		}
+		if !joinedCurrent(s.Tasks, s.Tasks[1]) {
+			t.Fatalf("%s: after u passed at j0, t's join is not current; the route needs it current through its joined head", c.name)
+		}
+		s, effects = Step(s, NewSignOff(300, "t"))
+		if signOffRefusal(effects) != "" {
+			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
+		}
+		after := s.Tasks[1]
+		stale := after.State == TaskPassed && !joinedCurrent(s.Tasks, after)
+		rejoined := after.Wait == WaitJoin && after.JoinAttempt == 2
+		if stale || rejoined != c.rejoins {
+			t.Fatalf("%s: after the sign-off t is %s at %d, waiting %q, join attempt %d, joined head %q, join current %v; want rejoined %v and never passed with a stale join\n%s",
+				c.name, after.State, after.At, after.Wait, after.JoinAttempt, after.JoinedHead, joinedCurrent(s.Tasks, after), c.rejoins, encoded(effects))
+		}
+	}
+}
