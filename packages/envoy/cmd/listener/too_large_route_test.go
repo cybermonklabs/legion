@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -474,7 +475,7 @@ func inventoryWebhooks(t *testing.T) {
 	maxPayload := inventoryWebhookMaxPayload
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	cfg := &webhook.WebhookConfig{
-		BodyBudget: webhook.DefaultBodyBudget,
+		BodyBudget: bodybudget.DefaultBodyBudget,
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 	}
