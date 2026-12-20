@@ -326,6 +326,9 @@ type Horizon struct {
 	// its context into a diagnosis_error warning that names no holder, with the horizon's own
 	// observation - the one the waiting reader needs - behind them. So one at a time.
 	diagnosing bool
+	// name is what the lag line (LagMeasurement) carries as horizon=, so a reader tells this
+	// Horizon's lines from another's; NewHorizon sets "events" and Named changes it.
+	name string
 	// persist is whether H is written to event_horizon as it advances (PersistProven);
 	// persistedSafe is the H last written this generation, persistedAt when the last write was
 	// tried, succeeded or failed, and persisting whether a write is under way. persistWarnedAt is
@@ -352,13 +355,22 @@ type horizonObservation struct {
 }
 
 // NewHorizon returns a Horizon observing the event log through db, with H at 0, on the wall clock.
+// Its lag line (LagMeasurement) names it "events"; Named changes that for a Horizon over another
+// log, so a reader tells the live-reader horizon from the block-index one.
 func NewHorizon(db HorizonDB) *Horizon {
 	return &Horizon{
 		db:         db,
 		clock:      clock.Real(),
 		stallAfter: horizonStallAfter,
 		warnEvery:  horizonWarnEvery,
+		name:       "events",
 	}
+}
+
+// Named sets the name the Horizon's lag line carries (horizon=), and returns it.
+func (h *Horizon) Named(name string) *Horizon {
+	h.name = name
+	return h
 }
 
 // Gap is what a reader whose read left an observed id above H waits for (Horizon.Gap).
@@ -855,9 +867,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var safe, toPersist int64
 	var toPersistAt time.Time
 	var generation uint64
-	// lagMs and the three ids below are set when this observation logs the lag (see below); a lagMs
-	// of -1 means it does not, so the log call runs outside the lock only when a line is due.
-	lagMs, lagIDs, lagNewest, lagSafe := int64(-1), int64(0), int64(0), int64(0)
+	// logLag is set when this observation logs the lag (see below), with the four values beside it.
+	logLag := false
+	var lagMs, lagIDs, lagNewest, lagSafe int64
 	if err == nil && current {
 		observation.number, observation.at = flight.number, h.clock.Now()
 		h.record(observation, oldest)
@@ -867,7 +879,14 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		}
 		if !h.safeAt.IsZero() && (h.lagLoggedAt.IsZero() || observation.at.Sub(h.lagLoggedAt) >= horizonLagEvery) {
 			h.lagLoggedAt = observation.at
-			lagMs, lagIDs, lagNewest, lagSafe = observation.at.Sub(h.safeAt).Milliseconds(), h.newest-h.safe, h.newest, h.safe
+			// lag_ms is how long the horizon has been held below the head, which is how long the
+			// oldest unproven observation has waited (as stalled() measures a stall), zero when no
+			// id stands above H. It is not the age of the event at H: with no write to hold it back
+			// that age grows while the lag is zero.
+			logLag, lagIDs, lagNewest, lagSafe = true, h.newest-h.safe, h.newest, h.safe
+			if lagIDs > 0 && len(h.pending) > 0 {
+				lagMs = observation.at.Sub(h.pending[0].at).Milliseconds()
+			}
 		}
 	}
 	warnFailure := false
@@ -886,8 +905,8 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	if stalled != nil {
 		go h.warnStall(*stalled, observation.at.Sub(stalled.at), safe)
 	}
-	if lagMs >= 0 {
-		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe)
+	if logLag {
+		h.log().Info(LagMeasurement, "lag_ms", lagMs, "lag_ids", lagIDs, "newest", lagNewest, "safe_horizon", lagSafe, "horizon", h.name)
 	}
 	if toPersist > 0 {
 		h.writePersisted(toPersist, toPersistAt, generation)

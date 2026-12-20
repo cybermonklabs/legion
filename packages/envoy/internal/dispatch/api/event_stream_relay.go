@@ -519,6 +519,9 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		}
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
+			// A read that failed leaves the cursor where it was while the head moves on, so log the
+			// lag through the retry wait too, not only once the read finally succeeds.
+			r.measureLag(g, timers.Now())
 			if timers.Sleep(ctx, eventRelayRetry) != nil {
 				if ended != nil {
 					ended()
@@ -531,7 +534,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			ended()
 		}
 		gaps.schedule(safe, gap)
-		r.measureLag(g, safe, timers.Now())
+		r.measureLag(g, timers.Now())
 		if r.afterRead != nil {
 			r.afterRead(safe, gap)
 		}
@@ -699,28 +702,38 @@ func (r *eventStreamRelay) at(g *relayGeneration) (int64, time.Time) {
 	return g.cursor, g.cursorAt
 }
 
-// measureLag logs the generation's lag behind the head after a read (RelayLagMeasurement), at most
-// once every relayLagEvery. lag_ids is the head (the horizon's newest observed id) minus the
-// cursor the read left published through; behind_safe_ids is the safe horizon the read reached
-// minus that cursor, the part the relay itself is behind, which is zero while it keeps up with the
-// horizon; lag_ms is the age of the event at the cursor, the feed's staleness, zero before the
-// first event. now is the relay's clock. A held event write that caps the horizon below a
-// committed id makes lag_ids positive; it returns to zero once the write ends and the relay
-// publishes up to the head.
-func (r *eventStreamRelay) measureLag(g *relayGeneration, safe int64, now time.Time) {
+// measureLag logs the generation's lag behind the head (RelayLagMeasurement), at most once every
+// relayLagEvery. lag_ids is the head (the horizon's newest observed id) minus the cursor the relay
+// has published through; behind_safe_ids is the proven safe horizon minus that cursor, the part the
+// relay itself is behind because it has not yet published events already final, zero while it keeps
+// up and positive while a read is slow or retrying; lag_ms is the age of the event at the cursor
+// while the relay is behind the head, zero when it is caught up, so a quiet feed reads zero rather
+// than the age of its last event. now is the relay's clock. A held event write that caps the
+// horizon below a committed id makes lag_ids positive; it returns to zero once the write ends and
+// the relay publishes up to the head. A read that reset the log leaves newest below the old
+// cursor; such a line names no honest lag, so it is skipped.
+func (r *eventStreamRelay) measureLag(g *relayGeneration, now time.Time) {
 	if !g.lagLoggedAt.IsZero() && now.Sub(g.lagLoggedAt) < cmp.Or(r.lagEvery, relayLagEvery) {
 		return
 	}
-	g.lagLoggedAt = now
 	cursor, cursorAt := r.at(g)
-	newest := r.server.horizon().Newest()
+	horizon := r.server.horizon()
+	newest := horizon.Newest()
+	if newest < cursor {
+		return
+	}
+	g.lagLoggedAt = now
+	behindSafe := horizon.Proven() - cursor
+	if behindSafe < 0 {
+		behindSafe = 0
+	}
 	lagMs := int64(0)
-	if !cursorAt.IsZero() {
+	if newest > cursor && !cursorAt.IsZero() {
 		lagMs = now.Sub(cursorAt).Milliseconds()
 	}
 	r.server.log().Info(RelayLagMeasurement,
-		"lag_ms", lagMs, "lag_ids", newest-cursor, "behind_safe_ids", safe-cursor,
-		"cursor", cursor, "safe_horizon", safe, "newest", newest)
+		"lag_ms", lagMs, "lag_ids", newest-cursor, "behind_safe_ids", behindSafe,
+		"cursor", cursor, "safe_horizon", horizon.Proven(), "newest", newest)
 }
 
 func (r *eventStreamRelay) window() time.Duration {
