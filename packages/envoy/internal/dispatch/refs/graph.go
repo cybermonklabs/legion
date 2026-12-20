@@ -538,11 +538,19 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 	return ExcerptSource{BlockSum: node.textSum}
 }
 
+// EdgesTag follows the select that opens the statement readEdgeRows sends, so that the query text
+// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
+// node loads that follow it: resolveNodes' loaders send their statements with no such tag. It
+// follows the select and does not start the statement because pg_stat_statements stores a
+// statement's text from its first token, and so drops a comment before it.
+const EdgesTag = "/* refs.Edges */"
+
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
 // narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
 // ask's parts among them (see Query) — and every inbound read lists an item's mention from the
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends opens with `select` and then EdgesTag.
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -681,7 +689,7 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)

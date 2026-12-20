@@ -13,12 +13,14 @@ import type {
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
+  AccessGroupChangedEventPayload,
   ArchitectureSourceUpdatedEventPayload,
   ArchitectureSyncedEventPayload,
   ArchitectureSyncFailedEventPayload,
   DisplayTree,
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
+  ProjectCreatedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
@@ -152,7 +154,10 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
-  | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.created";
+      readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
+    })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
@@ -213,6 +218,12 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  /** A group's write: it names no owner, so `issue_key` is null and `project` empty, and it
+   *  never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
