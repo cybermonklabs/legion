@@ -501,6 +501,28 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
               reason := rejoinReason } }).2
   return st
 
+/-- Go's `returnToJoin` (`attest.go`): the task at `ti`, which implements, goes back to `place`, its last implementation
+step, where its join is not ready: a pass is counted, its owed tasks are withdrawn, and the step's start waits for the
+join of its needs at the next attempt instead of being owed now. The join is made only once every input has passed at a
+recorded head (the outbox's `taskBranch` waits for that), so the start reads no input that has not passed (#9982's
+join-ready check; LEGION 2026-12-20 01:54:16Z). The step's row is left: no move reads it while the task waits for its
+join, and the start after the join enters the step. -/
+def returnToJoin (st : Stepping) (ti : Nat) (place : Int64) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let (step, ok) := stepAt t place
+  if !ok then
+    return st
+  let «from» := standing t
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
+              reason := movedHeadJoinReason } }).2
+  return st
+
 /-- R13's stale-pass rerun of a review (LEGION's decision of 2026-12-18 08:34Z on #10082): the task at index `ti`,
 waiting for its attestation at a review whose row holds no approval of its pull request's head that decides it, enters
 that review again. Its wait ends, and its place is entered as any entry is (`enter`, not moved back): its row is cleared
@@ -1113,7 +1135,9 @@ def lackingWhy (s : State) (t u : Task) : FailedInput :=
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
 its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
-can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
+can read; a task that merges reaches the merge's gate again only through a read of its new head. A task returned whose
+join is not ready (only one whose pull request moved after its pass can be) goes back through a join wait instead
+(`returnToJoin`), so its start waits for its inputs to pass (LEGION 2026-12-20 01:54:16Z). Each task it rejoins
 (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
 stands as merged at the merge's gate. -/
@@ -1125,7 +1149,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if (readInputs s0 t).2 then
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      else
+        st := returnToJoin st (taskIndex st.s.tasks t.id).1 (lastImplementation u)
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st

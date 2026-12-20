@@ -6026,6 +6026,11 @@
       "test": "TestLean_Main9982Rules_unread_waits_for_join"
     },
     {
+      "name": "Workflow.Main9982Rules.unready_cases",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_unready_cases"
+    },
+    {
       "name": "Workflow.Main9982Rules.lackingInputs_mem",
       "module": "Cores.Workflow.Main9982Rules",
       "test": "TestLean_Main9982Rules_lackingInputs_mem"

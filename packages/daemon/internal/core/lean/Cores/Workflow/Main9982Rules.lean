@@ -20,12 +20,14 @@ function of the copy, so a planted function can be refuted; row 10 is in `Unread
 - Row 15 (`record/attestations.go:121`): `completion_reads_no_digest`: a completion's inputs are the same with or
   without the read's digest `read:<task>` among the task's joined inputs. Fault: `Faults/ReadDigestStale.lean`.
 - Row 8b (`workflow/attestation.go:1045-1047`): `unread_waits_for_join`: the settle's last pass leaves as it was each
-  task whose join is not ready (an input it reads through an attester still runs). Fault:
+  task whose join is not ready (an input it reads through an attester still runs) and whose pull request did not move
+  after its pass; `unready_cases` says what the pass does to every such task, moved or not. Fault:
   `Faults/UnreadJoinUnready.lean`.
 - Row 5 (`workflow/attestation.go:787-808`, `lackingInputs` `:830-840`): `start_names_lacking`: the start of a task the
   settle returns names, where its read lacks inputs, its joined head and each input it lacks (`lackingInputs`, each an
-  input the read compared that the head does not contain, `lackingInputs_mem`); else its passed head and that it has no
-  run. Fault: `Faults/LackingNamesNothing.lean`.
+  input the read compared that the head does not contain, `lackingInputs_mem`); where its pull request moved after its
+  pass, its passed head and that the head moved (`movedHead`); else its passed head and that it has no run. Fault:
+  `Faults/LackingNamesNothing.lean`.
 - Row 7b (`workflow/attestation.go:867-871`, read through `onMain`): `merged_gate_asks_no_read`: the merge's gate asks
   no read of a task whose work is on main: its stepping is the rounds alone. Fault: `Faults/MergedGateReads.lean`.
 - Row 12 (`workflow/attestation.go:427-436`): `revoke_tells_off_main`: a revoke waits, tells the failed head of each
@@ -154,6 +156,29 @@ theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
   have hru : rejoinsUnread st.s (st.s.tasks.getD j default) = false := by
     unfold rejoinsUnread; rw [hu, hm]; simp
   exact ((returnLacking_spec st hc).2.1 j hj).2.2 hrl hru
+
+/-- Every task whose join is not ready, moved or not: the last pass returns it exactly when it implements and its pull
+request moved after its pass (`movedCase`), and rejoins it exactly when it implements nothing and its pull request moved
+(`movedRejoins`). Where its pull request did not move it is neither returned nor rejoined, as main's rule says. -/
+theorem unready_cases {s : State} {t : Task} (hr : (readInputs s t).2 = false) :
+    returnsLacking s t = movedCase s t ∧ rejoinsUnread s t = movedRejoins s t := by
+  have hs : readStands s t = false := by
+    unfold readStands; generalize (readInputs s t) = ri at hr ⊢; simp [hr]
+  have hu : unreadable s t = false := by
+    unfold unreadable; generalize (readInputs s t) = ri at hr ⊢; simp [hr]
+  have hl : readLacksInput s t = false := by unfold readLacksInput; rw [hs]; simp
+  constructor
+  · unfold returnsLacking movedCase; rw [hl, hu]
+    generalize s.attests = a; generalize s.lingers = l; generalize onMain t = m
+    generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+    generalize implements t = i; generalize pullMovedAfterPass t = v
+    revert a l m g i v; decide
+  · unfold rejoinsUnread movedRejoins; rw [hu]
+    generalize s.attests = a; generalize s.lingers = l; generalize onMain t = m
+    generalize (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
+    generalize implements t = i; generalize pullMovedAfterPass t = v
+    revert a l m g i v; decide
+
 /-! ## Row 5: the start names the missing inputs -/
 
 /-- Each input `t`'s head lacks is an input its read compares that the head does not contain. -/
@@ -253,6 +278,8 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
 #guard_msgs in #print axioms completion_reads_no_digest
 /-- info: 'Workflow.Main9982Rules.unread_waits_for_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unread_waits_for_join
+/-- info: 'Workflow.Main9982Rules.unready_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unready_cases
 /-- info: 'Workflow.Main9982Rules.lackingInputs_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms lackingInputs_mem
 /-- info: 'Workflow.Main9982Rules.start_names_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/
