@@ -34,9 +34,10 @@ bun_script_test(
 # from the checkout's node_modules: the bun_checkout tool publishes the declared Bun install there
 # before the run (tool_step_test). Its data are what those commands read, each as a label: this
 # directory (its own outputs left out: dist, .astro, media/.work), the web app's build inputs (not
-# its target, whose data would fetch Bazel's Bun: this target builds it with the leg's own), the six
-# commands' go_srcs (each command's whole Go closure, with no binary compiled, since Bazel runs
-# none), and the files of other packages the generator and the screenshot harness read.
+# its target, whose action builds in a copy of its own with Bazel's bun: this target builds the web
+# app in the checkout with the leg's own bun), the six commands' go_srcs (each command's whole Go
+# closure, with no binary compiled, since Bazel runs none), and the files of other packages the
+# generator and the screenshot harness read.
 # leg-prepare:docs-chromium: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh
 # installs the Chromium of this directory's @playwright/test, which the screenshots launch on the
 # host (the leg's docs_chromium fact).

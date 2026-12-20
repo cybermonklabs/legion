@@ -8,8 +8,9 @@ deadline_test's service path starts the servers of bazel/go/services.bzl before 
 with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
-tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+tool_harness_test is harness_test's runner under with-tools.sh, for a harness that runs tools:
+bazel/sh/harness.sh (a copy of the runfiles, the harness run there), or with checkout = True
+bazel/sh/checkout.sh (the checkout's copy of the harness, run from the checkout's root).
 tool_step_test is step_test (bazel/sh/defs.bzl: checkout.sh runs a job's step in the checkout)
 under with-tools.sh, for a step that runs tools: a step that runs Bun or Playwright over the
 workspace names bun_checkout, which publishes the declared install into that checkout first.
@@ -261,9 +262,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     )
 
 def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, checkout = False, parts = None, deadline_variable = None, **kwargs):
-    """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
-    runfiles' main tree copied into real files, the harness run there by its own path), under
-    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
+    """A shell harness that runs tools: harness_test's runner, //bazel/sh:harness.sh (the runfiles'
+    main tree copied into real files, the harness run there by its own path), or with checkout
+    //bazel/sh:checkout.sh (the checkout's copy, run from the checkout's root), under with-tools.sh,
+    which puts the tools first on PATH and sets their variables before the runner starts.
     src is a file of this package; data, every file it reads; args, its arguments. checkout, parts
     and deadline_variable are harness_test's: run the checkout's copy of src from the checkout's
     root (//bazel/sh:checkout.sh, tagged no-sandbox), where bun_checkout publishes the declared Bun
@@ -271,6 +273,8 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     its parts, each one call of src; and the variable each part reads its deadline from. A tool's
     own repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
     names its images (with_tools_test), with tools = [] where it runs no tool."""
+    if src.startswith("//") or src.startswith(":") or src.startswith("@"):
+        fail("%s: src %s is a label; tool_harness_test runs src as a file of this package" % (name, src))
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
     if checkout and "no-sandbox" not in tags:

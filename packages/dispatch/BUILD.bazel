@@ -492,10 +492,10 @@ dispatch_web_build(
     remote = "https://github.com/cybermonklabs/legion.git",
 )
 
-# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the docs site's build runs the build in the checkout with its
-# own bun and node_modules, so it names these files (and //:bun_install_inputs) and not the target,
-# whose data would fetch @bun and install @bun_deps.
+# What the web app's build (:build) reads from the sources: the docs site's build runs the web app's
+# build script in the checkout, with the leg's bun over the install the bun_checkout tool publishes
+# there, so it names these files and not the target, whose action builds in a copy of its own with
+# Bazel's bun.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
