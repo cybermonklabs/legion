@@ -7,12 +7,54 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.
 const githubGraphQLPath = "/graphql"
+
+// graphQLCapture is the body of a GraphQL call the chooser did not read, as it streams to GitHub:
+// the proxy dials before the command has finished writing it, and keeps the bytes it sends, up to
+// the bound the chooser reads (maxGraphQLBody), so the call line names the route GitHub ran once
+// the call is made. A body past the bound keeps nothing, and its route names graphql alone. The
+// transport reads it on a goroutine of its own, which may outlive the answer, so its reads and
+// whole are held apart.
+type graphQLCapture struct {
+	io.ReadCloser
+	mu    sync.Mutex
+	kept  []byte
+	over  bool
+	ended bool
+}
+
+// Read reads the body on to GitHub, keeping what it read.
+func (c *graphQLCapture) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.over:
+	case len(c.kept)+n > maxGraphQLBody:
+		c.over, c.kept = true, nil
+	default:
+		c.kept = append(c.kept, p[:n]...)
+	}
+	if err == io.EOF {
+		c.ended = true
+	}
+	return n, err
+}
+
+// whole is the body the call sent and true where it sent all of it within the bound, and false
+// where it has not ended or went past the bound.
+func (c *graphQLCapture) whole() ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.kept, c.ended && !c.over
+}
 
 // githubRoute is the route of one call to GitHub's API host. A POST to /graphql is named by its
 // document (graphqlRoute), from graphql, the request as the proxy read and parsed it once
