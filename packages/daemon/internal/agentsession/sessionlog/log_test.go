@@ -698,4 +698,39 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+
+	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childEpoch := acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
+		event.SessionEnded{Code: event.CodeDone})); err != nil {
+		t.Fatal(err)
+	}
+	next("the child's end", func(id uuid.UUID) bool { return id == child })
+	if err := l.Release(ctx, child, childEpoch); err != nil {
+		t.Fatal(err)
+	}
+	next("the ended child again, from a sweep, while its end is unpublished", func(id uuid.UUID) bool { return id == child })
+	childEpoch = acquire(t, l, child, "driver")
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unfinished bool
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
+		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
+			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
 }
