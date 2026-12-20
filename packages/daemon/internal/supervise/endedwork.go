@@ -45,12 +45,12 @@ import (
 //     running ended (Outlived), which that verdict left told by no delivery and holding no fact of
 //     the death (reportedProcess), so the next process is told nothing of the end, exactly as it
 //     would be had the false death never been; or one an earlier daemon stored without the types.
-//   - A reviewer whose next process reads another head than the one its last footer named: the
+//   - A reviewer whose next process reads another head than the one its last contract named: the
 //     relaunch after a turn its process ran at a head the record had left (endReviewTurn), the
 //     let-go of a reviewer holding no task from a head the record has left (leftReviewHead), and
 //     the launch of a reviewer holding no task at another head than the process before it, which
 //     records that process's end at the launch (launchedAtAnotherHead, endReviewHeadAway). Each
-//     record is untold, and the prompt that tells it ends with the footer of the new head
+//     record is untold, and the prompt that tells it ends with the contract naming the new head
 //     (Delivery.message).
 //
 // Every other let-go that ended nothing worth telling leaves the record as it stood, and the next
@@ -507,8 +507,8 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // process could not read, and the record's sentence is what prompts the next process to do it at
 // the recorded head (queueRelaunch). So does the let-go of a reviewer holding no task from a head
 // the record has left (leftReviewHead): its next process reads another head and is handed no task,
-// so the record is what carries the footer of that head to it. A record still untold is replaced
-// by its union with the new one (joined).
+// so the record is what carries the contract naming that head to it. A record still untold is
+// replaced by its union with the new one (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
