@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,9 +23,32 @@ import (
 // locks are released; the client's Terminate or close; or a failure of the connection. A span still
 // open at the threshold writes its open record (longtx.SpanOpenMessage), by a timer of its own, and
 // its end then writes its end record (longtx.SpanEndMessage), which names the round trips its
-// connection sent while it was open (watchedConn.roundTrips); a span under the threshold writes
-// nothing. Every candidate has one, an exempt one (withoutTransactionWatch) and the observer's own
-// among them.
+// connection made on the wire while it was open (wireConn). A span under the threshold writes
+// nothing, unless the span round-trip threshold is set (WithTransactionSpansRoundTripsAfter) and
+// its round trips reach it: then it writes its end record alone. Every candidate has one, an exempt
+// one (withoutTransactionWatch) and the observer's own among them.
+
+// wireConn is a connection's dialed net.Conn, under any TLS, while the span threshold is set. It
+// counts the connection's round trips on the wire into trips (watchedConn.trips): one at the
+// first read after a write. The reads of one answer count once, and a read that no write came
+// before, such as a notification's, counts nothing.
+type wireConn struct {
+	net.Conn
+	trips *atomic.Int64
+	wrote atomic.Bool
+}
+
+func (c *wireConn) Write(b []byte) (int, error) {
+	c.wrote.Store(true)
+	return c.Conn.Write(b)
+}
+
+func (c *wireConn) Read(b []byte) (int, error) {
+	if c.wrote.Swap(false) {
+		c.trips.Add(1)
+	}
+	return c.Conn.Read(b)
+}
 
 // spanBackendGone is the error of a span's end record where a read of the observer found the span's
 // backend gone before the client saw its connection end.
@@ -155,9 +180,14 @@ func (c *watchedConn) fireSpan() {
 
 // writeSpanOpen gives the candidate's span its id and writes its open record. The caller holds mu.
 func (c *watchedConn) writeSpanOpen() {
-	c.cand.spanID = c.watch.process + "/" + strconv.FormatUint(uint64(c.pid), 10) + "/" + strconv.FormatUint(c.watch.spanSeq.Add(1), 10)
+	c.cand.spanID = c.newSpanID()
 	c.watch.spans.name(c, c.cand.spanID)
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelInfo, longtx.SpanOpenMessage, c.spanAttrs(0)...)
+}
+
+// newSpanID is the next span id of the candidate's connection: "<process>/<pid>/<seq>".
+func (c *watchedConn) newSpanID() string {
+	return c.watch.process + "/" + strconv.FormatUint(uint64(c.pid), 10) + "/" + strconv.FormatUint(c.watch.spanSeq.Add(1), 10)
 }
 
 // spanAttrs is what each record of the candidate's span carries, with room for more after it. The
@@ -177,8 +207,9 @@ func (c *watchedConn) spanAttrs(more int) []slog.Attr {
 
 // endSpan ends the candidate's span at at, by end, with failure where end is
 // longtx.SpanTransportError: a span that wrote its open record writes its end record, and one at
-// the threshold whose timer has not yet written its open record writes both. A span ends once. The
-// caller holds mu.
+// the threshold whose timer has not yet written its open record writes both. One under the
+// threshold writes its end record alone where its round trips reach the span round-trip threshold,
+// and nothing otherwise. A span ends once. The caller holds mu.
 func (c *watchedConn) endSpan(at time.Time, end, failure string) {
 	if c.watch.spansAfter == 0 || !c.cand.open || c.cand.spanEnded {
 		return
@@ -186,16 +217,21 @@ func (c *watchedConn) endSpan(at time.Time, end, failure string) {
 	c.cand.spanEnded = true
 	c.spanTimer.Stop()
 	length := at.Sub(c.cand.spanStart)
+	trips := c.trips.Load() - c.cand.tripsAt
 	if c.cand.spanID == "" {
-		if length < c.watch.spansAfter {
+		switch {
+		case length >= c.watch.spansAfter:
+			c.writeSpanOpen()
+		case c.watch.spanRoundTrips > 0 && trips >= c.watch.spanRoundTrips:
+			c.cand.spanID = c.newSpanID()
+		default:
 			return
 		}
-		c.writeSpanOpen()
 	}
 	c.watch.spans.drop(c)
 	attrs := append(c.spanAttrs(5), slog.String(longtx.SpanEndKey, spanStamp(at)),
 		slog.Int64(longtx.LengthUSKey, length.Microseconds()), slog.String(longtx.EndKey, end),
-		slog.Int64(longtx.RoundTripsKey, c.roundTrips.Load()))
+		slog.Int64(longtx.RoundTripsKey, trips))
 	if failure != "" {
 		attrs = append(attrs, slog.String(longtx.ErrorKey, failure))
 	}

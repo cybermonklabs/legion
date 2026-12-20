@@ -152,6 +152,8 @@ type openOptions struct {
 	hasEvidenceAfter   bool
 	spansAfter         time.Duration
 	hasSpansAfter      bool
+	spanRoundTrips     int
+	hasSpanRoundTrips  bool
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -206,6 +208,19 @@ func WithTransactionSpansAfter(after time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.spansAfter = after
 		options.hasSpansAfter = true
+	}
+}
+
+// WithTransactionSpansRoundTripsAfter has OpenServer's transaction watch write the end record
+// alone of a span that ended under the span threshold, where the round trips its connection made
+// on the wire while it was open reach n. It needs WithTransactionSpansAfter, and n must be
+// positive and at most longtx.SpanRoundTripsCeiling of that threshold, so a transaction that could
+// pass longtx.After at longtx.ProductionRoundTrip a round trip writes a record. cmd/dispatch passes
+// it where DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER is set, which no deployment sets.
+func WithTransactionSpansRoundTripsAfter(n int) OpenOption {
+	return func(options *openOptions) {
+		options.spanRoundTrips = n
+		options.hasSpanRoundTrips = true
 	}
 }
 
@@ -275,6 +290,12 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	if options.hasSpansAfter && (options.spansAfter <= 0 || options.spansAfter >= longtx.After) {
 		return nil, fmt.Errorf("transaction span threshold %v (expected a positive Go duration below %v)", options.spansAfter, longtx.After)
 	}
+	if options.hasSpanRoundTrips && !options.hasSpansAfter {
+		return nil, fmt.Errorf("transaction span round-trip threshold %d without a span threshold", options.spanRoundTrips)
+	}
+	if ceiling := longtx.SpanRoundTripsCeiling(options.spansAfter); options.hasSpanRoundTrips && (options.spanRoundTrips <= 0 || options.spanRoundTrips > ceiling) {
+		return nil, fmt.Errorf("transaction span round-trip threshold %d (expected a positive count of at most %d beside the span threshold %v)", options.spanRoundTrips, ceiling, options.spansAfter)
+	}
 	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -306,6 +327,7 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	if watch != nil {
 		watch.evidenceAfter = options.evidenceAfter
 		watch.spansAfter = options.spansAfter
+		watch.spanRoundTrips = int64(options.spanRoundTrips)
 		watch.install(config.ConnConfig)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)

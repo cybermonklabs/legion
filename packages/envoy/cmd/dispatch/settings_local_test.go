@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1184,6 +1185,79 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				!spanned(longtx.SpanOpenMessage) || !spanned(longtx.SpanEndMessage)):
 				t.Errorf("DISPATCH_TRANSACTION_SPANS_AFTER=%s: the server logged %v, want spans_after_ms=200 once and span open and end records, each naming threshold_ms=200", value, named)
 			}
+		}
+	},
+	"DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER": func(t *testing.T) {
+		// A positive count, whitespace at either end ignored, of at most (5s - the span threshold) /
+		// 57ms rounded down: 70 at 1s, 52 at 2s. Unset or empty, it is 0, none. A larger count, which
+		// would leave unlogged a transaction under the span threshold that production's p95 round
+		// trip could take past 5 s, refuses the boot, and so does a count without the span threshold.
+		for _, c := range []struct {
+			spans, value string
+			want         int
+		}{{"1s", "", 0}, {"1s", " ", 0}, {"1s", "70", 70}, {"1s", " 1 ", 1}, {"2s", "52", 52}} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TRANSACTION_SPANS_AFTER": c.spans, "DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER": c.value})
+			if boot.TransactionSpansRoundTripsAfter != c.want {
+				t.Errorf("DISPATCH_TRANSACTION_SPANS_AFTER=%s DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=%q: TransactionSpansRoundTripsAfter = %d, want %d", c.spans, c.value, boot.TransactionSpansRoundTripsAfter, c.want)
+			}
+		}
+		for _, c := range []struct{ spans, value, ceiling string }{
+			{"1s", "71", "70"}, {"2s", "53", "52"}, {"1s", "0", "70"}, {"1s", "-1", "70"}, {"1s", "x", "70"}, {"1s", "1.5", "70"},
+		} {
+			refusedWith(t, map[string]string{"DISPATCH_TRANSACTION_SPANS_AFTER": c.spans, "DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER": c.value},
+				`DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER="`+c.value+`" (expected a positive count of at most `+c.ceiling+`,`)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER": "70"},
+			`DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER="70" needs DISPATCH_TRANSACTION_SPANS_AFTER set`)
+		// Its reader: the server's store, opened with it at 3 beside a span threshold of 1s, names it
+		// once on the threshold line, and logs a transaction of 4 round trips well under 1s by its end
+		// record alone, round_trips=4, and one of 2 round trips not at all.
+		logged := &logtest.Buffer{}
+		restore := logtest.Swap(t, slog.NewTextHandler(logged, nil))
+		opened, err := openServerStore(testwait.Context(t), resolveWith(t, map[string]string{
+			"DISPATCH_TRANSACTION_SPANS_AFTER": "1s", "DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER": "3",
+			"DATABASE_URL": databaseURLOf(t, storetest.Open(t)),
+		}))
+		if err != nil {
+			restore()
+			t.Fatalf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=3: open the database: %v", err)
+		}
+		err = opened.Pool.AcquireFunc(testwait.Context(t), func(conn *pgxpool.Conn) error {
+			for _, statements := range []int{2, 0} {
+				tx, err := conn.Begin(testwait.Context(t))
+				if err != nil {
+					return err
+				}
+				for range statements {
+					if _, err := tx.Exec(testwait.Context(t), `select 1`); err != nil {
+						return err
+					}
+				}
+				if err := tx.Commit(testwait.Context(t)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		testwait.Returns(t, "the server store's pools to close", opened.Pool.Close)
+		restore()
+		if err != nil {
+			t.Fatalf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=3: transactions of 4 and 2 round trips: %v", err)
+		}
+		named := map[string][]string{}
+		if err := longtx.Each(strings.NewReader(logged.String()), "", func(entry longtx.Entry) {
+			switch {
+			case entry.Message == transactionEvidenceMessage:
+				named[entry.Message] = append(named[entry.Message], entry.Attributes["spans_round_trips_after"])
+			case (entry.Message == longtx.SpanOpenMessage || entry.Message == longtx.SpanEndMessage) &&
+				strings.Contains(entry.Attributes[longtx.InitiatingPathKey], "store.(*Pool).AcquireFunc"):
+				named[entry.Message] = append(named[entry.Message], entry.Attributes[longtx.RoundTripsKey])
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.EqualFunc(named, map[string][]string{transactionEvidenceMessage: {"3"}, longtx.SpanEndMessage: {"4"}}, slices.Equal) {
+			t.Errorf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=3: the server logged %v, want spans_round_trips_after=3 once and one end record of round_trips=4", named)
 		}
 	},
 })

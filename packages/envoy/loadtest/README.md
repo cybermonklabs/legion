@@ -8441,7 +8441,9 @@ writes `analysis.json` and `analysis.md`:
     start keep the same 5 s, read at their start after the release. A cold control whose first
     boot the limit cut resets the defaults, boots again, makes them again and replaces the role's
     backends before its cold window (The cold cases, above). Every Dispatch process boots
-    with `DISPATCH_TRANSACTION_SPANS_AFTER=1s`. The
+    with `DISPATCH_TRANSACTION_SPANS_AFTER=1s` and `DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=70`
+    (`SPANS_ROUND_TRIPS_AFTER`, (5000 - 1000) / 57 rounded down), and a head fails where a boot's
+    threshold line names other values. The
     samplers and the lock-wait holders log in as the administrative role. The measured server
     serves until each open span has ended (`spans-wait`, at most 60 s). `timer-inventory` reads
     the tested commit's code for every set of either timeout (`timer-inventory.json`).
@@ -8482,7 +8484,8 @@ writes `analysis.json` and `analysis.md`:
     `analysis.md` gives that list and the count per window in its summary, and the paths in a
     table. The bound is pessimistic and fails nothing. An end record with no `round_trips`, from a
     server before the field, leaves the span's bound unknown. A transaction under the 1 s span
-    threshold writes no record, so only one of at least 71 round trips could pass 5 s unlisted.
+    threshold writes its end record alone once its round trips reach 70, so every one that 57 ms a
+    round trip could take past 5 s, which needs 71 or more, is listed as any other span.
   - Cuts. A 25P04 or 25P03 on a backend of the Dispatch role makes its window no evidence, and the
     run goes again, unless it is a site's own cut (`SITE_TIMERS`: the attach, the owner repair,
     task progress and the project-key fill). A site's own cut is a 25P04 after the site set its

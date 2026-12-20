@@ -170,14 +170,22 @@ func TestASpanPastTheThresholdThatRollsBackEndsRollback(t *testing.T) {
 	}
 }
 
-// A span's end record counts the round trips its connection sent while the span was open, and
-// none outside it. On one connection, at a threshold of a nanosecond, which every span reaches, a
-// statement before a transaction and one after it each write round_trips=1, and the transaction
-// between them writes round_trips=8: its BEGIN, a query, an exec, a batch of two statements, which
-// is one round trip, a savepoint and its release, a copy, and its COMMIT.
+// A span's end record counts the round trips its connection made on the wire while the span was
+// open, and none outside it. On one connection, at a threshold of a nanosecond, which every span
+// reaches, a statement before a transaction and one after it each write round_trips=1, and the
+// transaction between them writes round_trips=14:
+//   - its BEGIN, 1;
+//   - a query cold on the connection, 2: pgx prepares it, then runs it, its rows read in many reads
+//     that count once;
+//   - the same query again, 1, its statement prepared;
+//   - an exec cold on the connection, 2: its prepare, then its run;
+//   - a batch of two statements cold on the connection, 2: their prepares in one round trip, then
+//     the batch in one;
+//   - a savepoint and its release, 1 each;
+//   - a copy, 3: the describe of its columns, then its two turns, the copy's start and its data;
+//   - its COMMIT, 1.
 //
-// Controls: TraceBatchQuery counting each statement of a batch as a round trip, and begin adding
-// its round trip to the connection's count of its earlier spans rather than starting its own.
+// Controls: the count of each traced call as one round trip, and a count of every read.
 func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 	t.Parallel()
 	store, log := openWatched(t, watchedDatabase(t), false, WithTransactionSpansAfter(time.Nanosecond))
@@ -195,13 +203,16 @@ func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `select n from generate_series(1, $1) n`, 3)
-	if err != nil {
-		t.Fatalf("a query: %v", err)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the query's rows: %v", err)
+	// Two hundred rows of a kilobyte each take many reads of the connection.
+	for range 2 {
+		rows, err := tx.Query(ctx, `select n, repeat('x', 1000) from generate_series(1, $1) n`, 200)
+		if err != nil {
+			t.Fatalf("a query: %v", err)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the query's rows: %v", err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `insert into transaction_watch_copy (n) values ($1)`, 1); err != nil {
 		t.Fatalf("an exec: %v", err)
@@ -236,8 +247,61 @@ func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 			trips = append(trips, entry.Attributes[longtx.RoundTripsKey])
 		}
 	}
-	if want := []string{"1", "8", "1"}; !slices.Equal(trips, want) {
+	if want := []string{"1", "14", "1"}; !slices.Equal(trips, want) {
 		t.Errorf("the spans of the statement before the transaction, the transaction and the statement after it wrote round_trips %q, want %q", trips, want)
+	}
+}
+
+// A transaction well under the span threshold writes its end record alone once its round trips
+// reach the span round-trip threshold. At a span threshold of 1 s and a round-trip threshold of 70,
+// the most longtx.SpanRoundTripsCeiling allows, a transaction of 71 round trips (its BEGIN, 69
+// statements and its COMMIT) writes one end record and no open record, with round_trips=71, its
+// length under the threshold and its opener first on its initiating_path; one of 69 writes nothing.
+//
+// Control: endSpan writing nothing for a span under the threshold, whatever its round trips.
+func TestAShortTransactionOfManyRoundTripsWritesItsEndRecordAlone(t *testing.T) {
+	t.Parallel()
+	if ceiling := longtx.SpanRoundTripsCeiling(spanThreshold); ceiling != 70 {
+		t.Fatalf("the round-trip ceiling at a span threshold of %v is %d, want 70", spanThreshold, ceiling)
+	}
+	store, log := openWatched(t, watchedDatabase(t), false, WithTransactionSpansAfter(spanThreshold), WithTransactionSpansRoundTripsAfter(70))
+	ctx := context.Background()
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer conn.Release()
+	for _, statements := range []int{69, 67} {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		for range statements {
+			if _, err := tx.Exec(ctx, `select 1`); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("a statement of the transaction: %v", err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+	opened, ended := spanRecords(t, log.text.String())
+	var mine []longtx.Entry
+	for _, entry := range append(opened, ended...) {
+		if strings.HasPrefix(entry.Attributes[longtx.InitiatingPathKey], "dispatch/store."+t.Name()+" < ") {
+			mine = append(mine, entry)
+		}
+	}
+	if len(mine) != 1 || mine[0].Message != longtx.SpanEndMessage {
+		t.Fatalf("the transactions of 71 and 69 round trips wrote the span records %v, want one end record", mine)
+	}
+	attributes := mine[0].Attributes
+	if attributes[longtx.RoundTripsKey] != "71" || attributes[longtx.EndKey] != longtx.Commit {
+		t.Errorf("the end record names round_trips %q and end %q, want 71 and commit", attributes[longtx.RoundTripsKey], attributes[longtx.EndKey])
+	}
+	if length, err := strconv.ParseInt(attributes[longtx.LengthUSKey], 10, 64); err != nil || length >= spanThreshold.Microseconds() {
+		t.Errorf("the end record names length_us %q, want under the threshold's %d", attributes[longtx.LengthUSKey], spanThreshold.Microseconds())
 	}
 }
 

@@ -47,6 +47,21 @@ const After = 5 * time.Second
 // After, so any After-wide margin an export keeps around a span holds a record.
 const CoverageInterval = 4 * time.Second
 
+// ProductionRoundTrip is production's p95 time of one round trip from Dispatch's server to its
+// database: the cheapest one-statement request through the database proxy, over an hour, as INFRA
+// read it (dispatch://LINUX-2878/comment/e6277333-6426-49e1-a589-a33eca53de45).
+const ProductionRoundTrip = 57 * time.Millisecond
+
+// SpanRoundTripsCeiling is the most the span round-trip threshold may be beside the span
+// threshold spansAfter: (After - spansAfter) / ProductionRoundTrip, rounded down, 70 at 1 s. A
+// transaction shorter than spansAfter writes no span record unless its round trips reach that
+// threshold, and one of at most this many round trips stays within After even at
+// ProductionRoundTrip each: a threshold at or under the ceiling records every such transaction
+// that could pass After.
+func SpanRoundTripsCeiling(spansAfter time.Duration) int {
+	return int((After - spansAfter) / ProductionRoundTrip)
+}
+
 // The messages of the records.
 const (
 	OpenMessage     = "dispatch: transaction open longer than 5s"
@@ -64,8 +79,10 @@ const (
 	// SpanOpenMessage and SpanEndMessage are the records a serving process writes only where a
 	// test run sets the span threshold (store.WithTransactionSpansAfter): a candidate's client span,
 	// from the start of the call that opened it to the server's answer that no transaction is open,
-	// that reached the threshold, written by a timer of its own, and that span's end. kinds leaves
-	// both out, so Read and Judge skip them; Each reads them.
+	// that reached the threshold, written by a timer of its own, and that span's end. A span that
+	// ended under the threshold writes its end record alone where its round trips reach the span
+	// round-trip threshold (store.WithTransactionSpansRoundTripsAfter). kinds leaves both out, so
+	// Read and Judge skip them; Each reads them.
 	SpanOpenMessage = "dispatch: transaction span open"
 	SpanEndMessage  = "dispatch: transaction span ended"
 )
@@ -162,11 +179,11 @@ const (
 	// LengthUSKey is a span's end less its start on the serving process's monotonic clock, in
 	// whole microseconds.
 	LengthUSKey = "length_us"
-	// RoundTripsKey is, on a span's end record, how many round trips its connection sent while
-	// the span was open: the one that opened it, and each query, batch and copy pgx traced after
-	// it, BEGIN, COMMIT, ROLLBACK and savepoints among them, a batch one whatever its statements
-	// and a call one where pgx first prepares its statement in a round trip of its own. An end
-	// record without it comes from a server before it, and its round trips are unknown.
+	// RoundTripsKey is, on a span's end record, how many round trips its connection made on the
+	// wire while the span was open: each first read after a write, so a prepare, a describe, a
+	// batch's prepares before it, each turn of a copy and BEGIN, COMMIT, ROLLBACK and savepoints
+	// each count as one, and a batch sent in one write counts one. An end record without it comes
+	// from a server before it, and its round trips are unknown.
 	RoundTripsKey = "round_trips"
 	// OpenSpansKey is, on a stop record while the span threshold is set, how many spans wrote
 	// their open record and no end record, and OpenSpanIDsKey their ids, "; " between two.
