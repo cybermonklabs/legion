@@ -1,8 +1,6 @@
 [
   {
-    "controls": [
-      "Edit priorities"
-    ],
+    "controls": ["Edit priorities"],
     "id": "advances",
     "label": "Advances"
   },
@@ -12,67 +10,47 @@
     "label": "Opened by"
   },
   {
-    "controls": [
-      "Messages default to no route"
-    ],
+    "controls": ["Messages default to no route"],
     "id": "route",
     "label": "Message route"
   },
   {
-    "controls": [
-      "Subscribers: 0"
-    ],
+    "controls": ["Subscribers: 0"],
     "id": "subscribers",
     "label": "Subscribers"
   },
   {
-    "controls": [
-      "Referenced by (2)"
-    ],
+    "controls": ["Referenced by (2)"],
     "id": "referenced-by",
     "label": "Referenced by"
   },
   {
-    "controls": [
-      "HSB-1",
-      "Edit parent issue"
-    ],
+    "controls": ["HSB-1", "Edit parent issue"],
     "id": "parent",
     "label": "Parent"
   },
   {
-    "controls": [
-      "No repository"
-    ],
+    "controls": ["No repository"],
     "id": "repository",
     "label": "Repository"
   },
   {
-    "controls": [
-      "Due date of {key}",
-      "Clear the due date of {key}"
-    ],
+    "controls": ["Due date of {key}", "Clear the due date of {key}"],
     "id": "due-date",
     "label": "Due date"
   },
   {
-    "controls": [
-      "Add one in Settings"
-    ],
+    "controls": ["Add one in Settings"],
     "id": "components",
     "label": "Components"
   },
   {
-    "controls": [
-      "#1051sjawhar/legion"
-    ],
+    "controls": ["#1051sjawhar/legion"],
     "id": "pull-requests",
     "label": "Pull requests"
   },
   {
-    "controls": [
-      "https://example.com/header-sidebar-notes"
-    ],
+    "controls": ["https://example.com/header-sidebar-notes"],
     "id": "links",
     "label": "Links"
   }
