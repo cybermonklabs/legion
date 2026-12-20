@@ -94,6 +94,22 @@ func r4PreparedRequirePrepared(t *testing.T, what, baseline, prepared string) {
 	}
 }
 
+// r4PreparedRequireExpected holds head to the prepared-value owner's contract: where raw is set,
+// the rehearsal's, B's value itself (r4RequireRaw, a converted value being a kept protection of
+// rule), and otherwise the enforcement build's, B's value with each lone CR written as LF
+// (r4PreparedRequirePrepared).
+func r4PreparedRequireExpected(t *testing.T, raw bool, rule, what, baseline, head string) {
+	t.Helper()
+	if !raw {
+		r4PreparedRequirePrepared(t, what, baseline, head)
+		return
+	}
+	if !r4PreparedHoldsLoneCR(baseline) {
+		t.Fatalf("%s: the baseline holds no lone carriage return, so the fixture did not reach the prepared-value owner (%s)", what, r4PreparedShape(baseline))
+	}
+	r4RequireRaw(t, what, rule, baseline, head)
+}
+
 func r4PreparedRequireSame(t *testing.T, what, baseline, other string) {
 	t.Helper()
 	if baseline != other {
@@ -788,6 +804,60 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 	}
 }
 
+// r4PreparedCompareFor compares a case's observations as h's mode asks: in the rehearsal, which
+// runs no W, B with the head holding B's bytes (r4PreparedCompareRaw), and otherwise as
+// r4PreparedCompare does.
+func r4PreparedCompareFor(t *testing.T, h *identifierRefusalsHarness, caseID string, w, wBase, b, head *r4Observation, wToB, bToH r4ComparisonConfig) {
+	t.Helper()
+	if r4ExpectsRaw(h) {
+		r4PreparedCompareRaw(t, caseID, b, head, bToH)
+		return
+	}
+	r4PreparedCompare(t, caseID, w, wBase, b, head, wToB, bToH)
+}
+
+// r4PreparedCompareWitnessedFor is r4PreparedCompareWitnessed as h's mode asks: in the rehearsal,
+// B with the head holding B's bytes under the values both derive from a witnessed operation bound
+// (identifierDerivedConfig, r4PreparedCompareRaw).
+func r4PreparedCompareWitnessedFor(t *testing.T, h *identifierRefusalsHarness, caseID string, w, wBase, b, head *r4Observation, wToB, bToH r4ComparisonConfig) {
+	t.Helper()
+	if r4ExpectsRaw(h) {
+		if b != nil {
+			identifierDerivedConfig(t, &bToH, b, head)
+		}
+		r4PreparedCompareRaw(t, caseID, b, head, bToH)
+		return
+	}
+	r4PreparedCompareWitnessed(t, caseID, w, wBase, b, head, wToB, bToH)
+}
+
+// r4PreparedCompareRaw compares the rehearsal head's observation with B's under bToH's bindings
+// and none of its R4 permissions (compareR4Raw): each difference is a kept protection.
+func r4PreparedCompareRaw(t *testing.T, caseID string, b, head *r4Observation, bToH r4ComparisonConfig) {
+	t.Helper()
+	identifierInventoryLabel(t, caseID)
+	if b == nil {
+		t.Fatalf("%s: the rehearsal compares the head with B, and B was not observed", caseID)
+	}
+	end := time.Now()
+	for _, obs := range []*r4Observation{b, head} {
+		if obs.Window.End.IsZero() {
+			obs.Window.End = end
+		}
+	}
+	if err := r4PreparedBindObservations(&bToH, b, head); err != nil {
+		t.Errorf("%s: B-to-%s generated identities do not pair one to one: %v", caseID, head.Role, err)
+	}
+	result := compareR4Raw(*b, *head, bToH)
+	for _, binding := range result.Bindings {
+		t.Logf("r4-binding case=%s comparison=B-to-%s path=%s kind=%s source=%s", caseID, head.Role, binding.Path, binding.Kind, binding.Source)
+	}
+	logR4ComparisonSummary(t, caseID, r4TripleComparisonResult{BToH: result})
+	if !result.Equal {
+		t.Errorf("%s: B-to-%s raw comparison failed:\n  %s", caseID, head.Role, strings.Join(result.Differences, "\n  "))
+	}
+}
+
 // r4PreparedRole names one program of the comparison: W, B, H or production's P.
 type r4PreparedRole struct {
 	Name  string
@@ -802,12 +872,14 @@ type r4PreparedRoles struct {
 	Head    r4PreparedRole
 }
 
+// r4PreparedRolesOf is the programs a case of h runs: W, B and H in complete mode, W and P in
+// production mode, and B and the rehearsal head, with no W, in the rehearsal.
 func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
-	roles := r4PreparedRoles{
-		Head:    r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head},
-		Warning: &r4PreparedRole{Name: "W", Input: h.Inputs.Warning},
+	roles := r4PreparedRoles{Head: r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head}}
+	if identifierRunsWarning(h) {
+		roles.Warning = &r4PreparedRole{Name: "W", Input: h.Inputs.Warning}
 	}
-	if h.Inputs.Mode == idRefModeComplete {
+	if identifierRunsBase(h) {
 		roles.Base = &r4PreparedRole{Name: "B", Input: h.Inputs.Base}
 	}
 	return roles
@@ -1035,6 +1107,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 // process with a GitHub App has read its rate counters as it starts (r4AwaitRateReading).
 func (s *r4PreparedStack) launch(t *testing.T) {
 	t.Helper()
+	identifierRehearsalCheckLaunch(t, s.Input)
 	natsURL := s.NATSURL
 	if s.noNATS {
 		natsURL = ""
@@ -1057,6 +1130,7 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	identifierRehearsalVerifyProcess(t, s.Input, proc, s.BinarySHA)
 	if app {
 		r4AwaitRateReading(t, s.Role, proc)
 	}

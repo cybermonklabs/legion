@@ -118,7 +118,7 @@ func identifierMainControlPartOf(id string) string {
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:        "r4",
-		Modes:       []string{idRefModeComplete, idRefModeProduction},
+		Modes:       []string{idRefModeComplete, idRefModeProduction, idRefModeRehearsal},
 		Implemented: true,
 		Run:         r4NativeRunR4Family,
 	})
@@ -339,10 +339,14 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, fa
 }
 
 // r4NativeEnsureWarningStack returns a shared isolated W stack for read/native observations
-// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Every
-// mode has one: production mode's W is the historical warning seed build, compared with P.
+// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Complete
+// and production mode have one: production mode's W is the historical warning seed build,
+// compared with P. The rehearsal runs no W, so it answers nil there.
 func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *identifierRoleStack {
 	t.Helper()
+	if !identifierRunsWarning(h) {
+		return nil
+	}
 	r4NativeWMu.Lock()
 	defer r4NativeWMu.Unlock()
 	if r4NativeWStack != nil && !r4NativeWStack.stopped {

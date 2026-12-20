@@ -108,6 +108,7 @@ const (
 	idRefModeComplete    = "complete"
 	idRefModeWarningOnly = "warning-only"
 	idRefModeProduction  = "production"
+	idRefModeRehearsal   = "rehearsal"
 
 	idRefCanonicalOrigin      = "https://a.example.test"
 	idRefCanonicalHost        = "a.example.test"
@@ -592,6 +593,7 @@ type identifierRoleInput struct {
 	ListenerBin    string
 	APIHostBin     string
 	SourceTree     identifierSourceTree
+	RehearsalImage *identifierRehearsalImage
 }
 
 type identifierSeedBuildInput struct {
@@ -625,9 +627,9 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		mode = idRefModeComplete
 	}
 	switch mode {
-	case idRefModeComplete, idRefModeWarningOnly, idRefModeProduction:
+	case idRefModeComplete, idRefModeWarningOnly, idRefModeProduction, idRefModeRehearsal:
 	default:
-		t.Fatalf("%s=%q is invalid; want %q, %q or %q", idRefModeEnv, mode, idRefModeComplete, idRefModeWarningOnly, idRefModeProduction)
+		t.Fatalf("%s=%q is invalid; want %q, %q, %q or %q", idRefModeEnv, mode, idRefModeComplete, idRefModeWarningOnly, idRefModeProduction, idRefModeRehearsal)
 	}
 
 	in := identifierRefusalsInputs{
@@ -693,6 +695,14 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
 		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "", idRefHistoricalBaseSeedTreeEnv)
 		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "", idRefHistoricalWarningSeedTreeEnv)
+	case idRefModeRehearsal:
+		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv, idRefBaseTreeEnv)
+		in.Head = loadRole(identifierRehearsalRoleName(), idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
+		in.Head.RehearsalImage = identifierRehearsalLoadImage(t, in.Head)
+		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
+		in.HistoricalBaseSeed = in.Base
+		// W only writes fixtures here; in.Warning stays empty, so no case compares W.
+		in.HistoricalWarningSeed = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, "", idRefWarningTreeEnv)
 	case idRefModeComplete:
 		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
 		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv, idRefBaseTreeEnv)
@@ -2494,6 +2504,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 // and front door. A process it replaces stays among the stack's processes (relaunched).
 func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	t.Helper()
+	identifierRehearsalCheckLaunch(t, s.Input)
 	env := s.dispatchEnv
 	if app {
 		env = maps.Clone(env)
@@ -2514,6 +2525,7 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	identifierRehearsalVerifyProcess(t, s.Input, proc, s.BinarySHA)
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)

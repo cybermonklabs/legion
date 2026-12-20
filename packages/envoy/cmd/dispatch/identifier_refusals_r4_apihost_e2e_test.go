@@ -1373,7 +1373,14 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	assertR4APIHostSeededClaimsPreserved(t, preStage.label+" post-write", pool, preStageSeeded)
 	preStage.stop(t)
 
-	wHost := startR4APIHostProcess(t, "W", h.Inputs.Warning, h.Rig, dbURL)
+	// The rehearsal runs no W: its historical warning build writes W's fixtures and answers nothing
+	// any comparison reads.
+	raw := r4ExpectsRaw(h)
+	wInput := h.Inputs.Warning
+	if !identifierRunsWarning(h) {
+		wInput = h.Inputs.HistoricalWarningSeed
+	}
+	wHost := startR4APIHostProcess(t, "W", wInput, h.Rig, dbURL)
 	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-prestage-upgrade", pool, preStageSeeded)
 	r4APIHostSeedSubset(t, wHost, pool, false, true, suiteName, variants, seeded)
 	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-W-writes-prestage-unchanged", pool, preStageSeeded)
@@ -1382,15 +1389,17 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 			t.Fatalf("%s: variant %s was not seeded", suiteName, variants[i].name)
 		}
 	}
-	wp := runR4APIHostPass(t, wHost, pool, suiteName, seeded)
-	verifyR4APIHostKeyLifecycle(t, wHost, pool, suiteName, seeded[0])
-	assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-lifecycle", pool, seeded)
+	if identifierRunsWarning(h) {
+		wp := runR4APIHostPass(t, wHost, pool, suiteName, seeded)
+		verifyR4APIHostKeyLifecycle(t, wHost, pool, suiteName, seeded[0])
+		assertR4APIHostSeededClaimsPreserved(t, wHost.label+" post-lifecycle", pool, seeded)
+		wPass = &wp
+		r4APIHostRequireUnsafeControls(t, "W", suiteName, seeded, wPass)
+	}
 	wHost.stop(t)
-	wPass = &wp
-	r4APIHostRequireUnsafeControls(t, "W", suiteName, seeded, wPass)
 
 	upgradedFrom := "W"
-	if h.Inputs.Mode == idRefModeComplete {
+	if identifierRunsBase(h) {
 		bHost := startR4APIHostProcess(t, "B", h.Inputs.Base, h.Rig, dbURL)
 		assertR4APIHostSeededClaimsPreserved(t, bHost.label+" post-W-upgrade", pool, seeded)
 		bp := runR4APIHostPass(t, bHost, pool, suiteName, seeded)
@@ -1398,17 +1407,41 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 		assertR4APIHostSeededClaimsPreserved(t, bHost.label+" post-lifecycle", pool, seeded)
 		bHost.stop(t)
 		bPass = &bp
-		r4APIHostRequireUnsafeControls(t, "B", suiteName, seeded, bPass)
+		// In the rehearsal B's answers are the head's expectation, not a control the head must refuse.
+		if !raw {
+			r4APIHostRequireUnsafeControls(t, "B", suiteName, seeded, bPass)
+		}
 		upgradedFrom = "B"
 	}
 
-	hHost := startR4APIHostProcess(t, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, dbURL)
+	var hHost *r4APIHostProcess
+	if raw {
+		hHost = identifierRehearsalAPIHostHead(t, h, dbURL)
+	} else {
+		hHost = startR4APIHostProcess(t, h.Inputs.Head.Role, h.Inputs.Head, h.Rig, dbURL)
+	}
 	assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-"+upgradedFrom+"-upgrade", pool, seeded)
 	hPass = runR4APIHostPass(t, hHost, pool, suiteName, seeded)
 	verifyR4APIHostKeyLifecycle(t, hHost, pool, suiteName, seeded[0])
 	assertR4APIHostSeededClaimsPreserved(t, hHost.label+" post-lifecycle", pool, seeded)
 	hAllLog = hHost.proc.Output.String()
 	hHost.stop(t)
+
+	if raw {
+		// The rehearsal holds the head to B's bytes (r4AssertRaw below) in place of the enforcement
+		// build's fresh-output, holder-words and stderr assertions, and its lone-CR answers must
+		// differ from those of the enforcing P's API-host harness on the same database.
+		pBin, pCommit := identifierRehearsalPAPIHost(t)
+		pHost := startR4APIHostProcessLabelled(t, "P", "API-host harness against "+pCommit, pBin, pCommit, h.Rig, dbURL)
+		pPass := runR4APIHostPass(t, pHost, pool, suiteName, seeded)
+		pHost.stop(t)
+		identifierRehearsalCompareAPIHostWithP(t, suiteName, seeded, hHost.commit, hPass, pCommit, pPass)
+		caseID := "claim-title/unconfigured/api-host/" + suiteName
+		_, bToHCfg := buildR4APIHostComparisonConfigs(seeded, *bPass, hPass)
+		r4AssertRaw(t, caseID, bPass.obs, hPass.obs, bToHCfg)
+		verifyR4APIHostComparatorCorruptions(t, suiteName, *bPass, hPass, fmt.Sprintf("%s/v1-post/nopref", variants[0].name))
+		return
+	}
 
 	for _, sc := range seeded {
 		v := sc.variant

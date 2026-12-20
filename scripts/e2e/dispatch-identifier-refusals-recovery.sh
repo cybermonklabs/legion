@@ -11,6 +11,8 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --selection-record <the record that selected the image, JSON>
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
   --head-commit <40-hex> [--role recovery|rehearsal]
+  [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex>
+   [--rehearsal-parts all|inventory]]   (with --role rehearsal, and only with it)
   --namespace <namespace> --node-selector <key=value>[,<key=value>...]
   [--label <key=value>]... [--annotation <key=value>]...
   --out gs://<bucket>/<prefix>
@@ -21,7 +23,8 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
 
 Runs TestIdentifierRefusalsRecoveryLive from the head checkout against the unmodified
 image's /usr/local/bin/envoy-dispatch, and fails unless every assertion, the running
-image binding and both evidence uploads pass.
+image binding and both evidence uploads pass. With --role rehearsal it also runs
+TestIdentifierRefusalsRehearsalLive inside a container of the image itself.
 USAGE
 }
 
@@ -205,12 +208,106 @@ harness_main() {
     }
   '
   say "every recovery assertion passed"
+  if [ "$RECOVERY_ROLE" = rehearsal ]; then
+    rehearse
+  fi
   exercise_passed=1
+}
+
+# The rehearsal half of harness_main, also passed as text: it builds what the drive runs beside
+# the image, hands the image's container the start, and judges the drive's record.
+rehearse() {
+  local rc log=/work/rehearsal/go-test.log missing build
+  mkdir -p /work/rehearsal/out /work/rehearsal/home /work/rehearsal/tmp /work/tools
+  say "rehearsal: fetching B $BASE_COMMIT, the image's source $RECOVERY_COMMIT, the enforcement commit $ENFORCEMENT_COMMIT and the pre-first-stage seed $PRESTAGE_COMMIT"
+  fetch_source "$BASE_COMMIT" /work/base
+  fetch_source "$RECOVERY_COMMIT" /work/image-src
+  fetch_source "$ENFORCEMENT_COMMIT" /work/enforcement
+  fetch_source "$PRESTAGE_COMMIT" /work/prestage
+  fetch_source "$P_COMMIT" /work/p
+  say "rehearsal: building B, the listeners of B and W, the pre-first-stage seed, the issuer and the test binary"
+  build() {
+    local tree=$1 commit=$2 out=$3 pkg=$4
+    go -C "$tree/packages/envoy" build \
+      -ldflags "-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit" \
+      -o "$out" "$pkg" > "/work/out/build-${out##*/}.log" 2>&1
+  }
+  build /work/base "$BASE_COMMIT" /work/bin-b ./cmd/dispatch
+  build /work/base "$BASE_COMMIT" /work/bin-b-listener ./cmd/listener
+  build /work/warning "$WARNING_COMMIT" /work/bin-w-listener ./cmd/listener
+  build /work/prestage "$PRESTAGE_COMMIT" /work/bin-prestage ./cmd/dispatch
+  go -C /work/head/packages/envoy build -o /work/bin-issuer ./cmd/dev-oidc-issuer > /work/out/build-issuer.log 2>&1
+  # The nil-Envoy claim cases' API-host harness, built unchanged from each role's own tree as the
+  # main harness's prepare_apihost builds it, then removed from the tree.
+  build_apihost() {
+    local tree=$1 commit=$2 out=$3 src=/work/head/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt pkg
+    if [ -d "$tree/packages/envoy/internal/dispatch/store/peoplestore" ] && [ -d "$tree/packages/envoy/poolguard" ]; then
+      src=${src%main.go.txt}main_peoplestore.go.txt
+    fi
+    pkg=$(mktemp -d "$tree/packages/envoy/cmd/apihost-harness-XXXXXXXX")
+    cp "$src" "$pkg/main.go"
+    build "$tree" "$commit" "$out" "./cmd/${pkg##*/}"
+    rm -rf "$pkg"
+    sha256sum "$src" > "$out.harness-source.sha256"
+  }
+  build_apihost /work/base "$BASE_COMMIT" /work/bin-b-apihost
+  build_apihost /work/image-src "$RECOVERY_COMMIT" /work/bin-image-apihost
+  build_apihost /work/p "$P_COMMIT" /work/bin-p-apihost
+  go -C /work/head/packages/envoy test -c -tags e2e -o /work/rehearsal/dispatch.test ./cmd/dispatch > /work/out/build-rehearsal-test.log 2>&1
+  for tree in /work/base /work/image-src /work/warning; do
+    (cd "$tree" && bun install --frozen-lockfile) > "/work/out/bun-install-${tree##*/}.log" 2>&1
+  done
+  cp "$(command -v bun)" /work/tools/bun
+  sha256sum /work/bin-b /work/bin-b-listener /work/bin-w-listener /work/bin-prestage /work/bin-issuer /work/rehearsal/dispatch.test \
+    > /work/out/rehearsal-binaries.sha256
+  printf '%s' "$REHEARSAL_HISTORY" > /work/rehearsal/history.json
+  touch /coord/rehearsal-start
+  say "rehearsal: the image's own container runs the drive (provisional until the launcher reads its imageID)"
+  until [ -f /coord/rehearsal.rc ]; do sleep 5; done
+  rc=$(cat /coord/rehearsal.rc)
+  cp -r /work/rehearsal/out /work/out/rehearsal
+  cp /work/rehearsal/image-binding.json "$log" /work/out/rehearsal/ 2> /dev/null || true
+  while IFS= read -r line; do say "rehearsal: $line"; done < "$log"
+  [ "$rc" = 0 ] || { say "rehearsal: the drive exited $rc"; exit 1; }
+  missing=$(go_tests_passed "$log" TestIdentifierRefusalsRehearsalLive $REHEARSAL_CONTROLS) ||
+    { say "rehearsal: no --- PASS line for $missing"; exit 1; }
+  if grep -Eq -- '^[[:space:]]*--- (FAIL|SKIP):|^FAIL([[:space:]]|$)' "$log"; then
+    say "rehearsal: the drive printed a FAIL or SKIP line"
+    exit 1
+  fi
+  bun -e '
+    const report = await Bun.file("/work/rehearsal/out/rehearsal-report.json").json();
+    const inventory = await Bun.file("/work/head/packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json").json();
+    const e = process.env;
+    const rows = inventory.entries.filter(entry => entry.class === "refuses" && !entry.unreachable);
+    const image = report.image ?? {};
+    const problems = [];
+    if (report.passed !== true || report.source_only !== false || report.role !== "Rehearsal") problems.push("the report did not pass as the image role");
+    if (image.image !== e.RECOVERY_IMAGE || image.platform_digest !== e.RECOVERY_IMAGE.split("@")[1] ||
+        image.index_digest !== e.RECOVERY_INDEX_DIGEST || image.source_commit !== e.RECOVERY_COMMIT ||
+        image.container !== "rehearsal" || image.pod_uid !== e.POD_UID) problems.push("the image binding is not the run's");
+    if (report.history?.b_commit !== e.BASE_COMMIT || report.history?.image_commit !== e.RECOVERY_COMMIT) problems.push("the history is not the run's");
+    if (report.rows?.length !== rows.length || report.rows.some(row => row.verdict !== "pass")) problems.push("a refusal row did not run or pass");
+    if (!Array.isArray(report.kept_code?.kept_code) || !Array.isArray(report.kept_code?.later_writes)) problems.push("the kept-code record is missing");
+    if ((report.problems ?? []).length !== 0) problems.push("the report names problems");
+    const glob = new Bun.Glob("processes/*.json");
+    let processes = 0;
+    for await (const name of glob.scan("/work/rehearsal/out")) {
+      const record = await Bun.file(`/work/rehearsal/out/${name}`).json();
+      if (record.executable !== "/usr/local/bin/envoy-dispatch" || !/^[0-9a-f]{64}$/.test(record.executable_sha256)) problems.push(`${name} ran another executable`);
+      processes++;
+    }
+    if (processes === 0) problems.push("no image process was recorded");
+    if (problems.length) throw new Error(problems.join("; "));
+  '
+  say "rehearsal: every drive assertion passed in the image's container; the launcher binds its imageID"
 }
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
 selection_record='' selection_record_sha256=''
 head_commit='' role=recovery namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
+base_commit='' enforcement_commit='' target_commit='' p_commit='' rehearsal_parts=''
+prestage_commit=02efb736c39624d5fc8333c724dfe20a36082655
 harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d'
 go_image='ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb'
 postgres_image='ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7'
@@ -233,6 +330,11 @@ while [ "$#" -gt 0 ]; do
     --selection-record) selection_record=$val ;;
     --index-manifest) index_manifest=$val ;;
     --head-commit) head_commit=$val ;;
+    --base-commit) base_commit=$val ;;
+    --enforcement-commit) enforcement_commit=$val ;;
+    --target-commit) target_commit=$val ;;
+    --rehearsal-parts) rehearsal_parts=$val ;;
+    --p-commit) p_commit=$val ;;
     --role) role=$val ;;
     --namespace) namespace=$val ;;
     --kubeconfig) kubeconfig=$val ;;
@@ -249,8 +351,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$role" in
-  recovery) ;;
-  rehearsal) notice='recovery route rehearsed, not actual future image proved' ;;
+  recovery)
+    [ -z "$base_commit$enforcement_commit$target_commit$p_commit$rehearsal_parts" ] ||
+      refuse "--base-commit, --enforcement-commit, --target-commit, --p-commit and --rehearsal-parts go with --role rehearsal alone"
+    ;;
+  rehearsal)
+    notice='recovery route rehearsed, not actual future image proved'
+    rehearsal_parts=${rehearsal_parts:-all}
+    case "$rehearsal_parts" in
+      all) ;;
+      inventory) notice="$notice; NON-PROOF: --rehearsal-parts inventory runs no R4 case" ;;
+      *) refuse "--rehearsal-parts must be all or inventory" ;;
+    esac
+    ;;
   *) refuse "--role must be recovery or rehearsal" ;;
 esac
 set -e
@@ -267,6 +380,11 @@ for image in "$recovery_image" "$harness_image" "$go_image" "$postgres_image"; d
 done
 [[ $recovery_commit =~ $commit_re ]] || refuse "--recovery-commit must be a 40-char lowercase hex SHA"
 [[ $head_commit =~ $commit_re ]] || refuse "--head-commit must be a 40-char lowercase hex SHA"
+if [ "$role" = rehearsal ]; then
+  for pair in "--base-commit:$base_commit" "--enforcement-commit:$enforcement_commit" "--target-commit:$target_commit" "--p-commit:$p_commit"; do
+    [[ ${pair#*:} =~ $commit_re ]] || refuse "${pair%%:*} must be a 40-char lowercase hex SHA with --role rehearsal"
+  done
+fi
 if [ -n "$recovery_index_digest" ]; then
   [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "--recovery-index-digest must be sha256:<64 hex>"
   [ -r "$index_manifest" ] || refuse "--recovery-index-digest needs --index-manifest naming the index bytes"
@@ -421,13 +539,56 @@ print(hashlib.sha256(raw).hexdigest())
 PY
 )
 
+# The history the rehearsal judges each row and later write by: every first-parent commit after B
+# up to the target main T but the enforcement commit, and the commits from T to the image's source
+# that revert it, each with the files it changed.
+rehearsal_history='' rehearsal_history_sha256=''
+if [ "$role" = rehearsal ]; then
+  for pair in "--base-commit:$base_commit" "--enforcement-commit:$enforcement_commit" "--target-commit:$target_commit" "--p-commit:$p_commit" "pre-first-stage seed:$prestage_commit" "warning release:$warning_commit"; do
+    have_commit "${pair%%:*}" "${pair#*:}"
+  done
+  rehearsal_history=$(python3 - "$repo_root" "$base_commit" "$enforcement_commit" "$target_commit" "$recovery_commit" "$prestage_commit" "$warning_commit" <<'PY'
+import json, subprocess, sys
+
+repo, base, enforcement, target, image, prestage, warning = sys.argv[1:]
+def git(*args, check=True):
+    return subprocess.run(['git', '-C', repo, *args], check=check, capture_output=True, text=True)
+def need(ok, why):
+    if not ok:
+        sys.exit(f'dispatch-identifier-refusals-recovery: {why}')
+def ancestor(older, newer):
+    return git('merge-base', '--is-ancestor', older, newer, check=False).returncode == 0
+need(ancestor(base, target), f'--base-commit {base} is not an ancestor of --target-commit {target}')
+need(ancestor(target, image), f'--target-commit {target} is not an ancestor of the image source --recovery-commit {image}')
+def commits(older, newer, skip=()):
+    out = []
+    for commit in git('rev-list', '--first-parent', f'{older}..{newer}').stdout.split():
+        if commit in skip:
+            continue
+        files = git('diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--first-parent', commit).stdout.split('\n')
+        out.append({'commit': commit, 'subject': git('log', '-1', '--format=%s', commit).stdout.strip(),
+                    'files': sorted({path for path in files if path})})
+    return out
+tree = lambda commit: git('rev-parse', f'{commit}^{{tree}}').stdout.strip()
+print(json.dumps({'b_commit': base, 'enforcement_commit': enforcement, 't_commit': target, 'image_commit': image,
+                  'changes': commits(base, target, skip={enforcement}), 'resolution': commits(target, image),
+                  'trees': {'b': tree(base), 'enforcement': tree(enforcement), 'image': tree(image),
+                            'prestage': tree(prestage), 'warning': tree(warning)}}))
+PY
+)
+  printf '%s\n' "$rehearsal_history" > "$work/rehearsal-history.json"
+  rehearsal_history_sha256=$(sha256sum "$work/rehearsal-history.json" | cut -d ' ' -f 1)
+fi
+
 export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
 export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice SELECTION_RECORD_SHA256=$selection_record_sha256
 export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
 export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
+export BASE_COMMIT=$base_commit ENFORCEMENT_COMMIT=$enforcement_commit TARGET_COMMIT=$target_commit PRESTAGE_COMMIT=$prestage_commit P_COMMIT=$p_commit
+export REHEARSAL_PARTS=$rehearsal_parts REHEARSAL_HISTORY=$rehearsal_history REHEARSAL_HISTORY_SHA256=$rehearsal_history_sha256
 IMAGE_EVIDENCE=$(cat "$work/image-evidence.json")
 MEMBERSHIP_EVIDENCE=$(cat "$work/index-membership.json")
-HARNESS_COMMAND="$(declare -f harness_main)"$'\nharness_main\n'
+HARNESS_COMMAND="$(declare -f harness_main rehearse)"$'\nharness_main\n'
 LABELS_JSON=$(jq -cn '$ARGS.positional' --args ${labels[@]+"${labels[@]}"})
 ANNOTATIONS_JSON=$(jq -cn '$ARGS.positional' --args ${annotations[@]+"${annotations[@]}"})
 export IMAGE_EVIDENCE MEMBERSHIP_EVIDENCE HARNESS_COMMAND LABELS_JSON ANNOTATIONS_JSON
@@ -522,6 +683,10 @@ inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY
                                     'SELECTION_RECORD_SHA256', 'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
                                     'HARNESS_IMAGE', 'GO_IMAGE', 'POSTGRES_IMAGE', 'POSTGRES_COMMAND')}
 inputs['derived_migrations'] = json.loads((p / 'derived-migrations.json').read_text())
+rehearsal = e['RECOVERY_ROLE'] == 'rehearsal'
+if rehearsal:
+    inputs.update({k.lower(): e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'TARGET_COMMIT', 'PRESTAGE_COMMIT',
+                                             'P_COMMIT', 'REHEARSAL_PARTS', 'REHEARSAL_HISTORY_SHA256')})
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 env = {k: e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
                          'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
@@ -530,12 +695,69 @@ env.update({'SELECTION_RECORD': (p / 'selection-record.json').read_bytes().decod
             'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
             'HOME': '/work/home', 'TMPDIR': '/work/tmp', 'GOCACHE': '/work/gocache', 'GOMODCACHE': '/work/gomod',
             'CGO_ENABLED': '0'})
+pod_uid = {'name': 'POD_UID', 'valueFrom': {'fieldRef': {'apiVersion': 'v1', 'fieldPath': 'metadata.uid'}}}
+rehearsal_controls = ['TestIdentifierRehearsalRequestVariantsKeepCRLF', 'TestIdentifierRehearsalAnswersKeepBsOwnRefusals',
+                      'TestIdentifierRehearsalCodeCensusNamesEachKeptCall', 'TestIdentifierRehearsalImageBindingRefusesSourceFallback',
+                      'TestIdentifierRehearsalLaterWritesAreFunctionsNeitherTreeHolds', 'TestIdentifierRehearsalDefaultEnvoyIsReadFromTheTree']
+containers = []
+if rehearsal:
+    env.update({k: e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'PRESTAGE_COMMIT', 'P_COMMIT', 'REHEARSAL_HISTORY')})
+    env['REHEARSAL_CONTROLS'] = ' '.join(rehearsal_controls)
+    trees = json.loads(e['REHEARSAL_HISTORY'])['trees']
+    cli = '/packages/envoy-client/bin/dispatch.ts'
+    prefix = 'IDENTIFIER_REFUSALS_E2E_'
+    drive = {
+        'DISPATCH_TEST_DATABASE_URL': 'postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable',
+        prefix + 'MODE': 'rehearsal', prefix + 'EVIDENCE_DIR': '/work/rehearsal/out/harness', prefix + 'ISSUER_BIN': '/work/bin-issuer',
+        prefix + 'BASE_BIN': '/work/bin-b', prefix + 'BASE_COMMIT': e['BASE_COMMIT'], prefix + 'BASE_CLI': '/work/base' + cli,
+        prefix + 'BASE_LISTENER_BIN': '/work/bin-b-listener', prefix + 'B_APIHOST_BIN': '/work/bin-b-apihost',
+        prefix + 'BASE_TREE': '/work/base', prefix + 'BASE_TREE_ID': trees['b'],
+        # The image's own executables, which the test starts as its children inside this container.
+        prefix + 'DISPATCH_BIN': '/usr/local/bin/envoy-dispatch', prefix + 'DISPATCH_COMMIT': e['RECOVERY_COMMIT'],
+        prefix + 'DISPATCH_CLI': '/work/image-src' + cli, prefix + 'LISTENER_BIN': '/usr/local/bin/envoy-listener',
+        prefix + 'H_APIHOST_BIN': '/work/bin-image-apihost', prefix + 'HEAD_TREE': '/work/image-src', prefix + 'HEAD_TREE_ID': trees['image'],
+        prefix + 'WARNING_BIN': '/work/bin-w', prefix + 'WARNING_COMMIT': e['WARNING_COMMIT'], prefix + 'WARNING_CLI': '/work/warning' + cli,
+        prefix + 'WARNING_LISTENER_BIN': '/work/bin-w-listener', prefix + 'WARNING_TREE': '/work/warning', prefix + 'WARNING_TREE_ID': trees['warning'],
+        prefix + 'PRESTAGE_SEED_BIN': '/work/bin-prestage', prefix + 'PRESTAGE_SEED_COMMIT': e['PRESTAGE_COMMIT'],
+        prefix + 'PRESTAGE_SEED_TREE': '/work/prestage', prefix + 'PRESTAGE_SEED_TREE_ID': trees['prestage'],
+        'IDENTIFIER_REFUSALS_RECOVERY_IMAGE': e['RECOVERY_IMAGE'], 'IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST': e['RECOVERY_INDEX_DIGEST'],
+        'IDENTIFIER_REFUSALS_REHEARSAL_IMAGE_BINDING': '/work/rehearsal/image-binding.json',
+        'IDENTIFIER_REFUSALS_REHEARSAL_EVIDENCE_DIR': '/work/rehearsal/out', 'IDENTIFIER_REFUSALS_REHEARSAL_HISTORY': '/work/rehearsal/history.json',
+        'IDENTIFIER_REFUSALS_REHEARSAL_H_TREE': '/work/enforcement', 'IDENTIFIER_REFUSALS_REHEARSAL_PARTS': e['REHEARSAL_PARTS'],
+        # The enforcing P's API-host harness, whose lone-CR claim answers the rehearsal's must differ from.
+        'IDENTIFIER_REFUSALS_REHEARSAL_P_APIHOST_BIN': '/work/bin-p-apihost', 'IDENTIFIER_REFUSALS_REHEARSAL_P_COMMIT': e['P_COMMIT'],
+        'REHEARSAL_RUN': '^(TestIdentifierRefusalsRehearsalLive|' + '|'.join(rehearsal_controls) + ')$',
+        'HOME': '/work/rehearsal/home', 'TMPDIR': '/work/rehearsal/tmp', 'GOCACHE': '/work/gocache', 'GOMODCACHE': '/work/gomod',
+        'PATH': '/work/tools:/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin', 'CGO_ENABLED': '0',
+    }
+    # The image's container runs the test binary the harness compiled, so each Dispatch process of
+    # the rehearsal role is the image's own executable, a child the test reads through /proc. Its
+    # binding names the image, its digests, its source, this container and the pod.
+    drive_script = r'''set -eu
+until [ -f /coord/rehearsal-start ]; do
+  if [ -f /coord/done ]; then exit 0; fi
+  sleep 2
+done
+printf '{"image":"%s","platform_digest":"%s","index_digest":"%s","source_commit":"%s","container":"rehearsal","pod_uid":"%s"}\n' \
+  "$IDENTIFIER_REFUSALS_RECOVERY_IMAGE" "${IDENTIFIER_REFUSALS_RECOVERY_IMAGE##*@}" "$IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST" \
+  "$IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT" "$POD_UID" > /work/rehearsal/image-binding.json
+cd /work/head/packages/envoy/cmd/dispatch
+rc=0
+/work/rehearsal/dispatch.test -test.run "$REHEARSAL_RUN" -test.count=1 -test.v -test.timeout=10h > /work/rehearsal/go-test.log 2>&1 || rc=$?
+printf '%s\n' "$rc" > /coord/rehearsal.rc.tmp
+mv /coord/rehearsal.rc.tmp /coord/rehearsal.rc
+'''
+    containers.append({'name': 'rehearsal', 'image': e['RECOVERY_IMAGE'],
+                       'securityContext': dict(security, runAsNonRoot=True, runAsUser=1000, runAsGroup=1000),
+                       'env': [{'name': k, 'value': v} for k, v in drive.items()] + [pod_uid],
+                       'volumeMounts': [mount('work', '/work'), mount('toolchain', '/toolchain'), mount('coord', '/coord')],
+                       'command': ['/bin/sh', '-c', drive_script], 'resources': resources('3', '6', '8Gi', '4Gi')})
 pod = {
     'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
     'runtimeClassName': 'gvisor', 'activeDeadlineSeconds': int(e['DEADLINE']), 'terminationGracePeriodSeconds': 30,
     'nodeSelector': pairs(e['NODE_SELECTOR'].split(','), '--node-selector pair'),
     'volumes': [
-        {'name': 'work', 'emptyDir': {'sizeLimit': '8Gi'}},
+        {'name': 'work', 'emptyDir': {'sizeLimit': '28Gi' if rehearsal else '8Gi'}},
         {'name': 'toolchain', 'emptyDir': {'sizeLimit': '2Gi'}},
         {'name': 'pgdata', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '2Gi'}},
         {'name': 'pgshm', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Gi'}},
@@ -557,10 +779,10 @@ pod = {
     'containers': [
         {'name': 'harness', 'image': e['HARNESS_IMAGE'],
          'securityContext': dict(security, runAsNonRoot=True, runAsUser=1000, runAsGroup=1000),
-         'env': [{'name': k, 'value': v} for k, v in env.items()],
+         'env': [{'name': k, 'value': v} for k, v in env.items()] + [pod_uid],
          'volumeMounts': [mount('work', '/work'), mount('toolchain', '/toolchain'), mount('coord', '/coord')],
-         'command': ['/bin/bash', '-c', e['HARNESS_COMMAND']], 'resources': resources('4', '6', '6Gi', '8Gi')},
-    ],
+         'command': ['/bin/bash', '-c', e['HARNESS_COMMAND']], 'resources': resources('4', '6', '6Gi', '28Gi' if rehearsal else '8Gi')},
+    ] + containers,
 }
 job = {
     'apiVersion': 'batch/v1', 'kind': 'Job',
@@ -632,4 +854,20 @@ case " $condition " in
   *" Complete "*) ;;
   *) refuse "Job conditions: ${condition:-none} at the launcher's deadline" ;;
 esac
+# The drive's results are provisional until the image its container ran is read here: no process
+# in the pod can read the pod's status.
+if [ "$role" = rehearsal ]; then
+  "${worker[@]}" get pods -l "batch.kubernetes.io/job-name=$job_name" -o json > "$work/rehearsal-pod.json" 2>> "$work/pods-read.stderr" ||
+    refuse "the rehearsal container's status could not be read, so its drive stays unbound to the image"
+  rehearsal_image_id=$(jq -r '.items[0].status.containerStatuses[]? | select(.name == "rehearsal") | .imageID // empty' "$work/rehearsal-pod.json")
+  rehearsal_pod_uid=$(jq -r '.items[0].metadata.uid // empty' "$work/rehearsal-pod.json")
+  rehearsal_digest=${rehearsal_image_id##*@}
+  if [ -z "$rehearsal_image_id" ]; then
+    refuse "the rehearsal container reports no imageID, so its drive stays unbound to the image"
+  elif [ "$rehearsal_digest" != "${recovery_image##*@}" ] && { [ -z "$recovery_index_digest" ] || [ "$rehearsal_digest" != "$recovery_index_digest" ]; }; then
+    refuse "the rehearsal container ran imageID $rehearsal_image_id, neither $recovery_image nor its verified signed index"
+  fi
+  printf 'container=rehearsal pod_uid=%s image_id=%s\n' "$rehearsal_pod_uid" "$rehearsal_image_id" > "$work/rehearsal-image-id.txt"
+  say "verified the rehearsal drive ran in imageID=$rehearsal_image_id (pod $rehearsal_pod_uid)"
+fi
 run_end

@@ -396,7 +396,7 @@ const r4NativeOnePassInterval = "24h"
 // moves the runs backfill rows it left (identifierPassScopes.Backfills). A restarted process's
 // at-start pass skips a served lease period without reading GitHub, so the served period is
 // forgotten first.
-func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4NativeGitHubStandIn, role string) *identifierPassRecord {
+func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4NativeGitHubStandIn, raw bool, role string) *identifierPassRecord {
 	t.Helper()
 	s := eph.Stack
 	var record *identifierPassRecord
@@ -418,7 +418,7 @@ func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4Nati
 			t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
 		}
 		eph.env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-		record = identifierReconcilePassStart(t, s, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
+		record = identifierReconcilePassStart(t, s, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(raw, role), Backfills: true}, gh)
 	})
 	record.launched(s)
 	return record
@@ -433,12 +433,13 @@ func r4NativeAwaitPassEnd(t *testing.T, s *identifierRoleStack) {
 	})
 }
 
-// r4NativeShownWorkflowPath is how role's program names a workflow path in a diagnostic: H names a
-// path that holds a lone CR by its placeholder words (delivery/github_runs.go shownWorkflowPath),
-// and W and B name the path itself.
-func r4NativeShownWorkflowPath(role string) func(string) string {
+// r4NativeShownWorkflowPath is how role's program names a workflow path in a diagnostic: the
+// enforcement head names a path that holds a lone CR by its placeholder words
+// (delivery/github_runs.go shownWorkflowPath), and W, B and, under raw, the rehearsal head, which
+// keeps B's raw values, name the path itself.
+func r4NativeShownWorkflowPath(raw bool, role string) func(string) string {
 	return func(path string) string {
-		if role == "H" && r4NativeHoldsLoneCR(path) {
+		if role == "H" && !raw && r4NativeHoldsLoneCR(path) {
 			return r4NativeLoneCRPathWords
 		}
 		return path
@@ -1260,6 +1261,8 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		listings     []string
 	}
 
+	raw := r4ExpectsRaw(h)
+
 	driveMode := func(t *testing.T, role string, input identifierRoleInput, mode wfMode) wfObs {
 		t.Helper()
 		start := time.Now()
@@ -1295,7 +1298,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s %s seed lone-CR %s: %v", role, mode.name, col, err)
 		}
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" "+mode.name+" reconcile pass")
-		pass := r4NativeReconcilePass(t, eph, gh, role)
+		pass := r4NativeReconcilePass(t, eph, gh, raw, role)
 
 		var lastErr string
 		r4NativeWaitUntil(t, 25*time.Second, role+" delivery_settings.last_error populated for "+mode.name, func() bool {
@@ -1465,11 +1468,14 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
-			wObs := driveMode(t, "W", h.Inputs.Warning, mode)
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bObs *wfObs
-			left := &wObs
-			if h.Inputs.Mode == idRefModeComplete {
+			var wObs, bObs *wfObs
+			var left *wfObs
+			if identifierRunsWarning(h) {
+				w := driveMode(t, "W", h.Inputs.Warning, mode)
+				wObs, left = &w, &w
+			}
+			if identifierRunsBase(h) {
 				b := driveMode(t, "B", h.Inputs.Base, mode)
 				if !strings.Contains(b.lastErr, leftTok) && !strings.Contains(b.lastErr, rightTok) {
 					t.Errorf("B %s: expected baseline last_error to name raw/escaped lone-CR workflow path", mode.name)
@@ -1478,20 +1484,27 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			}
 			hObs := driveMode(t, "H", h.Inputs.Head, mode)
 
-			for _, wantTok := range mode.wantBounded {
-				if !strings.Contains(hObs.lastErr, wantTok) {
-					t.Errorf("H %s: delivery_settings.last_error missing bounded view token %q", mode.name, wantTok)
+			if raw {
+				r4NativeRequireRawText(t, "H "+mode.name+" delivery_settings.last_error", "D14", left.lastErr, hObs.lastErr, leftTok, rightTok, r4NativeLoneCRPathWords)
+				if mode.wantCause {
+					r4NativeRequireRawText(t, "H "+mode.name+" github_read_attempts.cause", "D14", left.cause, hObs.cause, leftTok, rightTok, r4NativeLoneCRPathWords)
 				}
-			}
-			if strings.Contains(hObs.lastErr, leftTok) || strings.Contains(hObs.lastErr, rightTok) || r4NativeHoldsLoneCR(hObs.lastErr) {
-				t.Errorf("H %s: delivery_settings.last_error leaked lone-CR workflow path token", mode.name)
-			}
-			if mode.wantCause {
-				if strings.Contains(hObs.cause, leftTok) || strings.Contains(hObs.cause, rightTok) || r4NativeHoldsLoneCR(hObs.cause) {
-					t.Errorf("H %s: github_read_attempts.cause leaked lone-CR workflow path token", mode.name)
+			} else {
+				for _, wantTok := range mode.wantBounded {
+					if !strings.Contains(hObs.lastErr, wantTok) {
+						t.Errorf("H %s: delivery_settings.last_error missing bounded view token %q", mode.name, wantTok)
+					}
 				}
-				if !strings.Contains(hObs.cause, r4NativeLoneCRPathWords) {
-					t.Errorf("H %s: github_read_attempts.cause missing LoneCRPathWords", mode.name)
+				if strings.Contains(hObs.lastErr, leftTok) || strings.Contains(hObs.lastErr, rightTok) || r4NativeHoldsLoneCR(hObs.lastErr) {
+					t.Errorf("H %s: delivery_settings.last_error leaked lone-CR workflow path token", mode.name)
+				}
+				if mode.wantCause {
+					if strings.Contains(hObs.cause, leftTok) || strings.Contains(hObs.cause, rightTok) || r4NativeHoldsLoneCR(hObs.cause) {
+						t.Errorf("H %s: github_read_attempts.cause leaked lone-CR workflow path token", mode.name)
+					}
+					if !strings.Contains(hObs.cause, r4NativeLoneCRPathWords) {
+						t.Errorf("H %s: github_read_attempts.cause missing LoneCRPathWords", mode.name)
+					}
 				}
 			}
 
@@ -1527,10 +1540,17 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 				r4NativeWorkflowViewControls(t, "r4/github/workflow/"+mode.name+"/"+row.Key, wfCR, repo, windowCap, row.Columns["text"].(string))
 			}
 			wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms}
-			var bCmp *r4Observation
-			sides := []wfObs{wObs, hObs}
+			var wCmp, bCmp *r4Observation
+			var sides []wfObs
+			if wObs != nil {
+				wCmp = &wObs.obs
+				sides = append(sides, *wObs)
+			}
+			sides = append(sides, hObs)
 			if bObs != nil {
-				r4NativePassLogRowsConfig(&wToB, &wObs.obs, &bObs.obs, wObs.pass, bObs.pass, nil)
+				if wObs != nil {
+					r4NativePassLogRowsConfig(&wToB, &wObs.obs, &bObs.obs, wObs.pass, bObs.pass, nil)
+				}
 				bCmp = &bObs.obs
 				sides = append(sides, *bObs)
 			}
@@ -1542,7 +1562,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 				return check
 			})
 			r4NativePermitWindowCopies(&bToH, left.obs, hObs.obs)
-			r4NativeAssertCompareTripleWitnessed(t, "r4/github/workflow/"+mode.name, &wObs.obs, bCmp, hObs.obs, wToB, bToH)
+			r4NativeAssertHeadWitnessed(t, raw, "r4/github/workflow/"+mode.name, wCmp, bCmp, hObs.obs, wToB, bToH)
 			if mode.name == "window-result-cap" {
 				for _, side := range sides {
 					if side.pass != nil {
@@ -1552,7 +1572,9 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			}
 
 			tokens := []identifierSideTokenPair{{FieldID: "workflow_path", Left: leftTok, Right: rightTok}}
-			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/healthz", hObs.healthzAns.body, hObs.healthzAns.header, hObs.allLogs, tokens, nil)
+			r4NativeAssertShown(t, raw, "r4/github/workflow/"+mode.name+"/healthz", "D14",
+				r4NativeShown{body: left.healthzAns.body, header: left.healthzAns.header, lines: left.allLogs},
+				r4NativeShown{body: hObs.healthzAns.body, header: hObs.healthzAns.header, lines: hObs.allLogs}, tokens, nil)
 		})
 	}
 }
@@ -1573,6 +1595,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		obs      r4Observation
 		pass     *identifierPassRecord
 	}
+	raw := r4ExpectsRaw(h)
 	drive := func(t *testing.T, role string, input identifierRoleInput) bfObs {
 		t.Helper()
 		start := time.Now()
@@ -1612,7 +1635,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 			t.Fatalf("%s seed lone-CR deploy_workflow_path for backfill: %v", role, err)
 		}
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" backfill reconcile pass")
-		pass := r4NativeReconcilePass(t, eph, gh, role)
+		pass := r4NativeReconcilePass(t, eph, gh, raw, role)
 
 		var warnLine string
 		r4NativeWaitUntil(t, 25*time.Second, role+" backfill window warning logged", func() bool {
@@ -1688,16 +1711,21 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		return bfObs{warnLine: warnLine, allLogs: lines, obs: obs, pass: pass}
 	}
 
-	wOut := drive(t, "W", h.Inputs.Warning)
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	var bOut *bfObs
-	left := &wOut
-	if h.Inputs.Mode == idRefModeComplete {
+	var wOut, bOut *bfObs
+	var left *bfObs
+	if identifierRunsWarning(h) {
+		w := drive(t, "W", h.Inputs.Warning)
+		wOut, left = &w, &w
+	}
+	if identifierRunsBase(h) {
 		b := drive(t, "B", h.Inputs.Base)
 		bOut, left = &b, &b
 	}
 	hOut := drive(t, "H", h.Inputs.Head)
-	if !strings.Contains(hOut.warnLine, r4NativeLoneCRPathWords) {
+	if raw {
+		r4NativeRequireRawText(t, "H backfill window WARN line", "D14", left.warnLine, hOut.warnLine, leftTok, rightTok, r4NativeLoneCRPathWords)
+	} else if !strings.Contains(hOut.warnLine, r4NativeLoneCRPathWords) {
 		t.Errorf("H backfill window WARN line missing LoneCRPathWords")
 	}
 	r4NativeWorkflowViewControls(t, "r4/github/workflow/backfill", wfCR, repo, false,
@@ -1712,10 +1740,15 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		}
 	}
 	var wToB r4ComparisonConfig
-	var bCmp *r4Observation
+	var wCmp, bCmp *r4Observation
+	if wOut != nil {
+		wCmp = &wOut.obs
+	}
 	if bOut != nil {
-		wToB = r4ComparisonConfig{TableTimestamps: bounds(wOut.pass, bOut.pass)}
-		r4NativePassLogRowsConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, nil)
+		if wOut != nil {
+			wToB = r4ComparisonConfig{TableTimestamps: bounds(wOut.pass, bOut.pass)}
+			r4NativePassLogRowsConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, nil)
+		}
 		bCmp = &bOut.obs
 	}
 	bToH := r4ComparisonConfig{TableTimestamps: bounds(left.pass, hOut.pass), TablePermissions: []r4TablePermission{{
@@ -1730,8 +1763,8 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		return r4NativeWorkflowViewCheck(wfCR, repo, false)
 	})
 	r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
-	r4NativeAssertCompareTripleWitnessed(t, "r4/github/workflow/backfill", &wOut.obs, bCmp, hOut.obs, wToB, bToH)
-	r4NativeAssertNoLeakOnH(t, "r4/github/workflow/backfill", nil, nil, hOut.allLogs,
+	r4NativeAssertHeadWitnessed(t, raw, "r4/github/workflow/backfill", wCmp, bCmp, hOut.obs, wToB, bToH)
+	r4NativeAssertShown(t, raw, "r4/github/workflow/backfill", "D14", r4NativeShown{lines: left.allLogs}, r4NativeShown{lines: hOut.allLogs},
 		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
 }
 
@@ -2046,7 +2079,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		}
 		tc.setup(gh, tc.bodyText)
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" reconcile pass")
-		pass := r4NativeReconcilePass(t, eph, gh, role)
+		pass := r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 
 		var lastErr string
 		r4NativeWaitUntil(t, 25*time.Second, role+" "+tc.name+" last_error populated", func() bool {
@@ -2089,13 +2122,17 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		return out
 	}
 
+	raw := r4ExpectsRaw(h)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			wOut := observe(t, "W", h.Inputs.Warning, tc)
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bOut *contribObs
-			left := &wOut
-			if h.Inputs.Mode == idRefModeComplete {
+			var wOut, bOut *contribObs
+			var left *contribObs
+			if identifierRunsWarning(h) {
+				w := observe(t, "W", h.Inputs.Warning, tc)
+				wOut, left = &w, &w
+			}
+			if identifierRunsBase(h) {
 				b := observe(t, "B", h.Inputs.Base, tc)
 				bOut, left = &b, &b
 			}
@@ -2113,19 +2150,27 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 				}
 			}
 			if tc.hasLoneCR {
-				if r4NativeHoldsLoneCR(hLastErr) {
-					t.Errorf("H %s: delivery_settings.last_error still holds raw lone CR", tc.name)
-				}
-				if r4NativeHoldsLoneCR(hCause) {
-					t.Errorf("H %s: github_read_attempts.cause still holds raw lone CR", tc.name)
+				if raw {
+					r4NativeRequireRawText(t, "H "+tc.name+" delivery_settings.last_error", "D15", left.lastErr, hLastErr)
+					r4NativeRequireRawText(t, "H "+tc.name+" github_read_attempts.cause", "D15", left.cause, hCause)
+				} else {
+					if r4NativeHoldsLoneCR(hLastErr) {
+						t.Errorf("H %s: delivery_settings.last_error still holds raw lone CR", tc.name)
+					}
+					if r4NativeHoldsLoneCR(hCause) {
+						t.Errorf("H %s: github_read_attempts.cause still holds raw lone CR", tc.name)
+					}
 				}
 				if strings.Contains(hLastErr, r4NativeLoneCRPathWords) {
 					t.Errorf("H %s: clean workflow path must keep body text, not LoneCRPathWords", tc.name)
 				}
 			}
 			// H's step line that logs a contribution's view carries its step's entry of last_error.
+			// The entry's relation writes a CR a cut parts from its LF as LF, which is the
+			// enforcement build's conversion: the rehearsal head's lines and last_error are held to
+			// B's by the comparison below, with no conversion permitted.
 			for index, failure := range hOut.failures {
-				if !r4PreparedContributionError.MatchString(failure.Error) {
+				if raw || !r4PreparedContributionError.MatchString(failure.Error) {
 					continue
 				}
 				if _, err := r4PreparedStoredEntryError(hOut.rawLastErr, hOut.failures, index); err != nil {
@@ -2139,10 +2184,15 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					{RuleID: "D15", Location: r4TableLocation("github_read_attempts", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
 				}
 			}
-			var bCmp *r4Observation
+			var wCmp, bCmp *r4Observation
+			if wOut != nil {
+				wCmp = &wOut.obs
+			}
 			if bOut != nil {
-				r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
-				r4NativeBindFixtureTimes(&wToB, wOut.obs, bOut.obs, wOut.fixtures, bOut.fixtures)
+				if wOut != nil {
+					r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+					r4NativeBindFixtureTimes(&wToB, wOut.obs, bOut.obs, wOut.fixtures, bOut.fixtures)
+				}
 				bCmp = &bOut.obs
 			}
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
@@ -2153,7 +2203,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 					r4NativeBindLimitEnds(cfg, "window:pass", tc.limitWait)
 				}
 			}
-			r4NativeAssertCompareTripleWitnessed(t, "r4/github/response/"+tc.name, &wOut.obs, bCmp, hOut.obs, wToB, bToH)
+			r4NativeAssertHeadWitnessed(t, raw, "r4/github/response/"+tc.name, wCmp, bCmp, hOut.obs, wToB, bToH)
 			if strings.HasPrefix(tc.name, "workflow-page-") {
 				identifierWrongPassControls(t, "r4/github/response/"+tc.name, left.lastErr, hOut.lastErr, left.pass, hOut.pass)
 			}
@@ -2432,7 +2482,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		// The pass and the unlisted proxy read share the installation lookup, so they share one
 		// window, through the pass's recorded cause.
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" named reconcile pass")
-		pass := r4NativeReconcilePass(t, eph, gh, role)
+		pass := r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 		select {
 		case <-held:
 		case <-time.After(40 * time.Second):
@@ -2656,19 +2706,26 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		return out
 	}
 
+	raw := r4ExpectsRaw(h)
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {
 			body := `{"message":"` + form.message + `",` + form.separator + `"errors":[]}`
-			wOut := observeShared(t, "W", h.Inputs.Warning, form.name, body)
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bOut *bothObs
-			left := &wOut
-			if h.Inputs.Mode == idRefModeComplete {
+			var wOut, bOut *bothObs
+			var left *bothObs
+			if identifierRunsWarning(h) {
+				w := observeShared(t, "W", h.Inputs.Warning, form.name, body)
+				wOut, left = &w, &w
+			}
+			if identifierRunsBase(h) {
 				b := observeShared(t, "B", h.Inputs.Base, form.name, body)
 				bOut, left = &b, &b
 			}
 			hOut := observeShared(t, "H", h.Inputs.Head, form.name, body)
-			if r4NativeHoldsLoneCR(hOut.namedLast) || r4NativeHoldsLoneCR(hOut.namedCause) {
+			if raw {
+				r4NativeRequireRawText(t, "H "+form.name+" named delivery_reconcile last_error", "D15", left.namedLast, hOut.namedLast)
+				r4NativeRequireRawText(t, "H "+form.name+" named delivery_reconcile cause", "D15", left.namedCause, hOut.namedCause)
+			} else if r4NativeHoldsLoneCR(hOut.namedLast) || r4NativeHoldsLoneCR(hOut.namedCause) {
 				t.Errorf("H %s named delivery_reconcile consumer kept a raw lone CR", form.name)
 			}
 			var perms []r4PermittedTransform
@@ -2679,14 +2736,19 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 				}
 			}
 			wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: perms}
-			var bCmp *r4Observation
+			var wCmp, bCmp *r4Observation
+			if wOut != nil {
+				wCmp = &wOut.obs
+			}
 			if bOut != nil {
-				r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+				if wOut != nil {
+					r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+				}
 				bCmp = &bOut.obs
 			}
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
 			r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
-			r4NativeAssertCompareTripleWitnessed(t, "r4/github/named-vs-unlisted-shared-error/"+form.name, &wOut.obs, bCmp, hOut.obs, wToB, bToH)
+			r4NativeAssertHeadWitnessed(t, raw, "r4/github/named-vs-unlisted-shared-error/"+form.name, wCmp, bCmp, hOut.obs, wToB, bToH)
 		})
 	}
 }
@@ -2846,14 +2908,17 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		r4NativeObserveWindow(t, &obs, "merge-bot", effects, eph.Stack)
 		return obs
 	}
+	raw := r4ExpectsRaw(h)
 	for _, stage := range []string{"installation-lookup", "workflow-page-response"} {
 		t.Run(stage, func(t *testing.T) {
 			for _, form := range r4NativeGitHubDiagnosticBodies() {
 				t.Run(form.name, func(t *testing.T) {
 					body := `{"message":"` + form.message + `",` + form.separator + `"errors":[],"supplier":"held-lookup"}`
-					observe(t, "W", h.Inputs.Warning, stage, body)
+					if identifierRunsWarning(h) {
+						observe(t, "W", h.Inputs.Warning, stage, body)
+					}
 					var bObs *r4Observation
-					if h.Inputs.Mode == idRefModeComplete {
+					if identifierRunsBase(h) {
 						b := observe(t, "B", h.Inputs.Base, stage, body)
 						bObs = &b
 					}
@@ -2863,7 +2928,7 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 						r4NativeHeadUncompared(t, caseID, "W predates the merge-bot shadow route and production mode runs no B")
 						return
 					}
-					r4NativeAssertCompareTriple(t, caseID, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+					r4NativeAssertHead(t, raw, caseID, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 				})
 			}
 		})
@@ -3027,7 +3092,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 
 		out := permObs{windows: map[string]*identifierRequestEffectDelta{}}
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" reconcile pass")
-		out.pass = r4NativeReconcilePass(t, eph, gh, role)
+		out.pass = r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 		r4NativeWaitUntil(t, 20*time.Second, role+" "+tc.name+" delivery_runs.jobs_unfetchable_reason recorded", func() bool {
 			var rPtr *string
 			err := eph.Stack.Pool.QueryRow(context.Background(),
@@ -3044,7 +3109,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 
 		listed := wfHit.Load()
 		nextWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" next reconcile pass")
-		out.next = r4NativeReconcilePass(t, eph, gh, role)
+		out.next = r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 		r4NativeAwaitPassEnd(t, eph.Stack)
 		out.windows["next-pass"] = nextWindow.end(t)
 		if wfHit.Load() == listed {
@@ -3101,6 +3166,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 	for _, line := range r4NativePerRunReadFinding {
 		t.Logf("per-run read finding of r4/github/permanent-jobs: %s", line)
 	}
+	raw := r4ExpectsRaw(h)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			observation := func(role string, o permObs) r4Observation {
@@ -3124,13 +3190,20 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 				identifierObservePassWindow(t, &obs, "window:next-pass", o.next, map[string]*identifierPassRecord{"": o.pass})
 				return obs
 			}
-			wOut := observe(t, "W", h.Inputs.Warning, tc)
-			wObs := observation("W", wOut)
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bObs *r4Observation
-			left, leftObs, leftRole := wOut, wObs, "W"
-			observed := []r4Observation{wObs}
-			if h.Inputs.Mode == idRefModeComplete {
+			var wOut *permObs
+			var wObs, bObs *r4Observation
+			var left permObs
+			var leftObs r4Observation
+			var leftRole string
+			var observed []r4Observation
+			if identifierRunsWarning(h) {
+				w := observe(t, "W", h.Inputs.Warning, tc)
+				o := observation("W", w)
+				wOut, wObs, left, leftObs, leftRole = &w, &o, w, o, "W"
+				observed = append(observed, o)
+			}
+			if identifierRunsBase(h) {
 				bOut := observe(t, "B", h.Inputs.Base, tc)
 				b := observation("B", bOut)
 				bObs, left, leftObs, leftRole = &b, bOut, b, "B"
@@ -3159,23 +3232,25 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			}
 			var wb, bh r4ComparisonConfig
 			if tc.hasLoneCR {
-				if r4NativeHoldsLoneCR(hOut.reason) {
+				if raw {
+					r4NativeRequireRawText(t, "H "+tc.name+" delivery_runs.jobs_unfetchable_reason", "D16", left.reason, hOut.reason)
+				} else if r4NativeHoldsLoneCR(hOut.reason) {
 					t.Errorf("H %s: delivery_runs.jobs_unfetchable_reason still holds raw lone CR", tc.name)
 				}
 				bh.Permitted = []r4PermittedTransform{
 					{RuleID: "D16", Location: r4TableLocation("delivery_runs", "run=1", "jobs_unfetchable_reason"), Kind: r4TransformLoneCRToLF},
 				}
 			}
-			if bObs != nil {
-				r4NativeBindFixtureTimes(&wb, wObs, *bObs, wOut.fixtures, left.fixtures)
-				r4NativePassLogConfigAt(&wb, r4NativePermanentPassPrefix, &wObs, bObs, wOut.pass, left.pass, false)
-				r4NativePassLogConfigAt(&wb, r4NativePermanentNextPrefix, &wObs, bObs, wOut.next, left.next, false)
+			if wOut != nil && bObs != nil {
+				r4NativeBindFixtureTimes(&wb, *wObs, *bObs, wOut.fixtures, left.fixtures)
+				r4NativePassLogConfigAt(&wb, r4NativePermanentPassPrefix, wObs, bObs, wOut.pass, left.pass, false)
+				r4NativePassLogConfigAt(&wb, r4NativePermanentNextPrefix, wObs, bObs, wOut.next, left.next, false)
 			}
 			r4NativeBindFixtureTimes(&bh, leftObs, hObs, left.fixtures, hOut.fixtures)
 			r4NativePassLogConfigAt(&bh, r4NativePermanentPassPrefix, &leftObs, &hObs, left.pass, hOut.pass, true)
 			r4NativePassLogConfigAt(&bh, r4NativePermanentNextPrefix, &leftObs, &hObs, left.next, hOut.next, true)
 			r4NativePermitWindowCopies(&bh, leftObs, hObs)
-			r4NativeAssertCompareTripleWitnessed(t, "r4/github/permanent-jobs/"+tc.name, &wObs, bObs, hObs, wb, bh)
+			r4NativeAssertHeadWitnessed(t, raw, "r4/github/permanent-jobs/"+tc.name, wObs, bObs, hObs, wb, bh)
 		})
 	}
 }
@@ -3255,7 +3330,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 
 		out := prUnfObs{windows: map[string]*identifierRequestEffectDelta{}}
 		passWindow := beginR4Window(t, eph.Stack.Pool, role+" unfetchable reconcile pass")
-		out.pass = r4NativeReconcilePass(t, eph, gh, role)
+		out.pass = r4NativeReconcilePass(t, eph, gh, r4ExpectsRaw(h), role)
 		r4NativeWaitUntil(t, 20*time.Second, role+" both delivery_pull_requests.unfetchable_reason rows recorded", func() bool {
 			var r1, r2 *string
 			err1 := eph.Stack.Pool.QueryRow(context.Background(),
@@ -3319,9 +3394,13 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		return out
 	}
 
-	wOut := observe(t, "W", h.Inputs.Warning)
-	var bOut *prUnfObs
-	if h.Inputs.Mode == idRefModeComplete {
+	raw := r4ExpectsRaw(h)
+	var wOut, bOut *prUnfObs
+	if identifierRunsWarning(h) {
+		w := observe(t, "W", h.Inputs.Warning)
+		wOut = &w
+	}
+	if identifierRunsBase(h) {
 		b := observe(t, "B", h.Inputs.Base)
 		bOut = &b
 	}
@@ -3350,23 +3429,29 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		identifierObservePassWindow(t, &obs, "window:pass", o.pass, nil)
 		return obs
 	}
-	wObs := observation("W", wOut)
-	hObs := observation("H", hOut)
 	var wToB, bToH r4ComparisonConfig
-	var bObs *r4Observation
-	left, leftObs := wOut, wObs
+	var wObs, bObs *r4Observation
+	var left prUnfObs
+	var leftObs r4Observation
+	if wOut != nil {
+		o := observation("W", *wOut)
+		wObs, left, leftObs = &o, *wOut, o
+	}
+	hObs := observation("H", hOut)
 	if bOut != nil {
 		b := observation("B", *bOut)
 		bObs, left, leftObs = &b, *bOut, b
-		r4NativeBindFixtureTimes(&wToB, wObs, b, wOut.fixtures, bOut.fixtures)
-		r4NativePassLogConfig(&wToB, &wObs, &b, wOut.pass, bOut.pass, false)
+		if wOut != nil {
+			r4NativeBindFixtureTimes(&wToB, *wObs, b, wOut.fixtures, bOut.fixtures)
+			r4NativePassLogConfig(&wToB, wObs, &b, wOut.pass, bOut.pass, false)
+		}
 	}
 	r4NativeBindFixtureTimes(&bToH, leftObs, hObs, left.fixtures, hOut.fixtures)
 	r4NativePassLogConfig(&bToH, &leftObs, &hObs, left.pass, hOut.pass, true)
 	completions := []identifierPartialRow{{repo, prNum404}, {deletedRepo, prNumNoInst}}
 	r4NativeBindPartialCompletions(&wToB, "window:pass", completions...)
 	r4NativeBindPartialCompletions(&bToH, "window:pass", completions...)
-	r4NativeAssertCompareTripleWitnessed(t, "r4/github/pr-unfetchable-unchanged", &wObs, bObs, hObs, wToB, bToH)
+	r4NativeAssertHeadWitnessed(t, raw, "r4/github/pr-unfetchable-unchanged", wObs, bObs, hObs, wToB, bToH)
 }
 
 // TestIdentifierR4NativeTextsNameTheirOwnGitHubFrontAsOne holds each side's compared text to its own

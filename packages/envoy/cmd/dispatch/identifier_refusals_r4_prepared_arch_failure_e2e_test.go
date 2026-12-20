@@ -550,6 +550,7 @@ func r4PreparedArchFailCallView(t *testing.T, call map[string]any, removed []int
 
 func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
+	expectsRaw := r4ExpectsRaw(h)
 	gh := r4PreparedNewArchGitHub(t)
 	gh.setRepo(r4PreparedArchFailRepoA, r4PreparedArchFailRepo(name))
 	gh.setRepo(r4PreparedArchFailRepoB, &r4PreparedArchRepo{commit: idRefGitHubCommit, treeErrCode: http.StatusInternalServerError, treeErrBody: "R4AFOTHER-CLEAN"})
@@ -804,7 +805,11 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		left, leftLastError = wObs, wLastError
 	}
 	baseline := left
-	if r4PreparedArchFailSuppressed(name) {
+	if expectsRaw {
+		// The rehearsal head stores B's own text, so its failure record suppresses no event that
+		// B's appends.
+		r4RequireRaw(t, "architecture-failure/"+name+": source A's last_error", "P12-last-error", bLastError, hLastError)
+	} else if r4PreparedArchFailSuppressed(name) {
 		// H's absent event is permitted only where H's text is the prior its failure record found,
 		// which leaves that record nothing to publish.
 		if prior := *r4PreparedArchFailPrior(name, raw); hLastError != prior {
@@ -862,7 +867,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			}
 		}
 	}
-	r4PreparedCompare(t, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)
 }
 
 // r4PreparedArchFailListCase is the compatibility list case of W's comparison with base, B's

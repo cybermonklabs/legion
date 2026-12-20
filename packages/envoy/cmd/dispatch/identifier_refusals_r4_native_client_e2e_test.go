@@ -162,8 +162,9 @@ func r4NativeComposedCopies(cfg *r4ComparisonConfig, left, right r4NativeAttempt
 // binder, and the logs' controls run on the pair the head is compared with: B and H, or in
 // production mode, which runs no B (b nil), W and the head. W's role stack numbers its events
 // apart from the other build's, so a comparison of W first binds each window's events rows by the
-// item they name (r4BindWindowEvents).
-func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4NativeAttemptSet, hd r4NativeAttemptSet, wLogs, bLogs, hLogs r4OutputsSideLogs, ruleID, slot string, kind r4TransformKind) {
+// item they name (r4BindWindowEvents). Under raw, the rehearsal's expectation, the head is held to
+// B with no conversion permitted (r4NativeAssertHead).
+func r4OutputsCompareAttemptSetsLogged(t *testing.T, raw bool, caseID string, w, b *r4NativeAttemptSet, hd r4NativeAttemptSet, wLogs, bLogs, hLogs r4OutputsSideLogs, ruleID, slot string, kind r4TransformKind) {
 	t.Helper()
 	if b == nil {
 		var wObs *r4Observation
@@ -175,7 +176,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 			r4OutputsSideConfig(t, &wh, wLogs, hLogs, true)
 			r4BindWindowEvents(wh.IDBinder, w.obs, hd.obs)
 		}
-		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), r4ComparisonConfig{}, wh)
+		r4NativeAssertHead(t, raw, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), r4ComparisonConfig{}, wh)
 		if w != nil {
 			r4OutputsLogControls(t, caseID, wLogs.logs, hLogs.logs, wh.IDBinder)
 		}
@@ -193,7 +194,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 		r4BindWindowEvents(wb.IDBinder, w.obs, b.obs)
 	}
 	bObs := r4OutputsWithLogs(b.obs, bLogs)
-	r4NativeAssertCompareTriple(t, caseID, wObs, &bObs, r4OutputsWithLogs(hd.obs, hLogs), wb, bh)
+	r4NativeAssertHead(t, raw, caseID, wObs, &bObs, r4OutputsWithLogs(hd.obs, hLogs), wb, bh)
 	r4OutputsLogControls(t, caseID, bLogs.logs, hLogs.logs, bh.IDBinder)
 }
 
@@ -247,23 +248,35 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		}, side), logs, side, req
 	}
 
-	wObs, _, wUnreachSide, _ := runUnreachable(t, "W", h.Inputs.Warning)
-	wUnreach := &wObs
-	var bUnreach *r4Observation
-	var bUnreachSide r4OutputsSideLogs
+	raw := r4ExpectsRaw(h)
+	var wUnreach, bUnreach *r4Observation
+	var wUnreachSide, bUnreachSide r4OutputsSideLogs
+	var bUnreachLogs []string
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	leftSide := wUnreachSide
-	if h.Inputs.Mode == idRefModeComplete {
-		bObs, _, bSide, _ := runUnreachable(t, "B", h.Inputs.Base)
-		bUnreach, bUnreachSide, leftSide = &bObs, bSide, bSide
+	var leftSide r4OutputsSideLogs
+	if identifierRunsWarning(h) {
+		wObs, _, wSide, _ := runUnreachable(t, "W", h.Inputs.Warning)
+		wUnreach, wUnreachSide, leftSide = &wObs, wSide, wSide
+	}
+	if identifierRunsBase(h) {
+		bObs, bLogs, bSide, _ := runUnreachable(t, "B", h.Inputs.Base)
+		bUnreach, bUnreachLogs, bUnreachSide, leftSide = &bObs, bLogs, bSide, bSide
 	}
 	hUnreach, hUnreachLogs, hUnreachSide, hUnreachReq := runUnreachable(t, "H", h.Inputs.Head)
 	_, hUnreachErr := r4NativeJSONErrorField(t, hUnreach.Answers["unsub"].Body)
-	if r4NativeHoldsLoneCR(badID) && !strings.Contains(hUnreachErr, r4NativeLoneCRWords) {
-		t.Errorf("H unreachable: GET target diagnostic did not replace lone-CR ID with LoneCRWords")
-	}
 	if r4NativeHoldsLoneCR(badID) {
-		r4NativeAssertNoLeakOnH(t, "r4/client-target/unreachable", hUnreach.Answers["unsub"].Body, hUnreach.Answers["unsub"].Header, hUnreachLogs,
+		var bAns identifierObservedAnswer
+		if bUnreach != nil {
+			bAns = bUnreach.Answers["unsub"]
+		}
+		if raw {
+			r4NativeRequireRawError(t, "H unreachable GET target diagnostic", "D04", bAns.Body, hUnreach.Answers["unsub"].Body)
+		} else if !strings.Contains(hUnreachErr, r4NativeLoneCRWords) {
+			t.Errorf("H unreachable: GET target diagnostic did not replace lone-CR ID with LoneCRWords")
+		}
+		r4NativeAssertShown(t, raw, "r4/client-target/unreachable", "D04",
+			r4NativeShown{body: bAns.Body, header: bAns.Header, lines: bUnreachLogs},
+			r4NativeShown{body: hUnreach.Answers["unsub"].Body, header: hUnreach.Answers["unsub"].Header, lines: hUnreachLogs},
 			[]identifierSideTokenPair{{FieldID: "session_id", Left: leftTok, Right: rightTk}}, nil)
 	}
 	// A v1 refusal whose {session_id} holds a lone CR answers the route's unfilled successor Link.
@@ -279,13 +292,14 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			{RuleID: "D08", Location: r4HeaderLocation("unsub", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: unfilledLink},
 		},
 	}
-	if bUnreach != nil {
-		r4OutputsSideConfig(t, &wb, wUnreachSide, bUnreachSide, false)
-	} else {
+	switch {
+	case bUnreach == nil:
 		r4OutputsRequireRequestLog(t, "H r4/client-target/unreachable", hUnreachSide.logs["unsub"])
+	case wUnreach != nil:
+		r4OutputsSideConfig(t, &wb, wUnreachSide, bUnreachSide, false)
 	}
 	r4OutputsSideConfig(t, &bh, leftSide, hUnreachSide, true)
-	r4NativeFormTriple(t, form, "r4/client-target/unreachable", wUnreach, bUnreach, hUnreach, r4WToBLoneCR(wb, hUnreachReq), bh)
+	r4NativeFormTriple(t, raw, form, "r4/client-target/unreachable", wUnreach, bUnreach, hUnreach, r4WToBLoneCR(wb, hUnreachReq), bh)
 
 	outageStatuses := []struct {
 		name      string
@@ -500,11 +514,15 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		return out
 	}
 
-	wRes := runOutages(t, "W", h.Inputs.Warning)
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	var bRes *outageRunObs
-	left, leftRole := wRes, "W"
-	if h.Inputs.Mode == idRefModeComplete {
+	var wRes, bRes *outageRunObs
+	var left outageRunObs
+	var leftRole string
+	if identifierRunsWarning(h) {
+		w := runOutages(t, "W", h.Inputs.Warning)
+		wRes, left, leftRole = &w, w, "W"
+	}
+	if identifierRunsBase(h) {
 		b := runOutages(t, "B", h.Inputs.Base)
 		bRes, left, leftRole = &b, b, "B"
 	}
@@ -520,7 +538,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	if bRes != nil && (bRes.retryCount503 < 2 || bRes.retryCountMal200 != 1) {
 		t.Errorf("B D04 typed-error send classification control failed (outage_sends=%d undecodable_sends=%d)", bRes.retryCount503, bRes.retryCountMal200)
 	}
-	if wRes.retryCount503 < 2 || wRes.retryCountMal200 != 1 {
+	if wRes != nil && (wRes.retryCount503 < 2 || wRes.retryCountMal200 != 1) {
 		t.Errorf("W D04 typed-error send classification control failed (outage_sends=%d undecodable_sends=%d)", wRes.retryCount503, wRes.retryCountMal200)
 	}
 
@@ -530,18 +548,24 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 	for _, tc := range outageStatuses {
 		hObs := hRes.obsByStatus[tc.name]
-		for name, ans := range hObs.Answers {
-			if name == "send_retry" {
-				r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/"+name, ans.Body, ans.Header, nil, tokens, nil)
-				continue
-			}
-			_, errMsg := r4NativeJSONErrorField(t, ans.Body)
-			if r4NativeHoldsLoneCR(badID) && !strings.Contains(errMsg, r4NativeLoneCRWords) {
-				t.Errorf("H outage %s %s: GET target diagnostic did not protect lone-CR ID with LoneCRWords", tc.name, name)
-			}
-			r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/"+name, ans.Body, ans.Header, nil, tokens, nil)
+		var bObs r4Observation
+		var bLines []string
+		if bRes != nil {
+			bObs, bLines = bRes.obsByStatus[tc.name], bRes.logsByStatus[tc.name]
 		}
-		r4NativeAssertNoLeakOnH(t, "r4/client-target/outage-"+tc.name+"/logs", nil, nil, hRes.logsByStatus[tc.name], tokens, nil)
+		for name, ans := range hObs.Answers {
+			caseID := "r4/client-target/outage-" + tc.name + "/" + name
+			bAns := bObs.Answers[name]
+			if name != "send_retry" && r4NativeHoldsLoneCR(badID) {
+				if raw {
+					r4NativeRequireRawError(t, "H outage "+tc.name+" "+name+" GET target diagnostic", "D04", bAns.Body, ans.Body)
+				} else if _, errMsg := r4NativeJSONErrorField(t, ans.Body); !strings.Contains(errMsg, r4NativeLoneCRWords) {
+					t.Errorf("H outage %s %s: GET target diagnostic did not protect lone-CR ID with LoneCRWords", tc.name, name)
+				}
+			}
+			r4NativeAssertShown(t, raw, caseID, "D04", r4NativeShown{body: bAns.Body, header: bAns.Header}, r4NativeShown{body: ans.Body, header: ans.Header}, tokens, nil)
+		}
+		r4NativeAssertShown(t, raw, "r4/client-target/outage-"+tc.name+"/logs", "D04", r4NativeShown{lines: bLines}, r4NativeShown{lines: hRes.logsByStatus[tc.name]}, tokens, nil)
 
 		if bRes != nil && !slices.Equal(bRes.outboundByStatus[tc.name], hRes.outboundByStatus[tc.name]) {
 			t.Errorf("outage %s: H outbound proxy requests %v differ from B %v", tc.name, hRes.outboundByStatus[tc.name], bRes.outboundByStatus[tc.name])
@@ -570,14 +594,20 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			}
 			return r4OutputsWithLogs(obs, run.sidesByStatus[tc.name])
 		}
-		wCmp := pick("W", wRes)
+		var wCmp *r4Observation
+		if wRes != nil {
+			w := pick("W", *wRes)
+			wCmp = &w
+		}
 		var wb r4ComparisonConfig
 		bh := r4ComparisonConfig{AnswerConfigs: bAnsCfg, Permitted: []r4PermittedTransform{
 			{RuleID: "D08", Location: r4HeaderLocation("interest", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: unfilledLink},
 		}}
 		var bCmp *r4Observation
 		if bRes != nil {
-			r4OutputsSideConfig(t, &wb, wRes.sidesByStatus[tc.name], bRes.sidesByStatus[tc.name], false)
+			if wRes != nil {
+				r4OutputsSideConfig(t, &wb, wRes.sidesByStatus[tc.name], bRes.sidesByStatus[tc.name], false)
+			}
 			b := pick("B", *bRes)
 			bCmp = &b
 		} else {
@@ -586,14 +616,17 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			}
 		}
 		r4OutputsSideConfig(t, &bh, left.sidesByStatus[tc.name], hRes.sidesByStatus[tc.name], true)
-		r4NativeFormTriple(t, form, "r4/client-target/outage-"+tc.name, &wCmp, bCmp, pick("H", hRes), r4WToBLoneCR(wb, hRes.intReqByStatus[tc.name]), bh)
+		r4NativeFormTriple(t, raw, form, "r4/client-target/outage-"+tc.name, wCmp, bCmp, pick("H", hRes), r4WToBLoneCR(wb, hRes.intReqByStatus[tc.name]), bh)
 		r4OutputsLogControls(t, "r4/client-target/outage-"+tc.name+"/"+form.name, left.sidesByStatus[tc.name].logs, hRes.sidesByStatus[tc.name].logs, bh.IDBinder)
 	}
-	var bNative *r4NativeLogs
+	var wNative, bNative *r4NativeLogs
+	if wRes != nil {
+		wNative = &wRes.native
+	}
 	if bRes != nil {
 		bNative = &bRes.native
 	}
-	r4NativeLogCompare(t, "r4/client-target/outages/"+form.name, &wRes.native, bNative, hRes.native, nil)
+	r4NativeLogCompare(t, raw, "r4/client-target/outages/"+form.name, wNative, bNative, hRes.native, nil)
 	if hRes.err503 != left.err503 || hRes.errMal200 != left.errMal200 {
 		t.Errorf("H D04 clean role-target diagnostics changed relative to %s", leftRole)
 	}
@@ -833,6 +866,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if err != nil {
 		t.Fatalf("listener-reason App group plan: %v", err)
 	}
+
+	raw := r4ExpectsRaw(h)
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) d27RoleObs {
 		t.Helper()
@@ -1282,7 +1317,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		// Started inside the window, while the stack still holds the reconcile's lease, the record
 		// holds the one pass the window gives the lease back for, and none of the passes the stack's
 		// own loop ran as the process booted, before the stack held the lease (closeWindow).
-		prclosePass := identifierReconcilePassStart(t, prCloseEph.Stack, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
+		prclosePass := identifierReconcilePassStart(t, prCloseEph.Stack, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(raw, role), Backfills: true}, gh)
 		prclosePass.launched(prCloseEph.Stack)
 		onePass.drive(t, role+" prclose")
 		// The window's one pass logs this line as it reads the idle head.
@@ -1311,33 +1346,41 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		return out
 	}
 
-	wOut := probe(t, "W", h.Inputs.Warning)
 	// The head is compared with B, or in production mode, which runs no B, with W.
-	var bOut *d27RoleObs
-	left, leftRole := wOut, "W"
-	if h.Inputs.Mode == idRefModeComplete {
+	var wOut, bOut *d27RoleObs
+	var left d27RoleObs
+	var leftRole string
+	if identifierRunsWarning(h) {
+		w := probe(t, "W", h.Inputs.Warning)
+		wOut, left, leftRole = &w, w, "W"
+	}
+	if identifierRunsBase(h) {
 		b := probe(t, "B", h.Inputs.Base)
 		bOut, left, leftRole = &b, b, "B"
 	}
 	hOut := probe(t, "H", h.Inputs.Head)
 	compareWriteEnvoyError := func(tc reasonCase, bh r4ComparisonConfig) {
 		t.Helper()
-		w, l, hd := wOut.reasons[tc.name], left.reasons[tc.name], hOut.reasons[tc.name]
+		l, hd := left.reasons[tc.name], hOut.reasons[tc.name]
 		observed := func(role string, c reasonCaseObs) r4Observation {
 			obs := r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"we": c.writeEnvoyObs}}
 			r4ObserveWindow(&obs, "message", c.messageEffects)
 			r4ObserveWindow(&obs, "retry", c.retryEffects)
 			return r4OutputsWithLogs(obs, c.writeEnvoyLog)
 		}
-		wObs, hObs := observed("W", w), observed("H", hd)
+		lObs, hObs := observed(leftRole, l), observed("H", hd)
 		var wb r4ComparisonConfig
-		var bObs *r4Observation
-		lObs := wObs
+		var wObs, bObs *r4Observation
+		if wOut != nil {
+			o := observed("W", wOut.reasons[tc.name])
+			wObs = &o
+		}
 		if bOut != nil {
-			r4OutputsSideConfig(t, &wb, w.writeEnvoyLog, l.writeEnvoyLog, false)
-			o := observed("B", l)
-			bObs, lObs = &o, o
-			r4BindWindows(&wb, wObs, o)
+			bObs = &lObs
+			if wOut != nil {
+				r4OutputsSideConfig(t, &wb, wOut.reasons[tc.name].writeEnvoyLog, l.writeEnvoyLog, false)
+				r4BindWindows(&wb, *wObs, lObs)
+			}
 		}
 		r4OutputsSideConfig(t, &bh, l.writeEnvoyLog, hd.writeEnvoyLog, true)
 		r4BindWindows(&bh, lObs, hObs)
@@ -1359,42 +1402,44 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			r4AddEffectCopies(t, &bh, lObs, hObs, sources, r4EventPayloadError)
 		}
 		caseID := "r4/listener-reason/" + tc.name + "/writeEnvoyError"
-		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, hObs, wb, bh)
+		r4NativeAssertHead(t, raw, caseID, wObs, bObs, hObs, wb, bh)
 		r4OutputsLogControls(t, caseID, l.writeEnvoyLog.logs, hd.writeEnvoyLog.logs, bh.IDBinder)
 	}
 	for _, tc := range cases {
-		hCase := hOut.reasons[tc.name]
+		hCase, lCase := hOut.reasons[tc.name], left.reasons[tc.name]
 		if tc.hasLoneCR {
-			for label, got := range map[string]string{
-				"message_deliveries.error": hCase.msgErr,
-				"retry-response.error":     hCase.retryRespErr,
-				"retry-attempt2.error":     hCase.retryDBErr,
-			} {
-				if !strings.Contains(got, tc.wantProj) {
-					t.Errorf("H %s %s missing expected projection %q", tc.name, label, tc.wantProj)
-				}
-				if tc.leftTok != "" && strings.Contains(got, tc.leftTok) {
-					t.Errorf("H %s %s leaked left side token", tc.name, label)
-				}
-				if tc.rightTok != "" && strings.Contains(got, tc.rightTok) {
-					t.Errorf("H %s %s leaked right side token", tc.name, label)
-				}
-			}
 			tokens := []identifierSideTokenPair{{FieldID: "reason", Left: tc.leftTok, Right: tc.rightTok}}
-			r4NativeAssertNoLeakOnH(t, "r4/listener-reason/"+tc.name+"/writeEnvoyError", hCase.writeEnvoyObs.Body, hCase.writeEnvoyObs.Header, hCase.writeEnvoyLogs, tokens, nil)
-			r4NativeAssertNoLeakOnH(t, "r4/listener-reason/"+tc.name+"/logs", nil, nil, hCase.logs, tokens, nil)
-			lCase := left.reasons[tc.name]
-			for label, pair := range map[string][2]string{
+			pairs := map[string][2]string{
 				"message_deliveries.error": {lCase.msgErr, hCase.msgErr},
 				"retry-response.error":     {lCase.retryRespErr, hCase.retryRespErr},
 				"retry-attempt2.error":     {lCase.retryDBErr, hCase.retryDBErr},
-			} {
-				want := strings.ReplaceAll(pair[0], tc.rawReason, tc.wantProj)
-				if pair[1] != want {
-					t.Errorf("H %s %s differs from exact qualified projection of %s (left_sha=%s h_sha=%s want_sha=%s)",
-						tc.name, label, leftRole, sha256HexString(pair[0])[:12], sha256HexString(pair[1])[:12], sha256HexString(want)[:12])
+			}
+			if raw {
+				for label, pair := range pairs {
+					r4RequireRaw(t, "H "+tc.name+" "+label, "D27", pair[0], pair[1])
+				}
+			} else {
+				for label, pair := range pairs {
+					got := pair[1]
+					if !strings.Contains(got, tc.wantProj) {
+						t.Errorf("H %s %s missing expected projection %q", tc.name, label, tc.wantProj)
+					}
+					if tc.leftTok != "" && strings.Contains(got, tc.leftTok) {
+						t.Errorf("H %s %s leaked left side token", tc.name, label)
+					}
+					if tc.rightTok != "" && strings.Contains(got, tc.rightTok) {
+						t.Errorf("H %s %s leaked right side token", tc.name, label)
+					}
+					if want := strings.ReplaceAll(pair[0], tc.rawReason, tc.wantProj); got != want {
+						t.Errorf("H %s %s differs from exact qualified projection of %s (left_sha=%s h_sha=%s want_sha=%s)",
+							tc.name, label, leftRole, sha256HexString(pair[0])[:12], sha256HexString(got)[:12], sha256HexString(want)[:12])
+					}
 				}
 			}
+			r4NativeAssertShown(t, raw, "r4/listener-reason/"+tc.name+"/writeEnvoyError", "D27",
+				r4NativeShown{body: lCase.writeEnvoyObs.Body, header: lCase.writeEnvoyObs.Header, lines: lCase.writeEnvoyLogs},
+				r4NativeShown{body: hCase.writeEnvoyObs.Body, header: hCase.writeEnvoyObs.Header, lines: hCase.writeEnvoyLogs}, tokens, nil)
+			r4NativeAssertShown(t, raw, "r4/listener-reason/"+tc.name+"/logs", "D27", r4NativeShown{lines: lCase.logs}, r4NativeShown{lines: hCase.logs}, tokens, nil)
 			compareWriteEnvoyError(tc, r4ComparisonConfig{
 				AnswerConfigs: map[string]identifierComparisonConfig{
 					"we": {R4Permissions: []identifierR4Permission{
@@ -1408,7 +1453,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				},
 			})
 		} else {
-			lCase := left.reasons[tc.name]
 			if hCase.msgErr != lCase.msgErr || hCase.retryRespErr != lCase.retryRespErr || hCase.retryDBErr != lCase.retryDBErr {
 				t.Errorf("H %s control changed non-lone-CR opaque reason relative to %s", tc.name, leftRole)
 			}
@@ -1419,11 +1463,16 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 	}
 
-	if hOut.rnkPrefErr != "envoy listener: "+r4NativeLoneCRWords {
-		t.Errorf("H CodeRoleNotKept prefixed stored error=%q, want %q", hOut.rnkPrefErr, "envoy listener: "+r4NativeLoneCRWords)
-	}
-	if hOut.rnkBareErr != r4NativeLoneCRWords {
-		t.Errorf("H CodeRoleNotKept bare stored error=%q, want %q", hOut.rnkBareErr, r4NativeLoneCRWords)
+	if raw {
+		r4RequireRaw(t, "H CodeRoleNotKept prefixed stored error", "D27", left.rnkPrefErr, hOut.rnkPrefErr)
+		r4RequireRaw(t, "H CodeRoleNotKept bare stored error", "D27", left.rnkBareErr, hOut.rnkBareErr)
+	} else {
+		if hOut.rnkPrefErr != "envoy listener: "+r4NativeLoneCRWords {
+			t.Errorf("H CodeRoleNotKept prefixed stored error=%q, want %q", hOut.rnkPrefErr, "envoy listener: "+r4NativeLoneCRWords)
+		}
+		if hOut.rnkBareErr != r4NativeLoneCRWords {
+			t.Errorf("H CodeRoleNotKept bare stored error=%q, want %q", hOut.rnkBareErr, r4NativeLoneCRWords)
+		}
 	}
 	if hOut.msErr != contracts.StoreUnconfirmedCause {
 		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
@@ -1536,20 +1585,26 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		r4OutputsRequestLogConfig(&cfg, agedLogs(l), agedLogs(r), true)
 		return cfg
 	}
-	wAged := agedObs("W", wOut)
-	var bAged *r4Observation
+	var wAged, bAged *r4Observation
 	var wb r4ComparisonConfig
+	if wOut != nil {
+		w := agedObs("W", *wOut)
+		wAged = &w
+	}
 	if bOut != nil {
 		b := agedObs("B", *bOut)
-		bAged, wb = &b, wbAged(t, wOut, *bOut)
+		bAged = &b
+		if wOut != nil {
+			wb = wbAged(t, *wOut, *bOut)
+		}
 	} else {
-		wb = wbAged(t, wOut, hOut)
+		wb = wbAged(t, *wOut, hOut)
 		for _, log := range []r4OutputsRequestLog{hOut.rnkPrefAged.retryLog, hOut.rnkBareAged.retryLog} {
 			r4OutputsRequireRequestLog(t, "H r4/listener-reason/role-not-kept/aged-retry", log)
 		}
 	}
 	bh := bhAged(t, left, hOut)
-	r4NativeAssertCompareTriple(t, "r4/listener-reason/role-not-kept/aged-retry", &wAged, bAged, agedObs("H", hOut), wb, bh)
+	r4NativeAssertHead(t, raw, "r4/listener-reason/role-not-kept/aged-retry", wAged, bAged, agedObs("H", hOut), wb, bh)
 	r4OutputsLogControls(t, "r4/listener-reason/role-not-kept/aged-retry", agedLogs(left), agedLogs(hOut), bh.IDBinder)
 
 	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
@@ -1587,18 +1642,27 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		r4AddEffectCopies(t, &cfg, l.windows, r.windows, r4PermitSources(cfg.Permitted), r4EventPayloadError)
 		return cfg
 	}
-	var bWindows *r4Observation
+	var wWindows, bWindows *r4Observation
 	var wbWindows r4ComparisonConfig
-	if bOut != nil {
-		bWindows, wbWindows = &bOut.windows, windowsConfig(wOut, *bOut, false)
+	if wOut != nil {
+		wWindows = &wOut.windows
 	}
-	r4NativeAssertCompareTriple(t, "r4/listener-reason/windows", &wOut.windows, bWindows, hOut.windows, wbWindows, windowsConfig(left, hOut, true))
+	if bOut != nil {
+		bWindows = &bOut.windows
+		if wOut != nil {
+			wbWindows = windowsConfig(*wOut, *bOut, false)
+		}
+	}
+	r4NativeAssertHead(t, raw, "r4/listener-reason/windows", wWindows, bWindows, hOut.windows, wbWindows, windowsConfig(left, hOut, true))
 
-	var bNative *r4NativeLogs
+	var wNative, bNative *r4NativeLogs
+	if wOut != nil {
+		wNative = &wOut.native
+	}
 	if bOut != nil {
 		bNative = &bOut.native
 	}
-	r4NativeLogCompare(t, "r4/listener-reason", &wOut.native, bNative, hOut.native, nil)
+	r4NativeLogCompare(t, raw, "r4/listener-reason", wNative, bNative, hOut.native, nil)
 	// prclose logs this line once a pass; the first pass's line is compared, the case's prclose
 	// reason taking its prefix-preserving projection from the left side to H.
 	prclose := func(out d27RoleObs) r4NativeLogs {
@@ -1608,24 +1672,30 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			revisions: map[string]string{}, events: map[string]string{},
 		}
 	}
-	wPR, leftPR := prclose(wOut), prclose(left)
-	var bPR *r4NativeLogs
+	leftPR := prclose(left)
+	var wPR, bPR *r4NativeLogs
+	if wOut != nil {
+		w := prclose(*wOut)
+		wPR = &w
+	}
 	if bOut != nil {
 		bPR = &leftPR
 	}
-	r4NativeLogCompare(t, "r4/listener-reason/prclose", &wPR, bPR, prclose(hOut), r4NativeLogPermits(leftPR, "D27", "PRCLSAA\rPRCLSBB", r4TransformWholeIdentifier))
+	r4NativeLogCompare(t, raw, "r4/listener-reason/prclose", wPR, bPR, prclose(hOut), r4NativeLogPermits(leftPR, "D27", "PRCLSAA\rPRCLSBB", r4TransformWholeIdentifier))
 	if hOut.resumedState != "sent" || hOut.resumedPinnedSess != "r4-d27-resumed-session" || hOut.resumedSendCalls < 2 {
 		t.Errorf("H resumed attempt failed to retry and pin session (state=%q pinned=%q calls=%d)",
 			hOut.resumedState, hOut.resumedPinnedSess, hOut.resumedSendCalls)
 	}
 	prCloseFields := parseSlogTextLine(hOut.prcloseWarnLine)
-	if !strings.Contains(prCloseFields["error"], "envoy listener: "+r4NativeLoneCRWords) {
+	if raw {
+		r4RequireRaw(t, "H prclose WARN error", "D27", parseSlogTextLine(left.prcloseWarnLine)["error"], prCloseFields["error"])
+	} else if !strings.Contains(prCloseFields["error"], "envoy listener: "+r4NativeLoneCRWords) {
 		t.Errorf("H prclose WARN error did not apply prefix-preserving projection")
 	}
-	r4NativeAssertNoLeakOnH(t, "r4/listener-reason/prclose", nil, nil, []string{hOut.prcloseWarnLine},
+	r4NativeAssertShown(t, raw, "r4/listener-reason/prclose", "D27", r4NativeShown{lines: []string{left.prcloseWarnLine}}, r4NativeShown{lines: []string{hOut.prcloseWarnLine}},
 		[]identifierSideTokenPair{{FieldID: "prclose_reason", Left: "PRCLSAA", Right: "PRCLSBB"}}, nil)
 
-	if bOut != nil {
+	if wOut != nil && bOut != nil {
 		for _, tc := range cases {
 			w, b := wOut.reasons[tc.name], bOut.reasons[tc.name]
 			if w.msgErr != b.msgErr || w.retryRespErr != b.retryRespErr || w.retryDBErr != b.retryDBErr {
@@ -1644,10 +1714,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if hOut.long503Err != left.long503Err {
 		t.Errorf("H 64 KiB 503 re-read differs from %s", leftRole)
 	}
-	leftPRFields := parseSlogTextLine(left.prcloseWarnLine)
-	wantPRErr := strings.ReplaceAll(leftPRFields["error"], "envoy listener: PRCLSAA\rPRCLSBB", "envoy listener: "+r4NativeLoneCRWords)
-	if prCloseFields["error"] != wantPRErr {
-		t.Errorf("H prclose WARN error differs from exact projection of %s", leftRole)
+	if !raw {
+		leftPRFields := parseSlogTextLine(left.prcloseWarnLine)
+		wantPRErr := strings.ReplaceAll(leftPRFields["error"], "envoy listener: PRCLSAA\rPRCLSBB", "envoy listener: "+r4NativeLoneCRWords)
+		if prCloseFields["error"] != wantPRErr {
+			t.Errorf("H prclose WARN error differs from exact projection of %s", leftRole)
+		}
 	}
 }
 
@@ -1898,9 +1970,13 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		return out
 	}
 
-	wOut := probe(t, "W", h.Inputs.Warning)
-	var bOut *d31Obs
-	if h.Inputs.Mode == idRefModeComplete {
+	raw := r4ExpectsRaw(h)
+	var wOut, bOut *d31Obs
+	if identifierRunsWarning(h) {
+		w := probe(t, "W", h.Inputs.Warning)
+		wOut = &w
+	}
+	if identifierRunsBase(h) {
 		b := probe(t, "B", h.Inputs.Base)
 		bOut = &b
 	}
@@ -1909,12 +1985,6 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 	tokens := []identifierSideTokenPair{
 		{FieldID: "attempt_session", Left: leftTok, Right: rightTok},
 		{FieldID: "reason", Left: reasonL, Right: reasonR},
-	}
-	if r4NativeHoldsLoneCR(badID) {
-		for name, ans := range hOut.obs.Answers {
-			r4NativeAssertNoLeakOnH(t, "r4/client-refusal-log/"+name, ans.Body, ans.Header, nil, tokens, nil)
-		}
-		r4NativeAssertNoLeakOnH(t, "r4/client-refusal-log/logs", nil, nil, hOut.logs, tokens, nil)
 	}
 
 	separatePerm := func(ruleID string) identifierR4Permission {
@@ -1973,49 +2043,75 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		"dm_unavail":    {R4Permissions: []identifierR4Permission{reasonOnlyPerm("D31")}},
 		"reply_pending": {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D31", "$.error", badID, r4NativeLoneCRWords)}},
 	}
+	if r4NativeHoldsLoneCR(badID) {
+		var bLines []string
+		if bOut != nil {
+			bLines = bOut.logs
+		}
+		for _, name := range slices.Sorted(maps.Keys(hOut.obs.Answers)) {
+			rule := "D31"
+			if perms := headPerms[name].R4Permissions; len(perms) != 0 {
+				rule = perms[0].RuleID
+			}
+			var bShown r4NativeShown
+			if bOut != nil {
+				bAns := bOut.obs.Answers[name]
+				bShown = r4NativeShown{body: bAns.Body, header: bAns.Header}
+			}
+			ans := hOut.obs.Answers[name]
+			r4NativeAssertShown(t, raw, "r4/client-refusal-log/"+name, rule, bShown, r4NativeShown{body: ans.Body, header: ans.Header}, tokens, nil)
+		}
+		r4NativeAssertShown(t, raw, "r4/client-refusal-log/logs", "D27, D31", r4NativeShown{lines: bLines}, r4NativeShown{lines: hOut.logs}, tokens, nil)
+	}
 	caseID := "r4/client-refusal-log/named-consumers"
-	var bNative *r4NativeLogs
+	var wNative, bNative *r4NativeLogs
+	if wOut != nil {
+		wNative = &wOut.native
+	}
 	if bOut != nil {
-		bForW, bForWLogs := observedAs(*bOut, wOut)
-		wb := r4WithWToB(r4ComparisonConfig{IDBinder: pairIDs(t, wOut, *bOut)}, func(c *identifierWToBObservationCase) {
-			c.CaseID = caseID + "/" + form.name
-		})
-		r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
-		if wRes := compareR4WToB(wOut.obs, bForW, wb); !wRes.Equal {
-			t.Errorf("%s/%s W-to-B complete comparison failed: %s", caseID, form.name, strings.Join(wRes.Differences, "; "))
+		if wOut != nil {
+			bForW, bForWLogs := observedAs(*bOut, *wOut)
+			wb := r4WithWToB(r4ComparisonConfig{IDBinder: pairIDs(t, *wOut, *bOut)}, func(c *identifierWToBObservationCase) {
+				c.CaseID = caseID + "/" + form.name
+			})
+			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
+			if wRes := compareR4WToB(wOut.obs, bForW, wb); !wRes.Equal {
+				t.Errorf("%s/%s W-to-B complete comparison failed: %s", caseID, form.name, strings.Join(wRes.Differences, "; "))
+			}
 		}
 		bh := r4ComparisonConfig{IDBinder: pairIDs(t, *bOut, hOut), AnswerConfigs: headPerms}
 		r4OutputsRequestLogConfig(&bh, bOut.reqLogs, hOut.reqLogs, true)
-		r4NativeFormTriple(t, form, caseID, nil, &bOut.obs, hOut.obs, r4ComparisonConfig{}, bh)
+		r4NativeFormTriple(t, raw, form, caseID, nil, &bOut.obs, hOut.obs, r4ComparisonConfig{}, bh)
 		r4OutputsLogControls(t, caseID+"/"+form.name, bOut.reqLogs, hOut.reqLogs, bh.IDBinder)
 		bNative = &bOut.native
 	} else {
 		// Production mode runs no B: the head's answers to the reads W answers are compared with
 		// W's, under the head's permissions, and each read W predates is compared with nothing.
-		hForW, hForWLogs := observedAs(hOut, wOut)
+		hForW, hForWLogs := observedAs(hOut, *wOut)
 		for name := range hOut.obs.Answers {
 			if _, ok := wOut.obs.Answers[name]; !ok {
 				r4NativeHeadUncompared(t, caseID+"/"+form.name+"/"+name, "W predates the read and production mode runs no B")
 			}
 		}
-		wh := r4ComparisonConfig{IDBinder: pairIDs(t, wOut, hOut), AnswerConfigs: headPerms}
+		wh := r4ComparisonConfig{IDBinder: pairIDs(t, *wOut, hOut), AnswerConfigs: headPerms}
 		r4OutputsRequestLogConfig(&wh, wOut.reqLogs, hForWLogs, true)
-		r4NativeFormTriple(t, form, caseID, &wOut.obs, nil, hForW, r4ComparisonConfig{}, wh)
+		r4NativeFormTriple(t, raw, form, caseID, &wOut.obs, nil, hForW, r4ComparisonConfig{}, wh)
 		r4OutputsLogControls(t, caseID+"/"+form.name, wOut.reqLogs, hForWLogs, wh.IDBinder)
 		for name, log := range hOut.reqLogs {
 			r4OutputsRequireRequestLog(t, "H "+caseID+"/"+form.name+"/"+name, log)
 		}
 	}
-	r4NativeLogCompare(t, caseID+"/"+form.name, &wOut.native, bNative, hOut.native, nil)
+	r4NativeLogCompare(t, raw, caseID+"/"+form.name, wNative, bNative, hOut.native, nil)
 }
 
 func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHarness) {
 	head := h.ensureHeadStack(t)
 	warn := r4NativeEnsureWarningStack(t, h)
 	var base *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
+	if identifierRunsBase(h) {
 		base = h.ensureBaseStack(t)
 	}
+	raw := r4ExpectsRaw(h)
 
 	type titleCase struct {
 		name      string
@@ -2204,19 +2300,26 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			wObs := probe(t, warn, wIssue, tc)
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bObs *obs
-			left, leftRole := wObs, "W"
+			var wObs, bObs *obs
+			var left obs
+			var leftRole string
+			if warn != nil {
+				wo := probe(t, warn, wIssue, tc)
+				wObs, left, leftRole = &wo, wo, "W"
+			}
 			if base != nil {
 				bo := probe(t, base, bIssue, tc)
 				bObs, left, leftRole = &bo, bo, "B"
 			}
 			hObs := probe(t, head, hIssue, tc)
 			caseID := "r4/delivery-title/resolve-error/" + tc.name
-			var bAttempts *r4NativeAttemptSet
-			var bLogs r4OutputsSideLogs
-			var bNative *r4NativeLogs
+			var wAttempts, bAttempts *r4NativeAttemptSet
+			var wLogs, bLogs r4OutputsSideLogs
+			var wNative, bNative *r4NativeLogs
+			if wObs != nil {
+				wAttempts, wLogs, wNative = &wObs.attempts, wObs.logs, &wObs.native
+			}
 			if bObs != nil {
 				bAttempts, bLogs, bNative = &bObs.attempts, bObs.logs, &bObs.native
 			} else {
@@ -2224,12 +2327,24 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 					r4OutputsRequireRequestLog(t, "H "+caseID+"/"+name, log)
 				}
 			}
-			r4OutputsCompareAttemptSetsLogged(t, caseID, &wObs.attempts, bAttempts, hObs.attempts, wObs.logs, bLogs, hObs.logs, "D28", tc.title, r4TransformLoneCRToLF)
-			r4NativeLogCompare(t, caseID, &wObs.native, bNative, hObs.native, nil)
+			r4OutputsCompareAttemptSetsLogged(t, raw, caseID, wAttempts, bAttempts, hObs.attempts, wLogs, bLogs, hObs.logs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4NativeLogCompare(t, raw, caseID, wNative, bNative, hObs.native, nil)
 			if hObs.storedTitle != tc.title {
 				t.Errorf("H %s: listener session title was mutated", tc.name)
 			}
-			if tc.hasLoneCR {
+			errs := map[string][2]string{
+				"comment_deliveries.resolve_error": {left.commentResolveErr, hObs.commentResolveErr},
+				"comment-read.resolve_error":       {left.commentReadErr, hObs.commentReadErr},
+				"message-create.delivery.error":    {left.msgCreateErr, hObs.msgCreateErr},
+				"message_deliveries.error":         {left.msgDeliveryErr, hObs.msgDeliveryErr},
+				"message-read.delivery.error":      {left.msgReadErr, hObs.msgReadErr},
+				"receipt.payload.error":            {left.receiptPayloadErr, hObs.receiptPayloadErr},
+			}
+			if tc.hasLoneCR && raw {
+				for label, pair := range errs {
+					r4RequireRaw(t, "H "+tc.name+" "+label, "D28", pair[0], pair[1])
+				}
+			} else if tc.hasLoneCR {
 				wantTitle := r4NativeLoneCRLineFeeds(tc.title)
 				for label, got := range map[string]string{
 					"comment_deliveries.resolve_error": hObs.commentResolveErr,
@@ -2243,14 +2358,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 						t.Errorf("H %s %s: did not convert lone CR to LF in title component", tc.name, label)
 					}
 				}
-				for label, pair := range map[string][2]string{
-					"comment_deliveries.resolve_error": {left.commentResolveErr, hObs.commentResolveErr},
-					"comment-read.resolve_error":       {left.commentReadErr, hObs.commentReadErr},
-					"message-create.delivery.error":    {left.msgCreateErr, hObs.msgCreateErr},
-					"message_deliveries.error":         {left.msgDeliveryErr, hObs.msgDeliveryErr},
-					"message-read.delivery.error":      {left.msgReadErr, hObs.msgReadErr},
-					"receipt.payload.error":            {left.receiptPayloadErr, hObs.receiptPayloadErr},
-				} {
+				for label, pair := range errs {
 					if r4NativeLoneCRLineFeeds(pair[0]) != pair[1] {
 						t.Errorf("H %s %s differs from exact lone-CR-to-LF transform of %s", tc.name, label, leftRole)
 					}
@@ -2346,26 +2454,34 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			}
 		}
 
-		wOut := driveSess(t, "W", h.Inputs.Warning)
 		// The head is held to B, or in production mode, which runs no B, to W.
-		var bOut *driven
-		left, leftRole := wOut, "W"
-		if h.Inputs.Mode == idRefModeComplete {
+		var wOut, bOut *driven
+		var left driven
+		var leftRole string
+		if identifierRunsWarning(h) {
+			w := driveSess(t, "W", h.Inputs.Warning)
+			wOut, left, leftRole = &w, w, "W"
+		}
+		if identifierRunsBase(h) {
 			b := driveSess(t, "B", h.Inputs.Base)
 			bOut, left, leftRole = &b, b, "B"
 		}
 		hOut := driveSess(t, "H", h.Inputs.Head)
 		hErr, hAttempts := hOut.err, hOut.attempts
-		if !strings.Contains(hErr, r4NativeLoneCRWords) || strings.Contains(hErr, sidL) || strings.Contains(hErr, sidR) {
-			t.Errorf("H D28 lone-CR session ID did not keep whole-identifier protection")
-		}
-		if !strings.Contains(hErr, r4NativeLoneCRLineFeeds(title)) || r4NativeHoldsLoneCR(hErr) {
-			t.Errorf("H D28 title beside lone-CR session ID did not convert to LF")
-		}
-		want := strings.ReplaceAll(left.err, badID, r4NativeLoneCRWords)
-		want = strings.ReplaceAll(want, title, r4NativeLoneCRLineFeeds(title))
-		if hErr != want {
-			t.Errorf("H D28 lone-CR session ID + title error differs from expected transform of %s", leftRole)
+		if raw {
+			r4RequireRaw(t, "H D28 lone-CR session ID + title error", "D28", left.err, hErr)
+		} else {
+			if !strings.Contains(hErr, r4NativeLoneCRWords) || strings.Contains(hErr, sidL) || strings.Contains(hErr, sidR) {
+				t.Errorf("H D28 lone-CR session ID did not keep whole-identifier protection")
+			}
+			if !strings.Contains(hErr, r4NativeLoneCRLineFeeds(title)) || r4NativeHoldsLoneCR(hErr) {
+				t.Errorf("H D28 title beside lone-CR session ID did not convert to LF")
+			}
+			want := strings.ReplaceAll(left.err, badID, r4NativeLoneCRWords)
+			want = strings.ReplaceAll(want, title, r4NativeLoneCRLineFeeds(title))
+			if hErr != want {
+				t.Errorf("H D28 lone-CR session ID + title error differs from expected transform of %s", leftRole)
+			}
 		}
 		if !strings.Contains(left.err, badID) {
 			t.Errorf("%s D28 baseline did not name the listener's different stored session ID", leftRole)
@@ -2378,22 +2494,27 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			t.Errorf("r4/delivery-title/resolve-error/lone-cr-session-id D28 copies: %v", err)
 		}
 		r4OutputsSideConfig(t, &bh, left.logs, hOut.logs, true)
-		wObs := r4OutputsWithLogs(wOut.attempts.obs, wOut.logs)
+		var wObs, bObs *r4Observation
 		var wb r4ComparisonConfig
-		var bObs *r4Observation
-		var bNative *r4NativeLogs
+		var wNative, bNative *r4NativeLogs
+		if wOut != nil {
+			o := r4OutputsWithLogs(wOut.attempts.obs, wOut.logs)
+			wObs, wNative = &o, &wOut.native
+		}
 		if bOut != nil {
-			wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
-			r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
+			if wOut != nil {
+				wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
+				r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
+			}
 			o := r4OutputsWithLogs(bOut.attempts.obs, bOut.logs)
 			bObs, bNative = &o, &bOut.native
 		} else {
 			r4OutputsRequireRequestLog(t, "H r4/delivery-title/resolve-error/lone-cr-session-id/retry", hOut.logs.logs["retry"])
 		}
 		caseID := "r4/delivery-title/resolve-error/lone-cr-session-id/attempts"
-		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, r4OutputsWithLogs(hAttempts.obs, hOut.logs), wb, bh)
+		r4NativeAssertHead(t, raw, caseID, wObs, bObs, r4OutputsWithLogs(hAttempts.obs, hOut.logs), wb, bh)
 		r4OutputsLogControls(t, caseID, left.logs.logs, hOut.logs.logs, bh.IDBinder)
-		r4NativeLogCompare(t, "r4/delivery-title/resolve-error/lone-cr-session-id", &wOut.native, bNative, hOut.native, nil)
+		r4NativeLogCompare(t, raw, "r4/delivery-title/resolve-error/lone-cr-session-id", wNative, bNative, hOut.native, nil)
 	})
 }
 
@@ -2401,9 +2522,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 	head := h.ensureHeadStack(t)
 	warn := r4NativeEnsureWarningStack(t, h)
 	var base *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
+	if identifierRunsBase(h) {
 		base = h.ensureBaseStack(t)
 	}
+	raw := r4ExpectsRaw(h)
 
 	type receiptCase struct {
 		name      string
@@ -2699,13 +2821,17 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			withAnswered := tc.hasLoneCR || tc.name == "ordinary"
-			wObs := probe(t, warn, wIssue, tc)
-			if withAnswered {
-				answered(t, "W", h.Inputs.Warning, tc, &wObs)
-			}
 			// The head is compared with B, or in production mode, which runs no B, with W.
-			var bObs *receiptObs
-			left, leftRole := wObs, "W"
+			var wObs, bObs *receiptObs
+			var left receiptObs
+			var leftRole string
+			if warn != nil {
+				wo := probe(t, warn, wIssue, tc)
+				if withAnswered {
+					answered(t, "W", h.Inputs.Warning, tc, &wo)
+				}
+				wObs, left, leftRole = &wo, wo, "W"
+			}
 			if base != nil {
 				bo := probe(t, base, bIssue, tc)
 				if withAnswered {
@@ -2718,9 +2844,14 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 				answered(t, "H", h.Inputs.Head, tc, &hObs)
 			}
 			caseID := "r4/delivery-title/receipt/" + tc.name
-			var bNorm, bFail, bStrand, bAns *r4NativeAttemptSet
-			var bNative, bAnsNative *r4NativeLogs
-			var bLogs receiptObs
+			var wNorm, wFail, wStrand, wAns, bNorm, bFail, bStrand, bAns *r4NativeAttemptSet
+			var wNative, wAnsNative, bNative, bAnsNative *r4NativeLogs
+			var wLogs, bLogs receiptObs
+			if wObs != nil {
+				wNorm, wFail, wStrand, wAns = &wObs.normalAttempts, &wObs.immFailAttempts, &wObs.strandedAttempts, &wObs.answeredAttempts
+				wNative, wAnsNative = &wObs.native, &wObs.answeredNative
+				wLogs = *wObs
+			}
 			if bObs != nil {
 				bNorm, bFail, bStrand, bAns = &bObs.normalAttempts, &bObs.immFailAttempts, &bObs.strandedAttempts, &bObs.answeredAttempts
 				bNative, bAnsNative = &bObs.native, &bObs.answeredNative
@@ -2732,13 +2863,13 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 					}
 				}
 			}
-			r4OutputsCompareAttemptSetsLogged(t, caseID+"/normal", &wObs.normalAttempts, bNorm, hObs.normalAttempts, wObs.normalLogs, bLogs.normalLogs, hObs.normalLogs, "D28", tc.title, r4TransformLoneCRToLF)
-			r4OutputsCompareAttemptSetsLogged(t, caseID+"/immediate-failure", &wObs.immFailAttempts, bFail, hObs.immFailAttempts, wObs.immFailLogs, bLogs.immFailLogs, hObs.immFailLogs, "D28", tc.title, r4TransformLoneCRToLF)
-			r4OutputsCompareAttemptSetsLogged(t, caseID+"/stranded", &wObs.strandedAttempts, bStrand, hObs.strandedAttempts, wObs.strandedLogs, bLogs.strandedLogs, hObs.strandedLogs, "D28", tc.title, r4TransformLoneCRToLF)
-			r4NativeLogCompare(t, caseID, &wObs.native, bNative, hObs.native, nil)
+			r4OutputsCompareAttemptSetsLogged(t, raw, caseID+"/normal", wNorm, bNorm, hObs.normalAttempts, wLogs.normalLogs, bLogs.normalLogs, hObs.normalLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4OutputsCompareAttemptSetsLogged(t, raw, caseID+"/immediate-failure", wFail, bFail, hObs.immFailAttempts, wLogs.immFailLogs, bLogs.immFailLogs, hObs.immFailLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4OutputsCompareAttemptSetsLogged(t, raw, caseID+"/stranded", wStrand, bStrand, hObs.strandedAttempts, wLogs.strandedLogs, bLogs.strandedLogs, hObs.strandedLogs, "D28", tc.title, r4TransformLoneCRToLF)
+			r4NativeLogCompare(t, raw, caseID, wNative, bNative, hObs.native, nil)
 			if withAnswered {
-				r4OutputsCompareAttemptSetsLogged(t, caseID+"/answered", &wObs.answeredAttempts, bAns, hObs.answeredAttempts, wObs.answeredLogs, bLogs.answeredLogs, hObs.answeredLogs, "D28", tc.title, r4TransformLoneCRToLF)
-				r4NativeLogCompare(t, caseID+"/answered", &wObs.answeredNative, bAnsNative, hObs.answeredNative, nil)
+				r4OutputsCompareAttemptSetsLogged(t, raw, caseID+"/answered", wAns, bAns, hObs.answeredAttempts, wLogs.answeredLogs, bLogs.answeredLogs, hObs.answeredLogs, "D28", tc.title, r4TransformLoneCRToLF)
+				r4NativeLogCompare(t, raw, caseID+"/answered", wAnsNative, bAnsNative, hObs.answeredNative, nil)
 			}
 			wantTitle := tc.title
 			if tc.hasLoneCR {
@@ -2754,7 +2885,9 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			}
 			for label, pair := range pairs {
 				bP, hP := pair[0], pair[1]
-				if hP.Title != wantTitle {
+				if raw {
+					r4RequireRaw(t, "H "+tc.name+" receipt "+label+" payload.title", "D28", bP.Title, hP.Title)
+				} else if hP.Title != wantTitle {
 					t.Errorf("H %s receipt %s payload.title mismatch (has_lone_cr=%v got_sha=%s want_sha=%s)",
 						tc.name, label, tc.hasLoneCR, sha256HexString(hP.Title)[:12], sha256HexString(wantTitle)[:12])
 				}
@@ -2765,6 +2898,8 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 				if label == "immediate-failure" {
 					if hP.Error == nil || *hP.Error == "" || bP.Error == nil || *bP.Error == "" {
 						t.Errorf("H %s immediate-failure receipt missing payload.error", tc.name)
+					} else if tc.hasLoneCR && raw {
+						r4RequireRaw(t, "H "+tc.name+" immediate-failure receipt payload.error", "D28", *bP.Error, *hP.Error)
 					} else if tc.hasLoneCR && r4NativeLoneCRLineFeeds(*bP.Error) != *hP.Error {
 						t.Errorf("H %s immediate-failure receipt payload.error differs from exact LF transform of %s", tc.name, leftRole)
 					} else if !tc.hasLoneCR && *bP.Error != *hP.Error {

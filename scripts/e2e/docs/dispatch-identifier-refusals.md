@@ -30,6 +30,7 @@
 
   Submits one reviewed `builds-linux` Job that runs `TestIdentifierRefusalsRecoveryLive` (`packages/envoy/cmd/dispatch/identifier_refusals_recovery_e2e_test.go`, build tag `e2e`) from the head checkout against the exact signed recovery image `R`, or an explicitly labelled recovery-route rehearsal image, which runs unmodified as a co-located container executing `/usr/local/bin/envoy-dispatch`.
   [Recovery exercise](#recovery-exercise) says what it seeds, drives, asserts and uploads.
+  With `--role rehearsal` the same Job also runs `TestIdentifierRefusalsRehearsalLive` inside a second container of the rehearsal image ([The rehearsal drive](#the-rehearsal-drive)).
 
 ## Invocation
 
@@ -67,6 +68,8 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
   --selection-record <the record that selected the image> \
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
   --head-commit <40-hex> [--role recovery|rehearsal] \
+  [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex> \
+   [--rehearsal-parts all|inventory]] \
   --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
   [--label <key=value>]... [--annotation <key=value>]... \
   --out gs://<bucket>/<prefix> \
@@ -1120,6 +1123,47 @@ The launcher copies the record into the run byte for byte, and records its SHA-2
 The test reads the record from `IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD`, and fails naming that variable where the record is missing or unreadable, selects another commit than `--recovery-commit`, or holds no `startup_expectation` with both lists.
 It holds the image's startup to that expectation (`recoveryJudgeStartup`), and writes the record's SHA-256 as `selection_record_sha256` in `recovery-exercise-report.json` and in `recovery-startup-state.json`; the harness fails the run where either is not the launcher's.
 
+### The rehearsal drive
+
+With `--role rehearsal`, and only with it, the launcher takes `--base-commit` (`B`), `--enforcement-commit` (the commit whose identifier refusals the image reverts), `--target-commit` (the main `T` the image reverts them from), `--p-commit` (the enforcing build the same after-merge check runs) and `--rehearsal-parts`.
+The Job then also drives the rehearsal image itself, in a second container of that image, `rehearsal`, which runs the test binary the harness compiles from the head: `TestIdentifierRefusalsRehearsalLive` in mode `rehearsal`, beside its no-live-input controls.
+Its target role, `Rehearsal`, runs the image's own `/usr/local/bin/envoy-dispatch` and `/usr/local/bin/envoy-listener` as the test's children, so each of its processes keeps the `/proc` executable, clock, database and health checks every role gets, and the test refuses the role where its executable is any other file.
+`B` is the baseline, built from its own source, beside the issuer, broker, listener proxy, NATS, GitHub and S3 stand-ins every stack uses.
+`W` and the pre-first-stage seed build only write fixtures and are compared with nothing.
+
+Before the Job starts, the launcher reads from git the history the drive judges by, `rehearsal-history.json`: each first-parent commit after `B` up to `T` except the enforcement commit, with the files each changed, and the first-parent commits from `T` to `--recovery-commit`, the image's source, that revert the enforcement.
+It refuses a `B` that is not an ancestor of `T` and a `T` that is not an ancestor of the image's source, and records the history's SHA-256 in `inputs.json`.
+
+The drive:
+
+- Lists the code of the enforcement commit that the image keeps: each call of the `lonecr` package and each SQL text that rewrites a lone CR in the image's source, by file, function, line, call expression and source line.
+  Each stands beside the call of `B` with the same function and arguments it replaces (one of `B`'s own `pmdoc` lone-CR helpers moved to `lonecr`), beside the call of the enforcement commit it keeps, or beside neither.
+  A kept call of the enforcement commit fails the run.
+
+- Lists each later write: a function of the image's source that calls the kept package and whose text neither `B`'s source nor the enforcement commit's holds, so a commit after the enforcement added or changed it.
+  A later write counts as driven only where an inventory row whose route reaches it, through the calls the image's source makes, passes; any other stays unmet and fails the run.
+
+- Sends each refusal row of the inventory (class `refuses`) its lone-CR request, built by the row's registered builder.
+  A row no commit after `B` changed must give `B`'s answer as the inventory records it: warning-only acceptance, a qualified row's later 403 or 404, or `B`'s own refusal, such as a blank follower id's 400 `FOLLOWER_INPUT`.
+  A row a later commit changed, or whose route reaches a later write, is recorded with that commit, and its lone-CR request must answer with the status and code of the same request with an ordinary character in place of each lone CR, of the same request with each lone CR removed, and of `B` where `B` has the row.
+
+- Runs every R4 case on `B` and the image, the image held to `B`'s stored and returned bytes with no R4 permission.
+  A value the image converts is a kept protection: the case fails, naming the R4 rules the enforcement build applies there.
+
+- Runs the nil-Envoy claim cases on the API-host harness built from the image's exact source, labelled `API-host harness against <commit>`, and judges them against `B`'s with no permission.
+  It first reads again, from that source, the default normal startup gives an empty `ENVOY_URL`; where none holds, a normal start can leave Envoy nil, and those cases run the image's own command instead.
+  It also runs the API-host harness of `--p-commit` on the same database, and records each lone-CR title and holder answer of the rehearsal beside `P`'s, each with the commit its harness ran, in `apihost/<suite>-vs-p.json`.
+  A pair whose two answers are equal shows no revert: it fails by name with both answers.
+
+`rehearsal-report.json` is the record: each row's requests, answers, `B`'s expectation or the changing commit, and verdict; the kept code beside the `B` calls it replaces; the later writes and the rows that drive them; the API-host harnesses; and the image binding, which names the image, its platform and index digests, its source commit, the container and the pod.
+Each Dispatch process of the image's role leaves `processes/Rehearsal-<pid>.json`, with the executable its `/proc` entry names and that executable's SHA-256.
+The test's results are provisional until the launcher, once the Job ends, reads the `rehearsal` container's running `imageID` and finds it the platform digest of `--recovery-image`, or `--recovery-index-digest`.
+A run whose container status cannot be read, or whose `imageID` is neither, fails.
+
+`IDENTIFIER_REFUSALS_REHEARSAL_SOURCE_ONLY=1` runs the drive against a source-built target role, labelled `Rehearsal-source-only-control`, to show that its expectations reject a build that converts.
+It never counts as an image run.
+`--rehearsal-parts inventory` leaves the R4 cases out, and the run is no proof.
+
 ### Evidence and verdict
 
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
@@ -1132,6 +1176,7 @@ The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status w
 It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
 The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
+With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
 
@@ -1152,3 +1197,17 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
 ```
 
 The same command without `--dry-run` submits the run.
+
+A rehearsal before any `T` exists stands in `B`'s own published image for the rehearsal image, `B` for `T` and the image's source, and the pushed head for the enforcement commit and `P`; `--rehearsal-parts inventory` makes it a non-proof run of the inventory drive:
+
+```sh
+bash scripts/e2e/dispatch-identifier-refusals-recovery.sh --role rehearsal \
+  --recovery-image ghcr.io/cybermonklabs/legion/envoy@sha256:818c07437ccd2df65448fc9528e68677aa895118f90f75ca50f485df2f288841 \
+  --recovery-index-digest sha256:dbb1590e89ba0a6821cc310a8ec7a0ea3a42deb058ac1b1337c453e780fcde3f --index-manifest <index.json> \
+  --recovery-commit 9021eea7d34e53091f1de9125acd68d006d6021e \
+  --image-evidence <image-evidence.json> --selection-record <selection-record.json> \
+  --base-commit 9021eea7d34e53091f1de9125acd68d006d6021e --target-commit 9021eea7d34e53091f1de9125acd68d006d6021e \
+  --enforcement-commit <pushed head> --p-commit <pushed head> --head-commit <pushed head> \
+  --rehearsal-parts inventory --namespace builds-linux --node-selector <class key>=<build class> \
+  --out gs://<bucket>/<output prefix>
+```

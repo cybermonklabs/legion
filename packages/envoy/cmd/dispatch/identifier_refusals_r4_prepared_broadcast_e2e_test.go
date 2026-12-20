@@ -260,6 +260,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		return
 	}
 	roles := r4PreparedRolesOf(h)
+	raw := r4ExpectsRaw(h)
 	variants := []r4PreparedBroadcastVariant{
 		{"r4p-bc-no-0", "R4BCTITLEA\rR4BCTITLEB", true},
 		{"r4p-bc-no-1", "R4BCPLAIN", false},
@@ -378,7 +379,13 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d status=%d", role.Name, name, index, answer.status),
 				"answer_sha="+r4PreparedDigest(string(answer.body)))
 		}
-		if name == "session-id-fallback-guard" && role.Name != "B" && role.Name != "W" {
+		if name == "session-id-fallback-guard" && raw {
+			// The rehearsal refuses no lone-CR session id before its claim, so the head's answer
+			// and window are held to B's.
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
+			r4PreparedSendBroadcast(t, obs, "invalid-id|create", s, version, body, "r4p-bc-invalid-id", "")
+		}
+		if name == "session-id-fallback-guard" && !raw && role.Name != "B" && role.Name != "W" {
 			key := "r4p-bc-invalid-id"
 			body := r4PreparedJSON(t, map[string]any{"body": "R4 bad id", "delivery": "aside", "session_ids": []string{"R4BCIDA\rR4BCIDB"}})
 			path := "/api/" + version + "/broadcasts"
@@ -416,6 +423,23 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		bObs = run(*roles.Base)
 	}
 	hObs := run(roles.Head)
+	if raw {
+		for index, variant := range variants {
+			if !variant.prepared {
+				continue
+			}
+			answer := fmt.Sprintf("v%d|create", index)
+			what := "broadcast-title/" + version + "/" + name + " " + answer
+			if refusal {
+				bText, _ := r4PreparedDecodeMember(bObs.Answers[answer].Body, "error").(string)
+				hText, _ := r4PreparedDecodeMember(hObs.Answers[answer].Body, "error").(string)
+				r4RequireRaw(t, what+" refusal", "P11-refusal", bText, hText)
+				continue
+			}
+			r4RequireRaw(t, what+" exclusion title", "P11-title",
+				r4PreparedFirstExcludedTitle(bObs.Answers[answer].Body), r4PreparedFirstExcludedTitle(hObs.Answers[answer].Body))
+		}
+	}
 
 	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
@@ -484,7 +508,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		r4BindWindows(&wToB, *wObs, *bObs)
 	}
 	r4BindWindows(&bToH, *left, *hObs)
-	r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, version, name string) {
@@ -592,7 +616,7 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 			if name == "historical-recovery" {
 				r4PreparedLeaseRewound(&bToH, "request_keys", "historical")
 			}
-			r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+			r4PreparedCompareFor(t, h, "broadcast-title/"+version+"/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 		})
 	}
 }

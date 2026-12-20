@@ -69,6 +69,9 @@ func (s r4PreparedRosterSession) prepared() []string {
 	return []string{s.title, s.dir, s.windowName, s.layout}
 }
 
+// r4PreparedRosterMembers names, in prepared()'s order, the members P15 prepares.
+var r4PreparedRosterMembers = []string{"title", "dir", "window_name", "layout"}
+
 func r4PreparedRosterSessions(name string) []r4PreparedRosterSession {
 	place := func(id, host, title, dir, window, layout string, pane int) r4PreparedRosterSession {
 		return r4PreparedRosterSession{
@@ -556,6 +559,7 @@ func (r *r4PreparedRosterRun) reads(step string, s *r4PreparedStack) {
 
 func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
+	raw := r4ExpectsRaw(h)
 	sessions := r4PreparedRosterSessions(name)
 	h.Rig.protectTokens(r4PreparedRosterProtected(sessions)...)
 
@@ -573,7 +577,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	hObs, hFixture := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
 
-	r4PreparedRosterCheckModels(t, name, wObs, bObs, hObs)
+	r4PreparedRosterCheckModels(t, name, raw, wObs, bObs, hObs)
 	for _, obs := range []*r4Observation{wObs, bObs, hObs} {
 		r4PreparedRosterCheckETags(t, name, obs)
 	}
@@ -584,10 +588,9 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		left, leftMachine = wObs, "W"
 	}
 	var permitted []r4PermittedTransform
-	members := []string{"title", "dir", "window_name", "layout"}
 	for _, session := range sessions {
 		for index, value := range session.prepared() {
-			for _, permit := range r4PreparedPermitCopies("P15-"+members[index], left, value) {
+			for _, permit := range r4PreparedPermitCopies("P15-"+r4PreparedRosterMembers[index], left, value) {
 				if r4PreparedRosterPrepares(permit.Location) {
 					permitted = append(permitted, permit)
 				}
@@ -637,7 +640,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 			}
 		}
 	}
-	r4PreparedCompare(t, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, "roster/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedRosterTagged names the agents answers the conditional-read layer may tag.
@@ -1139,7 +1142,8 @@ var r4PreparedRosterLines = map[string]string{
 // (sharedName among it), window choices and each layout's parse. H's model must be the model of
 // B's answer (W's in production mode, which runs no B) with the four prepared members written as
 // the preparation writes them, except where the answer served a row B stored; W's must be B's.
-func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observation) {
+// Where raw is set, the rehearsal head's model must be the model of B's answer as B served it.
+func r4PreparedRosterCheckModels(t *testing.T, name string, raw bool, w, b, h *r4Observation) {
 	t.Helper()
 	left := b
 	if left == nil {
@@ -1167,12 +1171,21 @@ func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observati
 			}
 		}
 		want := base
-		if r4PreparedRosterPrepares(r4JSONLocation(answerName, "$")) {
+		prepares := r4PreparedRosterPrepares(r4JSONLocation(answerName, "$"))
+		if prepares && !raw {
 			want = r4PreparedRosterPrepareAgents(t, base)
 		}
 		got, wantModel := r4PreparedMachineModel(t, hAnswer.Body), r4PreparedMachineModel(t, want)
 		if !bytes.Equal(got, wantModel) {
-			t.Errorf("roster/%s %s: the machine pages' model of %s's agents (sha=%s) is not the model of %s's agents with the prepared members (sha=%s)", name, answerName, h.Role, r4PreparedDigest(string(got))[:16], baseRole, r4PreparedDigest(string(wantModel))[:16])
+			if prepares && raw {
+				rules := make([]string, len(r4PreparedRosterMembers))
+				for index, member := range r4PreparedRosterMembers {
+					rules[index] = "P15-" + member
+				}
+				t.Errorf("roster/%s %s: kept protection (R4 rules %s): the machine pages' model of %s's agents (sha=%s) is not the model of %s's agents as served (sha=%s)", name, answerName, strings.Join(rules, ", "), h.Role, r4PreparedDigest(string(got))[:16], baseRole, r4PreparedDigest(string(wantModel))[:16])
+			} else {
+				t.Errorf("roster/%s %s: the machine pages' model of %s's agents (sha=%s) is not the model of %s's agents with the prepared members (sha=%s)", name, answerName, h.Role, r4PreparedDigest(string(got))[:16], baseRole, r4PreparedDigest(string(wantModel))[:16])
+			}
 		}
 		r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("case=%s answer=%s machine model", name, answerName), "model_sha="+r4PreparedDigest(string(got)))
 	}

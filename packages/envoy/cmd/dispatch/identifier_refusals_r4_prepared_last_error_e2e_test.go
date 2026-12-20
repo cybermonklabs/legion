@@ -755,7 +755,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	if wObs != nil && bObs != nil {
 		wBase = bObs
 	}
-	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, wBase, bObs, hObs, wToB, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "last-error/"+label, wObs, wBase, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedLastErrorPermission(t *testing.T, h *identifierRefusalsHarness) {
@@ -1099,7 +1099,9 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 	// head's diagnostics are what each sub's window is held to where it stored one B refused.
 	refused := map[string]map[string]bool{}
 	diagnostics := map[string]r4PreparedStoredDiagnostic{}
-	run := func(role r4PreparedRole, prepared bool) *r4Observation {
+	// run holds role's passes to P10's stored text where prepared is set, and otherwise to B's; where
+	// kept is set, each difference from B's is a protection the rehearsal head kept.
+	run := func(role r4PreparedRole, prepared, kept bool) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		expected[role.Name] = map[string]string{}
 		refused[role.Name] = map[string]bool{}
@@ -1205,7 +1207,11 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				wantRejected = 1
 			}
 			if rejected != wantRejected {
-				t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
+				if kept {
+					t.Errorf("%s %s/%s: kept protection (R4 rule P10-store-safety): the pass logged %d rejected writes of last_error, B's %d", role.Name, label, sub.name, rejected, wantRejected)
+				} else {
+					t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
+				}
 			}
 			refused[role.Name][prefix] = rejected > 0
 			failures, actualRaw := r4PreparedReconcileFailures(t, process)
@@ -1231,7 +1237,15 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				want = r4PreparedLegacyLastError(actualRaw)
 			}
 			if stored != want {
-				t.Errorf("%s %s/%s: last_error is %s, want %s", role.Name, label, sub.name, r4PreparedShape(stored), r4PreparedShape(want))
+				if kept {
+					rule := "P10-last-error"
+					if !stores {
+						rule = "P10-store-safety"
+					}
+					r4RequireRaw(t, fmt.Sprintf("%s %s/%s: last_error", role.Name, label, sub.name), rule, want, stored)
+				} else {
+					t.Errorf("%s %s/%s: last_error is %s, want %s", role.Name, label, sub.name, r4PreparedShape(stored), r4PreparedShape(want))
+				}
 			}
 			settings := map[string]any{"last_reconcile_at": r4PreparedTimeValue(reconciledAt), "last_error": stored}
 			expected[role.Name][prefix] = want
@@ -1251,12 +1265,12 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 
 	var wObs, bObs *r4Observation
 	if roles.Warning != nil {
-		wObs = run(*roles.Warning, false)
+		wObs = run(*roles.Warning, false, false)
 	}
 	if roles.Base != nil {
-		bObs = run(*roles.Base, false)
+		bObs = run(*roles.Base, false, false)
 	}
-	hObs := run(roles.Head, true)
+	hObs := run(roles.Head, !r4ExpectsRaw(h), r4ExpectsRaw(h))
 	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
@@ -1301,7 +1315,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		d.LeftRejected, d.RightRejected = refused[left.Role][prefix], refused[hObs.Role][prefix]
 		passes["window:"+prefix+"pass"] = d
 	}
-	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, nil, bObs, r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes), wToB, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "last-error/"+label, wObs, nil, bObs, r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes), wToB, bToH)
 }
 
 func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
@@ -1383,7 +1397,7 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		Permitted:        []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause", r4TableLocation("failing|github_read_attempts", "read=delivery_reconcile", "cause"))},
 		TablePermissions: r4PreparedLastErrorPassCopies(left, hObs, "failing|"),
 	}
-	r4PreparedCompareWitnessed(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 }
 
 // r4PreparedNextVerdictFrame reads the live socket's freshness frames up to the first whose
@@ -1486,7 +1500,7 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 		// stores, so its window copies are copies of the stored last_error.
 		copies = append(copies, r4PreparedLastErrorPassCopies(left, hObs, step.name+"|")...)
 	}
-	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted, TablePermissions: copies})
+	r4PreparedCompareFor(t, h, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted, TablePermissions: copies})
 }
 
 // r4PreparedReconcileFailures rebuilds a pass's raw failure message from its log: each failed step
