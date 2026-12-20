@@ -46,6 +46,18 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # The C compiler of a go command's cgo: zig-cc.sh, the pinned `zig cc` (MODULE.bazel's zig
+    # archives), in CC and CXX, with the Zig binary in LEGION_ZIG and its lib/ as runfiles, and cgo
+    # on, so a cgo compile fails rather than falls back to a host C compiler or to no cgo at all.
+    "cc": struct(
+        files = {
+            "CC": "//bazel/tools:zig-cc.sh",
+            "CXX": "//bazel/tools:zig-cc.sh",
+            "LEGION_ZIG": "//bazel/tools:zig",
+        },
+        data = ["//bazel/tools:zig_lib"],
+        env = {"CGO_ENABLED": "1"},
+    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),

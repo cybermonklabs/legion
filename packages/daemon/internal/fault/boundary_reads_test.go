@@ -3,11 +3,13 @@ package fault_test
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -20,6 +22,29 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
+
+// TestMain makes the inventory's go/build and both of its go list commands read the SDK of the go
+// tool (bazel/tools/defs.bzl) rather than a GOROOT the test inherits: CI passes the runner's own
+// GOROOT to every test (.bazelrc), and a go command run with it would build from that tree.
+func TestMain(m *testing.M) {
+	if os.Getenv("LEGION_GO_PROXY") != "" {
+		goPath, err := exec.LookPath("go")
+		if err == nil {
+			goPath, err = filepath.EvalSymlinks(goPath)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "find the declared Go SDK:", err)
+			os.Exit(1)
+		}
+		root := filepath.Dir(filepath.Dir(goPath))
+		if err := os.Setenv("GOROOT", root); err != nil {
+			fmt.Fprintln(os.Stderr, "set the declared Go SDK:", err)
+			os.Exit(1)
+		}
+		build.Default.GOROOT = root
+	}
+	os.Exit(m.Run())
+}
 
 const (
 	daemonModule     = "github.com/sjawhar/legion/daemon"

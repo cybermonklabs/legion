@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -35,6 +36,11 @@ func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 // testLivePostgresPolicy puts the real server's replies through each operation
 // that uses them. Only connections and tables in this test's database are used.
 func testLivePostgresPolicy(t *testing.T) {
+	// Under Bazel the target starts its own server (services), so an unset DSN is a broken
+	// target, not a machine without PostgreSQL: fail rather than skip.
+	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Fatal("the Bazel test must start its PostgreSQL service")
+	}
 	dsn := testdb.PlainDatabase(t, "fault_policy")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
