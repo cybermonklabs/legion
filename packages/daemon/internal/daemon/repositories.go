@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1022,7 +1023,7 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs eight jobs until ctx ends, each
+// refreshRepositories is the refresher: one goroutine that runs nine jobs until ctx ends, each
 // started by its own cause, and none of them a read of a repository mapping, which Dispatch
 // keeps for no daemon any longer.
 //
@@ -1053,6 +1054,10 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
 //     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
 //     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
+//  9. The issue reconcile (reconcileOwed), at once when the intake asks for it
+//     (issueReconcileWake): the issue whose Dispatch event it gave up, or every issue of the
+//     project once the Dispatch consumer was created past a gap; and on reads().retry while a pass
+//     left a read owed (owesIssueReconcile). No clock runs it otherwise.
 //
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
@@ -1065,7 +1070,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
-	var reread, recovery, heard, live, follow, listedWrites retrying
+	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1084,7 +1089,8 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due} {
+		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
+		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1108,6 +1114,8 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
 			w.followRecorded(ctx)
+		case <-w.issueReconcileWake:
+			w.reconcileOwed(ctx)
 		case <-timer:
 			now := time.Now()
 			if isDue(reread.due, now) {
@@ -1146,6 +1154,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
+			}
+			if isDue(issueReconcile.due, now) {
+				w.reconcileOwed(ctx)
+				issueReconcile.ran(retry)
 			}
 		}
 	}
@@ -1450,7 +1462,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false)
+		}, false, nil)
 	}
 	if err != nil {
 		w.putBackSilenced(taken)
@@ -2187,7 +2199,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // runtime keep a repository cache of it, and legion state report it, from the moment a record
 // first names it, with no restart. The workflow calls it inside the transaction that writes the
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
-// transaction has committed and never before (store.OnCommit), so an admission rolled back
+// transaction has committed and never before (pg.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
 // fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
 // connection to the pool and released the advisory lock the serializer holds for the
@@ -2200,7 +2212,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
 // an admission back.
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
-	if recorded == "" || !store.CommitScoped(ctx) {
+	if recorded == "" || !pg.CommitScoped(ctx) {
 		return
 	}
 	repo, err := ghrepo.Parse("GitHub's spelling of the repository an issue was recorded on", recorded)
@@ -2208,7 +2220,7 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 		w.log.Warn("workflow: a record names a repository GitHub intake cannot hear", "repo", recorded, "error", err)
 		return
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
 		w.hearOrPend(ctx, repo)
@@ -3377,7 +3389,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.Transact(writing, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(writing, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the follow of Dispatch's resolution with every fact: %w", err)
 		}

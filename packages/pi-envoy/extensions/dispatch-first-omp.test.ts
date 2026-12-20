@@ -18,7 +18,7 @@ import { settled } from "@legion/test-fixtures/wait";
 // The dispatch-first skill's insertion on the real Oh My Pi (src/dispatch-first.ts): Oh My Pi keeps
 // nothing a `context` handler returns, so what reaches the model can only be read off the requests
 // the binary sends. LEGION_TEST_OMP names the binary, as in legion-phase-stall-omp.test.ts: the
-// fork pin ci.yaml's test-x86_64 leg installs. A run without one skips, except on GitHub Actions.
+// omp tool its target declares. A run without one skips, except on GitHub Actions.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 /** The Dispatch token a session with Dispatch is handed. */

@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A comment with two unpinned mentions, both past the lease the outbox waits a send out for and
@@ -47,7 +47,7 @@ func TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease(t *testing.T) {
 	const second = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role"
 	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	route := "role:" + routed
 
@@ -134,7 +134,7 @@ func TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease(t *testing.T) {
 	const routed = "routed-to-a-session-the-unanswered-mention-may-name"
 	const mentioned = "mentioned-and-held-by-nobody-the-outbox-can-name"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 

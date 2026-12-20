@@ -141,3 +141,84 @@ func TestIssuePodLiveVerdictFailsEachPartARunMisses(t *testing.T) {
 		t.Errorf("the verdict of main's run is %q, %q; want each failed check with what it read, then the passed ones", pass, fail)
 	}
 }
+
+// Each row changes measured facts, not invented log or /proc text. The real head and control
+// Jobs supply parser fixtures separately; this regression checks what the live verdict accepts.
+func TestIssuePodLiveWarmUpVerdict(t *testing.T) {
+	t.Parallel()
+	const leader, child, command, tester, reviewer, testerShim, reviewerShim = 300, 301, 400, 100, 200, 10, 20
+	readingAt := time.Unix(100, 0)
+	passing := func() issueLiveWarmUpFacts {
+		return issueLiveWarmUpFacts{
+			leader: leader, children: []int{child},
+			ends: []issueLiveEnd{
+				{pid: leader, fields: controllerLiveEnded{rule: "warm-up"}, readingAt: readingAt},
+				{pid: child, fields: controllerLiveEnded{rule: "warm-up"}, readingAt: readingAt},
+			},
+			commands: []issueLiveCommand{{pid: command, exited: true}},
+			next:     controllerLiveReading{at: readingAt.Add(time.Second), reading: 5 << 30}, mark: 6 << 30,
+			reports: map[string][]shimwire.LauncherMemoryKill{},
+			agents:  []int{tester, reviewer}, shims: []int{testerShim, reviewerShim},
+			alive: map[int]bool{tester: true, reviewer: true, testerShim: true, reviewerShim: true},
+			pid1:  true, guardStarted: true,
+		}
+	}
+	want := []string{"warm_up_first", "whole_set", "no_command_ended", "next_reading_below_mark", "no_warm_up_report", "agents_alive", "pid1_alive", "guard_on"}
+	checks := issueLiveWarmUpJudge(passing())
+	var names []string
+	for _, c := range checks {
+		names = append(names, c.name)
+	}
+	if !slices.Equal(names, want) || len(issueLiveFailed(checks)) != 0 {
+		t.Fatalf("passing facts produced checks %+v, want %v all passing", checks, want)
+	}
+	if pass, fail := issueLiveVerdict(checks); pass != "checks="+strings.Join(want, ",") || fail != "" {
+		t.Fatalf("passing verdict = %q, %q", pass, fail)
+	}
+	for _, tc := range []struct {
+		name, check string
+		change      func(*issueLiveWarmUpFacts)
+	}{
+		{"first PID", "warm_up_first", func(f *issueLiveWarmUpFacts) { f.ends[0].pid = 999 }},
+		{"first rule", "warm_up_first", func(f *issueLiveWarmUpFacts) { f.ends[0].fields.rule = "new" }},
+		{"missing first end", "warm_up_first", func(f *issueLiveWarmUpFacts) { f.ends = nil }},
+		{"missing child", "whole_set", func(f *issueLiveWarmUpFacts) { f.ends = f.ends[:1] }},
+		{"child in another reading", "whole_set", func(f *issueLiveWarmUpFacts) { f.ends[1].readingAt = readingAt.Add(time.Second) }},
+		{"unrelated kill before child", "whole_set", func(f *issueLiveWarmUpFacts) {
+			f.ends = slices.Insert(f.ends, 1, issueLiveEnd{pid: 999, readingAt: readingAt})
+		}},
+		{"command kill", "no_command_ended", func(f *issueLiveWarmUpFacts) {
+			f.ends = append(f.ends, issueLiveEnd{pid: command, readingAt: readingAt})
+		}},
+		{"command status", "no_command_ended", func(f *issueLiveWarmUpFacts) { f.commands[0].status = 1 << 8 }},
+		{"missing command status", "no_command_ended", func(f *issueLiveWarmUpFacts) { f.commands[0].exited = false }},
+		{"no commands", "no_command_ended", func(f *issueLiveWarmUpFacts) { f.commands = nil }},
+		{"next reading at mark", "next_reading_below_mark", func(f *issueLiveWarmUpFacts) { f.next.reading = f.mark }},
+		{"missing next reading", "next_reading_below_mark", func(f *issueLiveWarmUpFacts) { f.next = controllerLiveReading{} }},
+		{"leader report", "no_warm_up_report", func(f *issueLiveWarmUpFacts) {
+			f.reports["reviewer"] = []shimwire.LauncherMemoryKill{{PID: leader}}
+		}},
+		{"child report", "no_warm_up_report", func(f *issueLiveWarmUpFacts) {
+			f.reports["tester"] = []shimwire.LauncherMemoryKill{{PID: child}}
+		}},
+		{"dead tester", "agents_alive", func(f *issueLiveWarmUpFacts) { f.alive[tester] = false }},
+		{"dead reviewer", "agents_alive", func(f *issueLiveWarmUpFacts) { f.alive[reviewer] = false }},
+		{"dead tester shim", "agents_alive", func(f *issueLiveWarmUpFacts) { f.alive[testerShim] = false }},
+		{"dead reviewer shim", "agents_alive", func(f *issueLiveWarmUpFacts) { f.alive[reviewerShim] = false }},
+		{"dead PID 1", "pid1_alive", func(f *issueLiveWarmUpFacts) { f.pid1 = false }},
+		{"guard off", "guard_on", func(f *issueLiveWarmUpFacts) { f.guardOff = "disabled" }},
+		{"guard never started", "guard_on", func(f *issueLiveWarmUpFacts) { f.guardStarted = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := passing()
+			tc.change(&f)
+			checks := issueLiveWarmUpJudge(f)
+			if failed := issueLiveFailed(checks); !slices.Contains(failed, tc.check) {
+				t.Fatalf("failed checks %v omit %s: %+v", failed, tc.check, checks)
+			}
+			if pass, fail := issueLiveVerdict(checks); pass != "" || fail == "" {
+				t.Fatalf("broken facts produced verdict %q, %q", pass, fail)
+			}
+		})
+	}
+}

@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -46,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -97,8 +100,8 @@ type fleetRig struct {
 	t *testing.T
 	// ctx is the rig's own calls' context — its sweeps, ticks and reads — with a
 	// hold mark of its own, as the orphan sweep's goroutine has in production
-	// (store.ForConcurrentWorker(s.supervisor.ctx)), so the pool refuses one of those calls a
-	// second connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)), so the pool refuses one of those calls a
+	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
 	// (TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -149,11 +152,10 @@ func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.IssueInTurn = sup.claimInTurn
 }
 
-// adoptingAsTheDaemonDoes wires all three as daemon_supervision.go does:
-// adoptingWithNoBackgroundRead's two, and the background read (claimBackgroundWork) over each
-// launch's report in the store the supervisor was built over (Deps.ClaimActivity,
-// store.Store.ClaimActivity). A restart's wiring reads the store of the supervisor that restart
-// builds.
+// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
+// and the background read (claimBackgroundWork) over each launch's report in the store the
+// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
+// reads the store of the supervisor that restart builds.
 func adoptingAsTheDaemonDoes(sup *supervisor) {
 	adoptingWithNoBackgroundRead(sup)
 	sup.deps.ClaimActivity = sup.store.ClaimActivity
@@ -223,7 +225,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
 		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
 		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
-		Worker: store.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if wire != nil {
 		wire(sup)
@@ -242,7 +244,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		conns.Register(token, workers[token])
 	}
 	records := record.NewStore()
-	rig := &fleetRig{t: t, ctx: store.ForConcurrentWorker(ctx), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
+	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
 		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
 	rig.s = &supervision{
@@ -252,11 +254,12 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: pool, Handlers: []intake.Handler{engine}, Record: records, Grants: rig.grants, Log: quietLogger(),
+		Pool: pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(pool, engine), Record: records,
+		Grants: rig.grants, Log: quietLogger(),
 		Dispatch: rig.handoffs,
 	}).Handler
 	return rig
@@ -300,11 +303,11 @@ func (r *fleetRig) tick() {
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
 // Handle while the runtime holds its Resume — with a hold mark of its own
-// (store.ForConcurrentWorker), as each of production's goroutines takes. On r.ctx the two would
+// (pg.Worker), as each of production's goroutines takes. On r.ctx the two would
 // share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
-// next read a connection the read does not hold (store.ErrNestedAcquire).
+// next read a connection the read does not hold (poolguard.ErrNestedAcquire).
 func (r *fleetRig) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The fleet rig's own context carries a hold mark, so the pool refuses a second connection to a
@@ -337,9 +340,9 @@ func TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) 
 		what string
 		ctx  context.Context
 	}{{"the rig's own read", rig.ctx}, {"a read on the restarted supervisor's context, a machine goroutine's with no Deps.Worker", rig.sup.ctx}} {
-		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so no test of this rig can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if rig.sup.deps.Worker == nil {
@@ -406,11 +409,12 @@ func (r *fleetRig) restart() *fleetRig {
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: r.pool, Handlers: []intake.Handler{engine}, Record: r.records, Grants: next.grants, Log: quietLogger(),
+		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
+		Grants: next.grants, Log: quietLogger(),
 		Dispatch: next.handoffs,
 	}).Handler
 	return next
@@ -505,9 +509,10 @@ func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
 	return r.workers[r.token(issue, role)].Prompts()
 }
 
-// fleetHandoffs is the Dispatch the completion route reads a handoff record back from: the
-// records the rig's workers wrote with `dispatch handoff-write`, by id. Nothing else of Dispatch
-// is reached in a round, so every other read answers nothing.
+// fleetHandoffs is the Dispatch the completion route writes a handoff record to: the records the
+// daemon wrote for the rig's workers' completions, by key, a write under a key it holds answering
+// that key's record. Nothing else of Dispatch is reached in a round, so every other read answers
+// nothing.
 type fleetHandoffs struct {
 	noArtifacts
 	mu       sync.Mutex
@@ -517,25 +522,21 @@ type fleetHandoffs struct {
 	t testing.TB
 }
 
-// write is one worker writing version 1 of its phase's handoff under its own session, and
-// answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
-func (d *fleetHandoffs) write(issue, word, session string) string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
-		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
-	return id
+// report is the handoff report of word one worker's completion carries, the same for each
+// completion of that phase by that session, as a worker that completes twice sends one report.
+func (d *fleetHandoffs) report(word, session string) string {
+	return fmt.Sprintf(`{"phase":%q,"session":%q}`, word, session)
 }
 
-func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+func (d *fleetHandoffs) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	handoff, ok := d.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND"}
+	if handoff, ok := d.handoffs[write.Key]; ok {
+		return handoff, nil
 	}
+	handoff := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, len(d.handoffs)+1), IssueKey: write.Issue, Phase: write.Phase,
+		Version: 1, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	d.handoffs[write.Key] = handoff
 	return handoff, nil
 }
 
@@ -583,7 +584,7 @@ func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispa
 func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
@@ -603,10 +604,9 @@ func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, er
 }
 
 // complete is one worker's phase completion through the daemon's own route, with a grant minted
-// for its claim as the grants route mints one. A phase that ends with a handoff record has one
-// written on the Dispatch issue first, under the claim's own session, as the worker's
-// `dispatch handoff-write` writes it, and the completion names that record. It returns the status
-// and the body.
+// for its claim as the grants route mints one. A phase that ends with a handoff record carries the
+// worker's report, which the daemon writes on the Dispatch issue under the claim's own session. It
+// returns the status and the body.
 func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int, string) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -623,7 +623,7 @@ func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int,
 		r.t.Fatalf("%s stands at %s, whose handoff is not the %s's: this rig completes a phase its worker writes the handoff of", issue, stood.Phase, role)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: summary,
-		HandoffID: r.handoffs.write(issue, word, c.Session), HandoffVersion: 1})
+		Report: r.handoffs.report(word, c.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

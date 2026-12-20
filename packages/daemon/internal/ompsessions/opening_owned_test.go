@@ -34,9 +34,10 @@ func seedOwnedSession(t *testing.T, server leftServer) {
 
 // pgx preserves DialFunc in Config's copy, so routing the replacement needs no production seam.
 func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
+	t.Parallel()
 	docker := dockerFor(t, noDockerForLeftSettings)
-	legacy := startLeftServers(t, docker, postgres16)
-	capable := startLeftServers(t, docker, postgres18)
+	servers := startLeftServers(t, docker, postgres16, postgres18)
+	legacy, capable := servers[0], servers[1]
 	seedOwnedSession(t, legacy)
 	seedOwnedSession(t, capable)
 	ctx := context.Background()
@@ -164,8 +165,10 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 }
 
 func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
+	t.Parallel()
 	docker := dockerFor(t, noDockerForLeftSettings)
-	server := startLeftServers(t, docker, postgres18)
+	server := startLeftServers(t, docker, postgres18)[0]
+	startLeftPool(t, &server)
 	seedOwnedSession(t, server)
 	ctx := context.Background()
 	direct := connectFor(t, server.admin)
@@ -296,10 +299,12 @@ func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 // Real reads check the isolation, access mode and pins under hostile defaults; writes prove both
 // COMMIT and ROLLBACK by the rows another connection reads afterwards.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
+	t.Parallel()
 	docker := dockerFor(t, noDockerForLeftSettings)
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {
 		t.Run(fixture.version, func(t *testing.T) {
-			server := startLeftServers(t, docker, fixture)
+			t.Parallel()
+			server := startLeftServers(t, docker, fixture)[0]
 			admin := connectFor(t, server.admin)
 			if _, err := admin.Exec(context.Background(), "CREATE TABLE public.psql_opening_result (name text)"); err != nil {
 				t.Fatal(err)

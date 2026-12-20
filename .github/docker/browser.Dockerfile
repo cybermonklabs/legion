@@ -42,8 +42,8 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 
 # A named stage, and never `COPY --from=<a registry reference>`:
 # .github/scripts/check-ci-images.sh reads a FROM argument and does not read a COPY --from, so
-# the second form would take this digest past the gate that holds every CI image to a row of
-# .github/ci-images.yaml.
+# the second form would take this digest past the gate that holds every image a CI job fetches to
+# ghcr.io/cybermonklabs/legion/ci and a digest.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e AS weed
 
 # pg_textsearch is built from source in a stage of its own, so the final image carries only its

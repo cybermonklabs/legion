@@ -47,6 +47,10 @@
     "title": {
       "type": "string"
     },
+    "title_piece": {
+      "description": "True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1.",
+      "type": "boolean"
+    },
     "title_tree": {
       "additionalProperties": true,
       "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",

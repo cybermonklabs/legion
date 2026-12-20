@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const SessionTitlesFillBatch = 1000
@@ -107,7 +108,7 @@ func (s *Store) FillSessionTitles(ctx context.Context) (int64, error) {
 func (s *Store) fillSessionTitlesBatch(ctx context.Context) (int64, bool, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin a session_titles fill batch: %w", err)

@@ -66,3 +66,8 @@ func GcloudTokenForTest(ctx context.Context, path string, run secretstore.RunChi
 func InterceptForTest(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	return (&writer{}).storeInterceptor(ctx, method, req, reply, cc, invoker, opts...)
 }
+
+// NewBrokerWriterForTest is newBrokerWriter, the broker's own writer over store under prefix.
+func NewBrokerWriterForTest(store Store, prefix string) secretstore.BrokerWriter {
+	return newBrokerWriter(store, prefix)
+}

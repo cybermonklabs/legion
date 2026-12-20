@@ -47,12 +47,12 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
+    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
-    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
-    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -65,12 +65,11 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The three nats-server releases a test starts by version, each in its own variable, since
+    # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
-        "TESTNATS_SERVER_2_15_1": "//bazel/tools:nats_server_2_15_1",
-        "TESTNATS_SERVER_2_15_3": "//bazel/tools:nats_server_2_15_3",
+        "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
@@ -80,6 +79,15 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
+    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
+    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
+    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
+    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    "playwright_chromium": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_chromium_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -116,10 +124,19 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
+    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
+    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
+    # pi-envoy's tmux place test reads the tmux it runs from.
+    "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
+    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
+    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
+    "watchman": struct(path = ["//bazel/tools:watchman"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -216,7 +233,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline, deadline_test puts the complete run, tool setup and checks included, under
     deadline.sh without creating another selectable test. services, among kwargs, go to
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
-    startup and cleanup.
+    startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
+    inherited variable the client's value over env when the client sets it, so a tool variable a
+    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
@@ -231,6 +251,8 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    if "env_inherit" in kwargs:
+        kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
     if images:
         test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
@@ -249,19 +271,26 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. A tool's own
-    repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
-    names its images (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package; data, every file it reads; args, its arguments. parts and
+    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
+    src, and the variable each part reads its deadline from. A tool's own repository is not
+    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
+    (with_tools_test), with tools = [] where it runs no tool."""
+    if deadline_variable and not parts:
+        fail("%s: deadline_variable is a part's, so it takes parts" % name)
+    if parts and args:
+        fail("%s: a harness run in parts takes no argument but its part" % name)
     package = native.package_name()
+    runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
         test = "//bazel/sh:harness.sh",
         tools = tools,
-        args = [package + "/" + src if package else src] + args,
+        args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,

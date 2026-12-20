@@ -48,6 +48,7 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	}{
 		{"a percent sign nested 1,024 times", "%" + fill("25", 2048), 3},
 		{"windows that start like a seed", fill("SUA", 1<<16), 0},
+		{"windows that start like a post-quantum seed", fill("SUPQ2A", 1<<16), 0},
 		{"ordinary text", fill("the quick brown fox jumps over the lazy dog. ", 1<<16), 0},
 		{"a letter percent-encoded three times", "%252553", 3},
 	} {

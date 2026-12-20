@@ -9,11 +9,11 @@
 #                          stamp that `scripts/daemon-contract-order.sh --stamp <HEAD>` prints. That
 #                          script reads main's first-parent line from refs/remotes/origin/main and
 #                          the whole history of HEAD, and refuses a shallow clone, naming the fetch
-#                          it needs. In a CI leg, `.github/scripts/ci-leg.sh validate` points
-#                          origin/main at the change base, and `ci-leg.sh prepare` fetches HEAD's
-#                          whole history before any test runs, where the leg's part holds this
-#                          target. This script fetches nothing, so the checkout does not change
-#                          while other tests run in it.
+#                          it needs. In a CI leg, the step "Fetch HEAD's and main's history,
+#                          without their files" fetches HEAD's whole history right after the
+#                          checkout, and `.github/scripts/ci-leg.sh validate` points origin/main at
+#                          the change base, before any test runs. This script fetches nothing, so
+#                          the checkout does not change while other tests run in it.
 #   PI_LEGION_VERSION      the @sjawhar/pi-legion and @sjawhar/pi-envoy versions a release resolved
 #   PI_ENVOY_VERSION       for this commit: each the value this environment holds, which a person
 #                          sets only to reproduce a release's build, else the empty string. Empty is

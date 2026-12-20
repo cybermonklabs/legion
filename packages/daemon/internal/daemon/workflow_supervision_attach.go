@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -23,7 +22,7 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
-// the commit hook that write registers (projectRecords, store.OnCommit) so each row's lane is
+// the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
 // supervision's update-round sweep and its stall backstop write their notices, their asks and
 // their issue message through (plan.enqueue), and the narrowest thing that gives
@@ -79,8 +78,15 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 	return written, nil
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
+// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the
+// core-point lane that lists and claims it reads the same clock, a test's moved clock included
+// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
+// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
+// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
-	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner

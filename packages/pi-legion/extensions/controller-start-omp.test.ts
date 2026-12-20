@@ -5,15 +5,17 @@ import * as path from "node:path";
 import { controllerToken, LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   deleteRelayCapturingStreams,
   newestMessage,
   ompNatsGuard,
+  ownMessages,
   type RelayConnection,
   relayFirstAnswers,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -246,7 +248,7 @@ await connection.close();`,
 /**
  * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
  * to make a stream. ci.yaml's test-x86_64 leg, where //packages/pi-legion:bun_test runs this file,
- * gives a NATS service of nats:2.15.1 on its image's default configuration, with no JetStream,
+ * gives a NATS service of nats:2.15.4 on its image's default configuration, with no JetStream,
  * where no stream can capture a relay subject and `deleteRelayCapturingStreams` deletes nothing
  * (the relay case above runs that path there); a pod's `nats-server -js` runs them.
  */
@@ -536,7 +538,12 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
-    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
+    const prompt = ownMessages(start.request.body).find((message) =>
+      JSON.stringify(message).includes(START_MESSAGE_JSON)
+    );
+    expect(prompt).toMatchObject({ role: "user" });
+    // The tag marks the start in the session's journal alone: no request carries it.
+    expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
     expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
@@ -550,9 +557,9 @@ test.skipIf(skip)(
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
-      .filter(({ message }) => message.role === "user")
-      .map((entry) => JSON.stringify(entry));
+    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
+    expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
+    const userMessages = entries.map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
     expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
   },
@@ -1044,13 +1051,21 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// The row's subject is the turn after a stuck tool's deadline, not the cold pane start before it:
+// the start runs under the file's cold-pane guard, as every other daemon-controller row's does,
+// and once the pane is ready the turn has STUCK_TURN_GUARD_MS of its own (restartRowGuard), so a
+// slow start on a loaded machine no longer eats into it, and a turn that does not continue still
+// fails within it.
+const STUCK_TURN_GUARD_MS = 25_000;
+
 test.skipIf(skip)(
   "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
   async () => {
-    useRowGuard(25_000);
+    useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
     const session = await startDaemonController({ ready }, { stuckToolDeadlineMs: 100 });
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    restartRowGuard(STUCK_TURN_GUARD_MS);
     ready.release();
     await session.state();
     session.deliver(START_MESSAGE);
@@ -1064,5 +1079,5 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
   },
-  30_000
+  COLD_PANE_GUARD_MS + STUCK_TURN_GUARD_MS
 );

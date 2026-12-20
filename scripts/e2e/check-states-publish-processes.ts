@@ -1,7 +1,8 @@
 // The child processes of check-states-publish.ts, the driver of check-states-publish.sh: psql on
 // the run's own database, which reads what the check states settler stored and holds the settler's
-// lease of the run's issue as another process's settle holds it, and this checkout's `dispatch`
-// command (packages/envoy-client/bin/dispatch.ts), run as the run's session.
+// lease of the run's issue as another process's settle holds it, writing on that lease's own
+// session what such a settle writes, and this checkout's `dispatch` command
+// (packages/envoy-client/bin/dispatch.ts), run as the run's session.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,7 +72,8 @@ export function printed(run: DispatchRun): string {
 }
 
 /** What the settler stored of a check at a head: its row of check_states, and the pull requests
- *  the row of check_state_sets at that head names (null where there is no such row). */
+ *  and the event_seq of the row of check_state_sets at that head (null where there is no such
+ *  row). */
 export interface Stored {
   readonly repo: string;
   readonly state: string;
@@ -79,11 +81,16 @@ export interface Stored {
   readonly roles: string[];
   readonly event_seq: number;
   readonly pull_requests: number[] | null;
+  readonly set_event_seq: number | null;
 }
 
 /** A connection of the driver's own that holds the settler's lease of the issue, as another
  *  process's settle holds it: one psql session, alive until `release`. */
 export interface HeldLease {
+  /** Runs `statements` on the session that holds the lease, as the settle holding it would, and
+   *  answers once psql has run them all. It throws where psql stops on a statement that fails
+   *  (ON_ERROR_STOP), which ends the session and so lets the lease go. */
+  run(statements: string): Promise<void>;
   release(): Promise<void>;
 }
 
@@ -97,6 +104,10 @@ export interface RunDatabase {
   storedState(check: string, head: string): Promise<Stored | undefined>;
   /** How many marks of check_states_owed the issue holds, due or not. */
   owedMarks(): Promise<number>;
+  /** The seq of the event `id` in the issue's log; undefined where the issue holds no such event. */
+  eventSeq(id: number): Promise<number | undefined>;
+  /** The issue's check states serial: how many check.state_changed events it holds, 0 for none. */
+  checkStatesSerial(): Promise<number>;
   /** Takes the settler's lease of the issue on a psql session of its own (holdSettlerLease). */
   holdSettlerLease(): Promise<HeldLease>;
 }
@@ -150,7 +161,8 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
 
   async function storedState(check: string, head: string): Promise<Stored | undefined> {
     const rows = await sql(`select json_build_object('repo', s.repo, 'state', s.state,
-      'reason', s.reason, 'roles', s.roles, 'event_seq', s.event_seq, 'pull_requests', t.pull_requests)
+      'reason', s.reason, 'roles', s.roles, 'event_seq', s.event_seq, 'pull_requests', t.pull_requests,
+      'set_event_seq', t.event_seq)
     from check_states s left join check_state_sets t
       on t.issue_key = s.issue_key and t.repo = s.repo and t.head_sha = s.head_sha
     where s.issue_key = '${issue}' and s.head_sha = '${head}' and s.check_block_id = '${check}'`);
@@ -168,19 +180,46 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
     return Number(await sql(`select count(*) from check_states_owed where issue_key = '${issue}'`));
   }
 
+  async function eventSeq(id: number): Promise<number | undefined> {
+    if (!Number.isSafeInteger(id)) throw new Error(`${id} is no event id`);
+    const seq = await sql(`select seq from events where id = ${id} and issue_key = '${issue}'`);
+    return seq === "" ? undefined : Number(seq);
+  }
+
+  async function checkStatesSerial(): Promise<number> {
+    return Number(
+      await sql(
+        `select coalesce((select serial from check_state_serials where issue_key = '${issue}'), 0)`
+      )
+    );
+  }
+
   /** Takes the settler's lease of the issue on a psql session of its own and answers once
    *  pg_locks shows that session holding it. It takes the lock with pg_advisory_lock, the waiting
    *  form of the pg_try_advisory_lock a settle takes, so a settle running at that moment ends
    *  first and the session holds the lease the moment it is free. The hold is read from pg_locks,
-   *  by the session's application_name, rather than from what psql prints, which the driver
-   *  discards. */
+   *  by the session's application_name, since psql prints nothing of a lock it took. A run of
+   *  statements on the session ends with a line psql echoes once it has run them, which the
+   *  driver reads from the session's output: a reader on another connection cannot tell a
+   *  transaction psql has yet to commit from one it never sent. */
   async function holdSettlerLease(): Promise<HeldLease> {
     const child = Bun.spawn(["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
       env: { ...process.env, PGAPPNAME: leaseHolderName },
       stderr: "pipe",
       stdin: "pipe",
-      stdout: "ignore",
+      stdout: "pipe",
     });
+    // Read whatever psql prints as it prints it, so a full pipe never stalls the session.
+    let output = "";
+    const reader = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    void (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        output += decoder.decode(value, { stream: true });
+      }
+    })();
     child.stdin.write(`select pg_advisory_lock(${leaseNamespace}, hashtext('${settlerLease}'));\n`);
     await child.stdin.flush();
     const deadline = Date.now() + 10_000;
@@ -197,15 +236,36 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
       await Bun.sleep(pollMs);
     }
     note(`holding the settler's lease ${settlerLease} on a psql session of the driver's own`);
+    let runs = 0;
     let released = false;
     return {
+      async run(statements) {
+        runs++;
+        const ran = `${leaseHolderName} ran ${runs}\n`;
+        child.stdin.write(`${statements}\n\\echo ${ran}`);
+        await child.stdin.flush();
+        const ranBy = Date.now() + 10_000;
+        while (!output.includes(ran)) {
+          if (child.exitCode !== null) {
+            throw new Error(
+              `psql exited ${child.exitCode} before it ran the statements on the lease's session: ${await new Response(child.stderr).text()}`
+            );
+          }
+          if (Date.now() >= ranBy) {
+            throw new Error("psql has not run the statements on the lease's session after 10 s");
+          }
+          await Bun.sleep(pollMs);
+        }
+      },
       async release() {
         if (released) return;
         released = true;
-        child.stdin.write(
-          `select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`
-        );
-        await child.stdin.end();
+        if (child.exitCode === null) {
+          child.stdin.write(
+            `select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`
+          );
+          await child.stdin.end();
+        }
         const code = await child.exited;
         const left = await sql(leaseHeldQuery);
         note(
@@ -216,5 +276,5 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
     };
   }
 
-  return { holdSettlerLease, owedMarks, sql, storedState };
+  return { checkStatesSerial, eventSeq, holdSettlerLease, owedMarks, sql, storedState };
 }

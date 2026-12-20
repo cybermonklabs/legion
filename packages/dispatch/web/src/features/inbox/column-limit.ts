@@ -1,6 +1,7 @@
-// This module imports nothing, and must keep it that way: the browser rows read the bound
-// (`e2e/inbox-pane-scroll.ts`), and Playwright loads them under Node, where every module this one
-// imported would load too, outside the Vite build the app's modules are written for.
+// This module imports nothing, and must keep it that way: the browser rows read its values
+// (`e2e/inbox-pane-scroll.ts`, `e2e/inbox-quoted-range.e2e.ts`), and Playwright loads them under
+// Node, where every module this one imported would load too, outside the Vite build the app's
+// modules are written for.
 
 /** How long the Inbox's reading column may go on putting the document it opened back at its
  *  section. The bound is the column's own, and not the page's correction bound (`LIMIT_MS`,
@@ -20,3 +21,10 @@ export const COLUMN_LIMIT_MS = 3_000;
  *  own, as its bound is: the page's landing correction waits out no quiet, and corrects in the
  *  frame after each movement of what stands above its target (`refocus-when-settled.ts`). */
 export const COLUMN_QUIET_MS = 200;
+
+/**
+ * How long the column waits after the last change of the selected question before it opens
+ * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
+ * holding `j` down a list of thirty questions opens one room, not thirty.
+ */
+export const DOCUMENT_SETTLE_MS = 200;

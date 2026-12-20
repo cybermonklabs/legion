@@ -79,3 +79,12 @@ go_test_part(
     ],
     deadline = 900,
 )
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# PoolImage constant), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["searchpath_test.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
