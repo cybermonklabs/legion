@@ -25,68 +25,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// toolwrapEnv makes this package's test binary `legion harness toolwrap`: an executor of these
-// tests starts the binary with it as its toolwrap. Only TestMain makes toolwrap of such a copy:
-// in a build of these tests without it, the copy runs the tests, each of which starts copies
-// that run them again. Every executor of these tests is opened by rig.open, which refuses to
-// open one in such a process (toolwrapCopyRefusal), and TestACopyStartedAsToolwrapRunsAsToolwrap
-// fails in such a build by name.
-const toolwrapEnv = "LEGION_EXECUTOR_TEST_TOOLWRAP"
-
-func TestMain(m *testing.M) {
-	if os.Getenv(toolwrapEnv) == "1" {
-		os.Exit(Toolwrap(os.Stdin, os.Stdout))
-	}
-	os.Exit(m.Run())
-}
-
-// toolwrapCopyRefusal is why this process may start no copy of this test binary, nil when it
-// may: a process that has toolwrapEnv=1 was started as toolwrap, and one that runs the tests then
-// runs in a build without TestMain.
-func toolwrapCopyRefusal() error {
-	if os.Getenv(toolwrapEnv) == "1" {
-		return fmt.Errorf("this process has %s=1: an executor started it as toolwrap, but it runs the tests, so this build of the tests has no TestMain that runs toolwrap and a copy started here would run the tests again", toolwrapEnv)
-	}
-	return nil
-}
-
-// toolwrapCopyRefusal, which rig.open asks before an executor can start any copy, refuses a
-// process that has toolwrapEnv=1 and no other. While TestMain is in the build no copy reaches it,
-// so this test is what holds the refusal.
-func TestAProcessStartedAsToolwrapStartsNoCopy(t *testing.T) {
-	t.Setenv(toolwrapEnv, "")
-	if err := toolwrapCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", toolwrapEnv, err)
-	}
-	t.Setenv(toolwrapEnv, "1")
-	if err := toolwrapCopyRefusal(); err == nil || !strings.Contains(err.Error(), toolwrapEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", toolwrapEnv, err)
-	}
-}
-
-// A copy with the marker runs toolwrap, which refuses an empty spec; in a build without TestMain
-// it would print the testing package's usage for -h instead, and start nothing more.
-func TestACopyStartedAsToolwrapRunsAsToolwrap(t *testing.T) {
-	t.Parallel()
-	if err := toolwrapCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(self, "-h")
-	cmd.Env = []string{toolwrapEnv + "=1"}
-	out, err := cmd.Output()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), `"error":"toolwrap: read spec`) {
-		t.Fatalf("a copy with %s=1 answered %v: %s; want toolwrap's refusal of an empty spec, exit 2", toolwrapEnv, err, out)
-	}
-}
 
 // rig is an executor of a test's own over a directory of its own, its tools running in a
 // workspace of their own, writing to a test log where the test plays the driver of one session.
@@ -97,8 +39,11 @@ type rig struct {
 	work  string
 	sid   uuid.UUID
 	epoch int64
-	user  *Identity
+	user  *toolwrap.Identity
 	e     *Executor
+	// logs, when set, receives the lines the executor logs, beside the test's own log, while its
+	// buffer has room.
+	logs chan string
 }
 
 func newRig(t *testing.T) *rig {
@@ -107,7 +52,7 @@ func newRig(t *testing.T) *rig {
 }
 
 // newRigIn is a rig whose tools run in work as user, nil for the executor's own.
-func newRigIn(t *testing.T, work string, user *Identity) *rig {
+func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
 	log := newTestLog(t)
 	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
@@ -115,21 +60,21 @@ func newRigIn(t *testing.T, work string, user *Identity) *rig {
 	return r
 }
 
-// open opens a new executor over the rig's directory, as a restarted executor does.
+// open opens a new executor over the rig's directory, as a restarted executor does. Its tools run
+// under the legion-toolwrap binary TestMain resolved.
 func (r *rig) open() *Executor {
 	r.t.Helper()
-	if err := toolwrapCopyRefusal(); err != nil {
-		r.t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		r.t.Fatal(err)
+	logf := func(format string, args ...any) {
+		r.t.Logf(format, args...)
+		select {
+		case r.logs <- fmt.Sprintf(format, args...):
+		default:
+		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, Workdir: r.work,
-		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1"},
+		ID: "executor-test", Dir: r.dir, Workdir: r.work, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
-		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: r.t.Logf,
+		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: logf,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -185,9 +130,9 @@ func (r *rig) result(call string) event.ToolResult {
 	})
 }
 
-func (r *rig) record(call string) *Record {
+func (r *rig) record(call string) *toolwrap.Record {
 	r.t.Helper()
-	rec, err := readRecord(recordPath(r.dir, r.sid, call))
+	rec, err := toolwrap.ReadRecord(recordPath(r.dir, r.sid, call))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -206,7 +151,7 @@ func (r *rig) pidIn(name string) (int, uint64) {
 		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
 		return pid, err == nil && perr == nil
 	})
-	start, ok := startTime(pid)
+	start, ok := toolwrap.StartTime(pid)
 	if !ok {
 		r.t.Fatalf("process %d of %s is not running", pid, name)
 	}
@@ -310,6 +255,96 @@ func TestNULAndInvalidBytesReachTheChunksExactlyAndTheTextAsReplacements(t *test
 	}
 }
 
+// Each tool runs under the legion-toolwrap binary, a program of its own: the supervisor the
+// record names is that executable.
+func TestToolsRunUnderTheLegionToolwrapBinary(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("wrapped", waitForGo)
+	exe, err := os.Readlink("/proc/" + strconv.Itoa(r.record("wrapped").Supervisor) + "/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(toolwrapBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exe != want {
+		t.Fatalf("the call's supervisor runs %s, want %s", exe, want)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("wrapped"); res.Status != event.StatusOK || text(res) != "done\n" {
+		t.Fatalf("result %+v, want ok", res)
+	}
+}
+
+// With no Toolwrap set, the executor takes legion-toolwrap from beside its own executable: found
+// there, it is the supervisor; missing, New refuses to open and names the path it looked for.
+func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	beside := toolwrapBeside(filepath.Join(bin, "legion"))
+	if beside != filepath.Join(bin, ToolwrapName) {
+		t.Fatalf("beside %s/legion is %s, want %s", bin, beside, filepath.Join(bin, ToolwrapName))
+	}
+	if err := supervisorPresent(beside); err == nil || !strings.Contains(err.Error(), beside) {
+		t.Fatalf("with no %s in %s: %v, want a refusal naming it", ToolwrapName, bin, err)
+	}
+	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisorPresent(beside); err != nil {
+		t.Fatalf("with %s in %s: %v, want it taken", ToolwrapName, bin, err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := toolwrapBeside(self)
+	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("New with no Toolwrap, beside a test binary with no %s, answered %v; want a refusal naming %s", ToolwrapName, err, want)
+	}
+}
+
+// What toolwrap writes to its stderr log, its own failures, reaches the executor's log before the
+// call's files go.
+func TestToolwrapsStderrReachesTheExecutorsLog(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	_ = r.e.Close()
+	r.logs = make(chan string, 64)
+	r.e = r.open()
+	r.run("noisy", waitForGo)
+	if err := os.WriteFile(logPath(r.dir, r.sid, "noisy"), []byte("toolwrap: wait: injected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.result("noisy")
+	want := fmt.Sprintf("executor: toolwrap of %s/noisy wrote: toolwrap: wait: injected", r.sid)
+	var seen []string
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		for {
+			select {
+			case line := <-r.logs:
+				seen = append(seen, line)
+				if line == want {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}) {
+		t.Fatalf("the executor logged %q, want a line %q", seen, want)
+	}
+	testwait.Eventually(t, "the call's files to go", func() bool { return !fileExists(logPath(r.dir, r.sid, "noisy")) })
+}
+
 // A record goes once the log holds its call's result, so the executor's directory, which New reads
 // whole, does not grow with a session's history. The control keeps every record: the count stays
 // at the number of calls.
@@ -359,8 +394,8 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		}
 		pgid, _ := r.pidIn("pid")
 		res := r.result("slow")
-		if res.Status != event.StatusTimeout || !groupGone(pgid) {
-			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, groupGone(pgid))
+		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(pgid) {
+			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, toolwrap.GroupGone(pgid))
 		}
 	})
 	t.Run("a deadline after toolwrap died", func(t *testing.T) {
@@ -378,8 +413,8 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
 		res := r.result("orphan")
-		if res.Status != event.StatusTimeout || !groupGone(pgid) {
-			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone, toolwrap or not", res, groupGone(pgid))
+		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(pgid) {
+			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone, toolwrap or not", res, toolwrap.GroupGone(pgid))
 		}
 	})
 	t.Run("the session's environment only", func(t *testing.T) {
@@ -433,7 +468,7 @@ func TestKillCallProcessGroup(t *testing.T) {
 		if res := r.result("shell"); res.Status != event.StatusError {
 			t.Fatalf("result %+v, want error for the killed shell", res)
 		}
-		if !alive(grandchild, start) {
+		if !toolwrap.Alive(grandchild, start) {
 			t.Fatal("the grandchild died with the shell alone killed: this control cannot tell a group kill from a kill of the shell")
 		}
 	})
@@ -446,7 +481,7 @@ func TestKillCallProcessGroup(t *testing.T) {
 		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "group", Epoch: r.epoch}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "the grandchild to die", func() bool { return !alive(grandchild, start) })
+		testwait.Eventually(t, "the grandchild to die", func() bool { return !toolwrap.Alive(grandchild, start) })
 		if res := r.result("group"); res.Status != event.StatusCancelled {
 			t.Fatalf("result %+v, want cancelled", res)
 		}
@@ -491,7 +526,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("long", waitForGo)
-		if state := r.record("long").State; state != StateRunning {
+		if state := r.record("long").State; state != toolwrap.StateRunning {
 			t.Fatalf("Run returned with the record %s: the session's next command could find a half-started call", state)
 		}
 		_ = r.e.Close()
@@ -515,7 +550,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "toolwrap to record the exit", func() bool { return r.record("ended").State == StateExited })
+		testwait.Eventually(t, "toolwrap to record the exit", func() bool { return r.record("ended").State == toolwrap.StateExited })
 		r.e = r.open()
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"ended"}})
 		if err != nil || len(got.Exited) != 1 {
@@ -557,7 +592,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeRecord(path, &Record{State: StateStarting, Session: r.sid, Call: "unstarted", Epoch: 1, Supervisor: dead.Process.Pid, SupervisorStart: 1}); err != nil {
+		if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateStarting, Session: r.sid, Call: "unstarted", Epoch: 1, Supervisor: dead.Process.Pid, SupervisorStart: 1}); err != nil {
 			t.Fatal(err)
 		}
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"unstarted"}})
@@ -573,7 +608,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if err != nil || len(got.Live) != 1 || got.Live[0] != "held" {
 			t.Fatalf("Reconcile answered %+v, %v; want held live while its toolwrap lives", got, err)
 		}
-		if r.record("held") == nil || !alive(rec.Supervisor, rec.SupervisorStart) {
+		if r.record("held") == nil || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 			t.Fatal("Reconcile dropped the record or killed the toolwrap of a live starting call")
 		}
 		// The executor that would send go is gone: standard input ends.
@@ -619,7 +654,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "kept", Epoch: 1}); !errors.Is(err, ErrStale) {
 			t.Fatalf("the old driver's Kill answered %v, want ErrStale", err)
 		}
-		if !alive(rec.PID, rec.Start) {
+		if !toolwrap.Alive(rec.PID, rec.Start) {
 			t.Fatal("the tool died when its driver lost the lease")
 		}
 		if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
@@ -634,28 +669,21 @@ func TestReconcileFromRecords(t *testing.T) {
 // held starts a toolwrap for call by hand, as an executor would, and holds it at the gate: its
 // standard input stays open, with no go line, until the test closes it. It answers that input and
 // the starting record toolwrap wrote.
-func (r *rig) held(call string) (io.WriteCloser, *Record) {
+func (r *rig) held(call string) (io.WriteCloser, *toolwrap.Record) {
 	r.t.Helper()
-	if err := toolwrapCopyRefusal(); err != nil {
-		r.t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	if err := os.MkdirAll(sessionDir(r.dir, r.sid), 0o700); err != nil {
 		r.t.Fatal(err)
 	}
 	r.log.plan(r.t, r.sid, call)
-	spec, err := json.Marshal(Spec{
+	spec, err := json.Marshal(toolwrap.Spec{
 		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.dir, r.sid, call),
 		Argv: []string{"sh", "-c", "touch ran"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: r.work, Grace: 500,
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	wrap := exec.Command(self)
-	wrap.Env = []string{toolwrapEnv + "=1"}
+	wrap := exec.Command(toolwrapBin)
+	wrap.Env = []string{}
 	stdin, err := wrap.StdinPipe()
 	if err != nil {
 		r.t.Fatal(err)
@@ -678,7 +706,7 @@ func (r *rig) held(call string) (io.WriteCloser, *Record) {
 		r.t.Fatalf("toolwrap answered nothing: %v", err)
 	}
 	rec := r.record(call)
-	if rec == nil || rec.State != StateStarting {
+	if rec == nil || rec.State != toolwrap.StateStarting {
 		r.t.Fatalf("toolwrap left the record %+v, want starting", rec)
 	}
 	return stdin, rec
@@ -690,7 +718,7 @@ func (r *rig) held(call string) (io.WriteCloser, *Record) {
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)
-	status, note := ending(&Record{State: StateExited, Ended: EndedNotStarted})
+	status, note := ending(&toolwrap.Record{State: toolwrap.StateExited, Ended: toolwrap.EndedNotStarted})
 	if res.Status != status || len(res.Result.Content) != 2 || res.Result.Content[1].Text != note || fileExists(r.file("ran")) {
 		r.t.Fatalf("result %+v; want the result of a call recorded as not started", res)
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -31,9 +32,6 @@ const identityScript = `id -u; printf '%s\n' "$LEGION_SESSION_TOKEN"; cat "$CRED
 // and CI, which allows it, fails it instead.
 func TestToolIdentity(t *testing.T) {
 	t.Parallel()
-	if err := toolwrapCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
 	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatalf("TestToolIdentity needs sudo -n: %v: %s", err, out)
@@ -45,7 +43,8 @@ func TestToolIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(testwait.Context(t), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", identityHelperEnv+"=1",
-		"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"), self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
+		"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"), toolwrapBinEnv+"="+toolwrapBin,
+		self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestToolIdentityHelper")) {
 		t.Fatalf("TestToolIdentityHelper as root: %v\n%s", err, out)
@@ -80,11 +79,11 @@ func TestToolIdentityHelper(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, uid string
-		user      *Identity
+		user      *toolwrap.Identity
 		readable  bool
 	}{
-		{"the tool user", "65534", &Identity{UID: toolUID, GID: toolGID}, false},
-		{"control: the executor's own user", "0", &Identity{UID: 0, GID: 0}, true},
+		{"the tool user", "65534", &toolwrap.Identity{UID: toolUID, GID: toolGID}, false},
+		{"control: the executor's own user", "0", &toolwrap.Identity{UID: 0, GID: 0}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRigIn(t, open, tc.user)
