@@ -496,9 +496,11 @@ place of that wait (`engineRejoinAttester`, `:257-269`, `:338-340`; LEGION 2026-
 fails are told and returned. Go and the copy read the merge alone (`ownPullRequestMerged`, `:259`;
 `onMainByOwnPullRequest`), not yet R7's two-way fact `onMain` (the merge, or the passed head on main,
 `passedHeadOnMain`): this pull request widens both to that fact at its rebase onto t-g1-ho, once t-g1-f3's read of the
-passed head on main is on main. The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the
-core's `returnAttested`, not the review path's; the children's hold of a returned input (`:309-327`) is deleted by the
-holds' note. -/
+passed head on main is on main. A second rejection while the rejoin still waits for its join, which returns no input
+(none is passed), rejoins it no more: the rejoin reads its inputs' corrected work when its join ends (`joining`,
+`returns`; the plant `Faults/EngineRejoinTwice.lean` rejoins it again). The core's revocable returns
+(`input-return-for-go.md`, `rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the
+children's hold of a returned input (`:309-327`) is deleted by the holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
@@ -506,6 +508,8 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   if failed.isEmpty then
     failure
   let rejoins := onMainByOwnPullRequest t && !implements t
+  let joining := rejoins && t.wait == WaitJoin
+  let returns := failed.any fun id => (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state == TaskPassed
   let mut st := if rejoins then st else engineWait st ti
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
@@ -521,7 +525,7 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
     let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
     st := { st with s.tasks := putTask st.s.tasks ii returned }
     st := engineEnter (arrived st) ii
-  if rejoins then
+  if rejoins && (!joining || returns) then
     return engineRejoinAttester st ti
   return st
 

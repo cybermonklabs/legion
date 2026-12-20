@@ -260,9 +260,14 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
+	// A rejoin that waits for its join reads its inputs' corrected work when that join ends, and its
+	// step has no run left to end.
+	joining := merged && s.walk.Wait == record.StepWaitJoin
 	if merged {
-		if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
-			return err
+		if !joining {
+			if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
+				return err
+			}
 		}
 	} else if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
@@ -281,6 +286,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
+	returned := false
 	for _, id := range failedOrder {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
@@ -313,6 +319,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
+		returned = true
 		reportText := joinedText
 		if reportText == "" {
 			reportText = attestationReport(s.issue, report.row)
@@ -335,7 +342,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
-	if merged {
+	if merged && (!joining || returned) {
 		return e.rejoinAttester(ctx, tx, s.issue.Key, task.Task)
 	}
 	return nil
@@ -345,8 +352,8 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // back to its first attesting step to read its inputs' corrected work, as the core's
 // stepping.rejoinAttester does (core/workflow/attest.go): one pass counted, the round of the step it
 // enters cleared (clearRejoinedRound), and the step's start waits for the join of its needs at the
-// next attempt (requeueJoin). Its own pull request, its merge and its passed head are kept: the
-// rejoin sends none of its merged work back.
+// next attempt, keeping the rejoin's own start. Its own pull request, its merge and its passed head
+// are kept: the rejoin sends none of its merged work back.
 func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, key, id string) error {
 	current, err := e.store.Issue(ctx, tx, key)
 	if err != nil {
@@ -375,19 +382,35 @@ func (e *Engine) rejoinAttester(ctx context.Context, tx pgx.Tx, key, id string) 
 		}
 		back, _ = scopeOn(*current, stored, id)
 	}
-	pr, err := e.scopePullRequestRow(ctx, tx, back)
+	// The rejoin counts the pass alone, as the core's rejoin does (corerun/workflowcore save.go
+	// writes counts.Pass): it sends no work back, so it counts no pair and fires no hook.
+	counts, err := e.store.ReturnCounts(ctx, tx, key, current.Generation, id)
 	if err != nil {
 		return err
 	}
-	if err := e.recordPass(ctx, tx, back, from, back.workPhase(), pr, false); err != nil {
+	counts.Pass++
+	if err := e.store.PutReturnCounts(ctx, tx, key, current.Generation, id, counts); err != nil {
 		return err
 	}
 	if err := e.clearRejoinedRound(ctx, tx, back); err != nil {
 		return err
 	}
-	task, _ := stored.TaskOf(id)
-	return e.requeueJoin(ctx, tx, *current, stored, task)
+	// The join keeps the rejoin's own start, as the core's carry of its join keeps it
+	// (corerun/workflowcore Core.join): moved back from where the task stood, with the rejoin's
+	// reason. requeueJoin keeps the start the row holds: none after a move, and the start of the
+	// task's last join where it already stood at its first attesting step.
+	attempt, err := e.store.WaitForJoin(ctx, tx, key, current.Generation, id, e.now())
+	if err != nil {
+		return err
+	}
+	back.walk.Wait, back.walk.JoinAttempt = record.StepWaitJoin, attempt
+	return e.startWith(ctx, tx, back, back.walk.endingRole(back.walk.placePhase()),
+		record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReason: rejoinReason}, startMarks{}, taskPull{})
 }
+
+// rejoinReason is the reason the start after a rejoined attester's join gives its agent, the
+// core's words for its own rejoin (core/workflow rejoinReason).
+const rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 
 // clearRejoinedRound clears the round of the step back's task stands at after its rejoin,
 // as the core's rejoin clears the round it enters (core/workflow clearRejoinedRound): the
