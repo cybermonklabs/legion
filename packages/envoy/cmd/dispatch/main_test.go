@@ -963,7 +963,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(env(nil))
-	if err != nil || boot.OIDCIssuer != "" || boot.OIDCAudience != "" {
+	if err != nil || boot.OIDCIssuers != nil || boot.OIDCAudience != "" {
 		t.Fatalf("unset: boot=%#v err=%v", boot, err)
 	}
 
@@ -981,7 +981,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 		"DISPATCH_OIDC_ISSUER":   "https://oidc.example",
 		"DISPATCH_OIDC_AUDIENCE": "dispatch",
 	}))
-	if err != nil || boot.OIDCIssuer != "https://oidc.example" || boot.OIDCAudience != "dispatch" {
+	if err != nil || !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{{URL: "https://oidc.example"}}) || boot.OIDCAudience != "dispatch" {
 		t.Fatalf("both: boot=%#v err=%v", boot, err)
 	}
 }
@@ -1215,7 +1215,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
 		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: serviceTokenIssuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)

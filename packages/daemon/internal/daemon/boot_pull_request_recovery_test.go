@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAPullRequestMergedWhileTheDaemonWasDownSettlesAfterBoot(t *testing.T) {
@@ -106,7 +107,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	}
 	seed(bootPool)
 	seed(livePool)
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
 	// The live daemon meets the same facts in the same order: in bootReadAfterWebhook, the
 	// webhook's close (no closed_at) and then the read's.
 	readClose := intake.PullRequestClosed{Repo: "acme/widgets", Number: 2, HeadSHA: "closed-head", UpdatedAt: readUpdated, ClosedAt: closedAt}

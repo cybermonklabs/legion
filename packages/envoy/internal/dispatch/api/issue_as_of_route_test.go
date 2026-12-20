@@ -10,7 +10,7 @@ import (
 
 // TestTheIssueReadAtACutSendsTheCandidateForms reads an issue at a cut through the handler,
 // GET /api/v1/issues/{key}?as_of=, the one issue read that takes a cut, and holds that the
-// statements the read sends carry this change's three statements at the cut (issueRowStatementAtCut
+// statements the read sends carry this change's three statements at the cut (issueRowWithProgressStatementAtCut
 // with issueProgressLateralAtCut, issueChildrenStatementAtCut and issueBlocksStatementAtCut, each
 // bound to the cut) and none of main's. At a cut the store sends a batch one statement at a time
 // in its read-only transaction (store's cutBatchResults), so each is a statement the counter

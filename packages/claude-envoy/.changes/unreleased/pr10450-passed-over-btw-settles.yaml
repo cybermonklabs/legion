@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A late BTW the session passes over now settles its delivery claim, as a withdrawn or refused
+  delivery does. Before, the claim was released, so a copy that a restart of the Envoy relay at
+  its ack floor sent again counted 1, after the frame was answered `done`, was run as a live side
+  question. That copy is now answered `done` and never runs.
+time: 2026-12-18T17:37:14Z
+custom:
+    Issue: pr10450
