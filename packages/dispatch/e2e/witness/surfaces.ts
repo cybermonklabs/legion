@@ -183,9 +183,12 @@ export interface SchemaRechecks {
   readonly live_window_ms: number;
 }
 
-/** Reads `process`'s re-check counts (`SchemaRechecks`), refusing any answer but those. */
-export async function schemaRechecks(process: DispatchProcess): Promise<SchemaRechecks> {
+/** Reads `process`'s re-check counts (`SchemaRechecks`), or null where it serves none: a build
+ *  before the count has no such route, which its router answers 404 or 405, as does a server whose
+ *  test hooks are off. Any other answer is refused. */
+export async function schemaRechecks(process: DispatchProcess): Promise<SchemaRechecks | null> {
   const answer = await processHook(process, "GET", "/api/v1/artifacts/_test/schema-rechecks");
+  if (answer.status === 404 || answer.status === 405) return null;
   const body = answer.body as Partial<SchemaRechecks> | null;
   if (
     answer.status !== 200 ||

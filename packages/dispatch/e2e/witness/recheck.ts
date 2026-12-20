@@ -72,10 +72,21 @@ export async function awaitReplacements(
   }
 }
 
-/** Waits for one re-check pass on each of `processes` to end after this call begins. `writers` are
- *  the writer pages' wires, `others` every other socket's closes the run holds (readers, room
- *  observers), each a list its socket's closes are pushed onto, and `remaining` caps a wait at what
- *  is left of the run's deadline. */
+/** `target`'s re-check counts, which every process `awaitRecheck` is handed serves. */
+async function countsOf(target: DispatchProcess): Promise<SchemaRechecks> {
+  const counts = await schemaRechecks(target);
+  if (counts === null) {
+    throw new Error(
+      `process ${target} answered its schema re-check counts 404 or 405: it serves none`
+    );
+  }
+  return counts;
+}
+
+/** Waits for one re-check pass on each of `processes`, each serving its count, to end after this
+ *  call begins. `writers` are the writer pages' wires, `others` every other socket's closes the run
+ *  holds (readers, room observers), each a list its socket's closes are pushed onto, and
+ *  `remaining` caps a wait at what is left of the run's deadline. */
 export async function awaitRecheck({
   processes,
   writers,
@@ -90,14 +101,14 @@ export async function awaitRecheck({
   const held = holdConnections(writers);
   // Each reading lines up with `processes`.
   const before: SchemaRechecks[] = [];
-  for (const target of processes) before.push(await schemaRechecks(target));
+  for (const target of processes) before.push(await countsOf(target));
   const window = Math.max(...before.map((reading) => reading.live_window_ms));
   let after: SchemaRechecks[] = [];
   await expect
     .poll(
       async () => {
         after = [];
-        for (const target of processes) after.push(await schemaRechecks(target));
+        for (const target of processes) after.push(await countsOf(target));
         return after.every((reading, index) => reading.passes > before[index].passes);
       },
       {

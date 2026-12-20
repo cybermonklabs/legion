@@ -335,38 +335,63 @@ function windows(during?: () => void) {
 }
 
 /** Records each process asked for its re-check counts, each answering as a previous release
- *  does, with no such route. */
+ *  does, with no such route (404). */
 function uncounted() {
   const asked: DispatchProcess[] = [];
   const spy = spyOn(surfaces, "schemaRechecks").mockImplementation(async (process) => {
     asked.push(process);
-    throw new Error(`process ${process} answered its schema re-check counts 404 null`);
+    return null;
   });
   restores.push(() => spy.mockRestore());
   return asked;
 }
 
-test("a process of another build is not asked for its re-check counts: its ticker gets a live window and 2 s, then the run settles", async () => {
+test("a process of another build is asked for its re-check counts, and one that serves none gets a live window and 2 s, then the run settles", async () => {
   const row = rig({ otherSource: true, processes: ["a", "b"] });
   const asked = uncounted();
   const waits = windows();
   await recheckEachProcess(row.driving, []);
-  expect(asked).toEqual([]);
+  expect(asked).toEqual(["a", "b"]);
   expect(waits).toEqual([17_000]);
   expect(row.reads()).toBeGreaterThanOrEqual(2);
   expect(row.driving.record.order.events.at(-1)).toMatchObject({
     detail: { processes: ["a", "b"] },
-    what: "waited a schema-admission re-check window for processes of another build",
+    what: "waited a schema-admission re-check window for processes of another build that serve no count",
   });
 });
 
-// The control of the row above: the same processes and counts, each serving this run's own build.
-test("a process of this run's own build is asked for its re-check counts, and one that serves none fails the run instead of waiting a window", async () => {
+test("a process of another build that serves its re-check counts is waited on by them, with no window", async () => {
+  const row = rig({ otherSource: true, processes: ["a", "b"] });
+  // Each process's first read answers the question whether it serves a count at all.
+  rechecks({
+    a: [
+      [1, 0],
+      [1, 0],
+      [2, 0],
+    ],
+    b: [
+      [5, 0],
+      [5, 0],
+      [6, 0],
+    ],
+  });
+  const waits = windows();
+  await recheckEachProcess(row.driving, []);
+  expect(waits).toEqual([]);
+  expect(row.reads()).toBe(0);
+  expect(row.driving.record.order.events.at(-1)).toMatchObject({
+    detail: { after: { a: { passes: 2 }, b: { passes: 6 } }, before: { a: { passes: 1 } } },
+    what: "a schema-admission re-check ran on every process that serves its count",
+  });
+});
+
+// The control of the first row above: the same processes and 404s, each serving this run's build.
+test("a process of this run's own build that serves no re-check counts fails the run instead of waiting a window", async () => {
   const row = rig({ processes: ["a", "b"] });
   const asked = uncounted();
   const waits = windows();
   await expect(recheckEachProcess(row.driving, [])).rejects.toThrow(
-    "process a answered its schema re-check counts 404"
+    "a serves this run's own build, which serves GET /api/v1/artifacts/_test/schema-rechecks, and answered it 404 or 405"
   );
   expect(asked).toEqual(["a"]);
   expect(waits).toEqual([]);
@@ -375,6 +400,7 @@ test("a process of this run's own build is asked for its re-check counts, and on
 
 test("a writer whose connection a re-check ended in another build's window has its replacement answered once, before the settle reads", async () => {
   const row = rig({ otherSource: true, processes: ["a"] });
+  uncounted();
   const wire = quietWire();
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
   windows(() => {

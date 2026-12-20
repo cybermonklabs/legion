@@ -45,8 +45,10 @@ The driver sets `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and `DISPATCH_E2E_WITNESS_H
 Build B always comes from its exact `--build-b` commit through the repository's build helper.
 
 The harness waits for each server's schema-admission re-check by the count its test hook serves, `GET /api/v1/artifacts/_test/schema-rechecks` (`packages/dispatch/e2e/witness/recheck.ts`), which cybermonklabs/legion#10276 added.
-A source or build B from before that merge, every release cut before it among them, answers that hook 404, so the harness asks no count of build B, nor of any process of a run whose `--harness-commit` differs from its `--source-commit`.
-Such a process gets one live window of the registry and 2 s for a pass of its own, which the run's record notes, and the run settles again before its second verdict (`recheckEachProcess`, `packages/dispatch/e2e/witness/settle.ts`).
+The harness asks each server for that count and waits on the count of each server that serves one, whichever commit it serves.
+A source or build B from before that merge, every release cut before it among them, answers that hook 404 and so serves none.
+Build B, or the source of a run whose `--harness-commit` differs from its `--source-commit`, that serves none gets one live window of the registry and 2 s for a pass of its own, which the run's record notes, and the run settles again before its second verdict (`recheckEachProcess`, `packages/dispatch/e2e/witness/settle.ts`).
+A source the run builds with its own harness, `--harness-commit` equal to `--source-commit`, serves the count, so a 404 from it fails the row.
 
 ## Inputs and machine
 
@@ -68,7 +70,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
 - `--build-b <commit>` optionally selects B's exact build and requires `--processes 2`.
 
 - `--source-commit <commit>` and `--harness-commit <commit>` default to the checkout's commit.
-  A baseline using main's runtime and the head's harness supplies both explicitly, from a main that serves the re-check count ("Source and harness").
+  A baseline using main's runtime and the head's harness supplies both explicitly; the harness waits on its source's re-check count, or gives a source that serves none a live window ("Source and harness").
 
 - `--pg-bin <dir>` defaults to `DISPATCH_E2E_PG_BIN`, then `pg_config --bindir`.
 
@@ -79,7 +81,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
 Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation under `--out/work`, the Playwright command and result copying.
 This driver chooses Chromium, the spec and narrowing pattern, `witness-report.json` and the flat `results/` destination.
 
-Each `<...-commit>` below that a run's servers build from, the source and build B, serves the re-check count.
+Build B below, and a source commit that differs from the harness commit, may each be a commit from before the re-check count: the harness gives such a server a live window in place of its count ("Source and harness").
 
 ```bash
 bash scripts/e2e/dispatch-witness-classes.sh --out "$TMPDIR/witness-one" \
