@@ -257,7 +257,9 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	t.Run("expediteNextRoleMessage", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		now := time.Now().UTC()
+		// Postgres keeps microseconds, so the clock is cut to them: a later next_at read back then
+		// compares as written.
+		now := time.Now().UTC().Truncate(time.Microsecond)
 		later := now.Add(time.Hour)
 		role := string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 		finishing := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: role, Body: "CI settled at head"}, now)
@@ -265,21 +267,26 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		next := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: role, Body: "the next message"}, later)
 		next.ID = enqueueReaderRow(t, pool, records, next)
 		runner := &outbox{log: quietLogger(), pool: pool, records: records, now: func() time.Time { return now }}
-		expedite := func(row record.OutboxRow) (bool, error) {
-			err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		nextDue := func() bool {
+			var nextAt time.Time
+			if err := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, next.ID).Scan(&nextAt); err != nil {
+				t.Fatal(err)
+			}
+			return !nextAt.After(now)
+		}
+		expedite := func(row record.OutboxRow) error {
+			return store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return runner.expediteNextRoleMessage(ctx, tx, row)
 			})
-			var nextAt time.Time
-			if readErr := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, next.ID).Scan(&nextAt); readErr != nil {
-				t.Fatal(readErr)
-			}
-			return nextAt.Before(later), err
 		}
-		if due, err := expedite(criticalReaderRow(t, finishing)); err == nil || due {
-			t.Fatalf("unreadable finishing role message made the next one due: %t, %v; want it left waiting and an error", due, err)
+		if nextDue() {
+			t.Fatal("the next role message is due before any finish, so no expedite can be read")
 		}
-		if due, err := expedite(finishing); err != nil || !due {
-			t.Fatalf("readable finishing role message made the next one due: %t, %v; want it due", due, err)
+		if err := expedite(criticalReaderRow(t, finishing)); err == nil || nextDue() {
+			t.Fatalf("unreadable finishing role message = %v, next due %t; want an error and the next one left waiting", err, nextDue())
+		}
+		if err := expedite(finishing); err != nil || !nextDue() {
+			t.Fatalf("readable finishing role message = %v, next due %t; want the next one due", err, nextDue())
 		}
 	})
 	t.Run("claimed-row-refusals", func(t *testing.T) {
