@@ -1826,13 +1826,15 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   lifecycle refusing the launch, a session another role holds, or work the issue left, even where
   a later call of the same relaunch got no answer. A stop ends the mark too. If the line keeps
   coming, look at the database.
-- **A start, a retry or a fresh session answered with the wait of the window after a refused claim
-  write** (`supervise: the claim's writes wait out the probe interval after a refused write`) means
-  the launch was not made and nothing was written: whoever asked makes it again at the window's
-  end. The daemon's outbox runs a workflow start's row again then, the boot's relaunch is tried
-  again then (the line above), and a person's request answers that wait and is asked again. A
-  fresh session stops nothing in the window: the agent keeps running until the session is asked
-  again.
+- **`503 STORE_UNAVAILABLE`**, with `Retry-After`, from `legion claims spawn`, `legion claims
+  retry`, the controller's `retry` or fresh session, or an architect's `assign_review` (whose
+  assignment is recorded), means the claim's writes are held for the window after a claim write
+  the daemon's Postgres refused, so the request launched nothing and wrote nothing. Ask again after
+  `Retry-After` seconds, once the window is over. A fresh session stops nothing in the window: the
+  agent keeps running. The daemon makes its own launches again at the window's end: the outbox
+  runs a workflow start's row again, and the boot's relaunch is tried again (the line above). If the
+  answer keeps coming, look at the database, and at the refused writes the daemon logs (`supervise:
+  a claim write the store refused`).
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

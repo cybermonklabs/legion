@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -746,10 +747,11 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 // operationFailure answers an agent action its machine did not take, the operator's or the
 // controller's (by): 409 with the machine's reason when the claim's state does not allow it, 409
 // when the request's first act found the step it read the claim on moved to another claim
-// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, and otherwise a 500 that
-// says what failed — the caller is the one who has to act on a launch the runtime refused. The
-// line it logs names the caller in its `by` field, so the operator's failures are told from the
-// controller's (operatorDone).
+// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, 503 STORE_UNAVAILABLE where
+// the claim's writes are held after a claim write the store refused (storeUnavailable), and
+// otherwise a 500 that says what failed — the caller is the one who has to act on a launch the
+// runtime refused. The line it logs names the caller in its `by` field, so the operator's failures
+// are told from the controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.Asker, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
@@ -761,7 +763,42 @@ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by sup
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
 			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
 		return
+	case s.storeUnavailable(w, r, fmt.Sprintf("%s %s made nothing and wrote nothing", request, token), token, err):
+		return
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
 	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
+}
+
+// storeUnavailable answers a request whose machine answered the wait of a claim whose writes are
+// held after a claim write the store refused (supervise.WritesHeld): 503 STORE_UNAVAILABLE with a
+// Retry-After of what was left of that window, in whole seconds and at least 1, its sentence what
+// the request did (did) and when to ask again. It reports whether it answered: it answers nothing
+// for any other error, and nothing for a caller below storeUnavailableContract, which is answered
+// as before (storeUnavailableBelow).
+func (s *server) storeUnavailable(w http.ResponseWriter, r *http.Request, did string, token claim.Token, err error) bool {
+	left, held := supervise.WritesHeld(err)
+	if !held || s.storeUnavailableBelow(r, token) {
+		return false
+	}
+	seconds := max(int(math.Ceil(left.Seconds())), 1)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	s.writeFailure(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", fmt.Sprintf(
+		"%s: %v; ask again in %ds, once the store takes %s's writes again", did, err, seconds, token))
+	return true
+}
+
+// storeUnavailableBelow is whether the caller of r is placed below storeUnavailableContract
+// (contractsFor), as answersAsBefore places a caller for the claim-start entry: such a caller is
+// answered a request the window after a refused claim write held as the daemon answered it before
+// that entry, and the line it logs says so.
+func (s *server) storeUnavailableBelow(r *http.Request, token claim.Token) bool {
+	at := s.contractsFor(r, s.placingClaims(r))
+	if at.restore >= entryNumber(storeUnavailableContract) {
+		return false
+	}
+	s.log.Info("api: answered a request the window after a refused claim write held as before the store-unavailable entry",
+		"caller", r.RemoteAddr, "pod", at.pod, "pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(),
+		"follows", followsRestore, "claim", token)
+	return true
 }

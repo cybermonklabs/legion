@@ -382,7 +382,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			Reason: "the agent is in a turn, which a fresh session does not cut off; ask again once the turn has ended"}
 	}
 	if until, waits := m.writesWait(); waits {
-		return writesHeldUntil(until)
+		return m.writesHeld(until)
 	}
 	m.log.Info("supervise: a fresh session of the agent: its session is left behind and a new agent launched",
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))

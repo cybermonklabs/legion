@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A start or restart of an agent asked while a claim write the daemon's database refused holds the
+  claim's writes, for the probe interval after the refusal, launches nothing and writes nothing,
+  and the daemon answers it `503 STORE_UNAVAILABLE` with a `Retry-After` of what is left of that
+  wait (contract entry 20261220184055, store-unavailable): `legion claims spawn`, `legion claims
+  retry`, the controller's `retry` and fresh session of a running agent, which stops nothing then,
+  and an architect's `assign_review` that retries a reviewer, whose assignment is recorded. Ask
+  again after the `Retry-After`. These answered `500` where the daemon took the request and made
+  its launch itself at the end of that wait, which a second refused write or a restart could lose.
+  A caller below the entry is answered as before.
+time: 2026-12-20T19:00:43Z
+custom:
+  Issue: INFRA-3570
