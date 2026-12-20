@@ -35,6 +35,9 @@ func mapPush(d githubDelivery) ([]Envelope, error) {
 	r := e.Repository
 	o, name := r.names()
 	data := map[string]string{"kind": "push", "repo": r.fullName(), "ref": e.Ref, "after": e.After, "before": e.Before, "pusher": e.Pusher.Name, "sender": e.Sender.Login, "head_subject": FirstNonEmptyLine(e.HeadCommit.Message), "commit_count": strconv.Itoa(len(e.Commits)), "compare_url": e.Compare}
+	// pushed_at is GitHub's time of the push, which the merge window's decision journal takes as
+	// the time of a push to the default branch.
+	data["pushed_at"] = string(r.PushedAt)
 	summary := fmt.Sprintf("push to %s: %s (%s) by %s", ref, first(e.HeadCommit.Message, 70), shortSHA(e.After), e.Pusher.Name)
 	return []Envelope{githubItem(d, GithubPushSubject(o, name, kind, ref), summary, data)}, nil
 }

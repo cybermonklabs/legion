@@ -292,6 +292,9 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	issue := sharedReviewUnsupportedIssue
 	entry := api.DaemonAPITaskBranchAdoption()
 	maker := entry - 1
+	if maker < 1 {
+		t.Fatalf("the task-branch-adoption entry is %d: no contract stands one below it", entry)
+	}
 	listening, endListener := context.WithCancel(l.ctx)
 	defer endListener()
 	makerStream, makerStreamEnded := l.listen(listening, cfg, log, "tcp://"+cfg.Bind+":0")
