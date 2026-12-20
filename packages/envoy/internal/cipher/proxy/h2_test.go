@@ -704,6 +704,9 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	// A github-app name's call names the repository it is for, whose account the chooser reads
+	// (chooseGitHubAccount): /v1/stream names none.
+	request.Header.Set("Cipher-Repository", "acme/widget")
 	answer, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("the streamed call through the proxy: %v", err)

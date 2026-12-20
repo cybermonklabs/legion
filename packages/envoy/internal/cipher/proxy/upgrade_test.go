@@ -87,7 +87,10 @@ func connectForUpgrade(t *testing.T, r *rig, placeholder string) *tls.Conn {
 
 // requestUpgrade sends the upgrade request on decrypted, at the method and path given with
 // placeholder as its Authorization, and answers the service's answer and the reader the bytes
-// after it arrive on.
+// after it arrive on. It names acme/widget in Cipher-Repository, the repository a github-app
+// name's call has to name for the chooser to read its account (chooseGitHubAccount), since the
+// upgrade paths name none; the swap removes that header before the service, and every other name
+// ignores it.
 func requestUpgrade(t *testing.T, decrypted *tls.Conn, placeholder, method, path string) (*http.Response, *bufio.Reader) {
 	t.Helper()
 	request := method + " " + path + " HTTP/1.1\r\n" +
@@ -96,6 +99,7 @@ func requestUpgrade(t *testing.T, decrypted *tls.Conn, placeholder, method, path
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Cipher-Repository: acme/widget\r\n" +
 		"Authorization: Bearer " + placeholder + "\r\n\r\n"
 	if _, err := decrypted.Write([]byte(request)); err != nil {
 		t.Fatalf("write the upgrade request: %v", err)
