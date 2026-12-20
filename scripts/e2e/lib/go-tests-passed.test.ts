@@ -256,7 +256,19 @@ describe("dispatch-broker.sh", () => {
   const k3 = "TestEveryClientRenewsAndStopsOnARefusal";
   const c2 = "TestTheProxyServesAToolRunWithOneTradeForEachRenewal";
   const controller = "TestBrokerDaemonPublishesProjectController";
-  const held = "TestAPaneBearerProvesNoBridgeSessionToHeldReports";
+  const held = [
+    "TestAPaneBearerProvesNoBridgeSessionToHeldReports",
+    "TestHeldReportsAndTheMirrorGapReplyUnderEachCredential",
+    "TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive",
+    "TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive",
+    "TestHeldReportsRollOutBehindDispatch",
+  ];
+  // TestHeldReportsRollOutBehindDispatch runs main's builds, which these name, so the script
+  // builds none from the merge base and the stand-in go runs as each other mode's does.
+  const heldBuilds = {
+    LEGION_E2E_HELD_BASE_DISPATCH: "/nonexistent/envoy-dispatch",
+    LEGION_E2E_HELD_BASE_LEGION: "/nonexistent/legion",
+  };
   const modeNames = [
     "LEGION_E2E_TOKEN_RENEWAL",
     "LEGION_E2E_PROXY",
@@ -310,8 +322,13 @@ describe("dispatch-broker.sh", () => {
     },
     {
       mode: "LEGION_E2E_HELD=1, which wins over LEGION_E2E_TOKEN_RENEWAL=1 and LEGION_E2E_PROXY=1",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1", LEGION_E2E_HELD: "1" },
-      tests: [held],
+      env: {
+        LEGION_E2E_TOKEN_RENEWAL: "1",
+        LEGION_E2E_PROXY: "1",
+        LEGION_E2E_HELD: "1",
+        ...heldBuilds,
+      },
+      tests: held,
     },
     {
       mode: "LEGION_E2E_CONTROLLER=1, which wins over the other selectors",

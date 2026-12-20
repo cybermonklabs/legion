@@ -132,13 +132,15 @@ export LEGION_E2E_RUN=$work
 
 applied='' databases=() driver_status=''
 cleanup() {
-  local status=$? name pid
+  local status=$? name
   trap - EXIT
   set +e
-  for name in dispatch main_dispatch listener dispatch_identity_issuer natsd listener_keeper; do
-    pid=${name}_pid
-    stop_pid "${!pid:-}"
-  done
+  stop_pid "${dispatch_pid:-}"
+  stop_pid "${main_dispatch_pid:-}"
+  stop_pid "${listener_pid:-}"
+  stop_pid "${dispatch_identity_issuer_pid:-}"
+  stop_pid "${natsd_pid:-}"
+  stop_pid "${listener_keeper_pid:-}"
   stop_marked_processes "$work" || echo "the sweep of the run's processes failed" >&2
   for name in "${databases[@]}"; do
     psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
@@ -310,8 +312,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_API_TO
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="served-rows-$$" NATS_URLS="$nats_url" \
   ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon" ENVOY_SESSION_REAP_INTERVAL="$reap_interval" \
   "${dispatch_identity_listener_env[@]}"
-listener_flags=("${setting_flags[@]}")
-start_kept listener listener_keeper ENVOY_LISTEN_FD "${listener_flags[@]}" -- "$work/bin/envoy-listener"
+start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
 await_start listener "$listener_pid" 60 "the listener to serve" curl -fsS --max-time 2 -H "@$work/envoy-auth-header" "$envoy_url/v1/sessions"
 dispatch_database=sr_dispatch_$$
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$dispatch_database\"" >>"$evidence/logs/psql.log" 2>&1 ||
@@ -332,7 +333,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
 dispatch_url=http://127.0.0.1:$dispatch_port
-until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | jq -e '.ok and .nats'"
+until_true 120 Dispatch sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e ".ok and .nats"' _ "$dispatch_url"
 note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url"
 main_dispatch_url=''
 if [[ -n $want_main_dispatch ]]; then
@@ -351,7 +352,7 @@ if [[ -n $want_main_dispatch ]]; then
   start_held main_dispatch main_dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
     --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$main_dispatch_bin"
   main_dispatch_url=http://127.0.0.1:$main_dispatch_port
-  until_true 120 "main's Dispatch" sh -c "curl -fsS --max-time 2 '$main_dispatch_url/healthz' | jq -e .ok"
+  until_true 120 "main's Dispatch" sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e .ok' _ "$main_dispatch_url"
   note "main's Dispatch $main_dispatch_url ($main_dispatch_bin, sha256 $(sha256sum "$main_dispatch_bin" | cut -d' ' -f1))"
 fi
 

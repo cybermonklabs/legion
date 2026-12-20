@@ -102,7 +102,7 @@ tmux_servers=()
 databases=()
 case_name='' cdir='' cev='' state='' token='' session='' cli='' ptoken='' judged=''
 cleanup() {
-  local status=$? name pid
+  local status=$? name
   trap - EXIT
   set +e
   if [ "$status" != 0 ] && [ -z "$judged" ]; then
@@ -112,10 +112,7 @@ cleanup() {
       tail -n 20 "$evidence/logs/$name.log" | cut -c1-700
     done
   fi
-  for name in "${daemons[@]}"; do
-    pid=${name}_pid
-    stop_pid "${!pid:-}"
-  done
+  for name in "${daemons[@]}"; do stop_pid "${daemon_pids[$name]:-}"; done
   for name in "${tmux_servers[@]}"; do
     TMUX_TMPDIR=${name%%|*} "$tmux_bin" -L "${name#*|}" kill-server >/dev/null 2>&1
   done
@@ -123,10 +120,12 @@ cleanup() {
     printf '== the per-Send table so far\n'
     helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" 2>&1 | tail -n 40
   fi
-  for name in monitor provider dispatch listener dispatch_identity_issuer natsd; do
-    pid=${name}_pid
-    stop_pid "${!pid:-}"
-  done
+  stop_pid "${monitor_pid:-}"
+  stop_pid "${provider_pid:-}"
+  stop_pid "${dispatch_pid:-}"
+  stop_pid "${listener_pid:-}"
+  stop_pid "${dispatch_identity_issuer_pid:-}"
+  stop_pid "${natsd_pid:-}"
   for name in "${!keeper_pids[@]}"; do stop_pid "${keeper_pids[$name]}"; done
   stop_marked_processes "$work" || echo "the sweep of the run's processes failed" >&2
   for name in "${databases[@]}"; do
@@ -137,7 +136,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-declare -A keeper_pids=()
+declare -A keeper_pids=() daemon_pids=()
 tmux_bin=
 
 # ---- prerequisites ------------------------------------------------------------------------------
@@ -147,10 +146,12 @@ for tool in bun go jq curl psql python3 tar sha256sum od; do
 done
 [[ $pin == 2.1.310 || $pin == 2.1.311 ]] || fail "UPGRADE_ROW_PIN is '$pin'; it is 2.1.310 or 2.1.311"
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail "LEGION_TEST_PG_DSN is required"
+# The keys are quoted: shfmt, which lib/source-scan.ts parses every e2e script with, reads an
+# unquoted [7.3.0] as arithmetic and refuses the file.
 declare -A package_sha256=(
-  [7.3.0]=9dc441313fbbcf606536b56df3ac1b16695c38e01dbdea9ea0c726fc3428a127
-  [8.3.3]=cb57e9742fe6cdfdd96577487bcc87626e81c86b4d589a8a2c8bff2437e90b8c
-  [9.0.2]=de7b7802e968d8e9819e1f533abafbc0ebabc91d37ddbdbb85294746fa8e61b4
+  ["7.3.0"]=9dc441313fbbcf606536b56df3ac1b16695c38e01dbdea9ea0c726fc3428a127
+  ["8.3.3"]=cb57e9742fe6cdfdd96577487bcc87626e81c86b4d589a8a2c8bff2437e90b8c
+  ["9.0.2"]=de7b7802e968d8e9819e1f533abafbc0ebabc91d37ddbdbb85294746fa8e61b4
 )
 legacy_version=
 if [ -n "$legacy_tgz" ]; then
@@ -271,7 +272,7 @@ setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
 dispatch_url=http://127.0.0.1:$dispatch_port
-until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | jq -e '.ok and .nats'"
+until_true 120 Dispatch sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e ".ok and .nats"' _ "$dispatch_url"
 start_process provider bun "$root/scripts/e2e/upgrade-row.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
 until_true 30 "the Messages stand-in" test -s "$work/provider.port"
 provider_url=http://127.0.0.1:$(cat "$work/provider.port")
@@ -308,8 +309,8 @@ case_setup() {
   databases+=("$db")
   run_database_url_env daemon_dsn LEGION_TEST_PG_DSN "$db" "the run creates and drops a database there" || fail "$daemon_dsn"
   keep_port "keeper_$1" daemon_port
-  local keeper=keeper_${1}_pid
-  keeper_pids[$1]=${!keeper}
+  # keep_port starts the keeper as this shell's last background job (start_process), so $! is its pid.
+  keeper_pids[$1]=$!
   (umask 077 && printf 'upgrade-row-operator-%s\n' "$project" >"$cdir/operator-token")
   (
     umask 077
@@ -447,22 +448,22 @@ put_plugin() {
 
 # start_daemon NAME BINARY starts BINARY's `legion start` on the case's legion.yaml and kept port.
 start_daemon() {
-  local name=$1 binary=$2 pid
+  local name=$1 binary=$2
   daemons+=("$name")
   cli=$binary
   start_kept "$name" "keeper_$case_name" LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state" "$PATH")" LEGION_E2E_RUN="$work" \
     LEGION_LISTEN_FD=3 HOME="$cdir/home" TERM=dumb TMPDIR="$cdir/tmp" TMUX_TMPDIR="$cdir/tmux" XDG_STATE_HOME="$cdir/xdg" \
     LEGION_OMP_PATH="$cdir/stub/omp" LEGION_TMUX_PATH="$tmux_bin" LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$cdir/$plugin_wrapper" \
     LEGION_CLAUDE_PLUGIN_DIR="$plugin_live" "$binary" start --config "$cdir/legion.yaml"
-  pid=${name}_pid
-  await_start "$name" "${!pid}" 300 "the daemon $name to answer /healthz" curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
+  # start_kept starts the daemon as this shell's last background job (start_process), so $! is its pid.
+  daemon_pids[$name]=$!
+  await_start "$name" "${daemon_pids[$name]}" 300 "the daemon $name to answer /healthz" curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
   note "daemon $name ($binary) serves on 127.0.0.1:$daemon_port"
 }
 
 stop_daemon() {
   local name=$1 pid start i
-  pid=${name}_pid
-  pid=${!pid}
+  pid=${daemon_pids[$name]}
   start=${started_at[$pid]}
   freeze_if "$pid" "$start" TERM || fail "the daemon $name could not be sent SIGTERM"
   for ((i = 0; i < 600; i++)); do
@@ -505,7 +506,7 @@ accepted() {
     jq -e '.message.deliveries[-1].accepted_as == "user_turn"' >/dev/null
 }
 at_rest() { claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
-delay() { curl -fsS -X POST -H 'content-type: application/json' -d "{\"token\":\"$1\",\"ms\":$2}" "$provider_url/__ur/delay" >/dev/null; }
+delay() { printf '{"token":"%s","ms":%s}' "$1" "$2" | curl -fsS -X POST -H 'content-type: application/json' --data @- "$provider_url/__ur/delay" >/dev/null; }
 spec() {
   jq -cn --arg label "$1" --arg case "$case_name" --arg token "$2" --arg text "$3" --arg session "${4:-}" \
     '{label: $label, case: $case, token: $token, text: $text, session: $session}'
@@ -554,13 +555,13 @@ pipe_pane() {
 generation() { claim_json | jq -r .generation; }
 record() { claim_json >"$cev/claim-$1.json" || true; }
 collect() {
-  local file
+  local file claude_dir=$state/claude/$token
   claims list --json >"$cev/claims.json" 2>>"$cev/legion-cli.log" || true
   file=$(jq -r '.sessionFile // empty' "$cev/claim-final.json" 2>/dev/null)
   [ -z "$file" ] || cp -- "$file" "$cev/transcript.jsonl" || true
   curl -fsS --max-time 10 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents/$session/messages" >"$cev/dispatch-thread.json" || true
-  [ ! -d "$state/claude/$token/legion-bridge" ] || cp -a "$state/claude/$token/legion-bridge" "$cev/bridge-journal" || true
-  [ ! -d "$state/claude/$token/envoy-plugin-data" ] || cp -a "$state/claude/$token/envoy-plugin-data" "$cev/plugin-data" || true
+  [ ! -d "$claude_dir/legion-bridge" ] || cp -a "$claude_dir/legion-bridge" "$cev/bridge-journal" || true
+  [ ! -d "$claude_dir/envoy-plugin-data" ] || cp -a "$claude_dir/envoy-plugin-data" "$cev/plugin-data" || true
   cp "$cdir/legion.yaml" "$cev/legion.yaml.txt"
 }
 end_case() {
@@ -829,7 +830,7 @@ run_case_O() {
   # transcript is read from the pane's Claude Code directory.
   [ -s "$cev/transcript.jsonl" ] || cp -- "$state/claude/$token"/projects/*/"$session.jsonl" "$cev/transcript.jsonl" 2>/dev/null || true
   end_case O_daemon_old
-  staging=$(helper stage-b --case O --token "$s3" --claim "$token" --session "$session" --daemon-log "$evidence/logs/O_daemon_old.log" \
+  staging=$(helper stage-b --case O --send-token "$s3" --claim "$token" --session "$session" --daemon-log "$evidence/logs/O_daemon_old.log" \
     --transcript "$cev/transcript.jsonl" --provider-log "$evidence/provider.jsonl" --processes "$evidence/processes.jsonl" \
     --watch "$cev/watch/watch-b.jsonl" --out "$cev/staging.json") || true
   note "$staging"

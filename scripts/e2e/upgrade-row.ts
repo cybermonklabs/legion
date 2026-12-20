@@ -817,7 +817,7 @@ async function swapOnRefusal(args: string[]) {
 // is UNSTAGED and this exits 1.
 async function stageB(args: string[]) {
   const name = flag(args, "--case");
-  const token = flag(args, "--token");
+  const token = flag(args, "--send-token");
   const claim = flag(args, "--claim");
   const session = flag(args, "--session");
   const read = (path: string) =>

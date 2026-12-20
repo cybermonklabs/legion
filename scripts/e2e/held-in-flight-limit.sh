@@ -101,7 +101,7 @@ mark() { jq -nc --arg name "$1" --argjson at "$(date +%s%3N)" --arg detail "${2:
 dispatch_url='' daemon_started='' journal_file='' journal_mode='' session='' token='' cli='' cdir='' state='' ptoken='' tmux_bin='' listener_window='' reported=''
 databases=()
 cleanup() {
-  local status=$? name pid
+  local status=$? name
   trap - EXIT
   set +e
   [ -z "$journal_mode" ] || chmod "$journal_mode" "$journal_file" 2>/dev/null
@@ -116,10 +116,15 @@ cleanup() {
     printf '== the report so far\n'
     helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" --expect "$listener_window" --frames "$frames" 2>&1 | tail -n 20
   fi
-  for name in live monitor provider dispatch listener dispatch_identity_issuer natsd daemon_keeper listener_keeper; do
-    pid=${name}_pid
-    stop_pid "${!pid:-}"
-  done
+  stop_pid "${live_pid:-}"
+  stop_pid "${monitor_pid:-}"
+  stop_pid "${provider_pid:-}"
+  stop_pid "${dispatch_pid:-}"
+  stop_pid "${listener_pid:-}"
+  stop_pid "${dispatch_identity_issuer_pid:-}"
+  stop_pid "${natsd_pid:-}"
+  stop_pid "${daemon_keeper_pid:-}"
+  stop_pid "${listener_keeper_pid:-}"
   stop_marked_processes "$work" || echo "the sweep of the run's processes failed" >&2
   for name in "${databases[@]}"; do
     psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
@@ -253,7 +258,7 @@ setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
 dispatch_url=http://127.0.0.1:$dispatch_port
-until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | jq -e '.ok and .nats'"
+until_true 120 Dispatch sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e ".ok and .nats"' _ "$dispatch_url"
 start_process provider bun "$root/scripts/e2e/held-in-flight-limit.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
 until_true 30 "the Messages stand-in" test -s "$work/provider.port"
 provider_url=http://127.0.0.1:$(cat "$work/provider.port")
@@ -482,13 +487,13 @@ recorded_live() {
 started_since() { process_events | jq -e --arg i "$issue" --arg p "$1" --argjson since "$2" 'any(.[]; .kind == "start" and .program == $p and .issue == $i and .at > $since)' >/dev/null; }
 consumer_read() { helper consumer read --nats "$nats_url" --session "$session" --label "$1" --out "$evidence/consumer.jsonl"; }
 collect() {
-  local file
+  local file claude_dir=$state/claude/$token
   claims list --json >"$evidence/claims.json" 2>>"$evidence/legion-cli.log" || true
   file=$(jq -r '.sessionFile // empty' "$evidence/claim-final.json" 2>/dev/null)
   [ -z "$file" ] || cp -- "$file" "$evidence/transcript.jsonl" || true
   curl -fsS --max-time 10 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents/$session/messages" >"$evidence/dispatch-thread.json" || true
-  [ ! -d "$state/claude/$token/legion-bridge" ] || cp -a "$state/claude/$token/legion-bridge" "$evidence/bridge-journal" || true
-  [ ! -d "$state/claude/$token/envoy-plugin-data" ] || cp -a "$state/claude/$token/envoy-plugin-data" "$evidence/plugin-data" || true
+  [ ! -d "$claude_dir/legion-bridge" ] || cp -a "$claude_dir/legion-bridge" "$evidence/bridge-journal" || true
+  [ ! -d "$claude_dir/envoy-plugin-data" ] || cp -a "$claude_dir/envoy-plugin-data" "$evidence/plugin-data" || true
   pane_history final || true
 }
 
