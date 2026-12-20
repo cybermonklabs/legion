@@ -803,7 +803,7 @@ for (const [kind, launch, taskId] of [
       await endpoint.handle(launch)
       await endpoint.handle({
         event: "Stop",
-        lastAssistantMessage: "WAITING for the task's result.",
+        lastAssistantMessage: "I will be woken when the task is done.",
         backgroundTasks: "[]",
       })
       expect(reports.at(-1)?.activity.backgroundWork).toEqual({
@@ -818,7 +818,7 @@ for (const [kind, launch, taskId] of [
       await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification(taskId) })
       await endpoint.handle({
         event: "Stop",
-        lastAssistantMessage: "WAITING on nothing more.",
+        lastAssistantMessage: "The task is done.",
         backgroundTasks: "[]",
       })
       expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
@@ -977,7 +977,7 @@ test("a message that quotes a task notification ends nothing the worker is owed"
     })
     await endpoint.handle({
       event: "Stop",
-      lastAssistantMessage: "WAITING.",
+      lastAssistantMessage: "Done.",
       backgroundTasks: "[]",
     })
     await endpoint.handle({
@@ -986,7 +986,7 @@ test("a message that quotes a task notification ends nothing the worker is owed"
     })
     await endpoint.handle({
       event: "Stop",
-      lastAssistantMessage: "WAITING.",
+      lastAssistantMessage: "Done.",
       backgroundTasks: "[]",
     })
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({
@@ -1026,7 +1026,7 @@ test("a task owed past its bound since a turn end found it ended no longer holds
     // The first task ended inside the turn; the second runs and the third waits to start at its end.
     await endpoint.handle({
       event: "Stop",
-      lastAssistantMessage: "WAITING.",
+      lastAssistantMessage: "Done.",
       backgroundTasks: JSON.stringify([
         { id: "b3running", type: "local_bash", status: "running" },
         { id: "b4pending", type: "local_bash", status: "pending" },
@@ -1047,7 +1047,7 @@ test("a task owed past its bound since a turn end found it ended no longer holds
     // Both then end inside a later turn: their bounds start at that turn's end.
     await endpoint.handle({
       event: "Stop",
-      lastAssistantMessage: "WAITING.",
+      lastAssistantMessage: "Done.",
       backgroundTasks: "[]",
     })
     await waitFor(async () => boundWarnings(lines) === 3, "the later tasks' bounds")
@@ -1097,7 +1097,7 @@ test("a task owed at a StopFailure is still held when the bound of an ended task
     // A `Stop` that no longer lists the task starts its bound, which then ends the hold.
     await endpoint.handle({
       event: "Stop",
-      lastAssistantMessage: "WAITING.",
+      lastAssistantMessage: "Done.",
       backgroundTasks: "[]",
     })
     jest.advanceTimersByTime(50)

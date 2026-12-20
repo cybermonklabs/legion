@@ -143,8 +143,8 @@ export interface PhaseHookEndpoint {
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
-  /** Drops the armed timer, so a reminder's wait never holds a shutting-down server open (the
-   * server's own `stop`). */
+  /** Drops both armed timers, the reminder's and the owed bound's, so neither holds a
+   * shutting-down server open (the server's own `stop`). */
   readonly stop: () => void
 }
 
@@ -208,9 +208,10 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
-  /** Handed what each fired timer set going, which settles once that run has ended: its owed check
-   *  answered and its reminder written or its wake cleared. Undefined in production, where nothing
-   *  waits for a timer's run; a test passes it to wait for the run before asserting what it did. */
+  /** Handed what each fired timer set going, the reminder's and the owed bound's, which settles
+   *  once that run has ended: its owed check answered and its reminder written or its wake
+   *  cleared, or the report of a bound that passed. Undefined in production, where nothing waits
+   *  for a timer's run; a test passes it to wait for the run before asserting what it did. */
   readonly timerRan?: (run: Promise<void>) => void
 }
 
@@ -520,13 +521,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   })
   /** Applies every bound of `claim`'s reading that has passed by now, and where one did, keeps the
    * reading and tells the daemon at once, since no turn may come whose `Stop` would: the one
-   * sequence the bound's timer and the claim's boot both run. */
-  const applyBounds = (claim: ClaimCapability): void => {
+   * sequence the bound's timer and the claim's boot both run. It settles once that report has. */
+  const applyBounds = (claim: ClaimCapability): Promise<void> => {
     const before = readingOf(claim)
     const settled = bounds.settle(before, now())
-    if (settled === before) return
+    if (settled === before) return Promise.resolve()
     keepReading(claim, settled)
-    void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+    return sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
   }
   // A timer of its own, apart from the reminder's: a new turn drops a reminder, and must not drop
   // a bound.
@@ -550,8 +551,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         owedTimer = undefined
         const current = deps.claim()
         if (closed || current === undefined) return
-        applyBounds(current)
+        const run = applyBounds(current)
         armOwedBound()
+        deps.timerRan?.(run)
       },
       Math.max(0, due - now()),
     )
@@ -666,7 +668,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // does not name what it dropped, and the rest are armed now that the claim is known. A drop is
     // reported at once, as the bound's timer reports one: the daemon may still hold the previous
     // server's report naming it, and the boot's own report goes only where no reminder timer will.
-    applyBounds(claim)
+    void applyBounds(claim)
     armOwedBound()
     sendRecreatedNotice(claim.issue)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
