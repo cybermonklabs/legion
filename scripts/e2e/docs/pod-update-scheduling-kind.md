@@ -4,7 +4,7 @@ This proof boots the whole daemon over real Postgres and runs issue pods through
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
 The scheduler ticks every half minute and alternates its two passes: the full walk at every second tick keeps its one-minute opening cadence, and the tick between two walks runs an ask-only settle pass.
 Workspace reads, runtime replacements and each issue's finish of its standing replacement records run independently per issue, outside that scheduling loop.
-A finish that leaves no record of its issue standing has the scheduler run one more walk at once, outside the alternation.
+A finish that leaves no record of an open round of its issue standing has the scheduler run one more walk at once, outside the alternation, which decides the issue without handing its records on.
 
 ```sh
 LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
@@ -117,7 +117,7 @@ Q's A and B are asked and answer; B holds its turn open, as in the main case, so
 Q's C resumes once the wrapper records a held read in flight, must be ready and round-bearing at least two minutes before Q's bound, and then B ends its turn; C ends its turn and reports settled without answering, so it is Q's only hold.
 
 Each of Q's asks must come within two minutes of `max(openedAt, LastReady)`, and Q's decision within two minutes of its bound, judged as in the main case.
-Neither standing issue may be decided again after its failed call while its record stands.
+Neither standing issue may be decided in any round, nor get a runtime replacement call, after the failed call that left its record standing, since every read of its act fails and that record stands to the end of the case.
 For each standing issue the wrapper must have held one read from before Q's bound to the hold's end, and the daemon must log a finish of its records over that read with its start, end and seconds.
 The `within-30s` checks pass on time and fail only for a miss of more than 30 seconds: they judge the `standing` control.
 

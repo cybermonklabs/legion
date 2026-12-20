@@ -88,7 +88,7 @@ git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
 cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/base/packages/daemon/internal/daemon/"
 cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/standing/packages/daemon/internal/daemon/"
 cp -a "$work/base/." "$work/partial/"
-# The hold-gate mutant uses the current working source, including an uncommitted scheduler fix.
+# The hold-gate mutant is a copy of the checkout's working source, the scheduler fix included.
 # Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
 tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
 

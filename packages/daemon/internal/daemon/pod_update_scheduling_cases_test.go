@@ -334,10 +334,8 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	r.rt.failAct = map[string]bool{r1: true, r2: true}
 	r.rt.mu.Unlock()
 
-	rounds := map[string]string{}
 	for _, issue := range standing {
 		round, _, _ := r.open(issue)
-		rounds[issue] = round
 		token := r.token(issue, a)
 		if !r.until(time.Now().Add(3*time.Minute), func() bool { return r.stored(token).UpdateTaskedAt != nil }) {
 			t.Fatalf("setup: %s was never asked", token)
@@ -478,13 +476,24 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 				startedAt.Before(qb) && !completedAt.Before(held.Add(-2*time.Second))
 		}
 		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, end and seconds across the held read")
+		// No decision of any round of the standing issue, and no runtime replacement call for it,
+		// after the failed call that left its record standing: every read of its act fails, so the
+		// record stands to the end of the case.
 		var late []string
-		for _, line := range r.logLines(schedulingDecisionLog, rounds[issue]) {
+		for _, line := range r.logLines(schedulingDecisionLog, "") {
+			if line["issue"] != issue {
+				continue
+			}
 			if at, ok := schedulingLineTime(line, "decidedAt"); !ok || !at.Before(failedAt[issue]) {
-				late = append(late, fmt.Sprint(line["decidedAt"]))
+				late = append(late, fmt.Sprintf("decision of %v at %v", line["round"], line["decidedAt"]))
 			}
 		}
-		r.require("no-decision-while-standing/"+issue, len(late) == 0, fmt.Sprintf("the standing issue was decided again while its record stood, at %v", late))
+		for _, call := range r.calls(issue) {
+			if (call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod") && call.Started.After(failedAt[issue]) {
+				late = append(late, fmt.Sprintf("%s at %s", call.Method, call.Started.Format(time.RFC3339Nano)))
+			}
+		}
+		r.require("no-decision-while-standing/"+issue, len(late) == 0, fmt.Sprintf("the standing issue was decided or replaced while its record stood: %v", late))
 	}
 	r.finish()
 }

@@ -48,9 +48,11 @@ func newSchedulingBarrier() *schedulingBarrier {
 
 func (b *schedulingBarrier) letGo() { b.letOnce.Do(func() { close(b.release) }) }
 
-// schedulingRuntime preserves the real Sandbox runtime's optional reading interfaces. In
-// particular ReadAct is NOT held: hiding it, or taking the pod turn in this wrapper, would hide
-// recovery incorrectly forgetting a replacement whose call has not reached that turn yet.
+// schedulingRuntime preserves the real Sandbox runtime's optional reading interfaces. ReadAct is
+// the real read, under the pod's launch turn, for every issue but the standing-records case's two
+// (failAct), whose reads it fails or holds without taking that turn: hiding the read, or taking
+// the turn in this wrapper, would hide recovery incorrectly forgetting a replacement whose call
+// has not reached that turn yet.
 // The type deliberately has no ReplaceIssuePod method; schedulingIssueRuntime adds it for the
 // fallback arm. A no-process hold must test absence of that capability, not a failing method.
 type schedulingRuntime struct {
