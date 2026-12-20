@@ -852,6 +852,16 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+// claimStartObligationVersion is the version of 20261217084906_claim_start_obligation, which adds
+// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
+// that reads or writes a claim through the store applies it first (applyVersion).
+const claimStartObligationVersion = 20261217084906
+
+// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
+// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
+// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const coreAgentWaitVersion = 20261217084907
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.
