@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -941,14 +942,14 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	}
 }
 
-// TestAMebibyteOfNamesIsDecidedInWellUnderASecond: the chooser decides a GraphQL body as large as
-// the proxy reads (maxGraphQLBody) that names tens of thousands of accounts, each once, in well
-// under a second from its bytes to its answer, here GITHUB_ACCOUNTS_MIXED naming the first two,
-// and the names it read are each account once, in the order the body names them, a name spelled
-// twice held once. The named revert: proxy-account-names-scan-each, which finds a name already
-// held by reading every name held before it, and decided such a body in about 23 s of CPU on a dev
-// box on 2026-12-20.
-func TestAMebibyteOfNamesIsDecidedInWellUnderASecond(t *testing.T) {
+// TestAMebibyteOfNamesIsDecidedWithEachNameOnce: the chooser decides a GraphQL body as large as
+// the proxy reads (maxGraphQLBody) that names tens of thousands of accounts, here
+// GITHUB_ACCOUNTS_MIXED naming the first two, and the names it read are each account once, in the
+// order the body names them, a name spelled twice held once. It took 0.27 s alone and 1.89 s in a
+// run of the whole tree on a build pod (2026-12-20), so its bound is a cap on a stall, not the
+// check of its cost: TestAHeldNameIsFoundInOneLook is. The named revert:
+// proxy-account-names-scan-each, which decided this body in about 23 s of CPU on a dev box.
+func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
 	document.WriteString("query{")
 	accounts := 0
@@ -971,15 +972,40 @@ func TestAMebibyteOfNamesIsDecidedInWellUnderASecond(t *testing.T) {
 	graphql := parseGitHubGraphQL(body)
 	_, refusal := (&Server{}).chooseGitHubAccount(t.Context(), request, graphql, routed, nil)
 	took := time.Since(start)
+	t.Logf("a %d-byte body naming %d accounts took %v to decide", len(body), accounts, took)
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
 		t.Fatalf("the chooser answered %+v; want GITHUB_ACCOUNTS_MIXED naming u0 and u1", refusal)
 	}
-	const bound = time.Second
-	if took > bound {
-		t.Fatalf("a %d-byte body naming %d accounts took %v to decide; want under %v", len(body), accounts, took, bound)
+	const stall = 15 * time.Second
+	if took > stall {
+		t.Fatalf("a %d-byte body naming %d accounts took %v to decide; want under %v", len(body), accounts, took, stall)
 	}
 	names, _ := namedAccounts(request, graphql)
 	if len(names) != accounts || names[0].account != "u0" || names[accounts-1].account != fmt.Sprintf("u%d", accounts-1) {
 		t.Fatalf("the body's %d accounts read as %d names; want each once, in the body's order", accounts, len(names))
+	}
+}
+
+// TestAHeldNameIsFoundInOneLook: the chooser holds the names a request spells with the set of
+// those held (githubNames), so holding 400,000 distinct names and each of them again takes one look
+// each: well under the bound below on a loaded build pod, where reading every name held before each
+// one would take minutes. The named revert: proxy-account-names-scan-each.
+func TestAHeldNameIsFoundInOneLook(t *testing.T) {
+	const distinct, bound = 400_000, 10 * time.Second
+	start := time.Now()
+	var names githubNames
+	for round := range 2 {
+		for i := range distinct {
+			names.add(githubName{account: "u" + strconv.Itoa(i), source: sourceGraphQL})
+		}
+		if len(names.list) != distinct {
+			t.Fatalf("after round %d the set holds %d names; want %d, each once", round+1, len(names.list), distinct)
+		}
+	}
+	if took := time.Since(start); took > bound {
+		t.Fatalf("holding %d names twice took %v; want under %v", distinct, took, bound)
+	}
+	if names.list[0].account != "u0" || names.list[distinct-1].account != "u"+strconv.Itoa(distinct-1) {
+		t.Errorf("the set holds %s first and %s last; want the order the names were first read", names.list[0].account, names.list[distinct-1].account)
 	}
 }
