@@ -27,6 +27,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   - machine-scoped consumer
   - routing and dedupe
   - hot wake vs cold resume
+- `rolegeneration`
+  - a role's holder generation in one Cloud Storage object outside NATS
+  - compare-and-set on the object's Cloud Storage generation
+  - imports neither NATS nor Pulumi; `envoy-infra roles generation` is its command
 - `cmd/github`
   - webhook verification
   - event normalization
@@ -92,6 +96,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
 
 ## Listener API
 
@@ -522,6 +527,7 @@ No other line of the listener carries that field.
 write inside the same 3.5 s budget taken from the request's own context, where a silent bus held
 each for the 10 s JetStream wait: each bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the context ends, and ends the call at the drop of the connection it went out on, with `bus.ErrRequestLostWithConnection`.
 A call through nats.go's legacy KV handle takes no context, so that wait is all that bounds it; a call sent under the context, as the interest and session deletes send their read and delete (`bus.KeyValue.DeleteAtRead`, `DeleteWithin`), is also not sent once the context has ended.
+`POST /v1/interests/unsubscribe` and `DELETE /v1/sessions/{session_id}` are the exception to "the request's own context": they are a plugin's stop, the hand-back of its role claims and its deregistration, whose caller is most often a process that exits as it sends them, so apiAuth runs each, its broker-token check included, on a context the caller's going does not end (`stopOutlivesItsCaller`, `cmd/listener/apiauth.go`), bounded by its calls' own bounds end to end (`stopRequestBound`), and the claims are freed and the session's record deleted whether or not the caller is still there for the answer (`TestAStopWhoseCallerHungUpIsStillCarriedOut`).
 A call through a bucket's jetstream handle under a context with no deadline waits the owning bus client's request wait, 10 s (`bus.RequestTimeout`, unless the client set `bus.WithRequestWait`; a connection no client owns waits 10 s too), since the bus opens that handle with it as its default timeout (`wrapKeyValue`); the jetstream package's own default would end such a call at 5 s. In production that is the 10 s every store's legacy handle waits.
 Two callers that hold something while they wait have a shorter bound of their own: a broker token's spent-proof create waits at most the route budget, 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), below the 5 s the client gives each attempt, and each write Dispatch's CI verify loop makes under its `ci-verify` lease waits at most `cistore.RecordWait`, 4 s, so the pass goes on and lets the lease go when it ends.
 The session reaper's delete and the serial maintenance loops (the interest and role reapers, the known-session touch, the chunk writes) keep the 10 s: they hold no lock or lease a request waits on, and the listener's shutdown still ends each of their writes.
