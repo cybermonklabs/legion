@@ -146,7 +146,14 @@ for i in 0 1 2; do
   done
   [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
 done
-"$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
+# A server answers its health check before the cluster can place three copies ("no suitable peers
+# for placement"), so the create is tried again for up to a minute.
+created=0
+for _ in $(seq 1 12); do
+  if "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1; then created=1; break; fi
+  sleep 5
+done
+[ "$created" = 1 ] || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
 # The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): a build
 # that holds P3 and the interest-retention keeper, started with ENVOY_NOTIFICATIONS_RETENTION=interest,

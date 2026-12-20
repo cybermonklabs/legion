@@ -63,6 +63,7 @@ func (m *settledMessage) NakWithDelay(d time.Duration) error {
 // answer the fold cannot read, are acknowledged. A copy that cannot be served yet (kvwatch's
 // ErrRefilling) is a failed write like any other.
 func TestARepairAnswerWhoseWriteFailedIsHandedBack(t *testing.T) {
+	t.Parallel()
 	body := json.RawMessage(`{"id":11,"name":"build","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +
 		`"conclusion":"success","started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`)
 	answer := func(t *testing.T) []byte {
@@ -90,6 +91,7 @@ func TestARepairAnswerWhoseWriteFailedIsHandedBack(t *testing.T) {
 		{name: "a message that is no envelope", err: errors.New("never written"), acked: true, envelope: []byte("{")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			store := &failingStore{err: tc.err}
 			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 7 * time.Second}
 			data := tc.envelope
