@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/modelreplay"
 )
@@ -55,7 +56,8 @@ type modelFanout struct {
 }
 
 // modelState is one state of a trace as the replay reads it: the action that led to it and the
-// nondeterministic values it picked, the profile, the clock, both streams and the fanout record.
+// nondeterministic values it picked, the base profile of the run, the clock, both streams and the
+// fanout record.
 type modelState struct {
 	index   int
 	action  string
@@ -73,7 +75,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	d := decoder{}
 	st := modelState{index: s.Index, action: s.Action, picks: s.NondetPicks}
 	env := d.record(s.Vars["env"], "env")
-	st.profile = d.str(env["profile"], "env.profile")
+	st.profile = baseProfile(d.str(env["profile"], "env.profile"))
 	st.now = d.int(env["now"], "env.now")
 	for i, v := range d.list(s.Vars["stream"], "stream") {
 		r := d.record(v, fmt.Sprintf("stream[%d]", i))
@@ -109,10 +111,14 @@ func decodeState(s modelreplay.State) (modelState, error) {
 		r := d.record(v, what)
 		return modelFence{term: d.int(r["term"], what+".term"), at: d.int(r["at"], what+".at")}
 	}
+	copyFence := modelFence{term: 0, at: -1}
+	for _, v := range d.list(f["copyFences"], "copyFences") {
+		copyFence = fence(v, "copy fence")
+	}
 	st.fanout = modelFanout{
 		ownerTerm: d.int(owner["term"], "owner.term"), ownerPhase: d.str(owner["phase"], "owner.phase"),
 		ownerRev: d.int(owner["rev"], "owner.rev"), cpSeq: d.int(cp["seq"], "cp.seq"),
-		copyFence: fence(f["copyFence"], "copyFence"), mboxFence: st.fanout.mboxFence,
+		copyFence: copyFence, mboxFence: st.fanout.mboxFence,
 		procs: map[int]modelProc{}, acked: d.int(f["acked"], "acked"),
 		rebuildAt: d.int(f["rebuildAt"], "rebuildAt"), rebuildTo: d.int(f["rebuildTo"], "rebuildTo"),
 	}
@@ -127,6 +133,23 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	}
 	slices.Sort(st.fanout.copied)
 	return st, d.err
+}
+
+// baseProfiles are the model's profiles that are no split of another (promise's PROFILES less
+// SPLITS).
+var baseProfiles = []string{"window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore", "authority", "absence"}
+
+// baseProfile is the profile split p is of, the one every rule but the menu and the restore's
+// limits reads (promise's baseOf): each split's name begins with its base's, so it is the longest
+// base profile p begins with, and p where none does.
+func baseProfile(p string) string {
+	base := p
+	for _, b := range baseProfiles {
+		if strings.HasPrefix(p, b) && (base == p || len(b) > len(base)) {
+			base = b
+		}
+	}
+	return base
 }
 
 // pick is the value a state's action picked for name, which Quint records as Some(value).

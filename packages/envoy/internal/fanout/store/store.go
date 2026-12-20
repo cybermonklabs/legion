@@ -168,9 +168,9 @@ var (
 	ErrActivationRefused = errors.New("store: the activation was refused")
 	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
-	// owner's activation, where either fence no longer holds the owner's own version
-	// (CopyWriter.RecoverInPlace): the replica that acquires the partition next recovers from the
-	// restore at its activation.
+	// owner's activation, where either fence no longer holds the owner's own version, or the owner
+	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
+	// acquires the partition next recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 )
 

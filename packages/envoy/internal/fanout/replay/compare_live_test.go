@@ -12,28 +12,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The replay's two rules where the arm's form differs from the model's, as INFRA-8633's architect
-// decided them (dispatch://INFRA-8633/comment/1b95fb29-9c08-431b-8d52-da58d4047b11 and
-// dispatch://INFRA-8633/comment/15881f88-2e05-48c5-8082-e86845b8a54c).
-//
-// The restart mapping. The model's restartOwner keeps the owner's term and installs a new mailbox
-// fence. The arm restarts an owner only by activating its holder again, which takes the next term
-// (store.Contender.TakeOwnerKey) and installs both fences again, so no write of the old process can
-// land. So the arm's term after a restart stands for the same model term, which must have risen by
-// exactly one (restartOwner). The model installs no copy fence at a restart, so the copy fence's
-// position is weighed at the first arm version of its model term (fenceAt). The model keeps the
-// mailbox fences in ENVOY_MAILBOXES and the copy fence outside ENVOY_NOTIFICATIONS: a restore that
-// puts back an older mailbox fence stops the model's process and the arm's owner alike, and the
-// model's forced restartOwner activates the holder again (reactivate); a restore that puts back
-// only the copy fence's older version stops the arm's owner alone (store.ErrRestored), which is
-// activated again at once, its new mailbox fence version standing for the model's fence in force
-// (mailboxFenceAt). Every other stop is a difference the comparison reports.
-//
-// The acknowledgement rule. An owner acknowledges only the deliveries it holds, and after a
-// takeover or a restore of ENVOY_NOTIFICATIONS it may hold none of the sources the model has
-// acknowledged. So at every state the arm's acknowledgement floor is at or below the model's, and
-// equal to it after each commit step in which the arm's own commit acknowledged a delivery it
-// holds, which a move of the floor during that step shows (ackedOwn).
+// The acknowledgement rule, where the arm's form differs from the model's. An owner acknowledges
+// only the deliveries it holds, and after a takeover or a restore of ENVOY_NOTIFICATIONS it may
+// hold none of the sources the model has acknowledged. So at every state the arm's acknowledgement
+// floor is at or below the model's, and equal to it after each commit step in which the arm's own
+// commit acknowledged a delivery it holds, which a move of the floor during that step shows
+// (ackedOwn).
 
 // entry is one message of a context's mailbox as the comparison weighs it: its kind and the model
 // position of the source it names, 0 for a marker that names none. The model keys a copy by its
@@ -46,8 +30,8 @@ type entry struct {
 // view is fan-out's state as the comparison weighs it, in the model's terms.
 type view struct {
 	// ownerTerm and ownerPhase are the owner key's; revisions is, for each model term whose process
-	// is not idle, whether the owner key is still at the revision its state batches are
-	// conditional on.
+	// is neither idle nor retired, whether the owner key is still at the revision its state batches
+	// are conditional on.
 	ownerTerm  int
 	ownerPhase string
 	revisions  map[int]bool
@@ -133,7 +117,7 @@ func (r *replay) modelView(st modelState) view {
 	v.copied = &copied
 	for term, p := range f.procs {
 		v.roles[term] = p.role
-		if p.role != "idle" {
+		if p.role != "idle" && p.role != "retired" {
 			v.revisions[term] = f.ownerRev == p.orev
 		}
 	}
@@ -161,7 +145,7 @@ func (r *replay) armView(st modelState) view {
 		}
 		v.ownerTerm, v.ownerPhase = r.modelTerm(owner.Term), string(owner.Phase)
 		for term := range st.fanout.procs {
-			if role := r.arm.role(term); role != "idle" {
+			if role := r.role(term); role != "idle" && role != "retired" {
 				v.revisions[term] = rev == r.orev[term]
 			}
 		}
@@ -198,34 +182,30 @@ func (r *replay) armView(st modelState) view {
 		if err != nil {
 			r.t.Fatalf("decode the copy fence: %v", err)
 		}
-		term := r.modelTerm(version.Term)
-		first := r.fenceAt(bus.Stream, term, fence.Sequence)
 		before := 0
 		for p := 1; p <= len(r.records); p++ {
-			if seq, ok := r.seqIn(p, identity); ok && seq < first {
+			if seq, ok := r.seqIn(p, identity); ok && seq < fence.Sequence {
 				before++
 			}
 		}
-		v.copyFence = modelFence{term: term, at: before}
+		v.copyFence = modelFence{term: r.modelTerm(version.Term), at: before}
 	}
 	if fence, ok := r.w.last(native.MailboxStream, native.MailboxFenceSubject(0)); ok {
 		version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](fence.Data)
 		if err != nil {
 			r.t.Fatalf("decode the mailbox fence: %v", err)
 		}
-		term := r.modelTerm(version.Term)
-		first := r.mailboxFenceAt(fence.Sequence)
 		before := 0
 		for _, seq := range r.armItems() {
-			if seq < first {
+			if seq < fence.Sequence {
 				before++
 			}
 		}
-		v.mailboxFence = modelFence{term: term, at: before}
+		v.mailboxFence = modelFence{term: r.modelTerm(version.Term), at: before}
 	}
 	v.rebuilding = len(r.rebuilding) > 0
 	for term := range st.fanout.procs {
-		v.roles[term] = r.arm.role(term)
+		v.roles[term] = r.role(term)
 	}
 	for _, c := range modelContexts {
 		var entries []entry
@@ -239,31 +219,13 @@ func (r *replay) armView(st modelState) view {
 	return v
 }
 
-// fenceAt is the sequence of the first version of stream's fence the arm stored under model term,
-// by the restart mapping; seq, the current version's, records it where none is recorded yet. The
-// comparison runs after every step, so the first version it records is the term's first install.
-func (r *replay) fenceAt(stream string, term int, seq uint64) uint64 {
-	key := fenceKey{stream: stream, term: term}
-	if first, ok := r.fences[key]; ok {
-		return first
+// role is model term's process in the arm as the model names it: retired once a restart replaced
+// it, and otherwise the arm's (arm.role).
+func (r *replay) role(term int) string {
+	if r.retired[term] {
+		return "retired"
 	}
-	r.fences[key] = seq
-	return seq
-}
-
-// mailboxFenceAt is the sequence of the arm's mailbox fence version that stands for the version at
-// seq: itself, unless the arm installed it where the model installed none.
-func (r *replay) mailboxFenceAt(seq uint64) uint64 {
-	if first, ok := r.mailboxFences[seq]; ok {
-		return first
-	}
-	return seq
-}
-
-// fenceKey is a fence by its stream and the model term of its version.
-type fenceKey struct {
-	stream string
-	term   int
+	return r.arm.role(term)
 }
 
 // modelTerm is the model's term of the arm's term, its negation where the replay made no

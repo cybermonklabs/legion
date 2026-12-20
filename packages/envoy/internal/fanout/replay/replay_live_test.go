@@ -32,9 +32,19 @@ const seed = "0x51a7"
 var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
 
 // rowModules are the main modules of the model's manifest rows, whose sampled traces the replay
-// takes: deliveryPromise samples the profiles without a restore, and each other row one restore
-// profile.
-var rowModules = []string{"deliveryPromise", "restoreDirectRow", "restoreTopicRow", "notificationsRestoreRow", "restartRestoreDirectRow", "restartRestoreTopicRow", "restartFanoutRestoreRow"}
+// takes: deliveryPromise samples the profiles without a restore, and each other row one split of a
+// restore profile.
+var rowModules = []string{
+	"deliveryPromise",
+	"restoreStreamsDirectUnregisteredRow", "restoreStreamsDirectRegisteredRow", "restoreStreamsTopicRow", "restoreFanoutRow",
+	"notificationsRestoreDirectRow", "notificationsRestoreTopicRow",
+	"restartRestoreDirectKeptRow", "restartRestoreDirectOlderUnregisteredRow",
+	"restartRestoreDirectOlderRegisteredCopyLostRow", "restartRestoreDirectOlderRegisteredCopyKeptK0Row",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1Row", "restartRestoreDirectOlderRegisteredCopyKeptK2UpRow",
+	"restartRestoreTopicKeptRow", "restartRestoreTopicOlderCopyLostRow",
+	"restartRestoreTopicOlderCopyKeptK0Row", "restartRestoreTopicOlderCopyKeptK1UpRow",
+	"restartFanoutRestoreDirectRow", "restartFanoutRestoreTopicRow",
+}
 
 // perProfile is how many sampled traces each profile replays: the ci depth's replays share the
 // model's ci limit, and deep samples more.
@@ -152,9 +162,10 @@ type replay struct {
 	// expired the mailbox messages expire deleted.
 	baseline, expired map[uint64]bool
 	// terms is the model term of each arm term, and orev the owner key's revision each model term's
-	// process conditions its state batches on.
-	terms map[uint64]int
-	orev  map[int]uint64
+	// process conditions its state batches on; retired are the model terms a restart replaced.
+	terms   map[uint64]int
+	orev    map[int]uint64
+	retired map[int]bool
 	// rebuilding is each model term whose owner runs a rebuild the replay steps, and starting each
 	// of those whose activation starts its owner once that rebuild ends (reactivate).
 	rebuilding, starting map[int]bool
@@ -167,22 +178,20 @@ type replay struct {
 	// restore.
 	mailboxSnaps                  map[int]mailboxSnap
 	notificationSnaps, stateSnaps map[int]testnats.StreamSnapshot
-	// restartedMailboxSnaps are snapshots of ENVOY_MAILBOXES taken after a restart installed its
-	// mailbox fence, by the model's count of mailbox messages: a restore of exactly that count
-	// keeps the fence (promise's restore keeps each fence at or below its count).
-	restartedMailboxSnaps map[int]mailboxSnap
+	// restartedMailboxSnaps and restartedNotificationSnaps are snapshots of ENVOY_MAILBOXES and
+	// ENVOY_NOTIFICATIONS taken after a restart installed its fences, by the model's count of
+	// mailbox messages and of records: a restore of exactly that count keeps the restart's fence
+	// (promise's restore keeps each fence at or below its count).
+	restartedMailboxSnaps      map[int]mailboxSnap
+	restartedNotificationSnaps map[int]testnats.StreamSnapshot
 	// epoch is the stored time of the first record of the authority profile's current epoch.
 	epoch time.Time
 	// copied is the newest model record whose copy step an owner of the arm has completed so far:
 	// an owner's settled source moves back to its rebuild's start at a recovery, while the model's
 	// set of copied records never shrinks.
 	copied int
-	// floor is the arm's acknowledgement floor the last comparison read, fences the first arm
-	// version of each fence under each model term (fenceAt), and mailboxFences each mailbox fence
-	// version the arm installed where the model installed none (mailboxFenceAt).
-	floor         uint64
-	fences        map[fenceKey]uint64
-	mailboxFences map[uint64]uint64
+	// floor is the arm's acknowledgement floor the last comparison read.
+	floor uint64
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -211,10 +220,9 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 	r := &replay{
 		t: t, w: w, kind: kind, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
-		rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
+		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
-		restartedMailboxSnaps: map[int]mailboxSnap{},
-		fences:                map[fenceKey]uint64{}, mailboxFences: map[uint64]uint64{},
+		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)
@@ -259,7 +267,7 @@ func initialTopics(profile, c string) []string {
 // restore (promise's restoreProfile).
 func restoreProfile(profile string) bool {
 	switch profile {
-	case "restore", "restoreDirect", "restoreTopic", "notificationsRestore", "restartRestore", "restartRestoreDirect", "restartRestoreTopic", "restartFanoutRestore":
+	case "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore":
 		return true
 	}
 	return false
@@ -447,6 +455,7 @@ func (r *replay) snapshotAfter(after modelState) {
 	r.snapshotAt(len(after.items), len(after.stream), after.fanout.cpSeq)
 	if after.action == "restartOwner" {
 		r.restartedMailboxSnaps[len(after.items)] = r.takeMailboxSnap()
+		r.restartedNotificationSnaps[len(after.stream)] = r.w.snapshot(bus.Stream)
 	}
 }
 

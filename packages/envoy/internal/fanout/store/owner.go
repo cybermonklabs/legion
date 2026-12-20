@@ -424,6 +424,24 @@ func (o *Owner) checkFences(ctx context.Context) error {
 	return nil
 }
 
+// checkOwnerKey reads the owner key at envoy_fanout's leader and stops the owner (ErrRestored)
+// unless its last write is still the owner's, at the owner's revision: a restore of envoy_fanout
+// can take the key back to a snapshot from before the owner's activation, and the owner revision
+// is a fence of its own, so an owner whose revision the key no longer holds stores nothing more.
+func (o *Owner) checkOwnerKey(ctx context.Context) error {
+	o.mu.Lock()
+	revision := o.revision
+	o.mu.Unlock()
+	msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(OwnerKey(o.cfg.Partition)))
+	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+		return fmt.Errorf("store: read partition %d's owner key after a restore: %w", o.cfg.Partition, err)
+	}
+	if err != nil || msg.Sequence != revision {
+		return o.stop(ErrRestored, fmt.Errorf("partition %d's owner key no longer holds the owner's revision %d after a restore", o.cfg.Partition, revision))
+	}
+	return nil
+}
+
 // writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
 // and takes the revision it is stored at.
 func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.FanoutOwner) error {

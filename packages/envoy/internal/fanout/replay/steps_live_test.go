@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -138,30 +137,41 @@ func (r *replay) takeover(before, after modelState) error {
 	return nil
 }
 
-// restartOwner restarts the owner's process by the restart mapping: it stops the owner of the
-// model's term, which commits nothing more, and activates its holder again in every step of an
-// acquisition, whose recovery starts it again from the checkpoint. The arm's term must rise by
-// exactly one, and stands for the same model term from then on. The forced restart after a
-// restore put back an older mailbox fence activates the stopped owner's holder again (reactivate).
+// restartOwner restarts the owner's process: a restart is an activation under a new model term,
+// above the owner key's and every fence's, which replaces the process it restarts (promise's
+// restarted). The arm stops the owner of the term it replaces, which commits nothing more, and has
+// the new term's holder acquire in every step, whose recovery starts it again from the checkpoint;
+// the arm's term must rise by exactly one. The forced restart after a restore stopped the owner
+// replaces the stopped process the same way (reactivate).
 func (r *replay) restartOwner(before, after modelState) error {
-	term := before.fanout.ownerTerm
-	if before.fanout.procs[term].role == "stopped" {
-		return r.reactivate(term, after)
+	n := after.fanout.ownerTerm
+	old := 0
+	for term, p := range after.fanout.procs {
+		if p.role == "retired" && before.fanout.procs[term].role != "retired" {
+			old = term
+		}
 	}
-	old := r.arm.armTerm(term)
-	r.arm.stop(term)
-	if err := r.acquire(term); err != nil {
+	if old == 0 {
+		return fmt.Errorf("the restart to model term %d retired no process", n)
+	}
+	if before.fanout.procs[old].role == "stopped" {
+		return r.reactivate(old, n, after)
+	}
+	prev := r.arm.armTerm(old)
+	r.arm.stop(old)
+	r.retired[old] = true
+	if err := r.acquire(n); err != nil {
 		return err
 	}
-	if now := r.arm.armTerm(term); now != old+1 {
-		return fmt.Errorf("the restarted owner of model term %d took the arm's term %d after its term %d, want exactly one above it", term, now, old)
+	if now := r.arm.armTerm(n); now != prev+1 {
+		return fmt.Errorf("the restarted owner of model term %d took the arm's term %d after its term %d of model term %d, want exactly one above it", n, now, prev, old)
 	}
-	through, err := r.arm.resumedThrough(term)
+	through, err := r.arm.resumedThrough(n)
 	if err != nil {
 		return err
 	}
-	if got, want := r.modelAt(through.identity, through.seq), after.fanout.procs[term].cur-1; got != want {
-		return fmt.Errorf("the restarted owner of model term %d resumed through model source %d, want %d (arm source %s:%d)", term, got, want, through.identity, through.seq)
+	if got, want := r.modelAt(through.identity, through.seq), after.fanout.procs[n].cur-1; got != want {
+		return fmt.Errorf("the restarted owner of model term %d resumed through model source %d, want %d (arm source %s:%d)", n, got, want, through.identity, through.seq)
 	}
 	return nil
 }
@@ -250,14 +260,6 @@ func (r *replay) armItemOf(s modelState, q int) (uint64, error) {
 	return 0, fmt.Errorf("the arm's mailbox of %s holds no message for model mailbox message %d (%+v)", item.ctx, q, item)
 }
 
-// activeTerm is the model's term whose process a restore keeps (promise's restore).
-func activeTerm(s modelState) int {
-	if s.fanout.procs[1].role == "active" {
-		return 1
-	}
-	return 2
-}
-
 // restore restores ENVOY_MAILBOXES to its first k model messages under a new identity and, where
 // the restore loses model records past j, ENVOY_NOTIFICATIONS to its first j, each with its
 // recovery record, while the arm's storage connections are held, as a restore holds its writers.
@@ -280,14 +282,17 @@ func (r *replay) restore(before, after modelState) error {
 	r.arm.hold()
 	r.w.restoreMailboxes(snap, deletes, "restore-mailboxes")
 	if j < len(before.stream) {
-		notifications, ok := r.notificationSnaps[j]
+		notifications, ok := r.restartedNotificationSnaps[j]
+		if !ok {
+			notifications, ok = r.notificationSnaps[j]
+		}
 		if !ok {
 			return fmt.Errorf("the replay took no snapshot of ENVOY_NOTIFICATIONS at the model's %d records", j)
 		}
 		r.links = append(r.links, r.w.restore(bus.Stream, notifications, "restore-notifications"))
 	}
 	r.arm.heal()
-	return r.recover(activeTerm(before), after)
+	return r.recover(before.fanout.ownerTerm, after)
 }
 
 // restoreNotifications refuses a restore of ENVOY_NOTIFICATIONS alone: every trace of the
@@ -311,38 +316,27 @@ func (r *replay) restoreFanout(before, after modelState) error {
 	r.arm.hold()
 	r.w.restore(stateStream, snap, "restore-fanout")
 	r.arm.heal()
-	return r.recover(activeTerm(before), after)
+	return r.recover(before.fanout.ownerTerm, after)
 }
 
 // recover has the live owner of term read the restore after the hold. The scan arm's owner
 // begins the rebuild, whose steps the model's rebuild steps take; the router arm's owner runs it
 // whole within its own run's next turn, which a move of its clock past its retry interval starts,
 // and the comparison waits for the model's rebuild to end. Where the restore put back an older
-// mailbox fence, the model's process stops too, and the arm's owner stays stopped until the
-// model's forced restartOwner. The model keeps the copy fence outside ENVOY_NOTIFICATIONS, so
-// where only that fence's older version came back and the model's process stays active, the
-// arm's owner is activated again at once (reactivateKeepingMailboxFence).
+// fence, or none, or took the owner key back, the model's process stops with no write, and so
+// does the arm's owner (store.ErrRestored), until the model's forced restartOwner.
 func (r *replay) recover(term int, after modelState) error {
 	stopped := after.fanout.procs[term].role == "stopped"
 	if ra, ok := r.arm.(*routerArm); ok {
 		r.absorbed = !stopped
-		if err := ra.awaitRecovery(term, r.rebuildCompletes(after), stopped); err != nil {
-			return err
-		}
-		if stop := r.arm.stopped(term); !stopped && stop != nil && r.restoredOldFence(term, stop) {
-			return r.reactivateKeepingMailboxFence(term, after)
-		}
-		return nil
+		return ra.awaitRecovery(term, r.rebuildCompletes(after), stopped)
 	}
 	began, err := r.arm.(*scanArm).recoverAfterHold(term)
 	if err != nil {
-		switch {
-		case !r.restoredOldFence(term, err):
-			return err
-		case stopped:
+		if stopped && errors.Is(err, store.ErrRestored) {
 			return nil
 		}
-		return r.reactivateKeepingMailboxFence(term, after)
+		return err
 	}
 	if !began {
 		return errors.New("the live owner read no restore after the hold")
@@ -351,70 +345,34 @@ func (r *replay) recover(term int, after modelState) error {
 	return nil
 }
 
-// reactivateKeepingMailboxFence activates term's holder again where the model installs no
-// mailbox fence: the arm's new version stands for the model's fence in force.
-func (r *replay) reactivateKeepingMailboxFence(term int, after modelState) error {
-	prev, _ := r.w.last(native.MailboxStream, native.MailboxFenceSubject(0))
-	if err := r.reactivate(term, after); err != nil {
+// reactivate replaces old's process, which a restore stopped, with a new model term n's: the arm
+// stops old's owner, and n's holder acquires, its arm term exactly one above old's. Its activation
+// recovers from the restore, storing the gap markers, and its rebuild ends at its checkpoint: the
+// scan arm's steps are the model's rebuild steps, and the owner starts once the rebuild ends; the
+// router arm's owner rebuilds whole and starts at once, and the comparison waits for the model's
+// rebuild to end.
+func (r *replay) reactivate(old, n int, after modelState) error {
+	prev := r.arm.armTerm(old)
+	r.arm.stop(old)
+	r.retired[old] = true
+	if err := r.arm.contend(n); err != nil {
 		return err
 	}
-	if now, ok := r.w.last(native.MailboxStream, native.MailboxFenceSubject(0)); ok && now.Sequence != prev.Sequence {
-		r.mailboxFences[now.Sequence] = r.mailboxFenceAt(prev.Sequence)
+	now := r.arm.armTerm(n)
+	if now != prev+1 {
+		return fmt.Errorf("model term %d, which replaced model term %d after the restore stopped it, took the arm's term %d after its term %d, want exactly one above it", n, old, now, prev)
 	}
-	return nil
-}
-
-// restoredOldFence reports whether stop is the arm's restore stop (store.ErrRestored) at a restore
-// that put back an older version of term's fence: a fence holds the version of an earlier arm term
-// that stands for the same model term, which only a restart can have made.
-func (r *replay) restoredOldFence(term int, stop error) bool {
-	if !errors.Is(stop, store.ErrRestored) {
-		return false
-	}
-	now := r.arm.armTerm(term)
-	for _, f := range []struct{ stream, subject string }{
-		{bus.Stream, native.CopyFenceSubject(0)},
-		{native.MailboxStream, native.MailboxFenceSubject(0)},
-	} {
-		msg, ok := r.w.last(f.stream, f.subject)
-		if !ok {
-			continue
-		}
-		version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](msg.Data)
-		if err == nil && version.Term < now && r.modelTerm(version.Term) == term {
-			return true
-		}
-	}
-	return false
-}
-
-// reactivate activates term's holder again, by the restart mapping, after the restore stopped its
-// owner by putting back an older version of its fence: the arm's term must rise by exactly one,
-// and stands for the same model term. Its activation recovers from the restore, storing the gap
-// markers, and its rebuild ends at its checkpoint: the scan arm's steps are the model's rebuild
-// steps, and the owner starts once the rebuild ends; the router arm's owner rebuilds whole and
-// starts at once, and the comparison waits for the model's rebuild to end.
-func (r *replay) reactivate(term int, after modelState) error {
-	old := r.arm.armTerm(term)
-	r.arm.stop(term)
-	if err := r.arm.contend(term); err != nil {
-		return err
-	}
-	now := r.arm.armTerm(term)
-	if now != old+1 {
-		return fmt.Errorf("the owner of model term %d activated again after the restore took the arm's term %d after its term %d, want exactly one above it", term, now, old)
-	}
-	r.terms[now] = term
+	r.terms[now] = n
 	for _, step := range []func(int) error{r.arm.installCopyFence, r.arm.installMailboxFence, r.arm.activate} {
-		if err := step(term); err != nil {
+		if err := step(n); err != nil {
 			return err
 		}
 	}
-	r.orev[term] = r.ownerRevision()
+	r.orev[n] = r.ownerRevision()
 	if _, ok := r.arm.(*routerArm); ok {
 		r.absorbed = after.fanout.rebuildTo > 0
 		for {
-			done, err := r.arm.rebuildStep(term)
+			done, err := r.arm.rebuildStep(n)
 			if err != nil {
 				return err
 			}
@@ -422,13 +380,13 @@ func (r *replay) reactivate(term int, after modelState) error {
 				break
 			}
 		}
-		if err := r.arm.start(term); err != nil {
+		if err := r.arm.start(n); err != nil {
 			return err
 		}
-		r.orev[term] = r.ownerRevision()
+		r.orev[n] = r.ownerRevision()
 		return nil
 	}
-	r.rebuilding[term], r.starting[term] = true, true
+	r.rebuilding[n], r.starting[n] = true, true
 	return nil
 }
 

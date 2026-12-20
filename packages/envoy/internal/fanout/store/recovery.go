@@ -188,17 +188,21 @@ func (w *CopyWriter) Restored(ctx context.Context) (bool, error) {
 }
 
 // RecoverInPlace is the live owner's recovery from a restore it read after a writer hold
-// (Restored), under its own term: it reads both fences at their streams' leaders first and stops
-// the owner (ErrRestored) unless each still holds the owner's own version, since a restore or a
-// takeover may have replaced it; then takes the chains and ENVOY_MAILBOXES' identity as they stand
-// now as the writer's, and answers the recovery as Recover does, except that the rebuild ends at
-// reached, the source the owner had reached, mapped through ENVOY_NOTIFICATIONS' chain and so never
-// above a restore's restored_through on the way.
+// (Restored), under its own term: it reads both fences at their streams' leaders, and the owner key
+// at envoy_fanout's, first and stops the owner (ErrRestored) unless each still holds the owner's
+// own version, its revision for the owner key, since a restore or a takeover may have replaced it;
+// then takes the chains and ENVOY_MAILBOXES' identity as they stand now as the writer's, and
+// answers the recovery as Recover does, except that the rebuild ends at reached, the source the
+// owner had reached, mapped through ENVOY_NOTIFICATIONS' chain and so never above a restore's
+// restored_through on the way.
 func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Position) (*Recovery, error) {
 	if err := w.owner.Err(); err != nil {
 		return nil, err
 	}
 	if err := w.owner.checkFences(ctx); err != nil {
+		return nil, err
+	}
+	if err := w.owner.checkOwnerKey(ctx); err != nil {
 		return nil, err
 	}
 	w.mu.Lock()

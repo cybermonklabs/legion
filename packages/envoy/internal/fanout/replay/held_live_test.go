@@ -16,8 +16,8 @@ func TestHeldForSpecV17HoldsOnlyTheTracesItsRuleNames(t *testing.T) {
 		{
 			name: "late marker in a both-streams restore",
 			states: []modelState{
-				{action: "init", profile: "restoreDirect"},
-				{action: "copyStep", profile: "restoreDirect", items: []modelItem{{ctx: "N", kind: "register", src: 3}, {ctx: "N", kind: "stream_replaced"}}},
+				{action: "init", profile: "restore"},
+				{action: "copyStep", profile: "restore", items: []modelItem{{ctx: "N", kind: "register", src: 3}, {ctx: "N", kind: "stream_replaced"}}},
 			},
 			want: []string{"12c3e183"},
 		},
@@ -29,9 +29,9 @@ func TestHeldForSpecV17HoldsOnlyTheTracesItsRuleNames(t *testing.T) {
 		{
 			name: "restore with only an immediate marker",
 			states: []modelState{
-				{action: "init", profile: "restoreDirect"},
-				{action: "restore", profile: "restoreDirect", items: []modelItem{{ctx: "O", kind: "stream_replaced"}}},
-				{action: "copyStep", profile: "restoreDirect", items: []modelItem{{ctx: "O", kind: "stream_replaced"}, {ctx: "N", kind: "register", src: 3}}},
+				{action: "init", profile: "restore"},
+				{action: "restore", profile: "restore", items: []modelItem{{ctx: "O", kind: "stream_replaced"}}},
+				{action: "copyStep", profile: "restore", items: []modelItem{{ctx: "O", kind: "stream_replaced"}, {ctx: "N", kind: "register", src: 3}}},
 			},
 		},
 		{
@@ -46,8 +46,8 @@ func TestHeldForSpecV17HoldsOnlyTheTracesItsRuleNames(t *testing.T) {
 		{
 			name: "refused copy stores no late marker",
 			states: []modelState{
-				{action: "init", profile: "restartRestoreTopic"},
-				{action: "copyStep", profile: "restartRestoreTopic"},
+				{action: "init", profile: "restartRestore"},
+				{action: "copyStep", profile: "restartRestore"},
 			},
 		},
 	} {

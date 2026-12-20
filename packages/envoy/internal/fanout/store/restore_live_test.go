@@ -703,6 +703,57 @@ func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testin
 	requireStop(t, "A after the restore", a.Err(), store.ErrRestored)
 }
 
+// A live owner that reads a restore after a writer hold stops, and writes nothing, where the
+// restore took the owner key back to a snapshot from before its activation, though both fences
+// still hold its versions: the owner revision is a fence of its own. Owner A copies s1 and
+// checkpoints it; envoy_fanout is snapshotted, its owner key A's; B, on a storage connection that
+// reconnects, takes the partition over, copies s2 and checkpoints it; envoy_fanout is restored
+// from the snapshot while B's connection is held, so its owner key is A's again. B's recovery in
+// place stops B (store.ErrRestored) before any rebuild marker or copy, and the mailbox holds
+// nothing above s2's copy. Contender C then acquires at term 3, above the term 2 that both fences'
+// versions name.
+func TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
+	r := startRestoreRig(t)
+	a, _, _ := r.acquire(t, 0, config(0, holderA))
+	aw := writerOf(t, a, 0)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1 := ctxN(1)
+	mailbox := mailboxOf(t, sid(0), c1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	snap := r.snapshot(t, stateStream)
+
+	b, bConn, bProxy := r.acquireReconnecting(t, 1, config(0, holderB))
+	bw := writerOf(t, b, 0)
+	bArm := r.arm(t, bw, listenerwire.RecoveryChain{}, aArm.State())
+	s2 := r.processNew(t, bArm, restoreTopic)
+	r.commit(t, b, bw, s2)
+	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
+	r.requireOwner(t, 0, 1, holderA, listenerwire.FanoutPhaseActive, a)
+	holdWriter(t, bConn, bProxy)
+	if found, err := bw.Restored(testnats.Context(t)); err != nil || !found {
+		t.Fatalf("B's writer reports a restore since its last read: %t, %v; want one", found, err)
+	}
+	notifications := r.streamID(t, bus.Stream)
+	rec, err := bw.RecoverInPlace(testnats.Context(t), protocol.Position{StreamID: notifications, Seq: s2})
+	if err == nil {
+		state := bArm.State().Clone()
+		state.Applied = rec.After
+		err = bw.Rebuild(testnats.Context(t), rec, r.arm(t, bw, rec.Chain, state))
+	}
+	r.requireLog(t, mailbox, native.MarkerRegistration, copyAt(notifications, s1), copyAt(notifications, s2))
+	if !errors.Is(err, store.ErrRestored) {
+		t.Fatalf("B's recovery in place after its owner key was taken back: %v, want its stop for the restore", err)
+	}
+	requireStop(t, "B after the restore", b.Err(), store.ErrRestored)
+
+	c, _, _ := r.acquire(t, 2, config(0, holderC))
+	if c.Term() != 3 {
+		t.Fatalf("C acquires at term %d, want 3, above the term 2 that both fences' versions name", c.Term())
+	}
+}
+
 // A commit while a live owner's rebuild in place runs moves the partition's checkpoint to the
 // source the owner had reached when it recovered in place, never behind the one it committed, and
 // names the identities before the restore, so the restore stays owed until the rebuild ends.
