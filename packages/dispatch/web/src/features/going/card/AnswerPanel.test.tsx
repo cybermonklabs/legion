@@ -156,12 +156,10 @@ test("a chart the answer draws follows its text, captioned with its title, from 
   const figure = screen.getByTestId("going-block");
   expect(figure.dataset.kind).toBe("chart");
   expect(within(figure).getByTestId("going-block-caption").textContent).toBe("Events by week");
-  // A block rests on the read that filled it, so the answer does not say it rests on nothing.
   expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
 });
 
 test("a table the answer draws shows a row for each row of its frame, its issues as chips", async () => {
-  // Each issue chip reads its issue's summary.
   const summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
     documents: [],
     key,

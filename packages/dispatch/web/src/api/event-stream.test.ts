@@ -110,7 +110,6 @@ test("a stream Dispatch no longer serves (404) resolves gone, and another refusa
 });
 
 test("a body that drops before its end resolves gone, with every event before the drop handed on", async () => {
-  // One frame arrives, and the connection drops once the reader has taken it.
   const firstSeen = Promise.withResolvers<void>();
   let pulls = 0;
   const dropping = new ReadableStream<Uint8Array>({
