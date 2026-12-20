@@ -107,8 +107,15 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	first, _ := rig.storeEvent(t, agent)
+	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	// The session's done reply reaches the relay on the session-consumer connection, and the relay
+	// acks the frame with a publish on that connection that waits for no answer (onReply,
+	// bus.sessionAck). Until the server holds that ack, the reconnect below can lose the reply or the
+	// ack with the connection: the restart then finds the message awaiting an ack and sends it again
+	// from the floor, the at-least-once resend a session dedupes, and this row would read that resend
+	// in place of the message stored during the cut (#10275's run 50266726028).
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
 
 	hub.Cut()
@@ -143,12 +150,12 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// restart's pull can deliver it.
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's connection: %v", err)
 	}
 	second := listenerTestEnvelope(agent, "relay-test-"+id.New())
-	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second)); err != nil {
+	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message on %s: %v", agent, err)
 	}
 	back := client.Connection().StatusChanged(natsgo.CONNECTED)

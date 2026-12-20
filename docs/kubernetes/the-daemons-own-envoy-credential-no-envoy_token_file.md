@@ -4,7 +4,6 @@ A daemon under `runtime: kubernetes` may leave `envoy_token_file` out where `run
 Then no pod is handed the Envoy bearer: a launch carries no `ENVOY_TOKEN`, and no role is told `ENVOY_TOKEN_FILE`.
 Each role's Envoy client trades the pod's exchange identity for a broker token of the role's own session, as it does for Dispatch under `dispatch_token_broker`.
 Without `exchange_audience` the file is required, because no pod would have any credential for the listener.
-[`controller_only_exchange`](the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker` keeps the file required.
 A daemon that names the file presents the bearer on its own calls and hands each pod a copy.
 
 A pod's volumes are fixed when the pod is created, so a pod built before `exchange_audience` was set carries no exchange identity.

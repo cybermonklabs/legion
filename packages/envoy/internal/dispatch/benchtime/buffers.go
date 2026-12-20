@@ -282,14 +282,15 @@ func executionTime(raw []byte) (time.Duration, error) {
 
 // sqlLiteral writes argument as the literal an EXECUTE takes in its place, with the type the
 // statement is prepared with for it: a string as text, a []string as text[], a bool as boolean, a
-// []int16 as smallint[], and a time.Time as timestamptz, in UTC, or a *time.Time as one, null
-// where it is nil. A time is written to the microsecond Postgres keeps, with the digits below it
-// dropped as pgx drops them when it binds a time, rather than with nanoseconds Postgres would
-// round, so the literal is the value the plan for its values is bound to. Those are the types the
-// measured reads bind: the listing binds a string, a []string, a bool, a []int16 and a *time.Time
-// (api's projectListingArguments, as listIssues binds them), and the answers read binds a
-// time.Time (sessionanswers' List). Any other type is an error rather than a literal of a guessed
-// type.
+// []int16 as smallint[], an int64 as bigint, and a time.Time as timestamptz, in UTC, or a
+// *time.Time as one, null where it is nil. A time is written to the microsecond Postgres keeps,
+// with the digits below it dropped as pgx drops them when it binds a time, rather than with
+// nanoseconds Postgres would round, so the literal is the value the plan for its values is bound
+// to. Those are the types the measured reads bind: the listing binds a string, a []string, a bool,
+// a []int16 and a *time.Time (api's projectListingArguments, as listIssues binds them), the answers
+// read binds a time.Time (sessionanswers' List), and the Legion facts' read of the observations
+// written since binds an id and a limit (metrics' readObservationsSince). Any other type is an
+// error rather than a literal of a guessed type.
 func sqlLiteral(argument any) (string, string, error) {
 	switch value := argument.(type) {
 	case string:
@@ -302,6 +303,8 @@ func sqlLiteral(argument any) (string, string, error) {
 		return "text[]", "array[" + strings.Join(quoted, ", ") + "]::text[]", nil
 	case bool:
 		return "boolean", strconv.FormatBool(value), nil
+	case int64:
+		return "bigint", strconv.FormatInt(value, 10) + "::bigint", nil
 	case []int16:
 		numbers := make([]string, 0, len(value))
 		for _, number := range value {
