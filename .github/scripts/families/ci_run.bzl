@@ -18,9 +18,9 @@ def ci_run_targets():
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
-    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
-    # the step's timeout-minutes.
-    harness_test(
+    # ordinary step's own `run:` text, read from ci.yaml with the declared yq, is signalled as the
+    # runner signals it at the step's timeout-minutes.
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
@@ -34,6 +34,7 @@ def ci_run_targets():
             "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["yq"],
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
@@ -278,7 +279,8 @@ def ci_run_targets():
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
-    # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
+    # that must disagree, ci-ok's verdict over fixtures of its needs, a planted planning fault
+    # (targets failed or skipped) that starts no test job and fails ci-ok, the jobs each route starts
     # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
     # step and composite-action step a merge group runs that the merge bot's staging push runs too,
     # each step that push runs, the runner's own included, placed as setup (mergebot's
@@ -297,6 +299,7 @@ def ci_run_targets():
             "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
+            "leg_selection.py",
             "workflow_expressions.py",
             "//.github/actions:tree",
             "//:github_workflows",
@@ -305,13 +308,14 @@ def ci_run_targets():
         tools = ["pyyaml"],
     )
 
-    # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
-    # release population, the bootstrap's dealt partition and the times table's packed one, each
-    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
-    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository; and that --config=ci keeps going after a failure, over .bazelrc and
-    # setup-bazel's home rc.
+    # The targets job's selection: each route's population, the classes, the merge-group-excluded,
+    # graph-audit and ci-shared-image exclusions, a pull request's impacted tests, its leaving out
+    # of each test whose timeout is long or eternal, that is external or that reads the listener
+    # image, and its build list, the release population, the bootstrap's dealt partition and the
+    # times table's packed one, each leg's flags and time limit, the manifest and the browser rows
+    # it writes, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers and
+    # a fake bazel-diff over a scratch git repository; and that --config=ci keeps going after a
+    # failure, over .bazelrc and setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
@@ -323,10 +327,10 @@ def ci_run_targets():
         ],
     )
 
-    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
-    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
-    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
-    # and label runs crossed with a change of head among them.
+    # The pull request's gate (gate.py): each row of its decision table, each with a planted fault
+    # its row catches; and gate.sh, pr-state.sh and cancel-runs.sh over a stand-in gh that counts
+    # their calls, two heads in either order and label runs crossed with a change of head among
+    # them.
     harness_test(
         name = "ci_gate_test",
         src = "ci-targets/gate.test.sh",
@@ -336,7 +340,6 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
-            "ci-targets/start-approved-tests.sh",
             "gh-read.sh",
         ],
     )
