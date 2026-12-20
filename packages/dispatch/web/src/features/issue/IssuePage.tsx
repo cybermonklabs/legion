@@ -130,33 +130,6 @@ function ItemLandingFailure({
   );
 }
 
-/** The least the body keeps beside the sidebar. The design names the body's most, 760 px (Part 5,
- *  21.2 rule 8), and no least; below 640 px a reply's quoted link and the authors' names in the
- *  Conversation collapse to nothing, as they did at 1280x720 with the review margin open beside a
- *  sidebar that stood there by the window's width alone. */
-const BODY_LEAST_BESIDE_SIDEBAR_PX = 640;
-
-/** Whether `column`, the page's own column, leaves the body `BODY_LEAST_BESIDE_SIDEBAR_PX` or
- *  more beside the sidebar: the column less the sidebar's 22rem, its 24 px of padding and the
- *  32 px gap (the `aside` and the row below). It is read with a ResizeObserver, so opening,
- *  closing or resizing the review margin moves the sidebar too; a column not yet laid out leaves
- *  no room, so the sidebar folds under the header until the column is read. */
-function useRoomBesideBody(column: HTMLElement | null): boolean {
-  const [room, setRoom] = useState(false);
-  useLayoutEffect(() => {
-    if (column === null) return;
-    const read = () => {
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      setRoom(column.clientWidth - (22 * rem + 24 + 32) >= BODY_LEAST_BESIDE_SIDEBAR_PX);
-    };
-    read();
-    const watching = new ResizeObserver(read);
-    watching.observe(column);
-    return () => watching.disconnect();
-  }, [column]);
-  return room;
-}
-
 /**
  * What the `issue` scope acts on. Every target is a control the header or the tablist already
  * renders, so a key does exactly what a click on it does. Scoping the lookup to
@@ -353,14 +326,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  // The sidebar's place: beside the body from 1280 px where the page's own column leaves the body
-  // 640 px or more (`useRoomBesideBody`), folded under the header from 761 px where it does not,
-  // after the body at 760 px and below. The header draws the groups into this box.
+  // The sidebar's place: beside the body from 1280 px, folded under the header from 761 to
+  // 1279 px, after the body at 760 px and below. The header draws the groups into this box.
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const roomBesideBody = useRoomBesideBody(column);
-  const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY) && roomBesideBody;
+  const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const foldsSidebar = !besideTheBody && !afterTheBody;
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
@@ -644,7 +614,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         className={
           besideTheBody ? "flex flex-row items-start gap-8" : "flex min-w-0 flex-col gap-4"
         }
-        ref={setColumn}
       >
         {foldsSidebar ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />

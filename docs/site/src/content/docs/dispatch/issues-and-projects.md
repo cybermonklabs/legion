@@ -321,11 +321,9 @@ it, in six groups:
   architecture the issue belongs to, and the issue's documents and files.
 - **About**: who opened the issue and when, and when it was last updated.
 
-From 1280 px wide the sidebar stands beside the body, where that leaves the body at least 640 px; with
-the review margin open at 1280 px it does not, and the sidebar folds. Where it does not stand beside
-the body, from 761 px it folds under the header behind one control that names its groups; that
-control or `Shift+M` opens and folds it, and a change Dispatch refuses in a folded row opens the fold
-at that row. At 760 px and below it
+From 1280 px wide the sidebar stands beside the body. From 761 to 1279 px it folds under the
+header behind one control that names its groups; that control or `Shift+M` opens and folds it, and
+a change Dispatch refuses in a folded row opens the fold at that row. At 760 px and below it
 stands after the body. **Referenced by**, which lists every issue, document, ask, comment and
 message that links here, stands under the body.
 
