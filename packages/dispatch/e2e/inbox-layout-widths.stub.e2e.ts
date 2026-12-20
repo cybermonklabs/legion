@@ -509,14 +509,66 @@ const HEAD_WINDOWS = [
 
 /** The most of the window's top that may stand above the list's first row beside the column:
  *  the shell's bar, the head's one row and the first band's heading, which spec R4 keeps there
- *  with its count and its fold control. 169 px was measured at 1024x768 and 1180x820 with the
- *  heading drawn, and 7 px more allows for rounding; a head that wraps to a second row, as
- *  `main`'s two-row head did, stands the row past it. On `main`'s head the card started at 309 px
- *  of a 1024x768 window. */
+ *  with its count and its fold control. 169 px was measured at 1024x768 and 1180x820 under the
+ *  52 px heading, and 7 px more allows for rounding; under the 36 px heading
+ *  (`HEADING_AT_MOST`) the row starts at 153 px. A head that wraps to a second row, as `main`'s
+ *  two-row head did, stands the row past it. On `main`'s head the card started at 309 px of a
+ *  1024x768 window. */
 const FIRST_ROW_AT_MOST = 176;
 
 /** The smallest press target of a control under a finger. */
 const TOUCH_TARGET = 44;
+
+/** The tallest a band's heading may draw: one line of 36 px, as Linear's group header is
+ *  (dispatch://INFRA-8370/artifact/study-trackers-md, section 1). `main`'s drew 52 px - its
+ *  toggle's 44 px floor under 8 px of padding - with 12 px more before the row under it. */
+const HEADING_AT_MOST = 36;
+
+/** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
+ *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
+const HEADINGS = {
+  inbox: { lines: '[data-testid="inbox-list"] li:has(> h2)', named: "heading" },
+  table: { lines: "tr[data-hand-off-container]", named: "table heading" },
+} as const;
+
+/** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
+ *  it to `HEADING_AT_MOST`. Under a finger it also holds each heading's fold toggle to a press of
+ *  `TOUCH_TARGET` both ways - the larger of its box and the square its `::after` draws past the
+ *  line - and records the least as `<named> press <window>`. */
+async function expectCompactHeadings(
+  page: Page,
+  named: string,
+  numbers: Record<string, number>,
+  where: keyof typeof HEADINGS = "inbox"
+): Promise<void> {
+  const { lines, named: kind } = HEADINGS[where];
+  const headings = page.locator(lines);
+  await expect(headings.first(), `${named}: a ${kind}`).toBeVisible();
+  const heights = await headings.evaluateAll((all) =>
+    all.map((each) => Math.round(each.getBoundingClientRect().height))
+  );
+  const tallest = Math.max(...heights);
+  numbers[`${kind} ${named}`] = tallest;
+  expect
+    .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
+    .toBeLessThanOrEqual(HEADING_AT_MOST);
+  if (!(await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches))) return;
+  const presses = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
+    all.map((button) => {
+      const box = button.getBoundingClientRect();
+      const after = getComputedStyle(button, "::after");
+      const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+      return Math.round(
+        Math.min(Math.max(box.width, drawn(after.width)), Math.max(box.height, drawn(after.height)))
+      );
+    })
+  );
+  const least = Math.min(...presses);
+  numbers[`${kind} press ${named}`] = least;
+  expect
+    .soft(least, `${named}: the ${kind}'s toggle takes a press of ${least} px under a finger`)
+    .toBeGreaterThanOrEqual(TOUCH_TARGET);
+}
 
 /** Each control of the page's head as it is drawn: its name, its box, the line it is centred on,
  *  and its press square - the larger of its box and the box its `::after` draws, which a design
@@ -798,6 +850,64 @@ test.describe("with touch", () => {
           .soft(top, `${named}: the opened item's card starts ${top} px below the window's top`)
           .toBeLessThanOrEqual(CARD_AT_MOST);
       }
+    } finally {
+      await recordNumbers(testInfo, numbers);
+    }
+  });
+});
+
+/** Row 9's windows: the split width at a laptop's 768 px height, 1180x820 and 1440x900. */
+const HEADING_WINDOWS = [
+  { height: 768, width: SPLIT_WIDTH },
+  { height: 820, width: 1180 },
+  { height: 900, width: 1440 },
+] as const;
+
+/** Row 9 in each of its windows: the Inbox's twelve items in their bands, then the project's
+ *  Issues table grouped by status, each group heading read. */
+async function headingsInEachWindow(page: Page, numbers: Record<string, number>): Promise<void> {
+  for (const size of HEADING_WINDOWS) {
+    const named = `${size.width}x${size.height}`;
+    await page.setViewportSize(size);
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+    await expectCompactHeadings(page, named, numbers);
+    await page.goto("/projects/CORE/issues?group=status");
+    await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+    await expectCompactHeadings(page, named, numbers, "table");
+  }
+}
+
+// Plan row 9, the group heading is one compact line: the owner found a band's heading took far
+// more room than it needs (dispatch://INFRA-6758/comment/354fe760-31b8-4ee2-a279-e1ffbc6dc01d).
+// `main`'s Inbox heading box is 52 px by its classes - 8 px of padding over a toggle held to
+// 44 px - and the first row under it starts 64 px below its top. Every group heading, the
+// Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
+// 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
+// press of at least 44 by 44 px that reaches past the line.
+// SLOW(>=2s): twelve items seeded and six pages loaded.
+test("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table at 1024x768, 1180x820 and 1440x900 with a mouse @pr", async ({
+  page,
+  scene: _twelve,
+}, testInfo) => {
+  const numbers: Record<string, number> = {};
+  try {
+    await headingsInEachWindow(page, numbers);
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+});
+
+test.describe("with touch", () => {
+  test.use({ hasTouch: true });
+  // SLOW(>=2s): twelve items seeded and six pages loaded.
+  test("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table, its toggle a 44 px press, with touch @pr", async ({
+    page,
+    scene: _twelve,
+  }, testInfo) => {
+    const numbers: Record<string, number> = {};
+    try {
+      await headingsInEachWindow(page, numbers);
     } finally {
       await recordNumbers(testInfo, numbers);
     }
