@@ -137,12 +137,18 @@ type CancelRequested struct {
 }
 
 // CompactionFailed is the body of KindCompactionFailed, written once when no method of Order
-// produced a checkpoint: each method's attempt, and what they spent together.
+// produced a checkpoint: each method's attempt, what they spent together, and why it ended.
+// Every compact_requested ends in a checkpoint or one of these.
 type CompactionFailed struct {
 	Order    []Method  `json:"order"`
 	Attempts []Attempt `json:"attempts"`
 	Usage    Usage     `json:"usage"`
+	Reason   string    `json:"reason"`
 }
+
+// ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
+// after the newest checkpoint.
+const ReasonNothingToCompact = "nothing_to_compact"
 
 // Attempt is one compaction method that fell through, why, and what it spent.
 type Attempt struct {
