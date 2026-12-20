@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1308,10 +1309,19 @@ func actRowSeedAnswer(t *testing.T, env *identifierCaseEnv, askID string) int64 
 		t.Fatalf("%s seed answer of ask %s: status=%d body=%s", env.Stack.Role, askID, ans.status, string(ans.body))
 	}
 	var eventID int64
+	var answeredAt time.Time
 	if err := env.Stack.Pool.QueryRow(context.Background(),
-		`SELECT id FROM events WHERE type = 'ask.answered' AND payload->>'id' = $1 ORDER BY id DESC LIMIT 1`, askID).Scan(&eventID); err != nil {
+		`SELECT id, (payload->'answer'->>'at')::timestamptz FROM events WHERE type = 'ask.answered' AND payload->>'id' = $1 ORDER BY id DESC LIMIT 1`, askID).Scan(&eventID, &answeredAt); err != nil {
 		t.Fatalf("%s read the answer event of ask %s: %v", env.Stack.Role, askID, err)
 	}
+	// An agreement with the answer stores the answer's at as answer_at (api's answer_agreements.go),
+	// a time from before the request, so that copy binds to it (actRowBindSeedTimes).
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
+		next := make(map[string]time.Time, len(r.SeedTimes)+1)
+		maps.Copy(next, r.SeedTimes)
+		next["events.payload.answer.at"] = answeredAt
+		r.SeedTimes = next
+	})
 	env.Stack.quiesce(t, "after seed answer of ask "+askID)
 	return eventID
 }
