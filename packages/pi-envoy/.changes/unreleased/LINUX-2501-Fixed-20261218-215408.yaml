@@ -83,6 +83,24 @@ body: |-
   that end, and a heal of the session's id, or a reload of the session, keeps every subagent bound
   before it showing its calls and its end. A subagent woken after the host went to another
   session and came back shows its new run running, also to a viewer who watched all along.
+  A subagent's end frame that comes while the host is on another session ends it at that frame
+  once the host is back, also where a move cut a subagent of the same name in the other session,
+  and an end frame of a subagent's own child comes through the same way. A move that cancels a
+  wake's run ends that run alone; what the subagent started runs on. Work a subagent's run reaped
+  keeps that run's end after its viewer lapses and after a restart, work named only later
+  included, and an earlier process's job ends at the first exit after its last record, in
+  whichever order the records are read. A woken subagent keeps its new run's start after its
+  viewer lapses; after a restart, a run that left no record of its end shows as one run with the
+  run a later wake in that process gave it.
+  An earlier process's work keeps the exit that process appended after this one took the session
+  up, also across later restarts, after a later process's exit is read first, and once a later
+  job takes its id; a subagent's own exit keeps holding its end there. Coming back to a session a
+  viewer kept, after another process wrote in it, takes it up as a restart does: that process's
+  background job ends at its last record, though this process's own job of that id is still on
+  the job list. A held reply Oh My Pi dropped and retried no longer stops the live view reading
+  the session's later records, so the retry's note and a background job's end come through.
+  A subagent's reply that stopped normally or failed waits only on its own work that still ran then, so after a restart a subagent revived after its first run ended reads how its later run ended, though nothing recorded the end of what its first run started.
+  A subagent's own subagent that Oh My Pi stops as its parent's first run ends shows its end at that parent's end, not when word of its end arrives later.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

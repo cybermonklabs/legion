@@ -56,6 +56,8 @@ export class ProcessEnds {
   /** When the process of each child ended, by the child, the newest `REMEMBERED` and every one a
    *  readable file lies under. */
   readonly #scopeGone = new Map<string, number>();
+  /** Of those, the ends a child's own records or events gave its process, not a take-up's. */
+  readonly #ownGone = new Map<string, number>();
   /** The host's take-up of the session: the work it lists, when it took the session up, and which
    *  work is the serving process's own. */
   #takenUp:
@@ -69,6 +71,9 @@ export class ProcessEnds {
    *  did not serve the session, by the end of the serving before it (`placeOf`). A clear keeps
    *  them, since a record read is a record written. */
   readonly #newest = new Map<number, number>();
+  /** The exits the session's processes before the serving one recorded, read in order or off the
+   *  branch, oldest first; a clear keeps them too. */
+  readonly #exits: number[] = [];
 
   constructor(
     served: () => AgentWorkServed | undefined,
@@ -84,20 +89,46 @@ export class ProcessEnds {
   sessionGone(at: number, exited = false): void {
     if (at >= (this.#goneAt ?? at)) this.#exited = exited;
     this.#goneAt = Math.max(this.#goneAt ?? at, at);
+    if (exited) this.#exitAt(at);
   }
 
-  /** Keeps when the process of the child `scope` ended. Past the bound, lets go of the oldest end
-   *  of a scope no file the adapter can still read lies under, so no late read of a kept child's
-   *  file runs work an ended process ran. */
-  scopeGone(scope: string, at: number): void {
-    this.#scopeGone.set(scope, Math.max(this.#scopeGone.get(scope) ?? at, at));
-    if (this.#scopeGone.size <= REMEMBERED) return;
-    const readable = this.#readable();
-    for (const id of this.#scopeGone.keys()) {
-      if (readable.has(id)) continue;
-      this.#scopeGone.delete(id);
-      return;
+  /** Keeps `at` among the exits read (`#exits`). */
+  #exitAt(at: number): void {
+    if (this.#exits.includes(at)) return;
+    this.#exits.push(at);
+    this.#exits.sort((one, other) => one - other);
+    if (this.#exits.length > REMEMBERED) this.#exits.shift();
+  }
+
+  /** Whether `at` is the time of an exit read, a record that holds an end there. */
+  isExit(at: number | undefined): boolean {
+    return at !== undefined && this.#exits.includes(at);
+  }
+
+  /** Keeps when the process of the child `scope` ended, by its own records or events, or as a
+   *  take-up ended it (`takenUp`). Past the bound, lets go of the oldest end of a scope no file
+   *  the adapter can still read lies under, so no late read of a kept child's file runs work an
+   *  ended process ran. */
+  scopeGone(scope: string, at: number, takenUp = false): void {
+    for (const ends of takenUp ? [this.#scopeGone] : [this.#scopeGone, this.#ownGone]) {
+      ends.set(scope, Math.max(ends.get(scope) ?? at, at));
+      if (ends.size <= REMEMBERED) continue;
+      const readable = this.#readable();
+      for (const id of ends.keys()) {
+        if (readable.has(id)) continue;
+        ends.delete(id);
+        break;
+      }
     }
+  }
+
+  /** The run the child `scope`'s `task` call began ended at `at` in place of the end a process or
+   *  a take-up gave it: that run's end reaps the work below the child, which ends then, later or
+   *  earlier than the end it replaces. */
+  scopeReaped(scope: string, at: number): void {
+    this.#scopeGone.delete(scope);
+    this.#ownGone.delete(scope);
+    this.scopeGone(scope, at);
   }
 
   /** The host took the session up at `at`, listing `present` and owning what `owned` says. */
@@ -118,6 +149,7 @@ export class ProcessEnds {
    *  since the serving process records no exit while it lives. Whether it is newer than any read
    *  before of that stretch. */
   exitRead(at: number): boolean {
+    this.#exitAt(at);
     return this.#raise(placeOf(this.#served(), at).after, at);
   }
 
@@ -139,13 +171,21 @@ export class ProcessEnds {
   /** When work no process before the take-up ended, whose newest record is dated `at`, ended
    *  where a take-up ends it: work of an earlier serving of the serving process when the move
    *  away ended that serving, since the move cut it or it ran on unseen; any other work at the
-   *  newest record of the stretches up to its own where that is later, since it ran until its
-   *  process ended. */
+   *  first exit recorded at or after that record in its stretch, that of the process that wrote
+   *  it, else at the newest record of the stretches up to its own where that is later, since it
+   *  ran until its process ended. */
   takenUpEnd(at: number | undefined): number | undefined {
     if (at === undefined) return this.#newestUpTo(Number.POSITIVE_INFINITY);
-    const place = placeOf(this.#served(), at);
+    const served = this.#served();
+    const place = placeOf(served, at);
     if (place.own?.end !== undefined) return place.own.end;
-    return Math.max(at, this.#newestUpTo(place.after) ?? at);
+    const until = [...(served?.earlier ?? []), { start: served?.start }].find(
+      ({ start }) => start === undefined || start > at
+    )?.start;
+    const exit = this.#exits.find(
+      (each) => each >= at && each < (until ?? Number.POSITIVE_INFINITY)
+    );
+    return exit ?? Math.max(at, this.#newestUpTo(place.after) ?? at);
   }
 
   /** Whether `owned` says `work` is the serving process's own, asked of its scope and own id and
@@ -171,10 +211,19 @@ export class ProcessEnds {
     );
   }
 
-  /** The newest end of a process that ran `work`: the session's process, that of a child whose own
-   *  records started it, which a tie goes to, or the take-up where it does not leave `work`, which
-   *  a tie with either goes to. */
+  /** The newest end of a process that ran `work`: that of a child whose own records started it
+   *  by that child's own records or events, which ran it no longer than that process ran, where
+   *  the record that named it is no later, since a later run of the child starts work after it;
+   *  else the session's process, that of such a child as a take-up ended it, which a tie goes to,
+   *  or the take-up where it does not leave `work`, which a tie with either goes to. */
   boundary(work: Work): ProcessBoundary | undefined {
+    let own: number | undefined;
+    for (const scope of work.scope) {
+      const end = this.#ownGone.get(scope);
+      if (end !== undefined) own = Math.max(own ?? end, end);
+    }
+    const named = work.namedAt ?? work.startedAt ?? Number.NEGATIVE_INFINITY;
+    if (own !== undefined && named <= own) return { at: own, by: "child" };
     let gone: ProcessBoundary | undefined =
       this.#goneAt === undefined
         ? undefined
@@ -192,14 +241,12 @@ export class ProcessEnds {
     return gone;
   }
 
-  /** When the job `work`, whose id a later job takes with no record of its end, ended: at its
-   *  newest record, but as a take-up ends it where it started before the current serving of the
-   *  serving process, a process before it having run it. */
-  replacedEnd(work: Work): number | undefined {
+  /** Whether `work` started before the current serving of the serving process: a process before
+   *  it ran it, so where a later job takes its id with no record of its end, it ended as a take-up
+   *  ends it (`takenUpEnd`), else at its newest record. */
+  ranBefore(work: Work): boolean {
     const start = this.#served()?.start;
-    return start === undefined || work.startedAt === undefined || work.startedAt >= start
-      ? work.stateAt
-      : this.takenUpEnd(work.stateAt);
+    return start !== undefined && work.startedAt !== undefined && work.startedAt < start;
   }
 
   /** Forgets every end, as a conversation's clear does; the records read stay. */
@@ -207,6 +254,7 @@ export class ProcessEnds {
     this.#goneAt = undefined;
     this.#exited = false;
     this.#scopeGone.clear();
+    this.#ownGone.clear();
     this.#takenUp = undefined;
   }
 }

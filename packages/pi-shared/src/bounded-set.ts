@@ -14,7 +14,7 @@
  * what each record's own bound says; the loop also holds a record that is already past a bound
  * to it.
  */
-export function rememberBounded(remembered: Set<string>, value: string, max: number): void {
+export function rememberBounded<T>(remembered: Set<T>, value: T, max: number): void {
   remembered.add(value);
   while (remembered.size > max) {
     const oldest = remembered.values().next().value;

@@ -12,7 +12,7 @@
 import path from "node:path";
 import type { AgentWorkEnd, AgentWorkOwned, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
-import { type CallResult, callResult, type OmpLiveRun } from "./omp-jobs";
+import { ASYNC_RESULT, type CallResult, callResult, isTime, type OmpLiveRun } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The channel of the session's bus the release sends each subagent run's start and end on
@@ -74,6 +74,8 @@ interface Run {
   /** Whether its binding's stop ended it, which says nothing of how it went: the release's end
    *  frame that may follow still judges it (`task/executor.ts:5436`, then `:5583`). */
   stopped?: boolean;
+  /** Whether its start is the record of the message that started its turn (`#turnStarted`). */
+  startRecorded?: boolean;
   /** The serving of its session it started in. */
   readonly serving: number;
 }
@@ -130,10 +132,21 @@ interface Serving {
 }
 
 /** The session a move left with a cancel of every job it owns, and when the move's first hook
- *  came, the cut of that session's work. */
+ *  came, the cut of that session's work; `file`, that session's file, beside which its
+ *  subagents' own files lie (`session/session-manager.ts:673-675`). */
 export interface OmpLiveLeft {
   readonly left: string;
   readonly at: number;
+  readonly file?: string;
+}
+
+/** What the events of this process gave of a subagent's last run in a serving whose facts went:
+ *  whether this process saw a run of it start, the start of that run where it was a later run (a
+ *  wake's or a revive's), and when and how it ended. */
+export interface OmpLiveEarlier {
+  readonly ran: boolean;
+  readonly start?: number;
+  readonly end?: { readonly at: number; readonly state: AgentWorkEnd };
 }
 
 /** The events of one binding of the extension, each hook's own entry: the agent its context
@@ -151,9 +164,15 @@ export interface OmpLiveBinding {
     entry?: (entryId: string) => unknown
   ): void;
   /** Its `session_before_switch`, or its `session_before_branch` where `branch` says so, from
-   *  `session` at `at`, which comes before the release's awaits of the move
+   *  `session`, whose file is `file`, at `at`, which comes before the release's awaits of the move
    *  (`session/agent-session.ts:20084-20200`, `:20717-20770`). */
-  beforeSwitch(agent: OmpLiveAgent | undefined, session: string, branch: boolean, at: number): void;
+  beforeSwitch(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    branch: boolean,
+    at: number,
+    file?: string
+  ): void;
   /** Its `session_switch` to `session` for `reason`: a new serving begins, but for a reload of the
    *  session it serves. The session left, where the release cancelled every job it owns first
    *  (`/new`, `/resume`), and when the move's first hook came. */
@@ -212,12 +231,11 @@ export interface OmpLiveBinding {
   /** Its view of `session` was let go of while the host no longer serves that session: the
    *  session's facts go, with its subagents'. */
   dropped(session: string): void;
-  /** The host left `session` at `at` with a move that cancelled every job it owns, which `jobs`,
+  /** The host left a session with a move that cancelled every job it owns (`left`), which `jobs`,
    *  the host's list at the move's event, give as cancelled: each such job was that session's,
    *  and its work ended at that cut in this process (`OmpLiveSource.cutOf`). */
   cut(
-    session: string,
-    at: number,
+    left: OmpLiveLeft,
     jobs: readonly { readonly id: string; readonly status: string; readonly startTime?: number }[]
   ): void;
   /** The binding stopped: every serving it began goes, with its subagents' facts. */
@@ -275,6 +293,11 @@ export interface OmpLiveSource {
     id: string,
     startTime: number | undefined
   ) => { readonly at: number; readonly here: boolean } | undefined;
+  /** What this process's events gave the last run of the child `id` in a serving of the session
+   *  whose facts went, the end frame of a run a move cut that came after them included; undefined
+   *  where the current serving's facts hold the child, or none was heard. A take-up of the
+   *  session in this process gives it, since no record need hold it. */
+  readonly earlierEnd: (id: string) => OmpLiveEarlier | undefined;
 }
 
 /** A lifecycle frame's own fields, where it has them; any other value is no frame. The release's
@@ -310,6 +333,14 @@ function settledEnd(stopReason: unknown): AgentWorkEnd {
   return stopReason === "aborted" ? "incomplete" : "completed";
 }
 
+/** Whether `message`, as a binding hears it end, starts a turn of its session: a prompt, or a
+ *  delivery the release marks as starting one (`startedTurn`), which it sets as the message ends,
+ *  before the extensions hear it (`session/agent-session.ts:6531-6537`, `:7166-7170`). */
+function startsTurn(message: unknown): boolean {
+  const heard = fields(message);
+  return heard?.role === "user" || (heard?.role === "custom" && heard.startedTurn === true);
+}
+
 /** The top-level agent a context names, undefined for a subagent's. */
 function mainOf(agent: OmpLiveAgent | undefined): string | undefined {
   return agent?.kind === "sub" ? undefined : (agent?.id ?? MAIN_AGENT);
@@ -331,13 +362,26 @@ export class OmpLiveRuns {
   readonly #mains = new Map<string, string>();
   readonly #listeners = new Set<(session: string, agent: string) => void>();
   /** Each job a move of this process away from a session cut, by its id and start: that session
-   *  and the cut's time, the newest `REMEMBERED` (`OmpLiveBinding.cut`). */
-  readonly #cuts = new Map<string, { readonly session: string; readonly at: number }>();
+   *  and its file, the job's id and the cut's time, the newest `REMEMBERED`
+   *  (`OmpLiveBinding.cut`). */
+  readonly #cuts = new Map<
+    string,
+    {
+      readonly session: string;
+      readonly file?: string;
+      readonly id: string;
+      readonly at: number;
+    }
+  >();
   /** The servings of each session this process ended, the newest `REMEMBERED` sessions, which
    *  outlive them (`OmpLiveSource.served`). */
   readonly #ended = new Map<string, { readonly start: number; readonly end: number }[]>();
-  /** The sessions each binding began a serving of, whose cuts and ended servings go as it
-   *  stops. */
+  /** Of each subagent of a serving whose facts went, by session and subagent, the newest
+   *  `REMEMBERED`: what this process's events gave its last run, or the end frame of a run a move
+   *  cut gave after them (`OmpLiveSource.earlierEnd`). */
+  readonly #earlierEnds = new Map<string, OmpLiveEarlier & { readonly session: string }>();
+  /** The sessions each binding began a serving of, whose cuts, ended servings and earlier ends
+   *  go as it stops. */
   readonly #begunBy = new WeakMap<object, Set<string>>();
 
   /** A handle for one binding's hooks, which loaded at `loadedAt`; `changed` hears of each new
@@ -361,7 +405,13 @@ export class OmpLiveRuns {
      *  may start while a branch's hook awaits (`:20729`): a cancelled branch is under way until
      *  the next move. */
     let move:
-      | { readonly from: string; readonly branch: boolean; readonly at: number; healedTo?: string }
+      | {
+          readonly from: string;
+          readonly file?: string;
+          readonly branch: boolean;
+          readonly at: number;
+          healedTo?: string;
+        }
       | undefined;
     /** Whose binding this is, once its `session_start` came: frames before it are of no run this
      *  binding can place. */
@@ -423,7 +473,7 @@ export class OmpLiveRuns {
       if (left !== undefined && leaving !== undefined) this.#end(left, leaving.start, at);
       this.#begin(session, main, owner, at);
       if (left === undefined || left === session || !cancels) return undefined;
-      return { at, left };
+      return { at, file: ended?.file, left };
     };
     /** When a serving that no move begins would begin: when the binding loaded, for the first
      *  session it serves, a fresh terminal's whose id comes after its `session_start` included,
@@ -462,8 +512,8 @@ export class OmpLiveRuns {
         const facts = mainOf(agent) === undefined ? subFacts() : undefined;
         if (facts !== undefined) facts.reason = text(event.reason);
       },
-      beforeSwitch: (agent, session, branch, at) => {
-        if (mainOf(agent) !== undefined) move = { at, branch, from: session };
+      beforeSwitch: (agent, session, branch, at, file) => {
+        if (mainOf(agent) !== undefined) move = { at, branch, file, from: session };
       },
       branched: (agent, session) => moved(agent, session, true),
       frame: (data, at, hostFile) => {
@@ -471,22 +521,31 @@ export class OmpLiveRuns {
           const current = mainId === undefined ? undefined : this.#mains.get(mainId);
           this.#frame(undefined, data, at, { current, hostFile });
         }
-        const own = served();
-        if (role === "sub" && own !== undefined) this.#frame(own, data, at);
+        if (role !== "sub" || sub === undefined) return;
+        // The session this subagent belongs to, though its facts went with an earlier serving.
+        this.#frame(served() ?? { id: sub.id, session: sub.serving.key }, data, at);
       },
-      cut: (session, at, jobs) => {
+      cut: ({ at, file, left: session }, jobs) => {
         for (const job of jobs) {
           const key = JSON.stringify([job.id, job.startTime ?? null]);
           if (job.status !== "cancelled" || this.#cuts.has(key)) continue;
-          rememberBoundedEntry(this.#cuts, key, { at, session }, REMEMBERED);
+          rememberBoundedEntry(this.#cuts, key, { at, file, id: job.id, session }, REMEMBERED);
         }
       },
       dropped: (session) => this.#drop(session),
       messageEnded: (agent, message) => {
-        const result = callResult(message);
         const facts = mainOf(agent) === undefined ? subFacts() : undefined;
         const own = served();
-        if (result === undefined || facts === undefined || own === undefined) return;
+        if (facts === undefined || own === undefined || sub === undefined) return;
+        if (this.#turnStarted(facts, sub.serving, message)) this.#notify(own.session, own.id);
+        // The release's record of the end of the subagent's own background jobs, which its
+        // records give the work, so they are read again.
+        const delivered = fields(message);
+        if (delivered?.role === "custom" && delivered.customType === ASYNC_RESULT) {
+          this.#notify(own.session, own.id);
+        }
+        const result = callResult(message);
+        if (result === undefined) return;
         const heard = { ...result, at: result.at ?? Date.now() };
         rememberBoundedEntry(facts.results, result.toolCallId, heard, REMEMBERED);
         this.#notify(own.session, own.id);
@@ -536,10 +595,14 @@ export class OmpLiveRuns {
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
         }
-        // The process's cuts and ended servings of the sessions this binding served go with it.
+        // The process's cuts, ended servings and earlier ends of the sessions this binding served
+        // go with it.
         for (const session of this.#begunBy.get(owner) ?? []) {
           this.#ended.delete(session);
           for (const [key, cut] of this.#cuts) if (cut.session === session) this.#cuts.delete(key);
+          for (const [key, kept] of this.#earlierEnds) {
+            if (kept.session === session) this.#earlierEnds.delete(key);
+          }
         }
         this.#begunBy.delete(owner);
       },
@@ -646,17 +709,60 @@ export class OmpLiveRuns {
         const cut = this.#cuts.get(JSON.stringify([id, startTime ?? null]));
         return cut === undefined ? undefined : { at: cut.at, here: cut.session === session };
       },
+      earlierEnd: (id) => (facts(id) === undefined ? this.#earlierEnded(session, id) : undefined),
     };
   }
 
-  /** Lets go of `session`'s facts and its subagents'. */
+  /** Lets go of `session`'s facts and its subagents', keeping each subagent's last run end. */
   #drop(session: string): void {
-    if (!this.#sessions.delete(session)) return;
+    const serving = this.#sessions.get(session);
+    if (serving === undefined) return;
+    this.#keepEnds(serving);
+    this.#sessions.delete(session);
     for (const [main, served] of this.#mains) if (served === session) this.#mains.delete(main);
   }
 
+  /** Keeps what each subagent `serving` holds gave its last run, but an end its binding's stop
+   *  gave, since that says nothing of how the run went (`#earlierEnds`). */
+  #keepEnds(serving: Serving): void {
+    for (const [id, facts] of serving.agents) {
+      const last = facts.runs.at(-1);
+      this.#keepEnd(serving.key, id, {
+        ...(last?.end !== undefined &&
+          last.state !== undefined &&
+          last.stopped !== true && { end: { at: last.end, state: last.state } }),
+        ran: facts.runs.some((run) => run.start !== undefined),
+        ...(last?.first === false && last.start !== undefined && { start: last.start }),
+      });
+    }
+  }
+
+  #keepEnd(session: string, id: string, earlier: OmpLiveEarlier): void {
+    const key = JSON.stringify([session, id]);
+    const kept = this.#earlierEnds.get(key);
+    const end = earlier.end ?? kept?.end;
+    const start = earlier.start ?? kept?.start;
+    const now = {
+      ran: earlier.ran || kept?.ran === true,
+      session,
+      ...(end !== undefined && { end }),
+      ...(start !== undefined && { start }),
+    };
+    if (!now.ran && end === undefined) return;
+    rememberBoundedEntry(this.#earlierEnds, key, now, REMEMBERED);
+  }
+
+  /** What was kept of the subagent `id` of `session` (`#earlierEnds`). */
+  #earlierEnded(session: string, id: string): OmpLiveEarlier | undefined {
+    const kept = this.#earlierEnds.get(JSON.stringify([session, id]));
+    if (kept === undefined || (kept.end === undefined && kept.start === undefined))
+      return undefined;
+    const { session: _session, ...earlier } = kept;
+    return earlier;
+  }
+
   /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it
-   *  keeps a cut or an ended serving of (`kept`), each sorted. */
+   *  keeps a cut, an ended serving or an earlier end of (`kept`), each sorted. */
   record(): {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
@@ -668,6 +774,7 @@ export class OmpLiveRuns {
     const kept = new Set([
       ...this.#ended.keys(),
       ...[...this.#cuts.values()].map((cut) => cut.session),
+      ...[...this.#earlierEnds.values()].map((kept) => kept.session),
     ]);
     return {
       agents: agents.sort(),
@@ -683,6 +790,7 @@ export class OmpLiveRuns {
     if (session === "") return undefined;
     this.#servings += 1;
     const earlier = this.#sessions.get(session);
+    if (earlier !== undefined) this.#keepEnds(earlier);
     const earlierRuns = new Map(earlier?.earlierRuns);
     for (const [id, facts] of earlier?.agents ?? []) {
       earlierRuns.set(id, facts.dropped + facts.runs.length);
@@ -756,6 +864,12 @@ export class OmpLiveRuns {
       merged.sort((one, other) => one.start - other.start);
       rememberBoundedEntry(this.#ended, key, merged, REMEMBERED);
     }
+    for (const [old, kept] of this.#earlierEnds) {
+      if (kept.session !== serving.key) continue;
+      this.#earlierEnds.delete(old);
+      const [, id] = JSON.parse(old) as [string, string];
+      this.#keepEnd(key, id, kept);
+    }
     this.#sessions.delete(serving.key);
     serving.key = key;
     this.#sessions.set(key, serving);
@@ -812,7 +926,9 @@ export class OmpLiveRuns {
 
   /** The subagent `id`'s `agent_end` at `at`: its run ends, as its last reply's stop says until
    *  its end frame judges it, unless the release goes on with it (`willContinue`, which a stop
-   *  waiting on its background work also sets, `agent-session.ts:8834-8840`). */
+   *  waiting on its background work also sets, `agent-session.ts:8876-8888`). A run an earlier
+   *  serving of the session saw start ends here too, since the release runs the subagent on
+   *  across the host's moves, as a late end frame of such a run does (`#frame`). */
   #settled(
     session: string,
     id: string,
@@ -824,10 +940,39 @@ export class OmpLiveRuns {
     const facts = serving?.agents.get(id);
     if (serving === undefined || facts === undefined || willContinue === true) return;
     const open = this.#open(facts, serving);
-    if (open === undefined) return;
-    open.end = at;
-    open.state = settledEnd(stopReason);
+    const state = settledEnd(stopReason);
+    if (open !== undefined) {
+      open.end = at;
+      open.state = state;
+    } else if (facts.runs.at(-1)?.serving !== serving.number) {
+      this.#push(facts, false, {
+        end: at,
+        framedEnd: false,
+        serving: serving.number,
+        source: "hook",
+        state,
+      });
+    } else {
+      return;
+    }
     this.#notify(session, id);
+  }
+
+  /** The subagent's own message `message` ended: where it starts the turn of a later run this
+   *  serving opened, that run started when the release recorded it, as a later read of the
+   *  subagent's records dates that run (`prompted`), not when its start frame or `agent_start`
+   *  arrived. The run its `task` call began starts with its session's header. Whether the start
+   *  moved. */
+  #turnStarted(facts: Agent, serving: Serving, message: unknown): boolean {
+    const open = this.#open(facts, serving);
+    const at = fields(message)?.timestamp;
+    if (open === undefined || open.first || open.startRecorded === true || !isTime(at)) {
+      return false;
+    }
+    if (!startsTurn(message)) return false;
+    open.startRecorded = true;
+    open.start = at;
+    return true;
   }
 
   /**
@@ -837,7 +982,9 @@ export class OmpLiveRuns {
    * 17-21`). An end frame after the run's `agent_end` gives the release's judgment of that run,
    * its end keeping the hook's time. A frame of a subagent the record does not know makes its
    * facts only where its `task` call is one the frame's binding started in this serving, so a late
-   * frame of an earlier serving's subagent lands nowhere; one of no known shape changes nothing.
+   * frame of an earlier serving's subagent lands nowhere, but an end frame on a subagent's own bus
+   * ends its child's last run in the session that subagent belongs to, as a take-up of it gives
+   * (`OmpLiveSource.earlierEnd`); one of no known shape changes nothing.
    * A frame on the session's own bus whose call no serving holds is of the session the host is on
    * (`host.current`) where its `sessionFile`, the subagent's own file, lies beside that session's
    * file (`host.hostFile`), as the release finds a session's parent (`session/session-manager.ts:
@@ -860,13 +1007,28 @@ export class OmpLiveRuns {
     const byFile = byCall === undefined && besideHost ? host.current : undefined;
     const session = byCall ?? byFile;
     const serving = session === undefined ? undefined : this.#sessions.get(session);
-    if (session === undefined || serving === undefined) return;
+    if (session === undefined || serving === undefined) {
+      const state = FRAME_ENDS[frame.status];
+      if (state === undefined) return;
+      // A subagent's own bus names the session the subagent belongs to.
+      const cut = sub === undefined ? this.#cutSession(frame, at) : sub.session;
+      if (cut === undefined) return;
+      this.#keepEnd(cut, frame.id, { end: { at, state }, ran: false });
+      this.#notify(cut, frame.id);
+      return;
+    }
     const calls = sub === undefined ? serving.calls : serving.agents.get(sub.id)?.calls;
     const named = frame.parentToolCallId !== undefined && calls?.has(frame.parentToolCallId);
     const known = serving.agents.get(frame.id);
     const makes = named === true || byFile !== undefined;
     const facts = known ?? (makes ? this.#agent(session, frame.id, sub?.id) : undefined);
-    if (facts === undefined) return;
+    if (facts === undefined) {
+      const state = sub === undefined ? undefined : FRAME_ENDS[frame.status];
+      if (state === undefined) return;
+      this.#keepEnd(session, frame.id, { end: { at, state }, ran: false });
+      this.#notify(session, frame.id);
+      return;
+    }
     const open = this.#open(facts, serving);
     const last = facts.runs.at(-1);
     if (frame.status === "started") {
@@ -878,7 +1040,7 @@ export class OmpLiveRuns {
         start: at,
       });
     } else if (open !== undefined) {
-      open.end = at;
+      open.end = this.#reaped(serving, facts, open, at) ?? at;
       open.state = FRAME_ENDS[frame.status];
       open.framedEnd = true;
     } else if (last?.serving === serving.number && !last.framedEnd) {
@@ -897,6 +1059,38 @@ export class OmpLiveRuns {
       return;
     }
     this.#notify(session, frame.id);
+  }
+
+  /** When the end of the run its spawner's `task` call began reaped `run` of `facts`, where the
+   *  spawner's `agent_end` dated that end before the frame that ends `run` came at `at`: the
+   *  release reaps the jobs a subagent owns once that run settles (`task/executor.ts:5413-5425`
+   *  at the pinned release), so that frame, which carries no time, tells of an end that came then.
+   *  None where the spawner's end came by its own frame or its binding's stop. */
+  #reaped(serving: Serving, facts: Agent, run: Run, at: number): number | undefined {
+    const spawner = facts.spawner === undefined ? undefined : serving.agents.get(facts.spawner);
+    const first = spawner?.runs.find((each) => each.first);
+    if (first?.end === undefined || first.framedEnd || first.stopped === true) return undefined;
+    const reaped = run.start !== undefined && run.start <= first.end && first.end <= at;
+    return reaped ? first.end : undefined;
+  }
+
+  /** The session of the end frame at `at` of the subagent `frame.id` that no serving placed by its
+   *  call or file: the one where a move of this process away cut that subagent's job, whose run
+   *  the frame ends, as a later take-up of it in this process gives (`OmpLiveSource.earlierEnd`).
+   *  Where moves cut a job of that id in several sessions, the frame is of the one whose file its
+   *  own file lies beside (`#frame`). */
+  #cutSession(frame: { readonly id: string; readonly sessionFile?: string }, at: number) {
+    const sessions = new Map<string, string | undefined>();
+    for (const cut of this.#cuts.values()) {
+      if (cut.id === frame.id && cut.at <= at) sessions.set(cut.session, cut.file);
+    }
+    const beside =
+      frame.sessionFile === undefined ? undefined : `${path.dirname(frame.sessionFile)}.jsonl`;
+    const cuts = [...sessions];
+    const found =
+      cuts.length > 1 && beside !== undefined ? cuts.filter(([, file]) => file === beside) : cuts;
+    const [session, ...others] = found.map(([key]) => key);
+    return others.length === 0 ? session : undefined;
   }
 
   /** The session a frame on a session's own bus is of: the one whose serving saw the `task` call

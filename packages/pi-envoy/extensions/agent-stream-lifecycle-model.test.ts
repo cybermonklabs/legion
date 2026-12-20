@@ -85,8 +85,8 @@ type Step =
   | { readonly k: "bash"; readonly owner: string }
   /** That job ends: its owner's `async-result` (`session/async-job-delivery.ts:173-200`). */
   | { readonly k: "settle"; readonly job: string }
-  /** The run's `agent_end`; `pause`, a stop that waits on its own running work
-   *  (`session/agent-session.ts:8834-8840`). */
+  /** The run's `agent_end`; `pause`, a reply that stopped normally or failed while the run's own
+   *  work runs, which waits on that work (`session/agent-session.ts:8876-8888`). */
   | { readonly k: "end"; readonly agent: string; readonly stop: Stop; readonly pause: boolean }
   /** The run's end frame on its spawner's bus, once the run is finalized after its `agent_end`
    *  (`task/executor.ts:3231-3245`). */
@@ -118,12 +118,33 @@ type Step =
   | { readonly k: "reload" }
   /** The process ends and a new one takes the session up: `clean`, an exit that records
    *  `session_exit` in each session it runs, then stops its binding
-   *  (`session/agent-session.ts:10036-10042`, `:6244`); else a kill, which records nothing. */
-  | { readonly k: "restart"; readonly clean: boolean };
+   *  (`session/agent-session.ts:10036-10042`, `:6244`); else a kill, which records nothing.
+   *  `late`: the new process loads before the exit of the session's own file is in it, its
+   *  subagents' exits written first; that exit comes later (`exited`), or never where the host
+   *  moves or the process ends first. */
+  | { readonly k: "restart"; readonly clean: boolean; readonly late?: true }
+  /** The exit a `late` restart's earlier process recorded as the new process loaded lands in the
+   *  session's file once the new process took the session up: the release keeps it as a side
+   *  branch off that process's last entry, the leaf staying the new process's
+   *  (`#adoptForeignEntries`, `session/session-manager.ts:3500-3546`), and the new process reads
+   *  it at its next entry, which it writes here. */
+  | { readonly k: "exited" }
+  /** Another Oh My Pi process takes up the session file the host is not on, as a `/resume` of it
+   *  in another terminal does, making it where no process did; it moves a command to the
+   *  background as a job it numbers itself (`async/job-manager.ts:1146`), writes on, and is
+   *  killed, recording no exit. No hook of this process hears it. */
+  | { readonly k: "foreign" }
+  /** A turn of the session's agent whose first reply fails and is retried: `held`, a reply the
+   *  model-call guard held, which the release takes off the branch as it retries the turn on
+   *  another route (`#dropRefusedTurn`, `session/turn-recovery.ts:3270-3301`); else an ordinary
+   *  attempt, which the retry saga stamps `recovered` or `superseded` once the retry succeeded,
+   *  on the entry and in an `entry_patch` record (`#writeRecoveryStamps`, `:1955-1960`). */
+  | { readonly k: "reply"; readonly retry: "held" | "recovered" | "superseded" };
 
 /** A generated event: how long after its records its hooks arrive, and whether time passed past
- *  a viewer's watch (`AGENT_STREAM_WATCH_TTL_MS`) before it. */
-type Event = Step & { readonly skew: number; readonly idle: boolean };
+ *  a viewer's watch (`AGENT_STREAM_WATCH_TTL_MS`) before it, and, `long`, past the host's
+ *  retention of a settled job too (`async/job-manager.ts:13`). */
+type Event = Step & { readonly skew: number; readonly idle: boolean; readonly long?: true };
 
 /** One run of a subagent, as the release holds it. */
 interface ModelRun {
@@ -144,12 +165,6 @@ interface ModelRun {
   cut?: boolean;
   stop?: Stop;
   judged?: Judgment;
-  /** Its last reply that ended a turn, its `agent_end`'s, and how it stopped, while that reply is
-   *  still its own session's newest record: a reader after its process ended reads it as the
-   *  run's end, but for a run paused on work of its own, which that work keeps open
-   *  (`session/agent-session.ts:8834-8840`), since the end of a run reaps that work
-   *  (`task/executor.ts:5417`). */
-  reply?: { readonly at: number; readonly stop: Stop } | undefined;
 }
 
 /** A call of a subagent's own, which its card lists. */
@@ -189,6 +204,9 @@ interface ModelAgent {
   gone?: number;
   /** Whether a record fixes that end: a `session_exit` of the process it ended with. */
   goneFixed?: boolean;
+  /** When the release parked it: its own session's `session_exit`, which holds the end of its
+   *  last run where no other record does (`session/agent-session.ts:10036-10042`). */
+  exitAt?: number;
 }
 
 interface ModelJob {
@@ -218,12 +236,59 @@ class Model {
   readonly visited = new Set<SessionKey>(["a"]);
   /** Whether a turn of the session's agent runs. */
   turn = false;
-  /** The newest record each process wrote under each session. */
+  /** The newest record each process wrote under each session, another process's (`foreign`)
+   *  under a number below zero. */
   readonly newest = new Map<string, number>();
+  /** How many other processes took up a session of the run. */
+  foreigners = 0;
+  /** Of each session the host was not on at a restart, the ends no record holds that the next
+   *  take-up of it dates again, at the newest record of the session by then: the first move back
+   *  to it, since another process can write in it before that. */
+  readonly untaken = new Map<SessionKey, ((at: number | undefined) => void)[]>();
+  /** The exit a `late` restart's earlier process recorded at `at`, not yet in the session's file,
+   *  and how it holds each end no record held that the restart gave the work it left. */
+  lateExit:
+    | {
+        readonly session: SessionKey;
+        readonly process: number;
+        readonly at: number;
+        readonly holds: ((at: number) => void)[];
+      }
+    | undefined;
+  /** Each failed reply of the session's agent, when it was written and what its retry made of
+   *  it. */
+  readonly replies: {
+    readonly session: SessionKey;
+    readonly at: number;
+    readonly retry: Extract<Step, { readonly k: "reply" }>["retry"];
+  }[] = [];
 
-  wrote(at: number, session = this.session): void {
-    const key = `${this.process}:${session}`;
+  wrote(at: number, session = this.session, process = this.process): void {
+    const key = `${process}:${session}`;
     this.newest.set(key, Math.max(this.newest.get(key) ?? 0, at));
+  }
+
+  /** The newest record of `session` of any process but `except`. */
+  newestOf(session: SessionKey, except?: number): number | undefined {
+    const times = [...this.newest].flatMap(([key, time]) =>
+      key.endsWith(`:${session}`) && key !== `${except}:${session}` ? [time] : []
+    );
+    return times.length === 0 ? undefined : Math.max(...times);
+  }
+
+  /** This process takes `session` up as the host moves to it: each end a restart left of it is
+   *  dated again at its newest record, and each job another process left running in it ends at
+   *  the newest record of any process but this one, which writes in it only while it serves it. */
+  takeUp(session: SessionKey): void {
+    for (const date of this.untaken.get(session) ?? []) date(this.newestOf(session));
+    this.untaken.delete(session);
+    const others = this.newestOf(session, this.process);
+    for (const job of this.jobs) {
+      if (job.process >= 0 || job.session !== session || job.end !== undefined) continue;
+      job.end = others;
+      job.state = "incomplete";
+      job.recorded = false;
+    }
   }
 
   agent(key: string): ModelAgent {
@@ -334,11 +399,17 @@ function choices(model: Model): [Step, number][] {
           }
         }
       }
-      const stops: readonly Stop[] = turn.cancelled ? ["aborted"] : ["stop", "error", "aborted"];
+      // A reply that stops normally or fails while the run's own work runs pauses the run on that
+      // work, and only an abort ends it then (`session/agent-session.ts:8876-8888`, `:5344-5358`).
+      const busy = !turn.cancelled && model.busy(agent);
+      const stops: readonly Stop[] =
+        turn.cancelled || busy ? ["aborted"] : ["stop", "error", "aborted"];
       for (const stop of stops) out.push([{ agent: agent.key, k: "end", pause: false, stop }, 2]);
-      if (!turn.cancelled && model.busy(agent)) {
+      if (busy) {
         const weight = agent.foreground ? 8 : 2;
-        out.push([{ agent: agent.key, k: "end", pause: true, stop: "stop" }, weight]);
+        for (const stop of ["stop", "error"] as const) {
+          out.push([{ agent: agent.key, k: "end", pause: true, stop }, weight]);
+        }
       }
     }
     // A run its `agent_end` ended is finalized next; one the release cancelled before its
@@ -357,7 +428,7 @@ function choices(model: Model): [Step, number][] {
     if (run === undefined && agent.job === "cancelled" && !agent.framed) {
       out.push([{ agent: agent.key, k: "frame", status: "aborted" }, 2]);
     }
-    if (agent.job === "settled" && run?.judged !== "aborted" && !agent.foreground) {
+    if (agent.job === "settled" && run?.judged !== "aborted" && !inTurn(agent)) {
       // A job's result goes to its owner: the session's own agent on the session it serves, or a
       // subagent whose run takes it.
       const spawner = agent.parent === undefined ? undefined : model.agent(agent.parent);
@@ -395,17 +466,42 @@ function choices(model: Model): [Step, number][] {
     if (takes) out.push([{ job: job.id, k: "settle" }, 2]);
   }
   if (model.turn) out.push([{ k: "abort" }, 1]);
+  else {
+    for (const retry of ["held", "recovered", "superseded"] as const) {
+      out.push([{ k: "reply", retry }, 1 / 3]);
+    }
+  }
   // A child still running gives its call's progress at any time, also in a switch's window.
   const progressing = model.here().filter((agent) => agent.job === "running" && agent.depth === 1);
-  const waiting = progressing.some((agent) => agent.foreground && agent.runs.at(-1)?.paused);
+  const waiting = progressing.some((agent) => inTurn(agent) && agent.runs.at(-1)?.paused);
   out.push([{ k: "switch", update: false }, 3]);
   if (progressing.length > 0) out.push([{ k: "switch", update: true }, waiting ? 10 : 1]);
   out.push(
     [{ k: "reload" }, 2],
     [{ clean: false, k: "restart" }, 1],
-    [{ clean: true, k: "restart" }, 1]
+    [{ clean: true, k: "restart" }, 1],
+    [{ clean: true, k: "restart", late: true }, 1]
   );
+  if (model.lateExit !== undefined) out.push([{ k: "exited" }, 3]);
+  // Another process's records are the newest of the stretch they lie in only while no subagent of
+  // this process can still write in that session.
+  const other = model.session === "a" ? "b" : "a";
+  if (model.foreigners < 2 && !writes(model, other)) out.push([{ k: "foreign" }, 1]);
   return out;
+}
+
+/** Whether a subagent of this process can still write a record in `session` while the host is on
+ *  the other session: any not gone with its process nor parked, but one never launched whose
+ *  cancelled job sends no result of its own. */
+function writes(model: Model, session: SessionKey): boolean {
+  return [...model.agents.values()].some(
+    (agent) =>
+      agent.session === session &&
+      agent.process === model.process &&
+      agent.gone === undefined &&
+      !agent.parked &&
+      !(agent.runs.length === 0 && agent.job === "cancelled" && (agent.framed || !inTurn(agent)))
+  );
 }
 
 function pick<T>(next: () => number, weighted: readonly [T, number][]): T {
@@ -423,6 +519,14 @@ function pick<T>(next: () => number, weighted: readonly [T, number][]): T {
 /** How long after their records the hooks of an event arrive. */
 const SKEWS = [0, 0, 0, 250] as const;
 
+/** How long another process (`foreign`) writes on after its job's records, until it is killed. */
+const FOREIGN_WRITES = 500;
+
+/** The error of a reply a retry follows (`reply`), and the note its saga stamps on it where the
+ *  retry recovered it (`#retryRecoveryNote`, `session/turn-recovery.ts:1789-1805`). */
+const FAILED_REPLY = "429 Too Many Requests";
+const RETRY_NOTE = "rate-limited; switched model; retried";
+
 /** A sequence of `length` events from `seed`, each one the release can take after those before. */
 function generate(seed: number, length: number): Event[] {
   const next = random(seed);
@@ -431,8 +535,11 @@ function generate(seed: number, length: number): Event[] {
   for (let index = 0; index < length; index += 1) {
     const step = pick(next, choices(model));
     const skew = SKEWS[Math.floor(next() * SKEWS.length)] ?? 0;
-    // A gap past the viewer's watch before a switch lets the switch prune the session left.
-    const event = { ...step, idle: next() < (step.k === "switch" ? 0.4 : 0.1), skew };
+    // A gap past the viewer's watch before a switch lets the switch prune the session left, and
+    // one past the host's retention of a settled job takes the jobs a move cut off its list.
+    const idle = next() < (step.k === "switch" ? 0.4 : 0.1);
+    const long = idle && step.k === "switch" && next() < 0.3;
+    const event: Event = { ...step, idle, skew, ...(long && { long: true as const }) };
     events.push(event);
     advance(model, event, 0);
   }
@@ -472,11 +579,27 @@ function cancel(model: Model, agent: ModelAgent, at: number, cut?: Cut): void {
 
 /** The end of the run its `task` call began cancels and reaps every job the subagent owns
  *  (`task/executor.ts:5413-5425`, `:5453-5474`), at that end: each subagent below is cut, then
- *  aborts by its own events, and each other job ends there. A later run reaps nothing. */
+ *  aborts by its own events, and each other job ends there. A later run reaps nothing. The run's
+ *  own end that replaces a cut, or that a cancelled run's end frame gives, reaps at its own time
+ *  the work the cancel reaped, whose end no record held: a record of the run's end holds it. */
 function reap(model: Model, agent: ModelAgent, at: number, recorded: boolean): void {
-  for (const below of model.below(agent)) cancel(model, below, at, { recorded });
+  for (const below of model.below(agent)) {
+    const run = below.runs.at(-1);
+    if (run === undefined && below.cancelledAt !== undefined && below.cancelRecorded !== true) {
+      below.cancelledAt = at;
+      below.cancelRecorded = recorded;
+    } else if (run?.recorded === false && (run.cut === true || run.end === at)) {
+      // An end the reaped child's own frame gave at that moment, before the spawner's, is the
+      // reap's end too.
+      run.end = at;
+      run.recorded = recorded;
+    } else {
+      cancel(model, below, at, { recorded });
+    }
+  }
   for (const job of model.jobs) {
-    if (job.owner !== agent.key || job.end !== undefined) continue;
+    if (job.owner !== agent.key) continue;
+    if (job.end !== undefined && (job.recorded !== false || job.state !== "incomplete")) continue;
     job.end = at;
     job.state = "incomplete";
     job.recorded = recorded;
@@ -490,6 +613,13 @@ function unframed(agent: ModelAgent): boolean {
   return run === undefined ? !agent.framed : run.judged === undefined;
 }
 
+/** Whether the agent's newest run, or the launch its call still owes, is the run its foreground
+ *  call began, which a turn of the session's agent waits on: a later run, a wake's, is a job of
+ *  its own that no turn waits on (`task/executor.ts:3545-3582`). */
+function inTurn(agent: ModelAgent): boolean {
+  return agent.foreground && agent.runs.at(-1)?.first !== false;
+}
+
 /** The steps by which the release ends each foreground child of the session inside an abort of
  *  the turn that waits on it, a switch's or a person's. The abort awaits the turn's loop
  *  (`session/agent-session.ts:17863-17865`), which awaits the `task` call
@@ -499,7 +629,7 @@ function unframed(agent: ModelAgent): boolean {
  *  read. */
 function* foregroundAborts(model: Model, at: number): Generator<Step> {
   for (const agent of model.here()) {
-    if (!agent.foreground || agent.process !== model.process || agent.gone !== undefined) continue;
+    if (!inTurn(agent) || agent.process !== model.process || agent.gone !== undefined) continue;
     if (agent.job !== "running") continue;
     cancel(model, agent, at);
     yield* aborts(model, agent);
@@ -604,13 +734,7 @@ function advance(model: Model, event: Event, at: number): void {
       job.state = "completed";
       job.recorded = true;
       model.wrote(at, job.session);
-      if (job.owner !== "Main") {
-        const owner = model.agent(job.owner);
-        resume(owner);
-        // The job's `async-result` follows the owner's last reply in the owner's file.
-        const ownRun = owner.runs.at(-1);
-        if (ownRun !== undefined) ownRun.reply = undefined;
-      }
+      if (job.owner !== "Main") resume(model.agent(job.owner));
       return;
     }
     case "end": {
@@ -618,7 +742,6 @@ function advance(model: Model, event: Event, at: number): void {
       const run = agent.runs.at(-1);
       model.wrote(at, agent.session);
       if (run === undefined) return;
-      run.reply = { at, stop: step.stop };
       if (step.pause) {
         run.paused = true;
         return;
@@ -635,18 +758,22 @@ function advance(model: Model, event: Event, at: number): void {
     case "frame": {
       const agent = model.agent(step.agent);
       const run = agent.runs.at(-1);
-      // The foreground call's result follows the frame into the session's file, and records
-      // the end the frame gave.
-      if (agent.foreground) model.wrote(heard, agent.session);
+      // The foreground call's result follows the frame of the run it began into the session's
+      // file, and records the end the frame gave.
+      const result = inTurn(agent);
+      if (result) model.wrote(heard, agent.session);
       if (run === undefined) {
         agent.framed = true;
-        if (agent.foreground) agent.cancelRecorded = true;
+        if (result) agent.cancelRecorded = true;
         return;
       }
       run.judged = step.status;
-      if (run.end === undefined || run.cut === true) {
+      // A reap a record of the spawner's end holds keeps its time; a cut no record holds gives way
+      // to the frame.
+      if (run.end === undefined || (run.cut === true && run.recorded === false)) {
+        if (run.first) reap(model, agent, heard, result);
         run.end = heard;
-        run.recorded = agent.foreground;
+        run.recorded = result;
         run.cut = false;
       }
       if (agent.job === "running") agent.job = "settled";
@@ -656,17 +783,13 @@ function advance(model: Model, event: Event, at: number): void {
       const agent = model.agent(step.agent);
       agent.job = "delivered";
       model.wrote(at, agent.session);
-      if (agent.parent !== undefined) {
-        const parent = model.agent(agent.parent);
-        resume(parent);
-        const parentRun = parent.runs.at(-1);
-        if (parentRun !== undefined) parentRun.reply = undefined;
-      }
+      if (agent.parent !== undefined) resume(model.agent(agent.parent));
       return;
     }
     case "wake":
     case "revive": {
       const agent = model.agent(step.agent);
+      agent.exitAt = undefined;
       agent.parked = false;
       agent.bound = true;
       agent.job = "running";
@@ -684,6 +807,7 @@ function advance(model: Model, event: Event, at: number): void {
       const agent = model.agent(step.agent);
       agent.parked = true;
       agent.bound = false;
+      agent.exitAt = at;
       model.wrote(at, agent.session);
       return;
     }
@@ -709,67 +833,148 @@ function advance(model: Model, event: Event, at: number): void {
       }
       model.session = model.session === "a" ? "b" : "a";
       model.visited.add(model.session);
+      model.lateExit = undefined;
+      model.takeUp(model.session);
       return;
     }
     case "reload":
       for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
       return;
+    case "foreign": {
+      const session = model.session === "a" ? "b" : "a";
+      const process = -++model.foreigners;
+      model.visited.add(session);
+      model.jobs.push({ call: `f${++model.calls}`, id: "bg_1", owner: "Main", process, session });
+      model.wrote(at + FOREIGN_WRITES, session, process);
+      return;
+    }
+    case "exited": {
+      const late = model.lateExit;
+      model.lateExit = undefined;
+      if (late === undefined) return;
+      for (const hold of late.holds) hold(late.at);
+      model.wrote(late.at, late.session, late.process);
+      model.wrote(at);
+      return;
+    }
+    case "reply":
+      model.replies.push({ at: at + 1, retry: step.retry, session: model.session });
+      model.wrote(step.retry === "held" ? at + 3 : at + 4);
+      return;
     case "restart": {
       // The exit records `session_exit` in the session the host is on and in each subagent's
-      // session it still runs.
-      const exits = new Set<SessionKey>();
+      // session it still runs. The session's holds the end of all of its work; a subagent's that
+      // of its own and of the work below it alone, since the release writes the same exit as it
+      // parks an idle subagent while the process lives on (`registry/agent-lifecycle.ts:
+      // 1197-1211`, `session/agent-session.ts:10036-10042`). A late one's own exit holds nothing
+      // until it is in the session's file (`exited`).
+      const exited = new Set<string>();
       if (step.clean) {
-        exits.add(model.session);
+        if (step.late !== true) model.wrote(at, model.session);
         for (const agent of model.agents.values()) {
-          if (agent.process === model.process && agent.bound) exits.add(agent.session);
+          if (agent.process !== model.process || !agent.bound) continue;
+          exited.add(agent.key);
+          model.wrote(at, agent.session);
         }
-        for (const session of exits) model.wrote(at, session);
       }
-      // Every end no record holds moves at each restart to the newest record of its session
-      // written before it, every file and every process counted, never earlier (decision (i)):
-      // the end of work the ended process left open, which no later record marks, and an end a
-      // frame or a cancel gave. A `session_exit` that process wrote in the session is that
-      // record, after which the end is held by a record; an end a record holds never moves.
-      const newestOf = (session: SessionKey) => {
-        const times = [...model.newest].flatMap(([key, time]) =>
-          key.endsWith(`:${session}`) ? [time] : []
-        );
-        return times.length === 0 ? undefined : Math.max(...times);
+      const held = (session: SessionKey, owner: string | undefined): boolean => {
+        if (!step.clean) return false;
+        if (session === model.session && step.late !== true) return true;
+        for (let key = owner; key !== undefined; key = model.agents.get(key)?.parent) {
+          if (exited.has(key)) return true;
+        }
+        return false;
+      };
+      // Every end no record holds moves at each take-up by a restart to the newest record of its
+      // session written before it, every file and every process counted, never earlier (decision
+      // (i)): the end of work the ended process left open, which no later record marks, and an
+      // end a frame or a cancel gave. The new process takes up the session the host is on as it
+      // loads, and the other one only as the host moves back to it, after which another process
+      // may have written in it (`untaken`). A `session_exit` that holds it is that record, after
+      // which the end is held by a record; an end a record holds never moves.
+      const holds: ((time: number) => void)[] = [];
+      const owed = (
+        session: SessionKey,
+        fixed: boolean,
+        date: (time: number | undefined) => void,
+        hold: (time: number) => void
+      ) => {
+        if (fixed) return;
+        if (session !== model.session) {
+          model.untaken.set(session, [...(model.untaken.get(session) ?? []), date]);
+        } else if (step.late === true) {
+          holds.push(hold);
+        }
       };
       for (const agent of model.agents.values()) {
+        // The record that starts a later run has the shape of one a run takes in mid-turn (a
+        // custom message the run takes as its input, `session/agent-session.ts:6531-6537`; an IRC
+        // wake's and a mid-run interrupt's alike, `session/irc-bridge.ts:299-351`), so a reader
+        // tells the two apart only by a record of the run before. A run cancelled before its turn
+        // started wrote none, so a restart reads the later run as part of it, from its start.
+        const before = agent.runs.at(-2);
+        const last = agent.runs.at(-1);
+        if (last !== undefined && before !== undefined && !before.hooked && !before.recorded) {
+          agent.runs.splice(-2, 2, { ...last, start: before.start });
+        }
         const run = agent.runs.at(-1);
-        const fixed = exits.has(agent.session);
-        const newest = newestOf(agent.session);
-        const reply = run?.reply;
+        const fixed = held(agent.session, agent.key);
+        const newest = model.newestOf(agent.session);
+        // A run paused on work of its own still waits on it, which keeps it open, as its last
+        // reply ended no run (`session/agent-session.ts:8876-8888`).
+        const open =
+          agent.process === model.process &&
+          (run === undefined ? agent.job === "running" : run.end === undefined);
         if (run?.recorded === false && run.end !== undefined) {
-          if (reply !== undefined) {
-            // A cut or a frame ended it before its own reply did: the reply holds its end now.
-            run.end = reply.at;
-            run.stop = reply.stop;
-            run.judged = undefined;
-            run.recorded = true;
-          } else {
-            run.end = newest ?? run.end;
-            run.judged = "aborted";
-            run.recorded = fixed ? true : run.recorded;
+          run.end = agent.exitAt ?? newest ?? run.end;
+          run.judged = "aborted";
+          run.recorded = fixed || agent.exitAt !== undefined ? true : run.recorded;
+          if (agent.exitAt === undefined) {
+            owed(
+              agent.session,
+              fixed,
+              (time) => {
+                run.end = time ?? run.end;
+              },
+              (time) => {
+                run.end = time;
+                run.recorded = true;
+              }
+            );
           }
         }
         if (agent.cancelledAt !== undefined && agent.cancelRecorded !== true) {
           agent.cancelledAt = newest ?? agent.cancelledAt;
           agent.cancelRecorded = fixed;
+          owed(
+            agent.session,
+            fixed,
+            (time) => {
+              agent.cancelledAt = time ?? agent.cancelledAt;
+            },
+            (time) => {
+              agent.cancelledAt = time;
+              agent.cancelRecorded = true;
+            }
+          );
         }
-        if (agent.gone !== undefined && agent.goneFixed !== true) {
-          agent.gone = newest ?? agent.gone;
+        if (open || (agent.gone !== undefined && agent.goneFixed !== true)) {
+          agent.gone = newest ?? (open ? run?.start : agent.gone);
           agent.goneFixed = fixed;
+          owed(
+            agent.session,
+            fixed,
+            (time) => {
+              agent.gone = time ?? agent.gone;
+            },
+            (time) => {
+              agent.gone = time;
+              agent.goneFixed = true;
+            }
+          );
         }
         if (agent.process !== model.process) continue;
-        const open = run === undefined ? agent.job === "running" : run.end === undefined;
-        // A run paused on work of its own still waits on it, which keeps it open, as its last
-        // reply ended no run (`session/agent-session.ts:8834-8840`).
-        if (open) {
-          agent.gone = newest ?? run?.start;
-          agent.goneFixed = fixed;
-        } else if (run?.recorded === true && agent.job !== "delivered" && !agent.foreground) {
+        if (!open && run?.recorded === true && agent.job !== "delivered" && !inTurn(agent)) {
           // An end frame's judgment reaches a record only through the spawner's `async-result`
           // of the task job, or a foreground call's result; else the records hold the last
           // reply's stop alone.
@@ -782,10 +987,27 @@ function advance(model: Model, event: Event, at: number): void {
         if (job.recorded === true || (job.end === undefined && job.process !== model.process)) {
           continue;
         }
-        job.end = newestOf(job.session) ?? job.end ?? 0;
-        job.recorded = exits.has(job.session);
+        job.end = model.newestOf(job.session) ?? job.end ?? 0;
+        const fixed = held(job.session, job.owner === "Main" ? undefined : job.owner);
+        job.recorded = fixed;
         job.state = "incomplete";
+        owed(
+          job.session,
+          fixed,
+          (time) => {
+            job.end = time ?? job.end;
+          },
+          (time) => {
+            job.end = time;
+            job.recorded = true;
+          }
+        );
       }
+      // The earlier process records its exit as the new process loads (`Trial.drive`).
+      model.lateExit =
+        step.late === true
+          ? { at: at + event.skew + 5, holds, process: model.process, session: model.session }
+          : undefined;
       model.turn = false;
       model.process += 1;
       model.numbered = 0;
@@ -801,21 +1023,46 @@ function resume(agent: ModelAgent): void {
   if (run?.paused === true && run.end === undefined) run.paused = false;
 }
 
+/** The id prefix of the notice of how a reply ended (`failedReplyEvent`), which names the reply's
+ *  own row. */
+const NOTICE = "e:omp:failed:";
+
+/** A failed reply's notice as a viewer holds it: its id, its place and the row just before it,
+ *  and its words. */
+interface Notice {
+  readonly id: string;
+  readonly at: number;
+  readonly after?: string;
+  readonly words: string;
+}
+
 interface View {
   readonly subagents: readonly AgentStreamSubagent[];
   /** Each call's newest result frame: its status and end. */
   readonly results: ReadonlyMap<string, { readonly status?: string; readonly endedAt?: number }>;
+  /** The notices of the conversation's rows, each row its newest frame, none from before the
+   *  newest conversation-cleared fence, in place order. */
+  readonly notices: readonly Notice[];
 }
 
 function viewOf(frames: readonly AgentStreamFrame[]): View {
   const frame = frames.findLast((each) => each.kind === "subagents");
   const results = new Map<string, { readonly status?: string; readonly endedAt?: number }>();
+  const rows = new Map<string, Extract<AgentStreamFrame, { kind: "message" }>["message"]>();
   for (const each of frames) {
+    if (each.kind === "conversation-cleared") rows.clear();
+    if (each.kind === "message") rows.set(each.message.id, each.message);
     if (each.kind !== "tool-result") continue;
     const { endedAt, status, toolCallId } = each.result;
     results.set(toolCallId, { endedAt, status });
   }
-  return { results, subagents: frame?.kind === "subagents" ? frame.subagents : [] };
+  const ordered = [...rows.values()].sort((one, other) => one.at - other.at);
+  const notices = ordered.flatMap(({ at, id, parts }, index) => {
+    if (!id.startsWith(NOTICE)) return [];
+    const words = parts.flatMap((part) => ("text" in part ? [part.text] : [])).join(" ");
+    return [{ after: ordered[index - 1]?.id, at, id, words }];
+  });
+  return { notices, results, subagents: frame?.kind === "subagents" ? frame.subagents : [] };
 }
 
 /** One generated sequence run against the extension, with the model kept beside it. */
@@ -840,6 +1087,9 @@ class Trial {
   /** Whether the host hears nothing of the turn of the session's agent: a switch disconnects it
    *  before its abort (`session/agent-session.ts:17963`, `:20097`). */
   #disconnected = false;
+  /** The last entry the process before this one wrote in the session, off which its late exit
+   *  goes (`exited`). */
+  #lateParent: string | null = null;
 
   constructor(
     readonly id: string,
@@ -1061,7 +1311,7 @@ class Trial {
           hookAt
         );
         spawner.frame(agent.name, event.status, agent.call, agent.file);
-        if (!agent.foreground) return;
+        if (!inTurn(agent)) return;
         // The foreground call returns once its child's frame is out; a switch's turn, whose
         // host is disconnected, keeps the result in the session left with no hook of it
         // (`session/agent-session.ts:17870`).
@@ -1181,13 +1431,17 @@ class Trial {
             if (!binding.disposed) await dispose(binding, at);
             this.bindings.delete(key);
           }
-          this.process.main.journal().add(SESSION_EXIT, at);
+          if (event.late !== true) this.process.main.journal().add(SESSION_EXIT, at);
           await this.process.main.hook("session_shutdown");
         }
+        this.#lateParent = this.process.main.journal().entries.at(-1)?.id ?? null;
         advance(model, event, at);
         this.process.crash();
         this.bindings.clear();
         const before = controlsOf(this.current);
+        // The new process loads after the one it follows wrote its last record, the exit among
+        // them, so none of that process's records is dated in the new process's serving.
+        clockAt(at + event.skew + 1);
         const process = await OmpProcess.start(model.process - 1, this.disk, this.current);
         this.processes.push(process);
         await process.main.hook("session_start");
@@ -1195,6 +1449,122 @@ class Trial {
           "the new process's control subscription",
           () => controlsOf(this.current) > before
         );
+        return;
+      }
+      case "exited": {
+        const late = model.lateExit;
+        advance(model, event, at);
+        if (late === undefined) return;
+        const data = {
+          kind: "signal",
+          reason: "sigterm",
+          recordedAt: new Date(late.at).toISOString(),
+        };
+        this.process.main
+          .journal()
+          .aside({ customType: "session_exit", data, type: "custom" }, late.at, this.#lateParent);
+        const reply = { content: [{ text: "Still here.", type: "text" }], role: "assistant" };
+        await this.process.main.message({ ...reply, stopReason: "stop" }, at);
+        return;
+      }
+      case "foreign": {
+        advance(model, event, at);
+        const job = model.jobs.at(-1);
+        if (job === undefined) return;
+        const session = this.sessionId(job.session);
+        const journal = this.disk.journal(this.disk.sessionFile(session), session);
+        const intent = "Running bash";
+        journal.add(
+          { message: { content: "Go on.", role: "user", timestamp: at }, type: "message" },
+          at
+        );
+        const call = { arguments: { command: "sleep 900" }, id: job.call, intent, name: "bash" };
+        const asked = { content: [{ ...call, type: "toolCall" }], role: "assistant" };
+        journal.add(
+          {
+            message: { ...asked, completedAt: at + 1, stopReason: "toolUse", timestamp: at + 1 },
+            type: "message",
+          },
+          at + 1
+        );
+        journal.add(
+          {
+            customType: "tool_execution_start",
+            data: {
+              intent,
+              startedAt: new Date(at + 1).toISOString(),
+              toolCallId: job.call,
+              toolName: "bash",
+            },
+            type: "custom",
+          },
+          at + 1
+        );
+        const details = { async: { jobId: job.id, state: "running", type: "bash" } };
+        const result = {
+          content: [{ text: "", type: "text" }],
+          details,
+          isError: false,
+          role: "toolResult",
+        };
+        journal.add(
+          {
+            message: { ...result, timestamp: at + 2, toolCallId: job.call, toolName: "bash" },
+            type: "message",
+          },
+          at + 2
+        );
+        const waiting = { content: [{ text: "Waiting.", type: "text" }], role: "assistant" };
+        const last = at + FOREIGN_WRITES;
+        journal.add(
+          {
+            message: { ...waiting, completedAt: last, stopReason: "stop", timestamp: last },
+            type: "message",
+          },
+          last
+        );
+        return;
+      }
+      case "reply": {
+        advance(model, event, at);
+        const main = this.process.main;
+        await main.hook("agent_start");
+        await main.message({ content: "Go on.", role: "user" }, at);
+        const attempt = {
+          content: [],
+          errorMessage: FAILED_REPLY,
+          role: "assistant",
+          stopReason: "error",
+          ...(event.retry === "held" && { heldByModelCallGuard: true }),
+        };
+        await main.message(attempt, at + 1);
+        const tried = main.journal().entries.at(-1);
+        if (event.retry === "held") main.journal().discardNewest(at + 2);
+        const done = {
+          content: [{ text: "Done.", type: "text" }],
+          role: "assistant",
+          stopReason: "stop",
+        };
+        await main.message(done, at + 3);
+        if (event.retry !== "held" && tried !== undefined) {
+          // The saga sets the stamp on the entry it holds, then appends its record of it.
+          const retryRecovery = {
+            attempt: 1,
+            kind: "auto-retry",
+            note: RETRY_NOTE,
+            recovery: "model",
+            status: event.retry,
+            ...(event.retry === "recovered" && { recoveredAt: new Date(at + 4).toISOString() }),
+          };
+          Object.assign(tried.message as object, { retryRecovery });
+          const patches = [{ entryId: tried.id, message: { retryRecovery } }];
+          main
+            .journal()
+            .add({ customType: "entry_patch", data: { patches }, type: "custom" }, at + 4);
+        }
+        await main.hook("agent_end", {
+          messages: [{ ...done, completedAt: at + 3, timestamp: at + 3 }],
+        });
         return;
       }
     }
@@ -1245,6 +1615,8 @@ class Trial {
         replayed.subagents,
         [...live.results],
         [...replayed.results],
+        live.notices,
+        replayed.notices,
       ]);
       if (now === previous) {
         this.#base = { frames, from, session: this.current };
@@ -1432,6 +1804,30 @@ function check(trial: Trial, views: { readonly live: View; readonly replayed: Vi
         flag(state === "running" ? 2 : 3, `task call reads ${result.status}`, agent.call, detail);
       }
     }
+    // (7) A reply's notice of how it ended is there where the release's terminal draws a line
+    // under the reply, in the terminal's words: the error of a reply it held and dropped, the
+    // note of a retry that recovered it, and none for an attempt a retry superseded.
+    for (const reply of model.replies) {
+      if (reply.session !== model.session) continue;
+      const id = `${NOTICE}a${reply.at}`;
+      const shown = view.notices.find((notice) => notice.id === id);
+      const want =
+        reply.retry === "superseded"
+          ? undefined
+          : reply.retry === "recovered"
+            ? `Oh My Pi: ${RETRY_NOTE}`
+            : `Oh My Pi: Error: ${FAILED_REPLY}`;
+      if (shown?.words !== want) {
+        const detail = `${name}: the ${reply.retry} reply at ${reply.at} shows ${shown?.words}, the terminal ${want}`;
+        flag(7, `${reply.retry} reply's notice`, id, detail);
+      }
+    }
+  }
+  // (7) Every notice reads alike live and on a replay: there or not, its words and its place.
+  const live = JSON.stringify(views.live.notices);
+  const replayed = JSON.stringify(views.replayed.notices);
+  if (live !== replayed) {
+    flag(7, "notice differs live and on replay", "notices", `live ${live}, replay ${replayed}`);
   }
   return found;
 }
@@ -1477,7 +1873,7 @@ async function trial(events: readonly Event[], storage: Storage): Promise<Outcom
     let at = BASE;
     await run.start(at);
     for (const [index, event] of events.entries()) {
-      at += event.idle ? 31_000 : 1_000;
+      at += event.long ? 301_000 : event.idle ? 31_000 : 1_000;
       if (!choices(run.model).some(([step]) => sameStep(step, event))) return "invalid";
       await run.drive(event, at);
       const now = new Set<string>();
@@ -1500,7 +1896,7 @@ async function trial(events: readonly Event[], storage: Storage): Promise<Outcom
 }
 
 function sameStep(step: Step, event: Event): boolean {
-  const { idle: _idle, skew: _skew, ...rest } = event;
+  const { idle: _idle, long: _long, skew: _skew, ...rest } = event;
   const keyed = (value: object) => JSON.stringify(value, Object.keys(value).sort());
   return keyed(step) === keyed(rest);
 }
@@ -1586,7 +1982,8 @@ async function shrink(
   }
   for (let index = 0; index < best.length; index += 1) {
     const update = best[index]?.k === "switch" ? [{ update: false }] : [];
-    for (const lighter of [{ idle: false }, { skew: 0 }, ...update]) {
+    const gaps = [{ idle: false, long: undefined }, { long: undefined }];
+    for (const lighter of [...gaps, { skew: 0 }, ...update]) {
       const event = best[index];
       if (event === undefined) continue;
       const candidate = best.map((each, place) =>
@@ -1603,11 +2000,15 @@ async function shrink(
 function describeEvents(events: readonly Event[]): string {
   return events
     .map((event, index) => {
-      const { idle, k, skew, ...rest } = event;
+      const { idle, k, long, skew, ...rest } = event;
       const args = Object.entries(rest)
         .map(([name, value]) => `${name}=${Array.isArray(value) ? value.join(",") : value}`)
         .join(" ");
-      const gap = idle ? " (31 s after the event before)" : "";
+      const gap = long
+        ? " (301 s after the event before)"
+        : idle
+          ? " (31 s after the event before)"
+          : "";
       const lag = skew > 0 ? ` (hooks ${skew} ms after its records)` : "";
       return `  ${index + 1}. ${k}${args ? ` ${args}` : ""}${gap}${lag}`;
     })
@@ -1630,7 +2031,7 @@ describe("Oh My Pi's subagent lifecycle, under generated interleavings", () => {
 });
 
 /** A fixed row's event: `step` with no idle gap and no hook lag, unless `timing` gives them. */
-function row(step: Step, timing: Partial<Pick<Event, "idle" | "skew">> = {}): Event {
+function row(step: Step, timing: Partial<Pick<Event, "idle" | "long" | "skew">> = {}): Event {
   return { idle: false, skew: 0, ...step, ...timing };
 }
 
@@ -1731,7 +2132,7 @@ const KEPT: readonly (readonly [string, readonly Event[]])[] = [
       row({ k: "reload" }),
       row({ agent: "B@a", k: "begin" }),
       row({ k: "bash", owner: "B@a" }),
-      row({ agent: "B@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "B@a", k: "end", pause: false, stop: "aborted" }),
     ],
   ],
   [
@@ -1825,7 +2226,7 @@ const BOUNDARY: readonly (readonly [string, readonly Event[]])[] = [
       row({ agent: "G@a", k: "launch" }),
       row({ agent: "G@a", k: "bind" }),
       row({ agent: "G@a", k: "begin" }),
-      row({ agent: "C@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "aborted" }),
       row({ agent: "G@a", k: "end", pause: false, stop: "aborted" }),
     ],
   ],
@@ -1848,6 +2249,694 @@ const BOUNDARY: readonly (readonly [string, readonly Event[]])[] = [
 
 describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a boundary end's rules", () => {
   for (const [name, events] of BOUNDARY) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** The sequences of a revived run's start: the record of the message that revived it dates it,
+ *  live and after a restart, though its hooks come later. */
+const REVIVED: readonly (readonly [string, readonly Event[]])[] = [true, false].map((clean) => [
+  `a revived run whose hooks come late starts at its message's record, live and after a ${clean ? "clean restart" : "crash"}`,
+  [
+    row({ foreground: false, k: "spawn", names: ["A"] }),
+    row({ agent: "A@a", k: "launch" }),
+    row({ agent: "A@a", k: "bind" }),
+    row({ agent: "A@a", k: "begin" }),
+    row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+    row({ agent: "A@a", k: "frame", status: "completed" }),
+    row({ agent: "A@a", k: "deliver" }),
+    row({ agent: "A@a", k: "park" }),
+    row({ agent: "A@a", k: "revive" }, { skew: 250 }),
+    row({ clean, k: "restart" }),
+  ],
+]);
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a revived run's start", () => {
+  for (const [name, events] of REVIVED) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** The shortest sequences the generator found breaking an invariant at e19658af, each kept. */
+const FOUND: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "an end frame of a child the release never launched keeps the end its job's cancel gave, the host back on the session",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "an end frame of a child the release never launched keeps the end its job's cancel gave, the host on the other session",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a clean exit ends a foreground child whose run never began at the exit",
+    [
+      row({ foreground: true, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ clean: true, k: "restart" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "an earlier process's job whose id a later process's job took moves to the newest record at each restart",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: false, k: "restart" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a child's wake turn starts at its prompt's record, live and on every replay",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "reload" }),
+      row({ agent: "A@a", k: "wake" }, { skew: 250 }),
+    ],
+  ],
+  [
+    "a child whose reply failed keeps that end after the host leaves the session and comes back",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "error" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a child's own background job that settles reads completed on its card",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "bash", owner: "A@a" }),
+      row({ k: "settle", job: "bg_1" }),
+    ],
+  ],
+  [
+    "a launched child's end frame that comes back on the session, its view lapsed, ends it at that frame, not at the switch's cut",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "a launched child's end frame while the host is on the other session, its view lapsed, ends it at that frame, not at the switch's cut",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a launched child's end frame that replaced the switch's cut keeps its time after a later take-up of the session",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "B@a", k: "frame", status: "aborted" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a child's own aborted end after the host came back replaces the switch's cut",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "B@a", k: "end", pause: false, stop: "aborted" }),
+    ],
+  ],
+  [
+    "a child's end frame that judged its completed run aborted keeps that judgment after the host leaves the session and comes back",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a grandchild never launched, which a switch's reap ended, keeps that end at a later take-up",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ k: "switch", update: false }),
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ k: "switch", update: false }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a child whose reply failed while its own child's job ran paused, and a clean exit ends it with that child",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: true, stop: "error" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a foreground child paused on its own child, whose turn a reload aborts, ends at its end frame, not at the reply that paused it",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: true, stop: "error" }),
+      row({ k: "reload" }),
+    ],
+  ],
+  [
+    "a child paused on its own job, which a switch cut, ends at its end frame after the host came back, not at the reply that paused it",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "bash", owner: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: true, stop: "stop" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "a foreground child paused on its own child, whose turn a switch aborts after the move came, reaps that child as its run ends, not at the move",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "B@a" }),
+      row({ agent: "B@a", k: "end", pause: true, stop: "stop" }),
+      row({ k: "switch", update: false }, { idle: true, skew: 250 }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "an earlier process's job whose id a later process's job took moves on to a child's later record at a later take-up",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: false, k: "restart" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ k: "switch", update: false }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "an earlier process's job a switch cut, whose id a later process's job took, moves on to a child's later record after a crash",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ clean: false, k: "restart" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a grandchild never launched that a switch's cut reaped is reaped at its parent's own aborted end, which replaced the cut",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ k: "switch", update: false }),
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a child whose end frame replaced a switch's cut, then parked, ends at its own exit after a clean restart",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "park" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a grandchild a wake run of its parent started runs on after the host leaves the session past its view's watch and comes back",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "reload" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a child's end frame that comes while the host is on the other session ends it there, though that session also had a child of its name a move cut",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@b", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ agent: "A@b", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a grandchild never launched below a child paused on it and parked keeps its end after a crash",
+    [
+      row({ foreground: true, k: "spawn", names: ["C"] }),
+      row({ k: "bash", owner: "Main" }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "C@a" }),
+      row({ agent: "C@a", k: "end", pause: true, stop: "error" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "park" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a grandchild a switch away left running keeps its end after a clean restart and the host's return",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "gspawn", name: "H", parent: "B@a" }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a grandchild a wake run of its parent started after the host came back runs on across another switch away and back",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "an earlier process's job a clean exit held keeps that end after a later crash",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: false, k: "restart" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a cut child's end frame that comes on the other session, which a move also cut a child of its name in, ends it at that frame back on its session",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a cut child's end frame that comes on the other session is the end the host's return shows, once",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "a grandchild never launched that its parent's aborted end reaped keeps that end after the host's view lapses",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a grandchild a switch's cut reaped ends at its own end frame that comes after the host's return",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "B@a" }),
+      row({ agent: "G@a", k: "launch" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "G@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "a wake run after a cut child's end frame keeps its start after a crash",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "B@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "B@a", k: "wake" }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a grandchild a foreground child paused on, reaped as a switch aborts that child, keeps that end after a clean restart",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "B@a" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ agent: "G@a", k: "launch" }),
+      row({ agent: "B@a", k: "end", pause: true, stop: "stop" }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ k: "switch", update: false }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a wake run after a cut child's end frame keeps its start after the host's view lapses",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "switch", update: false }),
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a job a move cut keeps the end a clean exit held after a later clean exit",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ k: "switch", update: false }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "switch", update: false }),
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a grandchild never launched that an abort whose hooks came late reaped keeps its parent's recorded end after the host's view lapses",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ k: "abort" }, { skew: 250 }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a grandchild's end frame on its parent's bus after the host's view of the session lapsed ends it at that frame back on the session",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "C@a" }),
+      row({ agent: "G@a", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@b", k: "launch" }),
+      row({ agent: "G@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it at e19658af", () => {
+  for (const [name, events] of FOUND) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+  test("a reply that stops normally or fails while the run's own work runs pauses the run, which no such reply ends", async () => {
+    const busy = [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "bash", owner: "A@a" }),
+    ];
+    const outcomes = [];
+    for (const stop of ["stop", "error"] as const) {
+      const ended = row({ agent: "A@a", k: "end", pause: false, stop });
+      outcomes.push(await trial([...busy, ended], "files"));
+    }
+    expect(outcomes).toEqual(["invalid", "invalid"]);
+  });
+});
+
+/** The shortest sequences the generator found breaking an invariant at 415eeb74 once it gave
+ *  another process's take-up, a late exit and a retried reply, each kept. */
+const SHAPES: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a job another process ran under the id of this process's job a move cut ends at that process's newest record as the host comes back, though the host's list still names the cut job",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ k: "switch", update: false }),
+      row({ k: "foreign" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "the jobs two other processes ran under one id each end at the newest record of the processes before as the host comes back",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ k: "foreign" }),
+      row({ k: "foreign" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a job another process ran keeps the end the host's return gave it once a job of this process takes its id",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "foreign" }),
+      row({ k: "switch", update: false }),
+      row({ k: "bash", owner: "Main" }),
+    ],
+  ],
+  [
+    "a child's own exit holds its end when the exit of the session its process recorded lands after the restart",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+    ],
+  ],
+  [
+    "an earlier process's job keeps the end its exit that landed late gave it after the next restart",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ clean: true, k: "restart", late: true }),
+    ],
+  ],
+  [
+    "an earlier process's job keeps the end its exit that landed late gave it, though the next process's exit is read first after a clean restart",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "an earlier process's job keeps the end its exit that landed late gave it after a later process's job took its id",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a revived child whose run failed after the host came back reads failed after a crash",
+    [
+      row({ foreground: true, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "C@a" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "park" }),
+      row({ agent: "C@a", k: "revive" }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "error" }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a launched grandchild a reload's abort of its foreground parent reaps ends at that parent's recorded end, though the hooks come late",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ agent: "G@a", k: "launch" }),
+      row({ k: "reload" }, { skew: 250 }),
+    ],
+  ],
+  [
+    "a child never launched keeps the end its process's exit that landed late gave it after a crash",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+  [
+    "a launched child keeps the end its process's exit that landed late gave it after the next restart",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ clean: true, k: "restart", late: true }),
+    ],
+  ],
+  [
+    "an attempt a retry recovered after a held reply was dropped shows the retry's note, live and on every replay",
+    [row({ k: "reply", retry: "held" }), row({ k: "reply", retry: "recovered" })],
+  ],
+  [
+    "an attempt a retry superseded after a held reply was dropped shows no notice, live and on every replay",
+    [row({ k: "reply", retry: "held" }), row({ k: "reply", retry: "superseded" })],
+  ],
+  [
+    "a background job that settles after a held reply was dropped ends completed",
+    [
+      row({ k: "reply", retry: "held" }),
+      row({ k: "bash", owner: "Main" }),
+      row({ job: "bg_1", k: "settle" }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another process, a late exit and a retried reply that broke it at 415eeb74", () => {
+  for (const [name, events] of SHAPES) {
     test(name, async () => {
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
     });

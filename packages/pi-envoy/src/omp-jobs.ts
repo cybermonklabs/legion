@@ -22,7 +22,7 @@ export const SESSION_EXIT = "session_exit";
 export const TOOL_EXECUTION_START = "tool_execution_start";
 
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
-const ASYNC_RESULT = "async-result";
+export const ASYNC_RESULT = "async-result";
 
 /** A background job's state, as Oh My Pi's job statuses give it: a cancelled job's run was cut,
  *  neither completed nor failed (`async/job-manager.ts:695-703`), as the release judges a run its
@@ -381,6 +381,8 @@ export interface RunsNoted {
   readonly ended: boolean;
   /** Whether that end was its binding's stop, which an end frame may judge later. */
   readonly stopped: boolean;
+  /** When the last of those started then. */
+  readonly start?: number;
 }
 
 /**
@@ -391,7 +393,9 @@ export interface RunsNoted {
  * (`task/executor.ts:5417`, `:5456` and `:5461`), and a later run ends none; and an end frame's
  * judgment that a run its `agent_end` ended `completed` failed or was cut, keeping that end's
  * time. A start only a frame reported moves no start the child's own session gave before while
- * the work reads it running, the frame coming late. What the work holds of the runs now.
+ * the work reads it running, the frame coming late. A later run's start that the record of its
+ * turn's first message moved while it runs moves in the work too. What the work holds of the
+ * runs now.
  */
 export function noteRuns<T>(
   work: AgentWork<T>,
@@ -403,8 +407,9 @@ export function noteRuns<T>(
   for (const run of runs) {
     if (run.index < noted.runs - 1) continue;
     const fresh = run.index >= noted.runs;
-    if (fresh && run.start !== undefined && (run.current || run.end !== undefined)) {
-      if (run.source === "frame" && !workEnded(work, id)) {
+    const moved = !fresh && run.start !== noted.start && !workEnded(work, id);
+    if ((fresh || moved) && run.start !== undefined && (run.current || run.end !== undefined)) {
+      if (fresh && run.source === "frame" && !workEnded(work, id)) {
         work.running(id, run.start);
         work.dated(id, run.start);
       } else {
@@ -422,6 +427,7 @@ export function noteRuns<T>(
   return {
     ended: last?.end !== undefined,
     runs: last === undefined ? 0 : last.index + 1,
+    ...(last?.start !== undefined && { start: last.start }),
     stopped: last?.stopped === true,
   };
 }
@@ -539,32 +545,40 @@ function noteSnapshots<T extends ChildTimes>(
 /** The jobs the host lists when it takes a session up, which are the process's own, of each
  *  session it served under its one agent (its owner filter, `asyncJobSnapshot` in
  *  `session/async-job-views.ts:32-44` at the pinned release): a job a move away from another
- *  session cut was that session's, so it is none of this one's (`cutOf`). Each piece of work with
- *  no end they list takes the state they list it in, an end its `async-result` message has not
- *  recorded yet included, dated by the list where the job has no end time yet, and a cancelled
- *  one by the cut of the move that cancelled it, which comes before its run settles
- *  (`async/job-manager.ts:695-703`, then `:589`); and the work they leave out that no event of the
- *  serving process saw start ends with all the work below it (`AgentWork.takeUp`). */
+ *  session cut was that session's, so it is none of this one's (`cutOf`), and one a move away from
+ *  this session cut ran no later than that cut, so it is none of the work that took its id after
+ *  it, another process's job the runtime numbered alike (`AgentWork.jobStarted`). Each piece of
+ *  work with no end they list takes the state they list it in, an end its `async-result` message
+ *  has not recorded yet included, dated by the list where the job has no end time yet, and a
+ *  cancelled one by the cut of the move that cancelled it, which comes before its run settles
+ *  (`async/job-manager.ts:695-703`, then `:589`); a child's cancelled job ends the child as a cut
+ *  does, an end of its own that its records give replacing it, since the host cancels the job of
+ *  a run that already ended too; and the work they leave out that no event of the serving process
+ *  saw start ends with all the work below it (`AgentWork.takeUp`). */
 function noteListed<T extends ChildTimes>(
   work: AgentWork<T>,
   record: Extract<WorkRecord, { readonly kind: "listed" }>,
   keeper: ChildKeeper<T>
 ): void {
   const { at, cutOf, owned } = record;
-  const jobs = record.jobs.filter((job) => cutOf?.(job.id, job.startTime)?.here !== false);
+  const jobs = record.jobs.filter((job) => {
+    const cut = cutOf?.(job.id, job.startTime);
+    const holder = work.state(job.agentId ?? job.id)?.startedAt;
+    return cut === undefined || (cut.here && (holder === undefined || holder <= cut.at));
+  });
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
     if (job === undefined) continue;
     const state = jobStateIn(job.status);
     const child = work.facts(id);
+    const cut = job.status === "cancelled" ? cutOf?.(job.id, job.startTime) : undefined;
+    const settledAt = cut?.at ?? (isTime(job.endTime) ? job.endTime : at);
     if (state === "running") {
       if (child !== undefined) noteRunning(work, keeper, id, child.since, false);
+    } else if (job.status === "cancelled" && job.agentId !== undefined) {
+      if (recordGives(keeper, id, true)) work.processGone(settledAt, id);
     } else if (state !== undefined) {
-      const cut = job.status === "cancelled" ? cutOf?.(job.id, job.startTime) : undefined;
-      noteEnd(work, keeper, id, state, {
-        child: job.agentId !== undefined,
-        settledAt: cut?.at ?? (isTime(job.endTime) ? job.endTime : at),
-      });
+      noteEnd(work, keeper, id, state, { child: job.agentId !== undefined, settledAt });
     }
     if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
   }
@@ -709,6 +723,10 @@ export class BranchCalls<T extends ChildTimes> {
   readonly #scope: readonly string[] | undefined;
   readonly #calls: CallRecord[] = [];
   readonly #byId = new Map<string, CallRecord>();
+  /** The background jobs a child's own calls started that no record of its session delivered
+   *  yet, by id, a child's job by the child's: while one runs, a reply that stops normally or
+   *  fails pauses the run (`#replied`). */
+  readonly #undelivered = new Set<string>();
 
   constructor(work: AgentWork<T>, keeper: ChildKeeper<T>, scope?: readonly string[]) {
     this.#work = work;
@@ -770,7 +788,10 @@ export class BranchCalls<T extends ChildTimes> {
   /** Gives the work a child's own session's newest record (`AgentWork.replied`): a reply that
    *  ended a turn, by its stop and the time the release stamped at its end
    *  (`session/agent-session.ts:7161-7163`), else none. A reply that stopped normally with calls
-   *  goes on to run them (`packages/agent/src/agent-loop.ts:2527-2529`), so it ended no turn. */
+   *  goes on to run them (`packages/agent/src/agent-loop.ts:2527-2529`), so it ended no turn; one
+   *  that stopped normally or failed while a job the child's calls started had not been delivered
+   *  paused the run (`AgentWork.paused`), as the release goes on from it once the job's
+   *  `async-result` is in (`session/agent-session.ts:5344-5358`, `:8876-8888`). */
   #replied(entry: Record<string, unknown> | undefined, at: number | undefined): void {
     const child = this.#scope?.at(-1);
     if (child === undefined) return;
@@ -783,10 +804,49 @@ export class BranchCalls<T extends ChildTimes> {
       stop !== undefined && Object.hasOwn(REPLY_ENDS, stop) && !(stop === "stop" && calls);
     const state = turnEnd && stop !== undefined ? REPLY_ENDS[stop] : undefined;
     const ended = isTime(message?.completedAt) ? message.completedAt : at;
+    if (state !== undefined && state !== "incomplete" && ended !== undefined) {
+      // A job that ended before the reply, as the end of the run before reaps it, ran no longer
+      // then, though no record delivered it.
+      const waits = [...this.#undelivered].some(
+        (id) => (this.#work.state(id)?.endedAt ?? Number.POSITIVE_INFINITY) >= ended
+      );
+      if (waits) this.#work.paused(child, ended);
+    }
     this.#work.replied(
       child,
       state === undefined || ended === undefined ? undefined : { at: ended, state }
     );
+  }
+
+  /** Keeps which background jobs a child's own calls started that no record of its session
+   *  delivered (`#undelivered`): the job a call's result names while it runs, and each child a
+   *  background `task` call's result names, until a job snapshot or a result lists its end. */
+  #track(record: JobRecord): void {
+    if (this.#scope === undefined || record.kind === "exit") return;
+    const details = record.kind === "call" ? fields(record.details) : undefined;
+    const snapshots =
+      record.kind === "jobs" ? record.jobs : record.toolName === "wait" ? details?.jobs : undefined;
+    for (const item of Array.isArray(snapshots) ? snapshots : []) {
+      const job = fields(item);
+      if (job === undefined || jobStateIn(job.status) === "running") continue;
+      for (const id of [job.jobId, job.agentId, job.id]) {
+        if (typeof id === "string") this.#undelivered.delete(id);
+      }
+    }
+    if (record.kind !== "call") return;
+    const named = namedJob(record.details);
+    if (named === undefined) return;
+    const ids = [named.job];
+    if (record.toolName === "task") {
+      for (const item of Array.isArray(details?.progress) ? details.progress : []) {
+        const id = text(fields(item)?.id);
+        if (id !== undefined) ids.push(id);
+      }
+    }
+    for (const id of ids) {
+      if (named.state === "running") this.#undelivered.add(id);
+      else this.#undelivered.delete(id);
+    }
   }
 
   /** A call's result the session's binding heard end before the branch holds it: added as the
@@ -809,6 +869,7 @@ export class BranchCalls<T extends ChildTimes> {
    *  `heard` end or the branch's own. */
   #note(record: JobRecord, heard: boolean): void {
     noteWork(this.#work, record, this.#keeper, this.#scope);
+    this.#track(record);
     if (record.kind !== "call") return;
     this.#call(record.toolCallId).returned = {
       at: record.at,

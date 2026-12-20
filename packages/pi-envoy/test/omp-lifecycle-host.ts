@@ -51,10 +51,14 @@ export function clockAt(at: number): void {
 /** One session's records as the release appends them to its file: the header with the time the
  *  session was made (`session/session-manager.ts:5867-5877`), written with its first entry, since
  *  a new session's file is written only once it holds one (`#fileIsCurrent`, `:5894`), then each
- *  entry, its parent the one before it. Each line also goes to `write`, as a storage of rows
- *  takes it. */
+ *  entry, its parent the one before it on the active branch (`entries`). Each line also goes to
+ *  `write`, as a storage of rows takes it. */
 export class Journal {
+  /** The active branch, root first. */
   readonly entries: Entry[] = [];
+  /** Every entry of the file, in the order written, those off the active branch included
+   *  (`getEntries`). */
+  readonly all: Entry[] = [];
   /** The file's lines, the header first. */
   readonly lines: string[] = [];
   #madeAt: number | undefined;
@@ -77,19 +81,50 @@ export class Journal {
     return { id: this.session, timestamp: new Date(this.#madeAt).toISOString(), type: "session" };
   }
 
+  /** Any entry of the file by its id, one off the active branch included (`getEntry`). */
+  entry(id: string): Entry | undefined {
+    return this.all.find((each) => each.id === id);
+  }
+
   add(fields: Fields, at: number): Entry {
+    const entry = this.#written(fields, at, this.entries.at(-1)?.id ?? null);
+    this.entries.push(entry);
+    return entry;
+  }
+
+  /** An entry another process appended after this one took the session up, whose parent
+   *  `parentId` that process wrote: the release keeps it as a side branch, the leaf staying this
+   *  process's (`#adoptForeignEntries`, `session/session-manager.ts:3500-3546`), so it is in the
+   *  file and found by id, on no branch the host gives. */
+  aside(fields: Fields, at: number, parentId: string | null): Entry {
+    return this.#written(fields, at, parentId);
+  }
+
+  /** The release takes the branch's newest entry, a reply, off the branch as it retries its turn
+   *  on another route: an empty `branch_summary` from the reply's parent, written at `at`, names
+   *  it, and the entry stays in the file (`discardEntryDurably`,
+   *  `session/session-manager.ts:11434-11457`; its marker `branchWithSummary`, `:11501-11518`). */
+  discardNewest(at: number): void {
+    const dropped = this.entries.pop();
+    if (dropped === undefined) return;
+    const fromId = this.entries.at(-1)?.id ?? null;
+    const details = { discardedEntryId: dropped.id, kind: "discarded-entry-branch" };
+    this.add({ details, fromId, summary: "", type: "branch_summary" }, at);
+  }
+
+  #written(fields: Fields, at: number, parentId: string | null): Entry {
     if (this.lines.length === 0) {
       const made = new Date(this.#madeAt ?? at).toISOString();
       this.#line(JSON.stringify({ id: this.session, timestamp: made, type: "session" }));
     }
     const entry: Entry = {
       ...fields,
-      id: `${path.basename(this.file, ".jsonl")}-${this.entries.length + 1}`,
-      parentId: this.entries.at(-1)?.id ?? null,
+      id: `${path.basename(this.file, ".jsonl")}-${this.all.length + 1}`,
+      parentId,
       timestamp: new Date(at).toISOString(),
     };
     this.#line(JSON.stringify(entry));
-    this.entries.push(entry);
+    this.all.push(entry);
     return entry;
   }
 
@@ -174,13 +209,22 @@ export function listedJob(
   };
 }
 
+/** How long the host's list keeps a settled job, from its settle on (`DEFAULT_RETENTION_MS`,
+ *  `async/job-manager.ts:13`, its eviction armed as the job settles, `:616`). */
+const RETENTION_MS = 5 * 60 * 1000;
+
 /** A binding's own jobs, its context's `getAsyncJobSnapshot` (owner-filtered,
  *  `session/async-job-views.ts:32-44`). */
 export class JobList {
   running: AsyncJob[] = [];
   recent: AsyncJob[] = [];
 
+  /** The list on the clock its caller set: a job settled longer than the retention ago is gone. */
   snapshot(): AsyncJobSnapshot {
+    const now = Date.now();
+    this.recent = this.recent.filter(
+      (job) => job.endTime === undefined || now - job.endTime < RETENTION_MS
+    );
     return {
       delivery: { delivering: false, pendingJobIds: [], queued: 0 },
       recent: this.recent,
@@ -380,10 +424,10 @@ export class OmpProcess {
       () => context,
       () => journal()
     );
-    // The release's session manager reads an entry and the leaf too, which the stand-in host's
-    // context type leaves out.
+    // The release's session manager reads any entry, one off the branch included, and the leaf
+    // too, which the stand-in host's context type leaves out.
     const leaf = {
-      getEntry: (id: string) => read().find((each) => each.id === id),
+      getEntry: (id: string) => journal().entry(id),
       getLeafId: () => read().at(-1)?.id ?? null,
     };
     const context: SessionContext = {
@@ -395,7 +439,7 @@ export class OmpProcess {
         ...disk.stored,
         ...leaf,
         getBranch: read,
-        getEntries: read,
+        getEntries: () => journal().all,
         getSessionFile: () => disk.sessionFile(current()),
         getSessionId: () => current(),
       },

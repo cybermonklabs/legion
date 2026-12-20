@@ -752,12 +752,22 @@ function readEntry(
   }
 }
 
+/** The entry the release took off the branch at `raw`, where `raw` is the marker it writes for
+ *  that: an empty `branch_summary` from that entry's own parent whose `details` name it
+ *  (`discardEntryDurably`, `session/session-manager.ts:11434-11457`, its marker
+ *  `branchWithSummary`, `:11501-11518`, at the pinned tag). */
+export function discardedEntryId(raw: unknown): string | undefined {
+  const entry = fields(raw);
+  const details = fields(entry?.details);
+  return entry?.type === "branch_summary" && details?.kind === DISCARDED_ENTRY_MARKER
+    ? text(details.discardedEntryId)
+    : undefined;
+}
+
 /**
  * The failed reply Oh My Pi took off the branch at `entry`, where `entry` is the marker it writes
- * for that: an empty `branch_summary` from the reply's own parent whose `details` name the reply's
- * entry, which stays in the session's storage (`discardEntryDurably`,
- * `session/session-manager.ts:11434-11457`, its marker `branchWithSummary`, `:11501-11518`, at the
- * pinned tag). The release does so to a held call it retries on another route (`#dropRefusedTurn`,
+ * for that (`discardedEntryId`), and the reply's entry stays in the session's storage. The release
+ * does so to a held call it retries on another route (`#dropRefusedTurn`,
  * `session/turn-recovery.ts:3270-3301`), sends no event of it, and its terminal keeps the reply
  * and its `Error:` line in the session that ran it: the line, pinned in a banner at the reply's
  * end, goes back inline as the retry starts, and the retry takes out only the calls' synthetic
@@ -768,9 +778,7 @@ function droppedReply(
   entry: Record<string, unknown>,
   entryOf: ((id: string) => unknown) | undefined
 ): unknown {
-  const details = fields(entry.details);
-  if (entry.type !== "branch_summary" || details?.kind !== DISCARDED_ENTRY_MARKER) return undefined;
-  const id = text(details.discardedEntryId);
+  const id = discardedEntryId(entry);
   const dropped = id === undefined ? undefined : readEntry(entryOf, id);
   if (dropped?.type !== "message" || dropped.parentId !== entry.parentId) return undefined;
   return failedReplyEvent(dropped.message) === undefined ? undefined : dropped.message;

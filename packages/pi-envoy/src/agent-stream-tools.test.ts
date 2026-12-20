@@ -106,6 +106,7 @@ function session(
     live: {
       confirmed: () => undefined,
       cutOf: () => undefined,
+      earlierEnd: () => undefined,
       openedAt: () => undefined,
       entries: () => undefined,
       entry: () => undefined,

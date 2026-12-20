@@ -36,19 +36,20 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp) and
-# `test:delivery-omp` (bun_test_delivery_omp). Each lane's `before` holds the script to those
-# three, so a command the script gains fails here rather than running in no target. One `bun test`
-# of every file ran its rows one after another for about 600 s on four CPUs of its own, and past
-# its 900 s timeout beside other targets; the files that run the pinned Oh My Pi take nearly all
-# of that, so each lane runs a part of them in a process of its own.
+# The package's `test` script is four `bun run`s, and each is a lane of this file, so Bazel's JUnit
+# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp),
+# `test:delivery-omp` (bun_test_delivery_omp) and `test:lifecycle-model`
+# (bun_test_lifecycle_model). Each lane's `before` holds the script to those four, so a command the
+# script gains fails here rather than running in no target. One `bun test` of every file ran its
+# rows one after another for about 600 s on four CPUs of its own, and past its 900 s timeout beside
+# other targets; the files that run the pinned Oh My Pi take nearly all of that, so each lane runs
+# a part of them in a process of its own.
 # @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so each lane's copy holds it (API_GENERATED).
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
-    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
+    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp && bun run test:lifecycle-model",
 )
 
 # What each lane reads beside its test files. The retention regression's real role takeover
@@ -77,6 +78,9 @@ _DELIVERY_OMP = [
     "extensions/tmux-place-omp.test.ts",
 ]
 
+# The lifecycle model's generated test, which `test:main` ignores too.
+_LIFECYCLE_MODEL = ["extensions/agent-stream-lifecycle-model.test.ts"]
+
 # Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
 # Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
 # under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
@@ -88,10 +92,10 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ANSWERS_OMP + _DELIVERY_OMP,
+        exclude = _ANSWERS_OMP + _DELIVERY_OMP + _LIFECYCLE_MODEL,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _LIFECYCLE_MODEL + _PACKS,
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
     overlay = API_GENERATED,
@@ -138,6 +142,24 @@ bun_test(
     tools = [
         "omp",
         "tmux",
+    ],
+)
+
+# Job test-x86_64: `bun run test:lifecycle-model`, the lifecycle model's generated test: 600
+# sequences from its fixed seed, each run in a stand-in Oh My Pi process. A run took 52 s with a
+# peak resident size of 862 MiB in an issue pod, so Bazel reserves 1 GiB of the runner's memory
+# while it runs.
+bun_test(
+    name = "bun_test_lifecycle_model",
+    size = "medium",
+    srcs = _LIFECYCLE_MODEL,
+    before = _SAME_TEST_SCRIPT,
+    data = _SUITE_DATA,
+    overlay = API_GENERATED,
+    script = "test:lifecycle-model",
+    tags = [
+        "resources:memory:1024",
+        "x86_64",
     ],
 )
 

@@ -63,6 +63,9 @@ export interface Work {
   /** Its own session's last record, where that is a reply that ended a turn (`AgentWork.replied`):
    *  when, and how it stopped. */
   lastReply?: { readonly at: number; readonly state: AgentWorkEnd } | undefined;
+  /** When the newest reply of its own that paused its run was dated (`AgentWork.paused`): no reply
+   *  dated then or before ended a run. */
+  paused?: number;
 }
 
 /** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
@@ -85,12 +88,15 @@ export function ownedEnd(end: AgentWorkEnd): AgentWorkEnd {
 /** Whether `end` may end `work`: work with no end, or work that ended `incomplete` with no record
  *  of how (the end of a process or a take-up, a cut, or a failed child's), which a recorded end
  *  replaces, and for a child an end of its own of any kind, that boundary saying nothing of how its
- *  run ended. A stop a record says (`incomplete` by `ended`) is final as any recorded end is. */
-export function ends(work: Work, end: AgentWorkEnd): boolean {
-  return (
-    !agentStreamSubagentEnded(work.state) ||
-    (work.state === "incomplete" && !work.recorded && (end !== "incomplete" || work.child))
-  );
+ *  run ended. A child that boundary ended before it ran, with no start and no session of its own,
+ *  had no run for an end of its own to tell of, as a job the host cancelled before its launch has
+ *  none, unless the event that ends it says a run of it started (`ran`). A stop a record says
+ *  (`incomplete` by `ended`) is final as any recorded end is. */
+export function ends(work: Work, end: AgentWorkEnd, ran = false): boolean {
+  if (!agentStreamSubagentEnded(work.state)) return true;
+  if (work.state !== "incomplete" || work.recorded) return false;
+  if (work.child) return ran || work.startedAt !== undefined || work.openedAt !== undefined;
+  return end !== "incomplete";
 }
 
 export function stateOf(work: Work): AgentWorkState {
@@ -114,12 +120,21 @@ export function keepLater(
   work.later = { at, state, ...(message !== undefined && { message }) };
 }
 
-/** When the run of `work` that an end dated `at` ends ended, by the child's own records: at its
- *  last reply that ended a turn where that reply lies in that run, at or after the run's start and
- *  at or before `at`, since a run ends with that reply, as its `agent_end` dates it live; else, and
- *  for a job, at `at`. */
-export function ownEnd(work: Work, at: number | undefined): number | undefined {
+/** The child's last reply that ended a turn, where none of its runtime's events said that reply
+ *  paused its run (`Work.paused`). */
+export function endingReply(work: Work): Work["lastReply"] {
   const reply = work.lastReply;
+  return reply === undefined || reply.at <= (work.paused ?? Number.NEGATIVE_INFINITY)
+    ? undefined
+    : reply;
+}
+
+/** When the run of `work` that an end dated `at` ends ended, by the child's own records: at its
+ *  last reply that ended a turn (`endingReply`) where that reply lies in that run, at or after the
+ *  run's start and at or before `at`, since a run ends with that reply, as its `agent_end` dates
+ *  it live; else, and for a job, at `at`. */
+export function ownEnd(work: Work, at: number | undefined): number | undefined {
+  const reply = endingReply(work);
   if (!work.child || reply === undefined || at === undefined) return at;
   return reply.at <= at && reply.at >= (work.startedAt ?? Number.NEGATIVE_INFINITY) ? reply.at : at;
 }

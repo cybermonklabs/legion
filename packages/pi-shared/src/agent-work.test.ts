@@ -977,6 +977,22 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect(work.state("wait")?.startedAt).toBe(5);
   });
 
+  test("a run an event starts takes its child's own session's first record as its start where that record was read, before the event or after it, but for a later run", () => {
+    const work = new AgentWork<Facts>();
+    for (const id of ["before", "after", "later"]) {
+      work.child(id, id, () => ({ title: id }), { at: 1, state: "pending" });
+    }
+    work.opened("before", 4);
+    work.restarted("before", 6);
+    work.restarted("after", 6);
+    work.opened("after", 4);
+    work.opened("later", 4);
+    work.restarted("later", 6);
+    work.ended("later", { at: 7, state: "completed" });
+    work.restarted("later", 9);
+    expect(["before", "after", "later"].map((id) => work.state(id)?.startedAt)).toEqual([4, 4, 9]);
+  });
+
   test("a take-up ends the missing work the serving process never saw start, and the work below it read then or later, and leaves the work it saw start and a listed child's descendants", () => {
     const work = new AgentWork<Facts>();
     work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
@@ -1281,7 +1297,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect(work.state("late")).toEqual({ startedAt: 5, state: "incomplete" });
   });
 
-  test("a cut ends a child with no end as the end of its process does, with the work below it, and the child's own end, an aborted one too, replaces that end, which no later cut, take-up or exit moves", () => {
+  test("a cut ends a child with no end as the end of its process does, with the work below it, and the child's own end, an aborted one too, replaces that end, which no later cut, take-up or exit moves, and reaps that work then", () => {
     const work = new AgentWork<Facts>();
     work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
     work.jobStarted("job", "J", { at: 2, scope: ["kid"] });
@@ -1298,7 +1314,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
         { endedAt: 10, startedAt: 2, state: "incomplete" },
       ],
       { endedAt: 12, startedAt: 1, state: "incomplete" },
-      { endedAt: 10, startedAt: 2, state: "incomplete" },
+      { endedAt: 12, startedAt: 2, state: "incomplete" },
     ]);
   });
 

@@ -681,6 +681,11 @@ and the delivery lane starts a NATS server of its own (the `nats` service) and r
 for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
 lanes on another machine.
 
+The lifecycle model's generated test (`extensions/agent-stream-lifecycle-model.test.ts`) runs in a
+process of its own too, `bun run test:lifecycle-model` (`//packages/pi-envoy:bun_test_lifecycle_model`):
+600 sequences from its fixed seed, about a minute and under 1 GiB.
+`LIFECYCLE_SEED` and `LIFECYCLE_RUNS` run another seed or more sequences, a run kept to a pod, not CI.
+
 ## Published package
 
 Released installs come from npm as `@sjawhar/pi-envoy`:

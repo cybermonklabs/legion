@@ -132,6 +132,9 @@ interface Child extends ChildTimes {
   readAgain?: boolean;
   /** What the work holds of the runs this process's events gave it (`noteRuns`). */
   applied?: RunsNoted;
+  /** Whether the work took the end this process's events gave its last run in an earlier serving
+   *  (`#applyEarlierEnd`). */
+  earlierEnd?: boolean;
 }
 
 /** What a session's adapter needs of its host to mint and answer cursors. */
@@ -305,19 +308,7 @@ export class OmpAgentStreamTools {
       this.#noteProgress(toolCallId, toolName, partialResult, at);
     }
     for (const at of this.#exits.restore(branch)) this.#work.lateExit(at, this.#host.live.owned);
-    if (jobs !== undefined) {
-      noteWork(
-        this.#work,
-        {
-          at: Date.now(),
-          cutOf: this.#host.live.cutOf,
-          jobs,
-          kind: "listed",
-          owned: this.#host.live.owned,
-        },
-        this.#sessionKeeper
-      );
-    }
+    if (jobs !== undefined) this.#takeUp(jobs);
     this.#stopped = false;
     this.#syncWatches();
     this.#moved.clear();
@@ -328,6 +319,28 @@ export class OmpAgentStreamTools {
       openTaskCalls(branch.slice(liveStart))
     );
     this.#exits.read();
+  }
+
+  /** The host moved back to the session while its records were kept, which takes the session up
+   *  as a restore does: the records it gained while the host was away count as an earlier
+   *  process's where they lie in no serving of this one (`entry`), and the host's `jobs` end each
+   *  piece of work no event of the current serving saw start that they leave out. */
+  takeUp(jobs: readonly OmpJob[]): void {
+    this.#takeUp(jobs);
+    this.#stopped = false;
+    this.#syncWatches();
+  }
+
+  /** The host's `jobs` at a take-up (`noteListed`). */
+  #takeUp(jobs: readonly OmpJob[]): void {
+    const listed = {
+      at: Date.now(),
+      cutOf: this.#host.live.cutOf,
+      jobs,
+      kind: "listed",
+      owned: this.#host.live.owned,
+    } as const;
+    noteWork(this.#work, listed, this.#sessionKeeper);
   }
 
   /**
@@ -384,9 +397,14 @@ export class OmpAgentStreamTools {
     })();
   }
 
-  /** One journal entry the session appended after those read: a time to read the session's stored
-   *  transcript again for an exit an earlier process appended off the branch (`StoredExits`). */
+  /** One journal entry the session appended after those read: a record of its time, as a restore
+   *  reads each, which counts only where it lies in no serving of this process
+   *  (`AgentWork.recorded`), one another process wrote while the host was away; and a time to read
+   *  the session's stored transcript again for an exit an earlier process appended off the branch
+   *  (`StoredExits`). */
   entry(raw: unknown): void {
+    const at = entryTime(raw);
+    if (at !== undefined) this.#work.recorded(at);
     this.#noteCall(raw);
     this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
@@ -709,14 +727,33 @@ export class OmpAgentStreamTools {
   /** Gives the work each start and end of a kept child's runs that this process's events gave
    *  and the work does not hold yet (`noteRuns`), then the newest live progress of each of the
    *  child's own `task` calls, which its session keeps no entry of, names the children it starts
-   *  under the child's scope. */
+   *  under the child's scope; for a child the current serving's facts do not hold, the end its
+   *  last run had in an earlier serving (`#applyEarlierEnd`). */
   #applyLive(): void {
     for (const { id, facts: child } of this.#work.children()) {
       const runs = this.#host.live.runs(id);
+      if (runs === undefined) this.#applyEarlierEnd(id, child);
       if (runs === undefined || runs.length === 0) continue;
       child.applied = noteRuns(this.#work, id, runs, child.applied);
       this.#applyProgress(id, child);
     }
+  }
+
+  /** Gives the work, once it takes it, what this process's events gave the last run of the child
+   *  `id` in an earlier serving of the session (`OmpLiveSource.earlierEnd`): no record need hold
+   *  it, so a take-up of the session reads the move's cut or the child's own records in its
+   *  place. A later run's start keeps its time where the records read it as part of the run
+   *  before, whose end they do not hold; an end of its own replaces a cut's, and its judgment a
+   *  completed one's. */
+  #applyEarlierEnd(id: string, child: Child): void {
+    const earlier = child.earlierEnd === true ? undefined : this.#host.live.earlierEnd(id);
+    if (earlier === undefined) return;
+    if (earlier.start !== undefined) this.#work.laterStart(id, earlier.start);
+    const { end } = earlier;
+    if (end === undefined) return;
+    const ended = this.#work.ended(id, { ...end, ran: earlier.ran });
+    const judged = end.state !== "completed" && this.#work.endJudged(id, end.state, end.at);
+    child.earlierEnd = ended || judged;
   }
 
   /** Gives the work the newest live progress of each of the child `id`'s own `task` calls, under
@@ -958,7 +995,9 @@ export class OmpAgentStreamTools {
             this.#childKeeper(id, child),
             calls.openTasks()
           );
-        } else if (child.readAgain && this.#following.has(child)) {
+        } else if (child.readAgain && (current() || this.#following.has(child))) {
+          // A change during a read that failed, as a read of a file not yet written does, reads
+          // again, though the child's end has let go of its watch.
           this.#readCalls(id, child, true);
         }
       }

@@ -340,6 +340,7 @@ import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
   DISPATCH_FIRST_ENTRY,
+  discardedEntryId,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
@@ -1452,7 +1453,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
     // the cut is read (`liveContext`).
     const live = liveContext(branch);
-    refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
+    const rebuilt = refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
+    if (move === "switch" && !rebuilt) takeUpKeptStream(sessionID, context);
     bindStreamRuntimeContext(context);
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
@@ -4644,6 +4646,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     publishAgentStreamTools(session);
   };
 
+  /** Follows the branch of `session` on from the ring's position, rebuilding the ring where the
+   *  branch moved or was reset. Whether it rebuilt it. */
   const refreshAgentStreamBranch = (
     session: string,
     context: SessionContext,
@@ -4653,18 +4657,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       readonly entries: readonly unknown[];
     },
     navigated = false
-  ): void => {
-    if (session === "") return;
+  ): boolean => {
+    if (session === "") return false;
     const manager = context.sessionManager;
     const previous = restoredAgentStreams.get(session);
-    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) return;
+    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) {
+      return false;
+    }
     const decision = transcriptBranchDecision(manager, previous, known?.branch, navigated);
-    if (decision === undefined) return;
+    if (decision === undefined) return false;
     if (decision.kind === "continued") {
       if (previous !== undefined) previous.leaf = decision.leaf;
-    } else {
-      restoreAgentStream(session, context, decision, known);
+      return false;
     }
+    restoreAgentStream(session, context, decision, known);
+    return true;
+  };
+
+  /** The host moved back to `session` while a viewer kept its ring, which takes it up as a restore
+   *  does (`OmpAgentStreamTools.takeUp`): what the session gained while the host was away is read
+   *  first, another process's records among them, as the release loads the session's file anew on
+   *  the move (`session/session-manager.ts:6624`). */
+  const takeUpKeptStream = (session: string, context: SessionContext): void => {
+    const ring = agentStreams.get(session);
+    const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
+    const snapshot = context.getAsyncJobSnapshot?.();
+    if (tools === undefined || snapshot === undefined || snapshot === null) return;
+    recordStreamBranchEvents(session, context);
+    tools.takeUp([...snapshot.running, ...snapshot.recent]);
+    publishAgentStreamTools(session);
   };
 
   /** Read new records in journal order. A branch move or reset replaces the conversation;
@@ -4685,10 +4706,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const branch = readBranch();
       const tip = transcriptEntryId(branch.at(-1));
       if (tip === previous) return;
-      const from =
+      const read =
         previous === undefined
           ? -1
           : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+      // The release takes a reply it retries off the branch after this reader may have read it,
+      // with a marker from the reply's parent (`discardedEntryId`): the reader goes on from that
+      // parent, the marker drawing the reply where it was.
+      const dropped =
+        read === -1 && previous !== undefined
+          ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
+          : -1;
+      const from = dropped === -1 ? read : dropped - 1;
       let replace = previous !== undefined && from === -1;
       for (let index = from + 1; !replace && index < branch.length; index += 1) {
         const entry = branch[index];
@@ -5722,18 +5751,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tools = agentStreamTools.get(ring);
     return tools === undefined ? undefined : { ring, session: host, tools };
   };
-  /** The host left `session` with `/new`, `/resume` or a branch, whose first hook came at `at`,
-   *  which cancels every job the session owns (`OmpAgentStreamTools.cancelled`). */
-  const cancelSessionWork = ({ at, left: session }: OmpLiveLeft): void => {
+  /** The host left a session with `/new`, `/resume` or a branch (`left`), whose first hook came at
+   *  `left.at`, which cancels every job the session owns (`OmpAgentStreamTools.cancelled`). */
+  const cancelSessionWork = (left: OmpLiveLeft): void => {
     const snapshot = activeSessionContext?.getAsyncJobSnapshot?.();
-    if (snapshot != null) {
-      liveFacts.cut(session, at, [...snapshot.running, ...snapshot.recent]);
-    }
-    const ring = agentStreams.get(session);
+    if (snapshot != null) liveFacts.cut(left, [...snapshot.running, ...snapshot.recent]);
+    const ring = agentStreams.get(left.left);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     if (tools === undefined) return;
-    tools.cancelled(at);
-    publishAgentStreamTools(session);
+    tools.cancelled(left.at);
+    publishAgentStreamTools(left.left);
   };
   pi.on("tool_execution_start", async (event, context) => {
     liveFacts.toolStarted(context.agent, eventSessionID(context), event);
@@ -7650,11 +7677,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     announced = { from, reason };
   };
   pi.on("session_before_switch", async (event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), false, Date.now());
+    liveFacts.beforeSwitch(
+      context.agent,
+      context.sessionManager.getSessionId(),
+      false,
+      Date.now(),
+      context.sessionManager.getSessionFile()
+    );
     announce(event.reason, context);
   });
   pi.on("session_before_branch", async (_event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), true, Date.now());
+    liveFacts.beforeSwitch(
+      context.agent,
+      context.sessionManager.getSessionId(),
+      true,
+      Date.now(),
+      context.sessionManager.getSessionFile()
+    );
     announce(undefined, context);
   });
 
