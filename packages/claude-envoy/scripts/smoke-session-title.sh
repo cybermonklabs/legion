@@ -105,11 +105,11 @@ readonly plugin_dir="${workdir}/claude-envoy"
 bun "${package_dir}/scripts/build.ts" --out "$plugin_dir" >"${workdir}/build.log" 2>&1 ||
   fail "the plugin did not build: $(cat "${workdir}/build.log")"
 
-# Each nats-server binds port 0 (`-p -1`, on the address claim_nats_host claimed), and so does this
-# tree's listener (PORT=0), so the kernel chooses each port and nothing can take it before the
-# server serves on it. Each reports the port it got: nats-server on its `Listening for client
-# connections on` line, once it logs `Server is ready`, and the listener as the `addr` of its
-# `envoy-listener listening` JSON line.
+# Each nats-server binds port 0 (`-p -1`, on the address claim_nats_host claimed), and so does
+# each listener (PORT=0), so the kernel chooses each port and nothing can take it before the server
+# serves on it. nats-server reports the port it got on its `Listening for client connections on`
+# line, once it logs `Server is ready`, and a listener as the `addr` of its `envoy-listener
+# listening` JSON line.
 claim_nats_host "$workdir" || fail "no loopback address could be claimed for nats-server (above)"
 
 # start_nats NAME starts a nats-server with JetStream, its store and log NAME in the workdir, and
@@ -132,9 +132,10 @@ start_nats() {
 
 # start_listener BINARY NATS_URL PORT NAME starts the Envoy listener BINARY on 127.0.0.1:PORT
 # against the nats-server at NATS_URL, logging to NAME.log in the workdir, and leaves the URL of
-# the address it reports in started_url once it is healthy.
+# the address it bound in started_url once it is healthy.
 start_listener() {
   local log="${workdir}/$4.log" pid addr=""
+  : >"$log"
   env PORT="$3" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke NATS_URLS="$2" \
     "$1" >"$log" 2>&1 &
   pid=$!
@@ -146,7 +147,73 @@ start_listener() {
     sleep 0.5
   done
   [[ -n "$addr" ]] || fail "the listener reported no address within 30s: $(cat "$log")"
+  if [[ "$addr" == *:0 ]]; then
+    # A listener from before it reported its bound port logs the port it was given, 0, so the
+    # port is read from the socket its own process holds.
+    addr="$(bun -e '
+      import { spawnSync } from "node:child_process";
+      import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+      import { endianness } from "node:os";
+
+      const pid = process.argv[1];
+      try {
+        const ports = [];
+        if (existsSync("/proc/net/tcp")) {
+          const fdDir = `/proc/${pid}/fd`;
+          const inodes = new Set();
+          for (const fd of readdirSync(fdDir)) {
+            let target;
+            try {
+              target = readlinkSync(`${fdDir}/${fd}`);
+            } catch (error) {
+              if (error.code === "ENOENT") continue;
+              throw error;
+            }
+            const match = /^socket:\[(\d+)\]$/.exec(target);
+            if (match) inodes.add(match[1]);
+          }
+          const littleEndian = endianness() === "LE";
+          const procAddress = (hex) => hex.match(/.{8}/g).map(word =>
+            littleEndian ? word.match(/../g).reverse().join("") : word
+          ).join("");
+          const tables = [["/proc/net/tcp", procAddress("7F000001")]];
+          if (existsSync("/proc/net/tcp6")) {
+            tables.push(["/proc/net/tcp6", procAddress("00000000000000000000FFFF7F000001")]);
+          }
+          for (const [table, address] of tables) {
+            for (const line of readFileSync(table, "utf8").trim().split("\n").slice(1)) {
+              const fields = line.trim().split(/\s+/);
+              const [host, port] = fields[1].split(":");
+              if (fields[3] === "0A" && host === address && inodes.has(fields[9])) {
+                ports.push(parseInt(port, 16));
+              }
+            }
+          }
+        } else {
+          const result = spawnSync("lsof", [
+            "-nP", "-a", "-p", pid, "-iTCP@127.0.0.1", "-sTCP:LISTEN", "-Fn",
+          ], { encoding: "utf8" });
+          if (result.error) throw result.error;
+          if (result.status !== 0) {
+            throw new Error(`lsof exited ${result.status}; found ${result.stdout.trim() || "no listening sockets"}; ${result.stderr.trim()}`);
+          }
+          for (const line of result.stdout.split("\n")) {
+            const match = /^n127\.0\.0\.1:(\d+)$/.exec(line);
+            if (match) ports.push(Number(match[1]));
+          }
+        }
+        if (ports.length !== 1 || !Number.isInteger(ports[0]) || ports[0] <= 0) {
+          throw new Error(`expected exactly one listening port on 127.0.0.1, found ${JSON.stringify(ports)}`);
+        }
+        console.log(`127.0.0.1:${ports[0]}`);
+      } catch (error) {
+        console.error(`could not discover the bound address for listener PID ${pid}: ${error.message}`);
+        process.exit(1);
+      }
+    ' "$pid")" || fail "could not discover the bound address for listener PID ${pid}: $(cat "$log")"
+  fi
   for _ in $(seq 60); do
+    kill -0 "$pid" 2>/dev/null || fail "the listener exited at startup: $(cat "$log")"
     [[ "$(curl -fsS --max-time 2 "http://${addr}/healthz" 2>/dev/null)" == *healthy* ]] && break
     sleep 0.5
   done
@@ -300,11 +367,7 @@ GOWORK=off go -C "${base_tree}/packages/envoy" build -o "${workdir}/base-envoy-l
   fail "the Envoy listener of ${base_rev} did not build: $(cat "${workdir}/base-build.log")"
 start_nats base-nats
 readonly base_nats_url="$started_url"
-# The base listener logs the port it was given, not the one it bound, so it cannot take port 0:
-# it gets one the kernel chose a moment before, and exits at startup if another program took it.
-base_port="$(bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true)')" ||
-  fail "bun could not find a free port for the base listener"
-start_listener "${workdir}/base-envoy-listener" "$base_nats_url" "$base_port" base-listener
+start_listener "${workdir}/base-envoy-listener" "$base_nats_url" 0 base-listener
 readonly base_envoy_url="$started_url"
 printf 'nats-server on %s and an Envoy listener built from %s on %s\n' \
   "${base_nats_url#nats://}" "$base_rev" "${base_envoy_url#http://}"

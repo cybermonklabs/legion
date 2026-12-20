@@ -35,6 +35,7 @@ host_tool() {
     return 0
   fi
   while IFS= read -r candidate; do
+    candidate=$(realpath -ms -- "$candidate") || continue
     program=$(realpath -e -- "$candidate" 2>/dev/null) || continue
     if [ "${program##*/}" != mise ]; then
       found=$candidate

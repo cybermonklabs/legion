@@ -10,6 +10,7 @@ Sourced, never run; it reads nothing of its caller.
 
   prints the path of the program NAME itself: the first NAME on `PATH`, or, where that is a link to `mise`, what that `mise` names for NAME (`mise which NAME`), and where it names nothing, the next NAME on `PATH`.
   It runs the `mise` the link names, so a host whose `PATH` holds a shim but no `mise` is read the same way, and a host without mise runs no mise at all.
+  Returned paths are absolute, including programs found through relative entries of `PATH`, so they remain valid after the caller changes its working directory.
   A NAME that holds a `/` names one file, and no `PATH` is walked: where that file is a link to `mise`, the answer is what that `mise` names for the file's base name, since `mise which` refuses a path, and else it is the file itself, by its absolute path, where it is an executable file.
   A shim whose `mise` names nothing then fails too, since no entry of `PATH` follows a file the caller named.
   It fails, naming NAME, where it finds none.

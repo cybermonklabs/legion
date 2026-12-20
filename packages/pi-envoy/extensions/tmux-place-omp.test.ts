@@ -26,21 +26,24 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // proves it: the reading takes `TMUX` and `TMUX_PANE` from the environment but accepts the
 // answer only from the server `TMUX` names, and only for a pane whose own process is one of this
 // process's ancestors, so a set of variables with no pane behind it is refused.
-// LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-// card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
-// since the session runs the one it finds there itself, and it is guarded the same way. A run
-// without all three skips, except on GitHub Actions, where the target declares them, the omp and
-// tmux tools and its own NATS service.
+// GitHub Actions declares the omp and tmux tools and its own NATS service, so absence there
+// must fail. A tmux shim that resolves to no program must also fail rather than hide the case.
+// Resolve tmux before a case replaces HOME or PATH: mise needs the caller's configuration.
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
-const tmuxBinary = hostTool("tmux");
-const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);
+const tmuxOnPath = Bun.which("tmux");
+const tmuxBinary = tmuxOnPath === null ? null : hostTool("tmux");
+const skip = ompNats.skip || (tmuxOnPath === null && !ompNats.onActions);
 
-/** The binary, NATS server and tmux a case runs against; throws on GitHub Actions without them. */
 function setup(): { readonly binary: string; readonly nats: string; readonly tmux: string } {
   const run = ompNats.setup();
-  if (tmuxBinary === null) throw new Error("no tmux is on PATH on GitHub Actions");
+  if (tmuxOnPath === null) throw new Error("no tmux is on PATH on GitHub Actions");
+  if (tmuxBinary === null) {
+    throw new Error(
+      `hostTool("tmux") could not resolve ${tmuxOnPath}; configure tmux in mise or put its binary on PATH`
+    );
+  }
   return { ...run, tmux: tmuxBinary };
 }
 

@@ -188,6 +188,35 @@ describe("host_tools", () => {
     expect(readlinkSync(join(dest, "tmux"))).toBe(real);
   });
 
+  test("a bare name on a relative PATH stays executable after cwd and HOME change", () => {
+    const dir = directories();
+    const name = "host-tools-relative-path-probe";
+    const program = script(join(dir, "relative-bin", name), 'echo "relative PATH probe $HOME"');
+    const absolute = realpathSync(program);
+    const dest = join(dir, "host-bin");
+    const linked = sourced(
+      `cd ${JSON.stringify(dir)}\nhost_tool ${name}\nhost_tools ${JSON.stringify(dest)} ${name}`,
+      `relative-bin:${systemPath}`,
+      dir
+    );
+    expect(linked.code).toBe(0);
+    const otherCwd = join(dir, "other-cwd");
+    const otherHome = join(dir, "other-home");
+    mkdirSync(otherCwd);
+    mkdirSync(otherHome);
+    const run = Bun.spawnSync([bash, "-c", `exec ${JSON.stringify(join(dest, name))}`], {
+      cwd: otherCwd,
+      env: { PATH: systemPath, HOME: otherHome },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout.toString()).toBe(`relative PATH probe ${otherHome}\n`);
+    expect(run.stderr.toString()).toBe("");
+    expect(linked).toEqual({ code: 0, stdout: `${absolute}\n${dest}\n`, stderr: "" });
+    expect(readlinkSync(join(dest, name))).toBe(absolute);
+  });
+
   test("a linked program runs under another HOME, where its shim refused", () => {
     const dir = directories();
     const real = script(join(dir, "installs", "tmux"), 'echo "real tmux $HOME"');
