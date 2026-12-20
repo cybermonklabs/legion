@@ -1,8 +1,8 @@
 /**
  * The answer-start marker (`DOCUMENT_ANSWER_START_MESSAGE`) as the page's connection reads it
- * (`readAnswerFrame`, `../src/transport.ts`), as the Hocuspocus provider applies it, and as a page of
- * the release before reads it; and the open of the connection's socket, which it tells its series
- * of (`createDocumentConnection`).
+ * (`readAnswerFrame`, `../src/transport.ts`) and as the Hocuspocus provider applies it, beside the
+ * refusal prefix it must differ from; and the open of the connection's socket, which it tells its
+ * series of (`createDocumentConnection`).
  */
 
 import { describe, expect, spyOn, test } from "bun:test";
@@ -203,10 +203,8 @@ describe("the answer-start marker", () => {
     }
   });
 
-  test("a page of the release before reads a stateless message only as a refusal, by its prefix, and the marker does not begin with it, so that page ignores the marker", () => {
-    const readsAsRefusal = (payload: string) =>
-      payload.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX);
-    expect(readsAsRefusal(DOCUMENT_ANSWER_START_MESSAGE)).toBe(false);
+  test("the answer-start message and the refusal prefix differ: the message does not begin with the prefix", () => {
+    expect(DOCUMENT_ANSWER_START_MESSAGE).not.toStartWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX);
   });
 });
 
