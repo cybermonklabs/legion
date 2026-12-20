@@ -124,11 +124,13 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 // three calls, and writes each refusal to standard error, which the test binary's output holds
 // (telemetrytest, storeimage.go). The containers this command starts publish their ports at
 // Docker's default binding, where Docker picks each host port, and another process can hold the
-// port it picks: on the test-arm64 leg of CI run 50570316111 a reader's start failed twice with
-// "failed to bind host port for 0.0.0.0::10.211.0.4:4195/tcp: address already in use". The next
-// start has Docker pick again. start makes its container's options anew on each call, since
-// testcontainers reads a file's reader to its end as it creates the container, before Docker
-// refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
+// port it picks. Docker tries ten ports in a row before it refuses (moby v28.5.2,
+// libnetwork/drivers/bridge/port_mapping_linux.go, bindHostPorts), and its allocator goes on from
+// the last port it tried, so another start tries ten more. On the test-arm64 leg of CI runs
+// 50567235157 and 50570316111 a reader's start failed so: "failed to bind host port for
+// 0.0.0.0::10.211.0.4:4195/tcp: address already in use". start makes its container's options anew
+// on each call, since testcontainers reads a file's reader to its end as it creates the container,
+// before Docker refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func startRetrying[S any](what string, start func() (S, error)) (S, error) {
 	var started S
 	attempt := 0
