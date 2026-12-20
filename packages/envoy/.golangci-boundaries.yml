@@ -152,6 +152,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -275,6 +276,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -364,6 +366,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -445,6 +448,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -596,6 +600,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -679,6 +684,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -785,6 +791,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legionbench$
@@ -859,6 +866,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -963,6 +971,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1075,6 +1084,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1167,6 +1177,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1278,6 +1289,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1476,6 +1488,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - github.com/sjawhar/envoy/internal/dispatch/prclose$
             - github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1657,6 +1670,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -1832,6 +1846,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -1922,6 +1937,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -2119,6 +2135,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -2232,6 +2249,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
@@ -2311,6 +2329,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
@@ -2426,6 +2445,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/chips$
