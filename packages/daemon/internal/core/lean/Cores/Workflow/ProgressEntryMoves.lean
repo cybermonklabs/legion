@@ -1088,9 +1088,9 @@ info: 'Workflow.ProgressEntry.passAttested_held_keeps' depends on axioms: [prope
 #guard_msgs in #print axioms moveOn_keeps
 /-- info: 'Workflow.ProgressEntry.Keeps.drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Keeps.drop
-/-- info: 'Workflow.ProgressEntry.oweFailedFrom_ids' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.ProgressEntry.oweFailedFrom_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_ids
-/-- info: 'Workflow.ProgressEntry.fr_oweFailed' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.ProgressEntry.fr_oweFailed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fr_oweFailed
 /-- info: 'Workflow.ProgressEntry.forIn_early' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_early

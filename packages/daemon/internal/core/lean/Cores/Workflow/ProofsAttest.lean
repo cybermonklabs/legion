@@ -230,6 +230,25 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
 
 /-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_prefix
+-- Temporary probe (reverted once read): which part of `oweFailedFrom`'s body brings `Classical.choice`.
+def probeBeq (a b : Int64) : Bool := a == b
+def probePlace (e : Effect) (p : Int64) : Bool := e.owe.place == p
+def probeTask (e : Effect) (id : String) : Bool := e.owe.task == id
+def probeCond (e : Effect) (i f : Nat) (id : String) (p : Int64) : Bool :=
+  decide (i ≥ f) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == p
+def probeLoop (effects : List Effect) (f : Nat) (id : String) (p : Int64) : Option Nat := Id.run do
+  let mut found : Option Nat := none
+  let mut i := 0
+  for e in effects do
+    if i >= f && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == p then
+      found := some i
+    i := i + 1
+  return found
+#print axioms probeBeq
+#print axioms probePlace
+#print axioms probeTask
+#print axioms probeCond
+#print axioms probeLoop
 
 /-! ## Telling the head of a failed input -/
 

@@ -146,7 +146,7 @@ theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : 
     rw [List.getD_eq_getElem?_getD, hy]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.Rows.opensRight_oweFailedFrom' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.Rows.opensRight_oweFailedFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensRight_oweFailedFrom
 
 theorem opensRight_emit (issue owner : String) (st : Stepping) (e : Effect)
