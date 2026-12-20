@@ -246,7 +246,7 @@ func (n Notice) validateObligation(issue string) error {
 	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" && n.Kind != RefreshHeldNotice {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does, and a refresh-held notice, which names the held claim where it is not its role's own", n.Kind)
+			return fmt.Errorf("a %s notice names a claim; only a refresh-held notice does, which names the held claim where it is not its role's own, and a core obligation owner notice, which names its recipient", n.Kind)
 		}
 		return nil
 	}

@@ -66,7 +66,7 @@ The order names the entries committed at `HEAD`, and the daemon refuses an order
 
 Two things are stood in for, beside what [`step-records.sh`](./step-records.md#step-recordssh) stands in for:
 
-- no daemon of the release before registers the older pane: this daemon refuses a pane's first registration at any contract but its own and relaunches a pane of another contract once its turn ends and it has reported that it runs nothing, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it.
+- no daemon of the release before registers the older pane: this daemon refuses a pane's first registration at any contract but its own and relaunches a pane of another contract once its turn ends and it has reported that it runs nothing, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it;
 
 - no Oh My Pi and no Claude Code process runs: each host's tool and reminder run in the script's own bun process, one call at a time, and the driver plays the session, reading the settlement off the tester's role topic and handing its key to the host's reminder as the host hands a delivery it injected.
 

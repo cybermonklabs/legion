@@ -27,8 +27,8 @@
 #     a pane once its turn ends and it has reported that it runs nothing) reads, through that
 #     release's client, state(); its report after its owner's stop is refused 409 TASK_STOPPED, or
 #     400 HANDOFF_RECORD_RETIRED where that release is below the one-call completion and names the
-#     record its worker wrote; and its own registration at its contract, taken in its turn with a
-#     new secret at its launch's generation, with no launch and no charge, since the relaunch waits
+#     record its worker wrote; and its own registration at its contract is taken in its turn with
+#     a new secret at its launch's generation, with no launch and no charge, since the relaunch waits
 #     for the turn's end. Its read of the issue held task-stopped must parse in that release's own
 #     schema and carry no hold reason that release does not know: the daemon serves each client the
 #     shape of the contract its request states;
