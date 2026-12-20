@@ -8,10 +8,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -23,8 +23,8 @@ import (
 // TestEveryEffectKindHasOneDescriptor builds it from this list.
 func (r *outbox) descriptors() []outboxkit.Entry {
 	none := outboxkit.Retry{}
-	// A Dispatch status write, message post or claim release ends on a refusal Dispatch makes the
-	// same way every time (dispatchWriteRefused).
+	// A Dispatch status write, message post, claim release or outage write ends on a refusal
+	// Dispatch makes the same way every time (dispatchWriteRefused).
 	dispatchWriteRetry := outboxkit.Retry{Permanent: dispatchWriteRefused}
 	// The GitHub budgets a row spends as the implement App: an issue branch's create; a task
 	// branch's create, merges, comparisons and pull request; the read, comment and close of a
@@ -38,10 +38,10 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	// read's merge snapshots and ancestry comparisons use its own failed-read retry.
 	githubRetry := outboxkit.Retry{Budgets: []githubrest.Budget{githubrest.BudgetCore, githubrest.BudgetSecondary}}
 	issueBranchRetry := outboxkit.Retry{Permanent: issueBranchRefused, Budgets: githubRetry.Budgets}
-	// The step record and the plan record, the record lane's two kinds, and the role holders' and
-	// the project controller's publications wait on a Dispatch router's 404 for their write
-	// (Retry.RouteWait): a Dispatch older than the route answers it, and so does the older build
-	// while a release rolls out, so the daemon and Dispatch deploy in either order.
+	// The step record and the plan record, the record lane's two kinds, the role holders' and the
+	// project controller's publications and the outage write wait on a Dispatch router's 404 for
+	// their write (Retry.RouteWait): a Dispatch older than the route answers it, and so does the
+	// older build while a release rolls out, so the daemon and Dispatch deploy in either order.
 	stepRecordRetry := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
 	stateEventRetry := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
@@ -101,6 +101,8 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.publishRoleHolders(ctx, p)
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
 		validated(r, r.validateCloseWait, r.closeWaitPublish, none),
+		// No validator: Dispatch's outage route answers a join after its item ended as ended, posting nothing, and replays a repeat under its effect's key (envoy's api/legion_outage.go postLegionOutage).
+		effect(r, r.coreOutage, outboxkit.Retry{Permanent: dispatchWriteRefused, RouteWait: true}),
 		// record.LaneRoleMessage
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
 		validated(r, r.validateHookPrompt, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),
@@ -144,6 +146,11 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateBoot) error {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
+		// record.LaneCorePoint
+		// No validator: its one stale check, an obligation that ended, is the runner's, under its project and issue locks in the point's own apply (corerun's Runner.DeliverPoint, workflowcore's composedCore.PointEvent).
+		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
+			return r.corePoint(ctx, row.Issue, p)
+		}, none),
 	}
 }
 
@@ -204,14 +211,17 @@ func validated[P record.OutboxPayload, R any](r *outbox, validate func(context.C
 	})
 }
 
-// dispatchWriteRefused is a Dispatch status write's, message post's or claim release's failure no
-// retry repairs, which Dispatch answers the same way every time (dispatch.PermanentRefusal): a
-// refused status would hold every later status of its issue behind it, and a refused post, a
-// block over Dispatch's own bound among them, would retry on its backoff for ever and tell nobody.
-// A claim release is the shared Dispatch rule whole: its executor answers both of Dispatch's 409s
-// as waits of its own before this is read (claimHeldWait, claimContendedWait), and each wraps no
-// *dispatch.Error on purpose, because a refusal the kind names ends the row even where a wait wraps
-// it (outboxkit.Registry.Permanent), so a wait that let the refusal through would be finished rather
+// dispatchWriteRefused is a Dispatch status write's, message post's, claim release's or outage
+// write's failure no retry repairs, which Dispatch answers the same way every time
+// (dispatch.PermanentRefusal): a refused status would hold every later status of its issue behind
+// it, and a refused post, a block over Dispatch's own bound among them, or a refused outage write,
+// its effect's key sent with another body (KEY_REUSED) among them, would retry on its backoff for
+// ever and tell nobody. The outage route's 503 OUTAGE_NOT_READY, an end before its join or a join
+// while another item is open, is a 5xx, which this rule retries. A claim release is the shared
+// Dispatch rule whole: its executor answers both of Dispatch's 409s as waits of its own before this
+// is read (claimHeldWait, claimContendedWait), and each wraps no *dispatch.Error on purpose,
+// because a refusal the kind names ends the row even where a wait wraps it
+// (outboxkit.Registry.Permanent), so a wait that let the refusal through would be finished rather
 // than retried. A 404, and every other coded 4xx, stay permanent and end the row.
 func dispatchWriteRefused(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
@@ -252,17 +262,15 @@ func roleHoldersRefused(err error) bool {
 }
 
 // stateEventRefused is the listener answering a state event the same way however often it is
-// sent: its own NATS grant denies the subject (notify.ErrPublishDenied), which ends a notice too,
-// or it refuses the message itself, a field, the topic or a size NATS does not take
-// (notify.ErrMessageRefused). The state lane publishes in sequence order (record.LaneState), so
-// such a row would hold every later state event of the project behind it for ever. Every other
-// failure — the listener, NATS or the stream down or full, a bearer the listener does not take —
-// ends with an outage or an operator's repair, and the row retries on its backoff, keeping its
-// sequence.
+// sent, which the Envoy boundary's state-publish rule classes permanent
+// (fault.EnvoyStatePublishFailure): its own NATS grant denies the subject, which ends a notice too,
+// or it refuses the message itself, a field, the topic or a size NATS does not take. The state lane
+// publishes in sequence order (record.LaneState), so such a row would hold every later state event
+// of the project behind it for ever. Every other failure — the listener, NATS or the stream down or
+// full, a bearer the listener does not take — ends with an outage or an operator's repair, and the
+// row retries on its backoff, keeping its sequence.
 func stateEventRefused(err error) bool {
-	var denied notify.ErrPublishDenied
-	var refused notify.ErrMessageRefused
-	return errors.As(err, &denied) || errors.As(err, &refused)
+	return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 }
 
 // hookPromptUndelivered is a hook prompt whose role will not hold its topic in time

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // staleRun is one stale row run as a lane runs it (execute, then settle), with the runner's
@@ -216,7 +217,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 		runner := &outbox{pool: pool, records: records, supervisor: sup, project: "legion", dispatchProject: "LEGION", now: time.Now, notices: &holderPublisher{}}
 		var s staleRun
 		s.watch(runner)
-		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, time.Now()))
+		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect}, time.Now()))
 		if _, err := pool.Exec(context.Background(), "delete from outbox where id = $1", row.ID); err != nil {
 			t.Fatalf("delete the notice's row under its lease: %v", err)
 		}
@@ -236,7 +237,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 		}
 		reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 		steps := config.DesignGateRootIssues.Steps()
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger(), workflowtest.Core)
 		applyFacts(t, pool, engine, []intake.Fact{intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1", Kind: intake.DispatchArtifactChangesRequested,
 			Version: 3, Reason: "name the rollback path", Actor: alice, Mark: record.EventMark{Seq: 8, At: reviewed}}})
 		request := soleNoticeRow(t, pool, "design-changes-requested")

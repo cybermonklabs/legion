@@ -56,15 +56,15 @@ func TestEveryEffectKindHasOneDescriptor(t *testing.T) {
 
 // The four kinds that spend the implement App's GitHub budgets are deferred behind a rate limit
 // another row met on either budget, and no other kind is; the record lane's two kinds, the role
-// holders' publication and the project controller's wait on a Dispatch router's 404 for their
-// write, and no other kind does. Both sets are written out here rather than read from the
-// descriptors, so a descriptor that drops or gains one fails naming its kind.
+// holders' publication, the project controller's and the outage write wait on a Dispatch router's
+// 404 for their write, and no other kind does. Both sets are written out here rather than read from
+// the descriptors, so a descriptor that drops or gains one fails naming its kind.
 func TestEachKindsBudgetsAndRouteWaitAreTheOutboxsRules(t *testing.T) {
 	t.Parallel()
 	spends := map[record.OutboxKind]bool{record.OutboxKindIssueBranch: true, record.OutboxKindTaskBranch: true,
 		record.OutboxKindTaskPullRequestsClose: true, record.OutboxKindMergeRead: true}
 	waits := map[record.OutboxKind]bool{record.OutboxKindStepRecord: true, record.OutboxKindPlanRecord: true,
-		record.OutboxKindRoleHoldersPublish: true, record.OutboxKindProjectControllerPublish: true}
+		record.OutboxKindRoleHoldersPublish: true, record.OutboxKindProjectControllerPublish: true, record.OutboxKindCoreOutage: true}
 	for _, kind := range outboxKinds() {
 		var want []githubrest.Budget
 		if spends[kind] {

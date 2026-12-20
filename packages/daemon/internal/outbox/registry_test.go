@@ -60,7 +60,7 @@ func TestARegistryRefusesAKindWithNoDescriptorOrTwo(t *testing.T) {
 // the executor, which acts on that read and not on a second one.
 func TestADroppedRowRunsNoExecutor(t *testing.T) {
 	t.Parallel()
-	row, err := record.NewOutboxRow("TEST-1", record.Notice{Kind: "pr-blocked", Role: "architect"}, time.Now())
+	row, err := record.NewOutboxRow("TEST-1", record.Notice{Kind: "pull-request-missing", Role: "architect"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

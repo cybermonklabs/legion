@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -226,7 +227,7 @@ func staleSuperviseStartCases(t *testing.T) {
 		t.Parallel()
 		issue := startIssue(phase.Implementing, "in_progress")
 		runner, pool, _ := startRunner(t, issue)
-		runner.engine = workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+		runner.engine = workflow.New(runner.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 		var s staleRun
 		s.watch(runner)
 		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,

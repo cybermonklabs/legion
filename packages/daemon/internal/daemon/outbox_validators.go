@@ -18,9 +18,11 @@ import (
 // a stale row: the row finishes without acting, with the line its check writes and the runner's
 // "outbox row dropped by its validator" (execute). What it read is handed to the executor, so the
 // check and the act read the issue and the claim once. A drop does what the executor's own end did
-// after such a check: a supervise row settles the decisions it named (settleKept), a notice settles
-// what its catch-up told (settleTold), a hand-over drops its fence (dropHandover), a set-back queues
-// the seeds its issue's moves may owe (finishUnwritten), a release's workspace check or teardown
+// after such a check: a supervise row settles the decisions it named (settleKept), and a start that
+// carries an effect the workflow core owes tells the core it is done with it first
+// (owedRowDropped), retrying with nothing settled where that fails; a notice settles what its
+// catch-up told (settleTold), a hand-over drops its fence (dropHandover), a set-back queues the
+// seeds its issue's moves may owe (finishUnwritten), a release's workspace check or teardown
 // cancels the release (cancelRelease), and a held delivery ends undelivered and releases its review
 // hold (heldClaim).
 
@@ -444,7 +446,9 @@ func superviseTreeMismatch(row record.OutboxRow, payload record.SuperviseRequest
 
 // superviseFences holds a supervise row to its issue's generation, to the step its start serves
 // and to its role's entry, and says why the row is stale, or nothing when it still serves them.
-// run is the run the entry fence read.
+// run is the run the entry fence read. A stale row tells the workflow core it is done with the
+// start it owed (owedRowDropped) before it says why, and a failure to tell it is the error the row
+// retries on, with nothing settled.
 func (r *outbox) superviseFences(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (string, record.Run, error) {
 	var run record.Run
 	// A start of a tree root's architect runs on the tree's generation, which a next change of
@@ -452,6 +456,9 @@ func (r *outbox) superviseFences(ctx context.Context, row record.OutboxRow, payl
 	if current := issue.GenerationOf(payload.Op, payload.Role); payload.Generation != current {
 		r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 			"generation", payload.Generation, "current", current, "op", payload.Op, "role", payload.Role)
+		if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+			return "", run, err
+		}
 		return fmt.Sprintf("it serves generation %d, and the issue is at %d", payload.Generation, current), run, nil
 	}
 	// A task's retirement names the phase that was stopped, which the issue has left by design —
@@ -480,6 +487,9 @@ func (r *outbox) superviseFences(ctx context.Context, row record.OutboxRow, payl
 		if !stands {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return "", run, err
+			}
 			return "the step its start serves no longer stands", run, nil
 		}
 	}
@@ -507,6 +517,9 @@ func (r *outbox) superviseFences(ctx context.Context, row record.OutboxRow, payl
 		if !entryHolds(payload.Entry, entry) {
 			r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return "", run, err
+			}
 			return "a later entry of its role superseded it", run, nil
 		}
 		run = entryRun
