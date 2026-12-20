@@ -80,7 +80,7 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 // version carries no markdown, which document_search does not hold and the lateral read as a
 // null vector.
 const searchTermItemsSQL = `
-select i.search from issues i where i.project_key = {project}
+select issue_search_effective(i.search, s.search) from issues i left join issue_spec_search s on s.issue_key = i.key where i.project_key = {project}
 union all
 select d.search from document_search d
   join artifacts a on a.id = d.artifact_id
@@ -156,7 +156,7 @@ const searchTermQueueItemKeySQL = `coalesce(item_id::text, issue_key, artifact_i
 //
 // Parameters: $1 the project key.
 const searchTermQueuedItemSQL = `
-    select i.search, true as present from issues i
+    select issue_search_effective(i.search, s.search), true as present from issues i left join issue_spec_search s on s.issue_key = i.key
      where it.kind = 'issue' and i.key = it.issue_key and i.project_key = $1
     union all
     select d.search, true from document_search d
@@ -189,11 +189,16 @@ const searchTermQueuedItemSQL = `
 // refreshed_at after a partial drain would leave the counts behind for every item queued at or
 // before that moment, which relatedTermsSQL reads as the moment the counts were taken.
 //
-// Of two queued rows for one item it reads the older one's vector, by id, which is the vector the
-// stored counts hold: a writer takes the item's row lock, so one item's rows are written, and
-// become visible, in that order. For each item it subtracts the lexemes that vector holds, adds
-// the lexemes the item holds now, and moves items by the items the project now holds less those
-// it held before - both for an edit, the second alone for a delete, the first alone for an insert.
+// Of two queued rows for one item and part it reads the older one's vector, by id, which is the
+// vector the stored counts hold of that part: a writer takes the part's row lock, so one part's rows
+// are written, and become visible, in that order. An issue's rows have two parts once the issue spec
+// table's cutover is set (migration 20261220105300): its own row's (part null) and its spec row's
+// ('spec'), each ordered by its own row's lock. An issue's old vector is its own row's older vector
+// where that is an insert's (none) or whole (it holds weight C, the spec with it); otherwise the
+// head it held, or holds, joined with the spec row it held, or holds (issue_search_effective). For
+// each item it subtracts the lexemes that vector holds, adds the lexemes the item holds now, and
+// moves items by the items the project now holds less those it held before - both for an edit, the
+// second alone for a delete, the first alone for an insert.
 //
 // The queue is read once for each project, which is a scan of a table holding only what has
 // changed since the last pass: every pass of the loop drains what it can see, so the rows left
@@ -205,7 +210,7 @@ with snapshot as materialized (
   select pg_current_snapshot() as taken, statement_timestamp() as at
 ),
 queued as (
-  select q.id, q.kind, q.issue_key, q.artifact_id, q.item_id, q.old_search
+  select q.id, q.kind, q.issue_key, q.artifact_id, q.item_id, q.old_search, q.part
     from search_term_queue q, snapshot sn
    where pg_visible_in_snapshot(q.xid, sn.taken) and ` + searchTermQueueProjectSQL + ` = $1
 ),
@@ -213,14 +218,32 @@ drained as (
   delete from search_term_queue d where d.id in (select id from queued)
 ),
 changed as (
-  select distinct on (kind, ` + searchTermQueueItemKeySQL + `)
-         kind, issue_key, artifact_id, item_id, old_search
+  select distinct on (kind, ` + searchTermQueueItemKeySQL + `, part)
+         kind, issue_key, artifact_id, item_id, old_search, part
     from queued
-   order by kind, ` + searchTermQueueItemKeySQL + `, id
+   order by kind, ` + searchTermQueueItemKeySQL + `, part, id
+),
+parts as (
+  select c.issue_key,
+         bool_or(c.part is null) as has_own, (array_agg(c.old_search) filter (where c.part is null))[1] as own_old,
+         bool_or(c.part = 'spec') as has_spec, (array_agg(c.old_search) filter (where c.part = 'spec'))[1] as spec_old
+    from changed c where c.kind = 'issue'
+   group by c.issue_key
+),
+merged as (
+  select kind, issue_key, artifact_id, item_id, old_search from changed where kind <> 'issue'
+  union all
+  select 'issue', p.issue_key, null::uuid, null::uuid,
+         case when p.has_own and (p.own_old is null or issue_search_whole(p.own_old)) then p.own_old
+              else issue_search_effective(
+                case when p.has_own then p.own_old else (select i.search from issues i where i.key = p.issue_key) end,
+                case when p.has_spec then p.spec_old else (select s.search from issue_spec_search s where s.issue_key = p.issue_key) end)
+         end
+    from parts p
 ),
 held as (
   select it.old_search, v.search as now_search, v.present
-    from changed it
+    from merged it
     left join lateral (` + searchTermQueuedItemSQL + `
     ) v on true
 ),
@@ -255,7 +278,7 @@ update search_term_totals t
        snapshot_at = sn.at
   from snapshot sn
  where t.project_key = $1 and exists (select 1 from queued)
-returning t.items, (select count(*) from changed)`
+returning t.items, (select count(*) from merged)`
 
 // searchTermStatsRebuild writes the project's lexemes with the number of items holding each
 // (ts_stat's ndoc) and its item count, in one statement so both read the same moment, and drops
@@ -530,7 +553,7 @@ totals as (
   select items, refreshed_at from search_term_totals where project_key = $1
 ),
 own_items as (
-  select i.search from issues i cross join totals t
+  select issue_search_effective(i.search, s.search) from issues i left join issue_spec_search s on s.issue_key = i.key cross join totals t
    where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
   union all
   select v.search from artifacts a cross join totals t
@@ -611,6 +634,10 @@ with probe as (
 )
 select p.lexeme from probe p
  where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
+    or exists (select 1
+                 from (select s.issue_key from issue_spec_search s where s.search @@ p.tq offset 0) s
+                 join issues i on i.key = s.issue_key
+                where not issue_search_whole(i.search) and i.project_key = $1 and i.key <> $3)
     or exists (select 1
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id
