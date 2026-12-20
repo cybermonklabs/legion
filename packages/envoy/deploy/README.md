@@ -107,9 +107,10 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
-  deployed-image acceptance run, building the image itself; it is separate so production Compose
-  commands need no acceptance-only harness variables, and the acceptance recipe none of
-  production's.
+  deployed-image acceptance run, building the image itself from the `dispatchd-test` stage of
+  `docker/Dockerfile` (the server with `-tags testhooks`, under the local name
+  `legion-dispatchd-test`); it is separate so production Compose commands need no
+  acceptance-only harness variables, and the acceptance recipe none of production's.
 - `scripts/up-listener.sh` — starts the listener with `docker compose`.
 - `scripts/up-dispatch.sh` — starts Dispatch with `docker compose`.
 - `scripts/sync-host.sh` — rsyncs `deploy/` to a remote host.
