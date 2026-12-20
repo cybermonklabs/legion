@@ -2,7 +2,6 @@ package config
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1043,60 +1042,38 @@ func commandError(field string, err error) error {
 // resolveDispatchTokenBroker settles `dispatch_token_broker` and `dispatch_token_transition_file`,
 // refusing each misuse with a message that names the key. resolve runs it before the runtime's own
 // required keys (checkKubernetesKeys), so a file that sets the broker without dispatch_url is told
-// about the broker and not only about the URL. The broker is the daemon's own pod identity, so
-// only `runtime: kubernetes` takes either key. It also needs the exchange audience, since a
-// launch then carries no Dispatch token and each role trades its pod's exchange identity for its
-// own. The transition file holds the shared token a pod built before the setting gets, so it is
-// taken only beside the setting. A `dispatch_token_broker: false` is the setting off, which every
-// runtime runs.
+// about the broker and not only about the URL. Under the setting the daemon's own Dispatch
+// credential is its machine identity traded at the secrets broker for a token of the session
+// legion-daemon:<project>, on every runtime. Under `runtime: kubernetes` each role of a pod trades
+// its pod's exchange identity for its own, so the setting needs the exchange audience, and
+// dispatch_token_file is refused beside it, since nothing would read it. Under `runtime: tmux` a
+// pane has no identity to trade, so the setting needs dispatch_token_file: the bearer every pane
+// presents, which the daemon's own calls never present. The transition file holds the shared
+// token a pod built before the setting gets, so only kubernetes takes it, and only beside the
+// setting. A `dispatch_token_broker: false` is the setting off, which every runtime runs.
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
 	broker := file.DispatchTokenBroker != nil && *file.DispatchTokenBroker
+	kubernetes := file.Kubernetes != nil
 	switch {
-	case broker && file.Kubernetes == nil:
-		return errors.New("dispatch_token_broker is not used when runtime is tmux: a tmux daemon has no pod identity to trade at the secrets broker; remove dispatch_token_broker")
-	case file.DispatchTokenTransitionFile != nil && file.Kubernetes == nil:
+	case file.DispatchTokenTransitionFile != nil && !kubernetes:
 		return errors.New("dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file")
 	case file.DispatchTokenTransitionFile != nil && !broker:
 		return errors.New("dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting")
 	case !broker:
 		return nil
-	case file.DispatchTokenFile != nil:
-		return errors.New("dispatch_token_file and dispatch_token_broker are both set: the daemon's Dispatch credential is the bearer a file holds or its own pod identity traded at the secrets broker, never both")
 	case file.DispatchURL == nil:
 		return errors.New("dispatch_token_broker is set but dispatch_url is not")
-	case file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == "":
+	case kubernetes && file.DispatchTokenFile != nil:
+		return errors.New("dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file")
+	case kubernetes && (file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == ""):
 		return errors.New("dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset")
+	case !kubernetes && file.DispatchTokenFile == nil:
+		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true
 	if file.DispatchTokenTransitionFile != nil {
 		cfg.DispatchTokenTransitionFile = underConfig(*file.DispatchTokenTransitionFile, configDir)
 	}
-	return nil
-}
-
-// resolveControllerOnlyExchange settles `controller_only_exchange` into its effective value,
-// refusing each misuse with a message that names the keys. resolve runs it after
-// resolveDispatchTokenBroker, since beside the global broker every role already trades its own
-// credential: the setting is then taken, and changes nothing. Without the broker no issue pod
-// carries the exchange identity, so none can trade for a listener credential, and the Envoy
-// bearer's file stays required.
-func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
-	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
-		return nil
-	}
-	switch k := file.Kubernetes; {
-	case k == nil:
-		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
-	case k.Pod.ControllerServiceAccount == "":
-		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
-	case k.Pod.ControllerServiceAccount == cmp.Or(k.Pod.ServiceAccount, defaultServiceAccount):
-		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account, the account the issue pods run as (the namespace's default while it is unset): the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, so one account would put the controller and the issue pods on one broker entry")
-	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
-		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
-	case file.EnvoyTokenFile == nil && !cfg.DispatchTokenBroker:
-		return errors.New("controller_only_exchange needs envoy_token_file unless dispatch_token_broker is true: the setting gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer")
-	}
-	cfg.ControllerOnlyExchange = !cfg.DispatchTokenBroker
 	return nil
 }
 
@@ -1170,9 +1147,6 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.PodUpdateRoundsPerMinute != nil {
 		cfg.PodUpdateRoundsPerMinute = file.PodUpdateRoundsPerMinute
-	}
-	if file.ReviewRoundCap != nil {
-		cfg.ReviewRoundCap = *file.ReviewRoundCap
 	}
 	return nil
 }

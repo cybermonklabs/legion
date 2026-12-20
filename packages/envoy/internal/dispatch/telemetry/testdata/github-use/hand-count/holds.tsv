@@ -1,0 +1,3 @@
+legion-daemon	app:5341305/token_mint@1797589245000	app	5341305	caller	token_mint	2026-12-18 10:20:45.000000000	2026-12-18 10:21:20.000000000	own_backoff	3 refusals in a row
+legion-daemon	installation:171974194@1797588605000	installation	171974194	all		2026-12-18 10:10:05.000000000	2026-12-18 10:12:30.000000000	secondary_limit	Retry-After: 50
+legion-daemon	installation:171974194@1797588790000	installation	171974194	all		2026-12-18 10:13:10.000000000	2026-12-18 10:15:00.000000000	primary_limit	x-ratelimit-remaining: 0

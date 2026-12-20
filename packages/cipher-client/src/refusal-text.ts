@@ -292,6 +292,11 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "%s is listed with no session of its own, so the request names one",
     IDENTITY
   ),
+  policy(
+    "sessionRequired",
+    "%s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none",
+    IDENTITY
+  ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
   policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
@@ -370,6 +375,10 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // (`oauth/exchange.go`, `issuerNotTakenRefusal`).
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
+  `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,
+  "The person pods' cluster could not be asked whom this pod acts for; try again\\.",
+  "The pod's roster is unavailable; try again\\.",
+  "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again\\.",
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
