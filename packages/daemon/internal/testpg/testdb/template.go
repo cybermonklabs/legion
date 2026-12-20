@@ -63,13 +63,24 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+	profStart := time.Now()
+	profConn, err := s.admin.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	profAcquired := time.Now()
+	if _, err := profConn.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+		profConn.Release()
 		t.Fatalf("clone %s from the template: %v", name, err)
 	}
+	profCreated := time.Now()
 	t.Cleanup(func() { s.dropInBackground(name) })
-	if _, err := s.admin.Exec(context.Background(), WithoutJIT(name)); err != nil {
+	if _, err := profConn.Exec(context.Background(), WithoutJIT(name)); err != nil {
+		profConn.Release()
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
+	profConn.Release()
+	fmt.Fprintf(os.Stderr, "PROFILE clone at=%d acquire_us=%d create_us=%d alter_us=%d\n", profStart.UnixMicro(), profAcquired.Sub(profStart).Microseconds(), profCreated.Sub(profAcquired).Microseconds(), time.Since(profCreated).Microseconds())
 	return clone
 }
 
@@ -116,9 +127,11 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 const templateAdminConns = 4
 
 func (s *Template) dropInBackground(name string) {
+	queued := time.Now()
 	s.drops.Go(func() {
 		s.dropSlots <- struct{}{}
 		defer func() { <-s.dropSlots }()
+		slotted := time.Now()
 		ctx, cancel := templateTeardownContext()
 		defer cancel()
 		if err := Drop(ctx, s.admin, name); err != nil {
@@ -126,6 +139,7 @@ func (s *Template) dropInBackground(name string) {
 			s.dropFails = append(s.dropFails, fmt.Sprintf("drop the cloned database %s: %v", name, err))
 			s.dropMu.Unlock()
 		}
+		fmt.Fprintf(os.Stderr, "PROFILE drop at=%d slotwait_us=%d drop_us=%d\n", queued.UnixMicro(), slotted.Sub(queued).Microseconds(), time.Since(slotted).Microseconds())
 	})
 }
 

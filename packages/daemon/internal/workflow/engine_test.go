@@ -945,9 +945,11 @@ func sameStrings(got, want []string) bool {
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflow_test")
+	profStart := time.Now()
 	if _, err := pool.Exec(t.Context(), "alter table run_retros alter column task_attestations set default false"); err != nil {
 		t.Fatalf("start the runs of the clone in legacy mode: %v", err)
 	}
+	fmt.Fprintf(os.Stderr, "PROFILE first at=%d first_us=%d\n", profStart.UnixMicro(), time.Since(profStart).Microseconds())
 	return pool
 }
 
