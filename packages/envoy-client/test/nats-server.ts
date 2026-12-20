@@ -1,5 +1,6 @@
 import { rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
 
@@ -65,8 +66,8 @@ const NATS_AUTH_TIMEOUT_SECONDS = 30;
 export interface NatsServer {
   /** The container's name, which every error of `start` and `stop` names. */
   readonly name: string;
-  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
-   *  port. A later monitor-port read can still fail the start after this URL becomes available. */
+  /** The server's client URL, `nats://<address>:<port>`, on the server's own loopback address. It
+   *  throws until `start` has read both of the server's ports from its log and reached its monitor. */
   readonly url: string;
   /**
    * Writes the server's configuration file, runs the container, waits until the server logs that
@@ -81,11 +82,10 @@ export interface NatsServer {
    * {@link NATS_REMOVAL_MS} before `deadline`, so the removal keeps its own bound, and the removal
    * is killed at `deadline`. A removal that exits non-zero, with what docker printed, or is killed
    * throws naming the container. After the removal, a stop whose server still had a client when
-   * the read ended throws naming the container and each client: the server listens on 127.0.0.1,
-   * on a port Docker takes from the kernel's ephemeral range, so a client a test left open would
-   * keep reconnecting to that address after the container is gone, and Docker can publish another
-   * test's server on the same port, which the stray client then reaches. Every client a test opens
-   * is closed before its server stops.
+   * the read ended throws naming the container and each client: a client a test left open would
+   * keep reconnecting to the server's address after the container is gone, and the kernel can give
+   * that port to another listener there. Every client a test opens is closed before its server
+   * stops.
    *
    * If the first monitor response cannot be read, cleanup still runs before the stop throws.
    * Once the first stop's read settles, it retires the monitor address before removal can release
@@ -303,6 +303,25 @@ async function connectedClients(monitor: string, window: AbortSignal): Promise<s
 }
 
 /**
+ * The `host:port` that container `name`'s server logged after `line` in `log`, as nats-server
+ * names each port it binds ("Listening for client connections on 127.9.8.7:44149", "Starting
+ * http monitor on 127.9.8.7:40495"). `line` is literal text: it is escaped before it goes into the
+ * pattern, as packages/cipher-client/src/refusal-text.ts escapes a Go format's words. It throws
+ * naming the container and the line when the log holds no such line, or names an address other
+ * than `host`, the one the start gave the server. Exported for its own test (nats-server.test.ts).
+ */
+export function boundAddress(name: string, log: string, line: string, host: string): string {
+  const literal = line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const bound = new RegExp(`${literal} (\\S+):(\\d+)$`, "m").exec(log);
+  if (bound === null || bound[1] !== host) {
+    throw new Error(
+      `NATS container ${name}: its log names no port on ${host} after "${line}": ${log}`
+    );
+  }
+  return `${host}:${bound[2]}`;
+}
+
+/**
  * A NATS server container, not started, whose only user is the nkey user `nkeyUser` when given;
  * otherwise it asks for no credential.
  *
@@ -322,10 +341,27 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
  * A NATS server container as {@link natsServer} makes, whose whole configuration is
  * `configuration`: a row that needs users with grants of their own writes their `authorization`
  * block.
+ *
+ * The container runs on the network of the machine its Docker daemon runs on (`--network host`),
+ * and nats-server binds its client and monitor ports itself, on a loopback address of the
+ * server's own ({@link loopbackHost}) and on a port the kernel chooses there (`-p -1`, `-m -1`); the
+ * start reads both from the server's log. The kernel never gives out a port another socket holds.
+ * A port Docker publishes (`-p 127.0.0.1::4222`) is one Docker picks from its own record of what
+ * it has published, not every port the machine's other processes hold, so a publish could fail
+ * "failed to listen on TCP socket: address already in use" when another test or program held that
+ * port: train run 50563199863 failed //packages/envoy-client:bun_test that way. So `configuration`
+ * opens no other listener (cluster, leafnodes, websocket): on that network it would be the
+ * machine's port. And the test must run in the network namespace of the daemon, which the start
+ * checks: CI's test Docker (bazel/sh/defs.bzl), whose rules let a test reach the loopback ports of
+ * the local port range, where the kernel binds a port-0 listener
+ * (.github/actions/setup-bazel/test-docker.sh), the job's own Docker, or a rootful Docker on the
+ * same Linux machine. A rootless Docker or Docker Desktop runs its containers on a network of its
+ * own.
  */
 export function natsServerWithConfig(directory: string, configuration: string): NatsServer {
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
+  const host = loopbackHost();
   let url: string | undefined;
   // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
   // `start` read it. That stop retires it as soon as its read has ended, before its removal can
@@ -357,16 +393,22 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         "1",
         "--memory",
         "512m",
-        "-p",
-        "127.0.0.1::4222",
-        "-p",
-        "127.0.0.1::8222",
+        // The machine's own network, so the ports below are the kernel's choice where the test
+        // dials them, not a publish of Docker's.
+        "--network",
+        "host",
         natsImage(),
         "-c",
         NATS_CONFIG_PATH,
-        // The monitoring endpoint on 8222, whatever the configuration says, for `stop`'s read.
+        // The server's own address, and a port the kernel chooses there for its clients and one
+        // for its monitor, which `stop` reads. The monitor binds the same address unless the
+        // configuration names an `http` host, which `boundAddress` refuses.
+        "-a",
+        host,
+        "-p",
+        "-1",
         "-m",
-        "8222"
+        "-1"
       ).catch((error: unknown) => {
         throw new Error(`NATS container ${name}: its docker create failed: ${reason(error)}`);
       });
@@ -380,29 +422,38 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
         throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
       });
-      // nats-server logs to stderr.
+      // nats-server logs to stderr: the two ports it bound, then that it is ready.
+      let log: string;
       for (let logs = 1; ; logs += 1) {
         const read = await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
           throw new Error(
             `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
           );
         });
-        if (read.stderr.includes("Server is ready")) break;
+        if (read.stderr.includes("Server is ready")) {
+          log = read.stderr;
+          break;
+        }
         await Bun.sleep(100);
       }
-      const port = (
-        await docker(deadline, "the start's", "port", name, "4222/tcp").catch((error: unknown) => {
-          throw new Error(`NATS container ${name}: its docker port failed: ${reason(error)}`);
-        })
-      ).stdout.split("\n")[0];
-      url = `nats://${port}`;
-      monitor = (
-        await docker(deadline, "the start's", "port", name, "8222/tcp").catch((error: unknown) => {
-          throw new Error(
-            `NATS container ${name}: its docker port of the monitor failed: ${reason(error)}`
-          );
-        })
-      ).stdout.split("\n")[0];
+      const client = boundAddress(name, log, "Listening for client connections on", host);
+      const bound = boundAddress(name, log, "Starting http monitor on", host);
+      // The server listens where the daemon runs it, so a process on another network (a rootless
+      // Docker's, Docker Desktop's machine) fails here, naming why, rather than in each row.
+      const varz = await fetch(`http://${bound}/varz`, {
+        signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))),
+      }).catch((error: unknown) => {
+        throw new Error(
+          `NATS container ${name}: its server's monitor at ${bound} could not be reached from this process (${reason(error)}): ` +
+            "the container runs on its Docker daemon's network (--network host), so the test must run in that network namespace, " +
+            "as with CI's test Docker or a rootful Docker on this Linux machine"
+        );
+      });
+      await varz.body?.cancel();
+      if (!varz.ok)
+        throw new Error(`NATS container ${name}: http://${bound}/varz answered ${varz.status}`);
+      url = `nats://${client}`;
+      monitor = bound;
     },
     async stop(deadline) {
       // The read ends before the removal's own bound, and the removal runs whatever the read gave.
@@ -420,9 +471,9 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       // The read has ended; the removal below can release the monitor's port.
       monitor = undefined;
       try {
-        // With -v, since the image declares a VOLUME a plain `docker rm -f` leaves on the host
-        // (docs/testing.md). With -f, a container that is not there, one a start never made or
-        // `--rm` already removed, is no error: docker exits 0 for it.
+        // With -v, so the removal takes any anonymous volume of the container with it. With -f, a
+        // container that is not there, one a start never made or `--rm` already removed, is no
+        // error: docker exits 0 for it.
         await docker(deadline, "the removal's", "rm", "-f", "-v", name);
       } catch (error) {
         throw new Error(`NATS container ${name}: its docker rm failed: ${reason(error)}`);
@@ -433,8 +484,8 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       if (clients.length > 0) {
         throw new Error(
           `NATS container ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
-            "a client left open keeps reconnecting to that address after the container is gone, and Docker can publish " +
-            "another test's server on the same port; close every client before stopping its server"
+            "a client left open keeps reconnecting to that address after the container is gone, and the kernel can give " +
+            "that port to another listener there; close every client before stopping its server"
         );
       }
     },

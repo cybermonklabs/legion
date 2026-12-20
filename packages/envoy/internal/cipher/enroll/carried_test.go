@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // carriedWindow is the carry window of these tests' Services: neither 0 nor the lease, so an
@@ -285,11 +283,10 @@ func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 }
 
 // TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows: a replaced daemon pod logs in under
-// a credential of its own (the per-pod schema, IssueTokenLoginTx) and enrols under the same pair
-// its predecessor did, so the rows its predecessor launched are its own to be answered.
+// a credential of its own (IssueTokenLoginTx) and enrols under the same pair its predecessor
+// did, so the rows its predecessor launched are its own to be answered.
 func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 	svc, enrol, _, _ := carriedDaemons(t)
-	storetest.PerPodLoginSchema(t, svc.Store)
 	rig := podRig{svc: svc}
 	first, second := rig.login(t, acmeDaemonAccount, "daemon-pod-1"), rig.login(t, acmeDaemonAccount, "daemon-pod-2")
 	if first.ID == second.ID {
@@ -510,7 +507,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 
 // TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered is the binding for the one
 // shape whose asker is not the credential that enrolled the row (acceptance of #4355, N3): a
-// replaced daemon pod logs in under a credential of its own (the per-pod schema) and asks about,
+// replaced daemon pod logs in under a credential of its own (IssueTokenLoginTx) and asks about,
 // then enrols, the session id its predecessor's dormant row still holds a grant for. Carried
 // answers that row to the replacing pod (TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows),
 // and the replacing pod's enrolment takes the grant.
@@ -522,7 +519,6 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 func TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered(t *testing.T) {
 	const session = "ses_next"
 	svc, enrol, _, _ := carriedDaemons(t)
-	storetest.PerPodLoginSchema(t, svc.Store)
 	rig := podRig{svc: svc}
 	first, second := rig.login(t, acmeDaemonAccount, "daemon-pod-1"), rig.login(t, acmeDaemonAccount, "daemon-pod-2")
 	if first.ID == second.ID {
