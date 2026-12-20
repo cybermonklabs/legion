@@ -1016,14 +1016,13 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 // The fact that wrote a review-stuck notice, its summary: the cause the workflow core's widened
 // pull_request event carries (INFRA-3570 S3), which a notice of the round it settles names.
 const (
-	byCompletion       = "the reviewer's completion"
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
-	byPush             = "a push"
-	byDraft            = "GitHub's draft flag of the pull request"
-	byMergeState       = "GitHub's merge state for the head"
-	byMerge            = "the pull request's merge"
-	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byCompletion  = "the reviewer's completion"
+	byAnswer      = "the reviewer's review"
+	byOtherReview = "a review that is not the reviewer's answer"
+	byPush        = "a push"
+	byDraft       = "GitHub's draft flag of the pull request"
+	byMergeState  = "GitHub's merge state for the head"
+	byMerge       = "the pull request's merge"
 	// byRetry is the operator's retry of a reviewer's step, which hands the workflow core its round
 	// again (retryPhaseAs).
 	byRetry = "the operator's retry of the reviewer"
@@ -1033,8 +1032,14 @@ const (
 )
 
 // causeMergeState is the workflow core's cause of a merge-state read (the copy's CauseMergeState),
-// at which its review round ends a deferred technical read (roundAfter).
-const causeMergeState = "merge_state"
+// at which its review round ends a deferred technical read (roundAfter); causeMergeStateUnread and
+// causeDraft are its causes of a failed read and of a change of the draft flag alone. The core names
+// each one's notice in its own words, and at implementing none is the gate's event (roundOnly).
+const (
+	causeMergeState       = "merge_state"
+	causeMergeStateUnread = "merge_state_unread"
+	causeDraft            = "draft"
+)
 
 // roundChanged hands the workflow core a change of pr that its review round reads (the widened
 // pull_request event, INFRA-3570 S3) with by, the fact's summary, as its cause, at the engine's clock
@@ -1046,8 +1051,8 @@ func (e *Engine) roundChanged(ctx context.Context, tx pgx.Tx, s TaskScope, kind 
 }
 
 // mergeStateUnread hands the workflow core a failed GitHub read of the merge state of the head the
-// record holds (roundChanged, byMergeStateUnread). The failure gives no merge decision. A failed read
-// of a closed pull request or of another head is passed over.
+// record holds (roundChanged, causeMergeStateUnread). The failure gives no merge decision. A failed
+// read of a closed pull request or of another head is passed over.
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
@@ -1057,7 +1062,7 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.roundChanged(ctx, tx, s, "merge_state_unread", *pr, byMergeStateUnread)
+	return intake.Result{}, e.roundChanged(ctx, tx, s, "merge_state_unread", *pr, causeMergeStateUnread)
 }
 
 // roundOutcome is what a review round comes to after a fact (reviewRound).

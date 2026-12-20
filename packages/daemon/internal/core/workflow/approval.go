@@ -634,13 +634,27 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 }
 
 // summaryOf is the summary of the fact by in a round's notice: the engine's words for a read of
-// GitHub's merge state (byMergeState), any other summary as it is. It names the notice only:
-// roundAfter reads the cause itself to end a deferred technical read.
+// GitHub's merge state (byMergeState), a failed read of it (byMergeStateUnread) and a change of the
+// draft flag alone (byDraft), any other summary as it is. It names the notice only: roundAfter
+// reads the cause itself to end a deferred technical read.
 func summaryOf(by string) string {
-	if by == CauseMergeState {
+	switch by {
+	case CauseMergeState:
 		return byMergeState
+	case CauseMergeStateUnread:
+		return byMergeStateUnread
+	case CauseDraft:
+		return byDraft
 	}
 	return by
+}
+
+// roundOnly says whether cause names a fact only the review round reads: a review, GitHub's
+// merge-state answer, a failed read of it, or a change of the draft flag alone. Main raised the
+// implementing gate's event only at opened, reopened, synchronize, merge and close, so at
+// implementing none of these is the gate's.
+func roundOnly(cause string) bool {
+	return cause == CauseReview || cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft
 }
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
@@ -678,8 +692,9 @@ func (st *stepping) roundAfter(ti int, by string) {
 }
 
 // roundEvent takes the widened pull_request event (S3). At implementing, a change of the task's own
-// pull request is the implementing gate's, as before (pullRequestEvent). Elsewhere the review event
-// or the change applies, then the round settles (roundAfter).
+// pull request is the implementing gate's, as before (pullRequestEvent), and a fact only the review
+// round reads changes nothing there but a review (roundOnly). Elsewhere the review event or the
+// change applies, then the round settles (roundAfter).
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
@@ -687,6 +702,9 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	if standing(t) == Implementing && p.Cause != CauseReview {
+		if roundOnly(p.Cause) {
+			return s, nil
+		}
 		return pullRequestEvent(s, at, p)
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)

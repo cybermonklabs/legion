@@ -743,14 +743,14 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 
 // recordDraft writes GitHub's draft flag of the pull request number of repo (writeDraft) and, where
 // that can move the pull request into or out of its task's review round, hands the workflow core the
-// change (the widened pull_request event, cause byDraft; INFRA-3570 S3), which alone settles the
+// change (the widened pull_request event, cause causeDraft; INFRA-3570 S3), which alone settles the
 // round.
 func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, error) {
 	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
 	if err != nil || !moves {
 		return pr, err
 	}
-	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, headMove{}, byDraft, at)
+	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, headMove{}, causeDraft, at)
 }
 
 // writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
@@ -830,9 +830,11 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 				if r.move.before == "" {
 					held.raises[i].move.before = move.before
 				}
-				// A change the review round reads outranks the implementing gate's own event (no
-				// cause): the core reads either as the gate's at implementing.
-				if r.by == "" {
+				// Of the batch's causes the raise keeps the one the core reads most of: a change of the
+				// pull request over the gate's own event (no cause), and that over a fact only the
+				// round reads (raiseRank), so a fact the round alone reads never takes the gate's
+				// event away at implementing.
+				if raiseRank(by) > raiseRank(r.by) {
 					held.raises[i].by = by
 				}
 				return nil
@@ -842,6 +844,20 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 		return nil
 	}
 	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, move.before, move.newWork, by, at)
+}
+
+// raiseRank orders the causes of the held raises of one task's pull request (raisePullRequest): a
+// fact only the review round reads (causeMergeState, causeMergeStateUnread, causeDraft) lowest,
+// then the gate's own event (no cause), then any other change, which the core reads as the gate's
+// at implementing and names in the round's notice elsewhere.
+func raiseRank(by string) int {
+	switch by {
+	case causeMergeState, causeMergeStateUnread, causeDraft:
+		return 0
+	case "":
+		return 1
+	}
+	return 2
 }
 
 // heldRaise is a pull_request event of the workflow core that settleRoundsAfter held back: the
