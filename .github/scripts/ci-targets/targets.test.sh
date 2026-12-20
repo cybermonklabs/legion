@@ -1117,6 +1117,30 @@ class WorkThatRuns(unittest.TestCase):
                          [["//e:first_test"], ["//e:second_test"]])
         self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], exclusive + short)
 
+    def test_reached_resource_tagged_tests_count_whole_and_spread(self):
+        # A test that reserves CPUs or memory holds what several ordinary tests would, so its leg
+        # runs fewer tests beside it: the packing counts it whole, as it counts exclusive and
+        # external work. Untagged, the same two 250 s tests and five 10 s tests are a quarter of
+        # 550 s, one leg; with any resource tag each heavy test takes a leg of its own.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 250} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for tags, legs_wanted in (([], [1]), (["cpu:2"], [1, 2]), (["resources:cpu:2"], [1, 2]),
+                                  (["resources:memory:5500"], [1, 2]), (["resources:gpu:1"], [1])):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("pull_request", impacted=heavy + short).returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+                    self.assertGreaterEqual(min(leg["expected_test_seconds"] for leg in legs.values()), 250)
+
     def test_an_unreached_test_adds_only_its_cache_check(self):
         # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
         # the change reaches: the unreached 900 s test is a remote-cache hit, so both tests share

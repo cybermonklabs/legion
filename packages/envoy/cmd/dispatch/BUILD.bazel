@@ -533,7 +533,10 @@ go_test_part(
 # CHECKOUT_BUILDS: its tests build envoy-dispatch with the declared go and module proxy and stamp
 # it with `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one
 # commit (source_tree_git), so it takes no declared binary (its env is empty); it runs on
-# dispatch_test's Postgres, in the sandbox.
+# dispatch_test's Postgres, in the sandbox. resources and cpu: what its go builds hold, which Bazel
+# would otherwise count as one test's 250 MB and one CPU: 5,216 MB resident at once in run
+# 50601219288's test-arm64 (3) (its leg's `ci-leg: machine` line, 08:35:10Z, load 32 on 4 CPUs),
+# with margin; go builds up to four packages at once, and cpu:2 leaves the leg two CPUs.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -549,7 +552,10 @@ go_test_part(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     env = {},
-    tags = [],
+    tags = [
+        "cpu:2",
+        "resources:memory:5800",
+    ],
     tools = [
         "go",
         "source_tree_git",
@@ -562,7 +568,8 @@ go_test_part(
 # `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it.
+# packages among it. resources and cpu, as dispatch_checkout_builds_test's: its builds held
+# 2,469 MB at once (run 50601219288's test-arm64 (9), 08:37:07Z), with margin.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -581,7 +588,10 @@ go_test_part(
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
     env = {},
-    tags = [],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
     tools = [
         "bun",
         "bun_checkout",
@@ -614,6 +624,9 @@ harness_test(
 # merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
 # group and never on a pull request, before the graph chose CI's work, and they keep that placement,
 # which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
+# resources and cpu on the previous and same-build scenarios, as dispatch_checkout_builds_test's:
+# their builds held 5,018 MB (previous, run 50592398535's test-x86_64 (14), 07:03:07Z) and 3,362 MB
+# (same, its test-x86_64 (13), 06:57:24Z) at once, each with margin.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -648,10 +661,12 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "cpu:2",
         "merge-group-placement",
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:5600",
         "x86_64",
     ],
 )
@@ -712,9 +727,11 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "cpu:2",
         "merge-group-placement",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3700",
         "x86_64",
     ],
 )

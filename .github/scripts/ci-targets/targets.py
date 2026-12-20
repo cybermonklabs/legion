@@ -57,15 +57,16 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. The table's uncached_seconds estimates each test; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external or reached exclusive test its full estimate, and other reached tests
-     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
+     cache check, an external test or a reached exclusive or resource-tagged test (cpu:,
+     resources:cpu:, resources:memory:) its full estimate, and other reached tests a quarter of
+     it. A change to a CI runtime-option writer or identity producer prices every
      selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
      reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
      count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
      that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     external work, then the rest. The listener image's readers
+     serial (external or resource-tagged) work, then the rest. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
      (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -157,12 +158,18 @@ LEG_SECONDS = 600
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag keeps its
-# whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
+# The hosted test runners have four CPUs. A test with the exclusive or external tag, or one that
+# reserves more of the runner than Bazel's one CPU and 250 MB (a RESOURCE_TAG_PREFIXES tag), keeps
+# its whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
 # execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
 EXCLUSIVE_TAG = "exclusive"
+# The tags through which a test reserves CPUs or memory from Bazel's local resources. Such a test
+# holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
+# 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
+# Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
+RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -612,7 +619,8 @@ def expected_costs(times, tests, reached, fresh):
     costs, serial = {}, {}
     for label, seconds in times.items():
         tags = tests[label]["tags"]
-        is_serial = EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
+        is_serial = (EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
+                     or any(tag.startswith(RESOURCE_TAG_PREFIXES) for tag in tags))
         run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
         if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
             cost = run_cost
