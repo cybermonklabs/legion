@@ -872,7 +872,7 @@ func imageAlt(alt string, context inlineContext) string {
 		return strings.ReplaceAll(alt, "\r", "&#13;")
 	}
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
-	writtenDepth := altReadsBackFn(written, alt, context)
+	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
 	}
@@ -890,7 +890,7 @@ func imageAlt(alt string, context inlineContext) string {
 		}
 	}
 	fallback := escapeTablePipes(out.String(), context.tableCell)
-	if altReadsBackFn(fallback, alt, context) > writtenDepth {
+	if altReadsBack(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
 	return written
@@ -904,10 +904,6 @@ func plainAlt(alt string) bool {
 	}
 	return true
 }
-
-// altReadsBackFn is the test seam imageAlt reads an alt back through: a test swaps it for a
-// counting wrapper to hold the writer to how many times it reads one back.
-var altReadsBackFn = altReadsBack
 
 // altReadsBack is how far an image label written as written reads back as the alt text alt: 0
 // where Parse does not read it so, 1 where Parse does, and 2 where storedMarkdown does as well.

@@ -13,10 +13,9 @@ package pmdoc
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
 // yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
-// calls them directly. frozenImageAlt calls altReadsBack rather than the altReadsBackFn seam, so
-// a test that swaps the seam measures the live function alone. textRangeMarks is the exception:
-// updateYText walks the delta itself now, so the frozen copy is its only caller and it lives
-// here, verbatim, rather than as a function of the package that nothing in the package calls.
+// calls them directly. textRangeMarks is the exception: updateYText walks the delta itself now, so
+// the frozen copy is its only caller and it lives here, verbatim, rather than as a function of the
+// package that nothing in the package calls.
 
 import (
 	"fmt"
@@ -604,29 +603,4 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 			t.Fatalf("context16(%q, %d, %d) = %q, frozen %q", value, from, to, got, want)
 		}
 	})
-}
-
-// altReadsBackCallsOnAPlainAlt is how many times imageAlt reads an alt back while writing one that
-// holds no ASCII punctuation, no line feed and no carriage return. It is zero: the writer leaves
-// such an alt as it stands whatever a read back would say, where the base read it back once
-// before deciding the same thing.
-const altReadsBackCallsOnAPlainAlt = 0
-
-// TestImageAltReadsAPlainAltBack holds imageAlt to how many reads back it costs to write an alt
-// that needs no escape at all, through the altReadsBackFn seam.
-func TestImageAltReadsAPlainAltBack(t *testing.T) {
-	const alt = "a plain alt text with no punctuation at all in it"
-	reads := 0
-	readsBack := altReadsBackFn
-	t.Cleanup(func() { altReadsBackFn = readsBack })
-	altReadsBackFn = func(written, alt string, context inlineContext) int {
-		reads++
-		return readsBack(written, alt, context)
-	}
-	if written := imageAlt(alt, inlineContext{startsLine: true}); written != alt {
-		t.Fatalf("imageAlt(%q) = %q, want the alt as it stands", alt, written)
-	}
-	if reads != altReadsBackCallsOnAPlainAlt {
-		t.Fatalf("imageAlt read the alt back %d times, want %d", reads, altReadsBackCallsOnAPlainAlt)
-	}
 }

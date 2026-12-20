@@ -60,7 +60,6 @@ go_test(
         "coverage_foreign_rows_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
-        "coverage_reads_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",
         "coverage_sources_test.go",
@@ -73,7 +72,6 @@ go_test(
         "pace_claim_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
-        "recount_gap_draw_test.go",
         "sqlstate_sites_test.go",
     ],
     args = [

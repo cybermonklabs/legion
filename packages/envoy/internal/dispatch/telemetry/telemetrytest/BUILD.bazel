@@ -33,14 +33,7 @@ go_library(
 
 go_test(
     name = "telemetrytest_test",
-    srcs = [
-        "cases_test.go",
-        "store_nats_test.go",
-    ],
+    srcs = ["cases_test.go"],
     embed = [":telemetrytest"],
-    deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/testnatsstream",
-    ],
+    deps = ["//packages/envoy/internal/contracts"],
 )

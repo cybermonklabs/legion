@@ -1,9 +1,8 @@
-// Package changelocktakers holds the Go half of the census of the change log's lock takers
-// (TestEveryTakerOfTheChangeLogLockIsListed, internal/dispatch/delivery/change_outbox_test.go):
-// the keys of changeLockGoTakers, the census of that file, are exactly the takers of the lock
-// among the top-level functions of the non-test files of package internal/dispatch/delivery,
-// each written "<file>:<function> -> <name>" for a function whose body names queueLockChanges or
-// lockChangesStatement (changes.go).
+// Package changelocktakers holds the census of the change log's lock takers, changeLockGoTakers
+// of internal/dispatch/delivery/change_outbox_test.go, to the code: its keys are exactly the
+// takers of the lock among the top-level functions of the non-test files of package
+// internal/dispatch/delivery, each written "<file>:<function> -> <name>" for a function whose
+// body names queueLockChanges or lockChangesStatement (changes.go).
 //
 // The change log's lock, pg_advisory_xact_lock(6900, 0), orders each writer of a delivery change
 // against the drain and every reader's cursor, and the lock order tests drive each taker the
@@ -18,8 +17,7 @@
 // A file is named by its base name, a method by its own name alone, and a function names one of
 // the two where an identifier of its body, a function literal's among them, has that name. The
 // census is a test file's, so the rule is judged in the pass of package delivery whose files hold
-// its test files; the package's plain pass reports nothing. The Postgres half of the test, which
-// reads the SQL functions and triggers that take the lock, stays a test.
+// its test files; the package's plain pass reports nothing.
 package changelocktakers
 
 import (
