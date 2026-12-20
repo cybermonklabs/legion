@@ -12,11 +12,12 @@ package api
 // `REASON_HOLDS_DECISION_BLOCK`, `BACKWARD_REASON_DECISION_BLOCK` and `BACKWARD_REASON_TOO_LONG`
 // say comment where they said message, and each still measures the post the daemon makes, which
 // Dispatch bounds as a comment as it bounded it as a message. A party address in a post
-// (`dispatch://agent/…`, `dispatch://role/…`, `dispatch://person/…`) is written `dispatch\://…`,
-// so Dispatch reads no mention in it and the post delivers to nobody. Before each notice the
-// daemon reads the issue's `comment.created` and `message.created` events for the notice's marker,
-// so a notice that a daemon of an earlier release posted as a message is not posted again. No
-// request or answer shape and no code of any route changes, and no state key arrives.
+// (`dispatch://agent/<session>`, `dispatch://role/…`, `dispatch://person/…`) is written
+// `dispatch\://…`, so Dispatch reads no mention in it and the post delivers to nobody; a reference
+// to an agent's document is written as it stands. Before each notice the daemon reads the issue's
+// `comment.created` and `message.created` events for the notice's marker, so a notice that a
+// daemon of an earlier release posted as a message is not posted again. No request or answer
+// shape and no code of any route changes, and no state key arrives.
 const daemonNoticesAsCommentsContract = 20261220192537
 
 func init() {

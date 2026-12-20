@@ -1790,6 +1790,27 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
+// A post mentions a party wherever its body writes that party's address, so the runner writes
+// each party address with a backslash before its colon: a bare agent's, a role's and a person's.
+// A reference to an agent's document names no party, and stays a link as written, as does every
+// other Dispatch address.
+func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"Asked dispatch://agent/ses_reviewer.", `Asked dispatch\://agent/ses_reviewer.`},
+		{"(dispatch://agent/ses_reviewer)", `(dispatch\://agent/ses_reviewer)`},
+		{"Asked dispatch://role/legion-legion-legion-1-reviewer", `Asked dispatch\://role/legion-legion-legion-1-reviewer`},
+		{"Asked dispatch://person/smoke", `Asked dispatch\://person/smoke`},
+		{"See dispatch://agent/ses_reviewer/artifact/notes-md.", "See dispatch://agent/ses_reviewer/artifact/notes-md."},
+		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
+		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
+	} {
+		marker := messageSeparator + MessageMarker(7)
+		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
+			t.Errorf("Posted(%q) = %q, want %q", tc.body, got, tc.want+marker)
+		}
+	}
+}
+
 // LongestPost is what a caller checks before a message is recorded, and Posted is what the runner
 // posts, so no row's post may pass a bound the text its caller checked clears: the post of the
 // smallest row id and of the largest are the same text but for the marker's digits, and the

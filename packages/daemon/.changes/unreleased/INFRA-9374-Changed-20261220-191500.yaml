@@ -2,9 +2,10 @@ kind: Changed
 body: |-
     The daemon posts each notice, each status reason and each fence of its own status writes as a
     comment on the issue (`POST /api/v1/issues/{key}/comments`), where it posted a Dispatch message.
-    A party address in a notice (`dispatch://agent/…`, `dispatch://role/…`, `dispatch://person/…`)
-    is posted as `dispatch\://…`, so Dispatch reads it as no mention and delivers the notice to
-    nobody. Before a notice the daemon reads its marker in the issue's comment.created and
+    A party address in a notice (`dispatch://agent/<session>`, `dispatch://role/…`,
+    `dispatch://person/…`) is posted as `dispatch\://…`, so Dispatch reads it as no mention and
+    delivers the notice to nobody; a reference to an agent's document stays a link as written.
+    Before a notice the daemon reads its marker in the issue's comment.created and
     message.created events, so a notice that a daemon of an earlier release posted as a message
     just before its upgrade is not posted again. The answer loop's dispatch tool no longer runs
     `dispatch message` or `dispatch send-to-agent`: each gets the tool's own refusal, as any command

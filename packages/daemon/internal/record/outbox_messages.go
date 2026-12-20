@@ -2,6 +2,7 @@ package record
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -85,22 +86,31 @@ func ParseOutboxKey(key string) (int64, bool) {
 }
 
 // Posted is the post the runner makes for row id: the body, a backslash before the colon of each
-// party address it writes (partyAddresses), then the row's marker.
+// party address it writes (escapeParties), then the row's marker.
 func (m MessagePost) Posted(id int64) string {
-	return partyAddresses.Replace(m.Body) + messageSeparator + MessageMarker(id)
+	return escapeParties(m.Body) + messageSeparator + MessageMarker(id)
 }
 
-// partyAddresses writes `dispatch\://` for the scheme of each address by which a Dispatch comment
-// mentions a party, an agent's, a role's or a person's (the party kinds of
-// packages/envoy/internal/dispatch/text's references): Dispatch reads a mention in a comment's
-// body as a delivery to that party, and an address it cannot route as a refusal of the whole post,
-// and a notice names a party only to say who acted. A reader of the rendered comment sees the
-// address, since markdown drops a backslash before punctuation.
-var partyAddresses = strings.NewReplacer(
-	"dispatch://agent/", `dispatch\://agent/`,
-	"dispatch://role/", `dispatch\://role/`,
-	"dispatch://person/", `dispatch\://person/`,
-)
+// partyAddress is the start of each address by which a Dispatch comment mentions a party, an
+// agent's, a role's or a person's (the party kinds of packages/envoy/internal/dispatch/text's
+// references). An agent's runs on through its session, the characters Dispatch reads as one
+// (text.IsSessionID), and takes the slash after it, which makes the address a reference to one
+// of the agent's documents rather than to the agent.
+var partyAddress = regexp.MustCompile(`dispatch://(?:role/|person/|agent/[^/?#<>"'\x60\[\]|\s\pZ\pC]*/?)`)
+
+// escapeParties writes `dispatch\://` for the scheme of each party address in body
+// (partyAddress): Dispatch reads a mention in a comment's body as a delivery to that party, and
+// an address it cannot route as a refusal of the whole post, and a notice names a party only to
+// say who acted. A reference to an agent's document names no party, and stays a link. A reader
+// of the rendered comment sees the address, since markdown drops a backslash before punctuation.
+func escapeParties(body string) string {
+	return partyAddress.ReplaceAllStringFunc(body, func(address string) string {
+		if session, agent := strings.CutPrefix(address, "dispatch://agent/"); agent && strings.HasSuffix(session, "/") {
+			return address
+		}
+		return `dispatch\://` + strings.TrimPrefix(address, "dispatch://")
+	})
+}
 
 // LongestPost is the longest text the runner could ever post for body: the post Posted composes,
 // for the largest row id a row can carry (outbox ids are a bigserial, so math.MaxInt64 is the

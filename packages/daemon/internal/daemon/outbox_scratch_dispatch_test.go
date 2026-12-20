@@ -148,7 +148,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 // A notice whose body names a party by its address, an agent's, a role's or a person's, is posted
 // with a backslash before the colon of each (record.MessagePost.Posted), so Dispatch reads no
 // mention in the comment: the row finishes, the comment delivers to nobody, and its body still
-// holds each address.
+// holds each address. A reference to an agent's document names no party, and is posted as written.
 func TestANoticeThatNamesAPartyMentionsNobodyAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -157,7 +157,9 @@ func TestANoticeThatNamesAPartyMentionsNobodyAgainstScratchDispatch(t *testing.T
 	issue := createScratchDispatchIssue(t, baseURL)
 	now := time.Now().UTC()
 	parties := []string{"dispatch://role/legion-legion-legion-1-reviewer", "dispatch://agent/ses_reviewer", "dispatch://person/smoke"}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: "Asked " + strings.Join(parties, ", ") + "."}, now))
+	const document = "dispatch://agent/ses_reviewer/artifact/notes-md"
+	body := "Asked " + strings.Join(parties, ", ") + ". See " + document + "."
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: body}, now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
@@ -185,6 +187,9 @@ func TestANoticeThatNamesAPartyMentionsNobodyAgainstScratchDispatch(t *testing.T
 		if escaped := strings.Replace(address, "://", `\://`, 1); !strings.Contains(comments[0].Body, escaped) {
 			t.Errorf("the notice's comment %q holds no %q", comments[0].Body, escaped)
 		}
+	}
+	if !strings.Contains(comments[0].Body, "See "+document+".") {
+		t.Errorf("the notice's comment %q holds no %q as written", comments[0].Body, document)
 	}
 }
 
