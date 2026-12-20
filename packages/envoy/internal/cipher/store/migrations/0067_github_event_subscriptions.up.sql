@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0065_github_event_subscriptions.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0067_github_event_subscriptions.up.sql
 -- github_event_subscriptions holds, for each GitHub Event Streams subscription whose create the
 -- airlock proxy carried, which secret, slot and installation made it (store
 -- RecordGitHubEventSubscription). GitHub ties a subscription to the token identity that made it
