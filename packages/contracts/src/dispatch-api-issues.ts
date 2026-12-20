@@ -244,6 +244,11 @@ export const issueEventChangesFields = {
   write_id: z.uuid().optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
+  /** The board move that rewrote this issue's rank without changing its place. */
+  cause: z
+    .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    .readonly()
+    .optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -460,7 +465,9 @@ export const CHECK_CI_CASES_ENDED = [
 ] as const;
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
- *  its run has not concluded, no run of its name is on the head, no head is held to read at,
+ *  its run has not concluded, no run of its name that can prove the check is on the head (a run
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
+ *  tests nothing, counts as none), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
@@ -484,8 +491,11 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  Verification document. `reason` is why a state is not yes, and empty for yes; `roles` the
  *  roles whose pass counts there; `results` the ids of the results that decide the state;
  *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
- *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; and `serial` counts the issue's
- *  `check.state_changed` events from 1, one counter across all its heads.
+ *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
+ *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
+ *  and true only then, marks the event of a state a release that withheld the event stored
+ *  before the publishing process started, unchanged since: the backlog the first start of a
+ *  release that appends it publishes, which reaches no follower of the issue as a card.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({
@@ -503,6 +513,7 @@ export const CheckStateChangedEventPayloadSchema = z
     results: z.array(z.string()),
     ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
     serial: z.number().int(),
+    quiet: z.literal(true).optional(),
   })
   .readonly();
 

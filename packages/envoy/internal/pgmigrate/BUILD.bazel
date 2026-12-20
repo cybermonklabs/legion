@@ -4,6 +4,7 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "concurrent_index_scan.go",
+        "doc.go",
         "edits.go",
         "identity.go",
         "landed.go",
@@ -44,6 +45,7 @@ go_test(
     srcs = [
         "concurrent_index_scan_test.go",
         "context_cut_test.go",
+        "earlier_texts_test.go",
         "edits_test.go",
         "identity_test.go",
         "lock_cut_test.go",
