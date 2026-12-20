@@ -148,7 +148,7 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
         void Promise.resolve()
           .then(() => latest.current.onDwell(target))
           .catch(() => schedule(target));
-      }, DWELL_MS);
+      }, 0);
       timers.set(target, timer);
     };
     const onEntry = (entry: IntersectionObserverEntry) => {
