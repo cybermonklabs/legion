@@ -41,12 +41,20 @@ import (
 // (searchBM25MeaningPage), not the keyword-degraded fallback newTestHandler would give, and the
 // run asserts the answer is not degraded in that mode: both present statements get RE9 by the CTEs
 // they share. An issue hit carries no block_id, since it lands on its own page and names no block
-// (RE9 borrows the passage text alone).
+// (RE9 borrows the passage text alone). The added issue's plan has a window that means the query,
+// so in that mode the plan's own-window leg gives the plan a matched block: the plan's hit names it
+// and the issue above it, which shows the plan's passage, still names none.
+//
+// A second word ties two issues' documents exactly: one plan's short name holds the word and its
+// long text holds it once, the other's long name holds it and its short text holds it three
+// times, so the title list and the body list give them places 1 and 2 crossed, and reciprocal rank
+// fusion the same score. Each issue is added a hair above its own plan, the two issues at one score,
+// and each must still stand directly above its own plan rather than both issues above both plans.
 func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	t.Parallel()
-	const word = "zygquxflux"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	const word, tieWord = "zygquxflux", "qorvantyx"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector(), tieWord: queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 
 	// issueAdded is not itself a hit; only its plan holds the word.
 	issueAdded := createInteractionIssue(t, handler, "PLACE", "Pelican roster duties", "Weekly crew notes.")
@@ -78,6 +86,20 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		} `json:"artifact"`
 	}](t, bobPlan).Artifact.ID
 
+	// The tie: tieFirst's plan leads the title list (its name is the word alone) and stands second
+	// in the body list; tieSecond's leads the body list (its short text holds the word three times)
+	// and stands second in the title list.
+	tieFirst := createSearchIssue(t, handler, "PLACE", "Heron duty roster", "Harbour crew notes.")
+	tieFirstPlan := uploadSearchDocument(t, handler, tieFirst, tieWord+".md",
+		"# Heron\n\nA long note on the harbour crews and their many duties, which names "+tieWord+
+			" once among a great deal of other words on tides, ropes, lanterns, ledgers, rosters, gulls and the weather.\n")
+	tieSecond := createSearchIssue(t, handler, "PLACE", "Osprey duty roster", "Dock crew notes.")
+	tieSecondPlan := uploadSearchDocument(t, handler, tieSecond, tieWord+"-rollout-notes.md",
+		"# Osprey\n\n"+tieWord+" "+tieWord+" "+tieWord+".\n")
+
+	// Every owner gets its windows, and the added issue's plan gets one that means the query.
+	windowOwedOwners(t, deps)
+	embedWindowsAs(t, database, embedder, "document_block", planAdded.ID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 
 	for _, mode := range []string{"true", "false"} {
@@ -120,6 +142,17 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			// Its snippet is the plan's matched passage, not the issue's title.
 			if hit := &results[addedAt]; !strings.Contains(hit.Snippet, word) || strings.Contains(strings.ToLower(hit.Snippet), "pelican") {
 				t.Errorf("keywords_only=%s: added issue snippet %q; want the plan's %q passage, not the issue title", mode, hit.Snippet, word)
+			}
+			// In the full mode the plan's window gives the plan a matched block, which the plan's hit
+			// names and the issue above it, showing the plan's passage, does not: the case can fail
+			// only where the plan names a block.
+			if mode == "false" {
+				if results[planAddedAt].BlockID == nil {
+					t.Errorf("the plan %s names no block, so the issue above it decides nothing about borrowing one\n%s", planAdded.ID, dumpPlacement(results))
+				}
+				if results[addedAt].BlockID != nil {
+					t.Errorf("issue %s carries its plan's block_id %q; want none on an issue hit", issueAdded.Key, *results[addedAt].BlockID)
+				}
 			}
 
 			// (b) The hit issue moves up directly above its own spec document.
@@ -200,10 +233,36 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			t.Fatalf("the phrase %q answered no document, so the case decides nothing:\n%s", word+" rollout", dumpPlacement(body.Results))
 		}
 	})
+
+	// n2: two issues whose plans tie. Each issue stands directly above its own plan, in both modes,
+	// and in the keyword mode the two plans' ranks are equal, so the case decides the tie.
+	for _, mode := range []string{"true", "false"} {
+		t.Run("tied documents, keywords_only="+mode, func(t *testing.T) {
+			body := searchResponse(t, handler, url.Values{"q": {tieWord}, "keywords_only": {mode}}.Encode())
+			results := body.Results
+			place := func(kind, id string) int {
+				return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == kind && r.ID == id })
+			}
+			firstAt, firstPlanAt := place("issue", tieFirst), place("document", tieFirstPlan.ID)
+			secondAt, secondPlanAt := place("issue", tieSecond), place("document", tieSecondPlan.ID)
+			if firstAt < 0 || firstPlanAt < 0 || secondAt < 0 || secondPlanAt < 0 {
+				t.Fatalf("keywords_only=%s: issues at %d and %d, plans at %d and %d; want all four on the page\n%s",
+					mode, firstAt, secondAt, firstPlanAt, secondPlanAt, dumpPlacement(results))
+			}
+			if mode == "true" && results[firstPlanAt].Rank != results[secondPlanAt].Rank {
+				t.Fatalf("the plans rank %v and %v, not alike, so the case decides no tie\n%s",
+					results[firstPlanAt].Rank, results[secondPlanAt].Rank, dumpPlacement(results))
+			}
+			if firstAt != firstPlanAt-1 || secondAt != secondPlanAt-1 {
+				t.Errorf("keywords_only=%s: issue %s at %d over its plan at %d, issue %s at %d over its plan at %d; want each issue directly above its own plan\n%s",
+					mode, tieFirst, firstAt, firstPlanAt, tieSecond, secondAt, secondPlanAt, dumpPlacement(results))
+			}
+		})
+	}
 }
 
-// dumpPlacement renders a search page as one "rank kind id snippet" line each, for a failure to
-// read the whole order at once.
+// dumpPlacement renders a search page as one "place kind id owner rank snippet" line each, for a
+// failure to read the whole order at once.
 func dumpPlacement(results []displaymodel.SearchResult) string {
 	var b strings.Builder
 	for i, r := range results {
@@ -212,7 +271,8 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 			snippet = snippet[:60]
 		}
 		b.WriteString("  ")
-		b.WriteString(strings.Join([]string{strconv.Itoa(i), r.Kind, r.ID, "owner=" + r.Owner.Key, snippet}, " "))
+		b.WriteString(strings.Join([]string{strconv.Itoa(i), r.Kind, r.ID, "owner=" + r.Owner.Key,
+			"rank=" + strconv.FormatFloat(r.Rank, 'g', -1, 64), snippet}, " "))
 		b.WriteByte('\n')
 	}
 	return b.String()

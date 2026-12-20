@@ -635,10 +635,13 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // fused, which now carry each issue's passage_id - its best matching document's id - and
 // passage_score, that document's score where the lift decides the issue's place (searchBM25Fused),
 // plus an issue added above its own document when the issue is not itself a hit
-// (searchBM25LegsUniqueSQL). The order holds each such issue directly above its document: it ranks
-// the page by the group's score (the issue's passage_score, else the row's own score), then an
-// issue before the document it names, so the two are adjacent even where another row shares the
-// document's score, and every row the lift does not move keeps main's order.
+// (searchBM25LegsUniqueSQL). The order holds each such issue directly above its document. Where the
+// lift decides an issue's place, the issue sorts as a member of its document's group: by the
+// document's score (passage_score), then main's keys of the group, the issue's own_lead, its
+// updated_at, which is the document leg's (a document leg carries its issue's updated_at), and the
+// document's id, and last the issue before the document. So no other row can sort between the two,
+// whatever score or recency it shares with them, and two issues whose documents tie stand each
+// above its own. Every row the lift does not move sorts by main's keys alone.
 //
 // It then cuts each page row's snippet once, in the snippets CTE, with the same laterals
 // searchPageAndTailReading cuts them with, and the final select shows each row its own snippet
@@ -660,8 +663,8 @@ func searchPresentPageAndTail(seen int) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
     from legs_unique l join fused f using (kind, id)
-   order by coalesce(f.passage_score, f.score) desc, f.passage_id is null, f.score desc,
-            case when f.own_lead then l.id end, l.updated_at desc, l.id
+   order by coalesce(f.passage_score, f.score) desc, case when f.own_lead then l.id end, l.updated_at desc,
+            case when f.passage_score is not null then f.passage_id else l.id end, f.passage_score is null
    limit $3 offset $6
 ),
 snippets as (
@@ -731,8 +734,8 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
   from totals t cross join q
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
- order by coalesce(x.passage_score, x.score) desc, x.passage_id is null, x.score desc,
-          case when x.own_lead then x.id end, x.updated_at desc, x.id
+ order by coalesce(x.passage_score, x.score) desc, case when x.own_lead then x.id end, x.updated_at desc,
+          case when x.passage_score is not null then x.passage_id else x.id end, x.passage_score is null
 `, searchPresentTexts, visibleBlock, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
 }
 
@@ -2204,7 +2207,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, withAuthor bool
   select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
          w.window_id, w.covers,
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
-         false as own, w.r` + author(withAuthor, "l") + `,
+         false as own, w.r` + ownWindowAuthorColumn(withAuthor, "l") + `,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
@@ -2221,9 +2224,10 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, withAuthor bool
 `
 }
 
-// author is the issue_author column an own-window meaning leg carries when withAuthor is set, as
-// a comma and the aliased column after r, and nothing otherwise (searchOwnWindowLeg).
-func author(withAuthor bool, alias string) string {
+// ownWindowAuthorColumn is the issue_author column an own-window meaning leg carries when
+// withAuthor is set, as a comma and the aliased column after r, and nothing otherwise
+// (searchOwnWindowLeg).
+func ownWindowAuthorColumn(withAuthor bool, alias string) string {
 	if withAuthor {
 		return ", " + alias + ".issue_author"
 	}

@@ -425,9 +425,9 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
 				// The one issue of this fixture holds the queried word in its title or spec
 				// (documentSearchWord in the title, documentSearchDocumentWord in the spec), so it is
-				// itself a hit and RE9 adds no issue above its documents: the added count is 0. This
+				// itself a hit and RE9 adds no issue above its documents: added is empty. This
 				// fixture tests the document arm's rows, not reachable, so reachable is not compared.
-				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer, 0, false)
+				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer, nil, false)
 				want, got = wantAnswer.rows, gotAnswer.rows
 			} else if statement.sorted {
 				want = documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
