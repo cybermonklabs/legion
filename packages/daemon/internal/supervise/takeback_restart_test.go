@@ -128,8 +128,13 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 	stored := h.store.load(h.token)
 	memory := h.claim()
-	// PutClaimStep owns Step. The claim write leaves that column as it was.
+	// PutClaimStep owns Step. The claim write leaves that column as it was. A delivery's ShimRecord
+	// is written from the machine's copy of the shim's record at each write (Machine.shimRecord)
+	// and is never held on memory's pending delivery, so it too is the store's alone.
 	memory.Step = stored.Step
+	if memory.Pending != nil && stored.Pending != nil {
+		memory.Pending.ShimRecord = stored.Pending.ShimRecord
+	}
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)
 	}

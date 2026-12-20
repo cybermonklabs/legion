@@ -28,6 +28,8 @@ import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-
 import {
   clockSpecNames,
   type ListedRow,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
@@ -209,10 +211,12 @@ const stepSpecs = readFileSync(new URL("../browser-step-specs.bzl", import.meta.
 const clockSpecs = starlarkList(stepSpecs, "E2E_CLOCK_SPECS");
 const otherStepSpecs = starlarkList(stepSpecs, "E2E_OTHER_STEP_SPECS");
 const e2eDir = fileURLToPath(new URL("..", import.meta.url));
+const specFiles = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })].map(
+  (path) => `e2e/${path}`
+);
 /** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
  *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
-const groupedSpecs = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })]
-  .map((path) => `e2e/${path}`)
+const groupedSpecs = specFiles
   .filter(
     (path) =>
       !path.endsWith(".multiprocess.e2e.ts") &&
@@ -250,3 +254,51 @@ test("a file one side holds and the other lacks is named, and equal sides have n
   ).toEqual([]);
   expect(groupLaneFaults(selected, ["e2e/a.e2e.ts", "e2e/b.e2e.ts"], true)).toEqual([]);
 });
+
+const layoutSpecs = starlarkList(stepSpecs, "E2E_LAYOUT_SPECS");
+
+test("the layout target's specs are the files chromium-layout owns, and no spec group's", () => {
+  expect(specFiles.filter((path) => nestingLayoutSpecs.test(path)).sort()).toEqual(
+    [...layoutSpecs].sort()
+  );
+  expect(layoutSpecs.filter((path) => !otherStepSpecs.includes(path))).toEqual([]);
+});
+
+const buildText = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
+
+test("the layout target runs the project that owns the layout specs", () => {
+  expect(/^_LAYOUT_PROJECT = "([^"]+)"$/mu.exec(buildText)?.[1]).toBe(nestingLayoutProjectName);
+});
+
+// The layout target runs its project whole (dispatch-browser-alone-suite.sh <project> 4), and the
+// project is in the default selection, so the default listing holds every row the target runs.
+test(
+  "no lane's projects hold a nesting-layout row, and the layout target lists each once",
+  async () => {
+    const project = nestingLayoutProjectName;
+    const listed = rowsOfListing(await defaultSelection);
+    const layout = listed.filter((row) => row.project === project);
+    const inLayoutFile = (row: Pick<ListedRow, "file">) => nestingLayoutSpecs.test(row.file);
+    expect(layout.filter((row) => !inLayoutFile(row)).map(rowKey)).toEqual([]);
+    expect([...filesOf(layout)].sort(), "the files the layout target's rows are in").toEqual(
+      [...layoutSpecs].sort()
+    );
+    expect(new Set(layout.map(rowKey)).size).toBe(layout.length);
+    expect(
+      listed.filter(inLayoutFile).map(rowKey).sort(),
+      "the layout target's rows against every row of its specs in the default selection"
+    ).toEqual(layout.map(rowKey).sort());
+    for (const [name, lanes] of [
+      ["the full lane", fullSelection],
+      ["the pull-request lane", lane],
+    ] as const) {
+      expect(
+        rowsOfListing(await lanes)
+          .filter((row) => inLayoutFile(row) || row.project === project)
+          .map(rowKey),
+        `${name}'s rows that belong to the layout target`
+      ).toEqual([]);
+    }
+  },
+  rowLimit("listing")
+);

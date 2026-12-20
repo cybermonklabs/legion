@@ -2,6 +2,7 @@
  *  rejection is the assertion */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
@@ -858,9 +859,12 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
         `In progress is not under the touch drop at ${drop}: ${JSON.stringify(landing)}`
       );
     }
-    // A finger resting before it lifts: the drop target is read at the lift, so this pause is
-    // part of the gesture under test.
-    await page.waitForTimeout(100);
+    // The drop target is read at the lift, from the sensor's own `over`, which the column the
+    // card is over draws as its header's border (`selectedCardBorder`, `IssueBoard.tsx`): the
+    // finger rests until In progress draws it, so the lift lands where the finger is.
+    await expect(inProgress.getByTestId("board-column-header")).toHaveClass(
+      new RegExp(`(^|\\s)${selectedCardBorder}(\\s|$)`)
+    );
     await finger.lift();
     const moveResponse = await movePatch;
     expect(moveResponse.status()).toBe(200);

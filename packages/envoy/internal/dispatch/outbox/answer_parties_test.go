@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -40,7 +41,7 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	if err != nil {
 		t.Fatalf("parse agent token: %v", err)
 	}
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,

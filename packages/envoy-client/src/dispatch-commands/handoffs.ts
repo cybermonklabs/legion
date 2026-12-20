@@ -69,9 +69,11 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
     // HANDOFF_NOT_FOUND is named in the description, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  // One line about the record, then the body exactly as stored.
+  // One line about the record, then the body exactly as stored. A handoff the issue's Legion
+  // daemon wrote as itself for a step names that step's session after the daemon (step_session).
+  const forStep = handoff.step_session === undefined ? "" : ` for session ${handoff.step_session}`;
   return {
-    text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)} at ${handoff.created_at}\n${handoff.body}`,
+    text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)}${forStep} at ${handoff.created_at}\n${handoff.body}`,
     details: {
       issue: handoff.issue_key,
       phase: handoff.phase,

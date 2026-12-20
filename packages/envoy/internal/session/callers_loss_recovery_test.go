@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -269,8 +270,17 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	}
 	t.Cleanup(client.Close)
 	bustest.Fixture(client.Connection())
-	known := openKnownOn(t, client.Connection(), time.Now)
-	known.StopWatch() // No probe of the watcher's may take the withheld stream read.
+	// The hold withholds the first read of the bucket's stream the connection sends once it is set,
+	// so nothing but the write may read that stream from then on. The store reads it on its own: the
+	// sweep's start pass reads it as soon as the cache is ready (collectChunks), and StopWatch ends no
+	// pass already begun, so under load that read can reach the hold first, and the write, which has
+	// sent nothing yet, then waits for a reconnect the row restores only once the write has answered.
+	// So Ready never answers and no start pass runs, the hourly and marker passes tick on a clock
+	// nothing moves, the watcher probes nothing, and StopWatch retires the watcher and the sweep.
+	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
+		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
+	known.StopWatch()
 	watcher := known.watch()
 	kv, epoch := watcher.Handle()
 	record := KnownSession{SessionID: "ses_known_bucket_read_loss", Topics: []string{"notifications.first"}}

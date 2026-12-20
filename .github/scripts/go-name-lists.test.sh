@@ -22,8 +22,12 @@
 # the list that names it passes; a rig_binaries collector's test, a test outside //packages and
 # //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
 # without its collector; with --rules naming a file of the graph, the check reads it and asks
-# Bazel nothing; and a failed query fails the check. go_build_tags.py lists the
-# package's test files with the go on PATH, as it does in CI.
+# Bazel nothing; a failed query fails the check; rule 5 fails naming a test a race part runs that
+# daemon_test's skip no longer takes, and one that two race parts both run, passes once the second
+# part runs another test, and reads a part of another build (gc_goopts, gotags, x_defs, plain) or
+# run shape (-test.count) as a run of its own, which fails again without its gc_goopts; and a race
+# build of the !race file's test runs nothing twice. go_build_tags.py lists the package's test
+# files with the go on PATH, as it does in CI.
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
@@ -44,7 +48,7 @@ mkdir -p "$root/.github/scripts" "$root/bazel" "$root/$dir"
 cp "$script_dir/go_name_lists.py" "$script_dir/go_build_tags.py" "$root/.github/scripts/"
 cp "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/"
 printf 'module example.com/daemon\n\ngo 1.21\n' > "$root/packages/daemon/go.mod"
-printf 'package daemon\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n\nfunc TestB(t *testing.T) {}\n' \
+printf 'package daemon\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n\nfunc TestB(t *testing.T) {}\n\nfunc TestC(t *testing.T) {}\n\nfunc TestD(t *testing.T) {}\n\nfunc TestE(t *testing.T) {}\n' \
   > "$root/$dir/daemon_test.go"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestPackOne(t *testing.T) {}\n\nfunc TestPackTwo(t *testing.T) {}\n' \
   > "$root/$dir/agentmodels_omp_test.go"
@@ -76,7 +80,8 @@ chmod +x "$work/bazel"
 # rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
 # --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
 # for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
-# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated.
+# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated; RULE_GOTAGS and
+# RULE_GC_GOOPTS its gotags and gc_goopts, comma-separated; RULE_X_DEFS its x_defs' one entry.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -97,8 +102,24 @@ for name in ("test", "service"):
         attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
 if os.environ.get("RULE_BINARIES"):
     attributes.append({"name": "binaries", "stringListValue": os.environ["RULE_BINARIES"].split(",")})
+for name in ("gotags", "gc_goopts"):
+    if os.environ.get("RULE_" + name.upper()):
+        attributes.append({"name": name, "stringListValue": os.environ["RULE_" + name.upper()].split(",")})
+if os.environ.get("RULE_X_DEFS"):
+    key, _, value = os.environ["RULE_X_DEFS"].partition("=")
+    attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
+}
+
+# part <name> <race> <run> [<arg>...]: a deadline wrapper of the package and its inner, as
+# daemon_group1_test's are, that runs the tests <run> names and passes the inner the <arg>s; the
+# caller's RULE_GOTAGS, RULE_GC_GOOPTS and RULE_X_DEFS are its build.
+part() {
+  local name=$1 race=$2 run=$3
+  shift 3
+  rule "$pkg:$name" sh_test - "deadline:1800" "$pkg:${name}_inner" 1800 "\$(rootpath :${name}_inner)" -test.run "$run" "$@"
+  rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
 }
 
 # The lists of the fixture graph, each as the BUILD file writes it (anchored's $$), which a case
@@ -111,9 +132,9 @@ defaults() {
   pack_inner='$(rootpath :daemon_plugin_pack_test_inner)'
   norace_race=auto
   tools_inner='$(rlocationpath :daemon_tools_test_inner)'
-  tools_run='^(TestA)$$'
-  service_run='^(TestA)$$'
-  timed_run='^(TestA)$$'
+  tools_run='^(TestC)$$'
+  service_run='^(TestD)$$'
+  timed_run='^(TestE)$$'
   service_runner="$pkg:daemon_service_test_run"
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
@@ -254,6 +275,8 @@ run_check norace
 check "exits 1" "$(is "$status" 1)"
 check "names the test and the race builds of its package; the tagged wrapper covers none of it" \
   "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build (\`//go:build !race\`, or its body reads raceEnabled), the race build of $pkg:daemon_group1_test, $pkg:daemon_norace_test, $pkg:daemon_test runs the package, and no plain target runs it")"
+check "rule 5 reads no second run of the !race test in the race builds, which compile none of it" \
+  "$(is "$(grep -c . <<<"$out")" 1)"
 
 echo "case: a wrapper whose args name its inner in no \$(rootpath) fails by name"
 defaults
@@ -348,10 +371,133 @@ var quote = '\''
 func TestReal(t *testing.T) {}
 GO
 defaults
+skip='^(TestA|TestReal|TestPackOne|TestPackTwo)$$'
 group1_run='^(TestA|TestReal)$$'
 run_check escape
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
+
+echo "case: rule 5 fails naming a test a race part runs that the race wrapper's skip does not take"
+defaults
+skip='^(TestPackOne|TestPackTwo)$$'
+run_check skip_dropped
+check "exits 1" "$(is "$status" 1)"
+check "names the wrapper, the test and the part that runs it" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs by its -test.run in the same build, so CI runs it in both")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 fails naming a test two race parts both run"
+defaults
+extra="$(part daemon_group2_test on '^(TestA)$$')
+"
+run_check two_parts
+check "exits 1" "$(is "$status" 1)"
+check "names the test and both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test, which run it in the same build, so CI runs it twice")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+extra="$(part daemon_group2_test on '^(TestB)$$')
+"
+run_check two_parts_control
+check "the control: exits 0 once the second part runs TestB, which the wrapper skips" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+
+echo "case: rule 5 reads a part of another build or run shape as a run of its own"
+defaults
+other_builds() {
+  printf '%s\n' "$(RULE_GC_GOOPTS="$1" part daemon_noinline_test on '^(TestA)$$')" \
+    "$(RULE_GOTAGS=basebuild part daemon_basebuild_test on '^(TestA)$$')" \
+    "$(RULE_X_DEFS=example.com/daemon.order=stamped part daemon_stamped_test on '^(TestA)$$')" \
+    "$(part daemon_ten_runs_test on '^(TestA)$$' -test.count=10)" \
+    "$(part daemon_plain_a_test auto '^(TestA)$$')"
+}
+extra="$(other_builds -l)"$'\n'
+run_check other_builds
+check "exits 0 while five parts run TestA again, each in a build or run shape of its own" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(other_builds '')"$'\n'
+run_check other_builds_control
+check "the control: exits 1 once the part without inlining builds as daemon_group1_test does" "$(is "$status" 1)"
+check "the control names that part and daemon_group1_test" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_noinline_test, which run it in the same build")"
+check "the control names no other part" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+
+echo "case: rule 5 reads a run by what it does, not by how its flags and gotags are written"
+defaults
+extra="$(part daemon_group2_test on '^(TestA)$$' -test.count=1)"$'\n'
+run_check count_one
+check "a part with -test.count=1, go test's default, runs as daemon_group1_test does: exits 1" "$(is "$status" 1)"
+check "names both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+extra="$(part daemon_group2_test on '^(TestA)$$' -test.fuzz=)"$'\n'
+run_check fuzz_none
+check "a part whose -test.fuzz is empty fuzzes nothing: exits 1" "$(is "$status" 1)"
+check "names both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+extra="$(part daemon_group2_test on '^(TestA)$$' -test.cpu=)"$'\n'
+run_check cpu_none
+check "a part whose -test.cpu is empty runs on go test's default: exits 1" "$(is "$status" 1)"
+check "names both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+extra="$(RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$')
+$(RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$')"$'\n'
+run_check gotags_order
+check "two parts whose gotags differ only in their order: exits 1" "$(is "$status" 1)"
+check "names those two parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_ab_test and $pkg:daemon_ba_test")"
+check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+
+echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
+# The race wrapper's skip takes daemon_group1_test's TestA, and a check-states part runs TestB,
+# which the skip does not take, so TestB runs in both.
+defaults
+extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'
+run_check check_states_part
+check "exits 1 while the skip takes the group's TestA and not the check-states part's TestB" "$(is "$status" 1)"
+check "names TestB and the check-states part" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestB, which $pkg:daemon_check_states_test runs by its -test.run in the same build")"
+check "names nothing of the part whose test the skip takes" "$(is "$(grep -c . <<<"$out")" 1)"
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+run_check check_states_part_skipped
+check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra=
+
+echo "case: rule 5 reads the tests each build compiles"
+# TestRaceTwin is declared once in a race file and once in a !race file, so the race build has it
+# too; TestSmoke is in a smoke file, which an untagged build does not compile.
+printf '//go:build race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
+  > "$root/$dir/twin_race_test.go"
+printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
+  > "$root/$dir/twin_norace_test.go"
+defaults
+skip='^(TestA|TestRaceTwin|TestPackOne|TestPackTwo)$$'
+extra="$(part daemon_twin_plain_test auto '^(TestRaceTwin)$$')
+$(part daemon_group2_test on '^(TestRaceTwin)$$')
+$(part daemon_group3_test on '^(TestRaceTwin)$$')"$'\n'
+run_check race_twin
+check "two race parts that name the race file's twin: exits 1" "$(is "$status" 1)"
+check "names the two race parts" \
+  "$(contains "$out" "^//$dir: TestRaceTwin is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+rm "$root/$dir/twin_race_test.go" "$root/$dir/twin_norace_test.go"
+defaults
+smoke_parts() {
+  printf '%s\n' "$(RULE_GOTAGS="$1" part daemon_group2_test on '^(TestSmoke)$$')" \
+    "$(RULE_GOTAGS="$1" part daemon_group3_test on '^(TestSmoke)$$')"
+}
+extra="$(smoke_parts '')"$'\n'
+run_check smoke_untagged
+check "two untagged parts that name the smoke file's test, which neither build compiles: exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(smoke_parts smoke)"$'\n'
+run_check smoke_tagged
+check "the control: exits 1 once both parts build with the smoke tag" "$(is "$status" 1)"
+check "the control names the two parts" \
+  "$(contains "$out" "^//$dir: TestSmoke is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
+extra=
 
 echo "case: a failed query fails the check"
 defaults

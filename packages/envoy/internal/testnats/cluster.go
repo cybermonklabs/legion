@@ -61,7 +61,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, n, config)
+	cluster := noFileStoreLimit.startCluster(t, "", n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -107,7 +107,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, n, "")
+	cluster := l.startCluster(t, "", n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -122,9 +122,10 @@ func (l FileStoreLimit) require(t testing.TB) {
 }
 
 // startCluster starts the n members StartClusterConfig describes, each taking l as its file store
-// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
-// its own (testport.ListenLoopback), and returns without waiting for JetStream.
-func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluster {
+// limit, or none for noFileStoreLimit, each member's directory made in parent as startIn makes it,
+// and each member's relay listening on a loopback address of its own (testport.ListenLoopback),
+// and returns without waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -158,7 +159,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluste
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -340,16 +341,18 @@ func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 // service, and the member it entered through gives it a reply subject under the system account's
 // reply wildcard, _R_.<prefix>.>, and the answer comes back on that subject through the member's
 // routes. nats-server makes the wildcard, and sends it to the member's routes, only at the first
-// such request through the member (newServiceReply, server/accounts.go:2504-2522, the same in
-// v2.15.3; the routes get it from updateRouteSubscriptionMap, server/route.go:2553-2723), while
-// the request goes on at once. A member that hears the request from the entry member hears the
-// wildcard before it on the same route, so its answer comes back: the meta leader's answer to an
-// account info (server/jetstream_api.go:1461-1475) did, for the first request through each member
-// of 1,000 fresh clusters. The answer to a consumer update comes from the consumer's leader once
-// it applies the meta leader's Raft commit (server/jetstream_cluster.go:7840-7856 and 9045-9145
-// for a one-copy consumer, 7891-7928 for a replicated one). When that leader is a third member,
-// the commit reaches it on another route than the wildcard, can arrive first, and the answer is
-// dropped.
+// such request through the member (newServiceReply, server/accounts.go:2504-2522 in v2.15.1; the
+// routes get it from updateRouteSubscriptionMap, server/route.go:2553-2723), while the request
+// goes on at once. v2.15.4 (server/accounts.go:2702-2711, nats-io/nats-server#8929) makes a
+// concurrent first request wait for the member's own subscription to the wildcard, not for its
+// routes, so what follows holds there too. A member that hears the request from the entry member
+// hears the wildcard before it on the same route, so its answer comes back: the meta leader's
+// answer to an account info (server/jetstream_api.go:1461-1475) did, for the first request through
+// each member of 1,000 fresh clusters. The answer to a consumer update comes from the consumer's
+// leader once it applies the meta leader's Raft commit (server/jetstream_cluster.go:7840-7856 and
+// 9045-9145 for a one-copy consumer, 7891-7928 for a replicated one). When that leader is a third
+// member, the commit reaches it on another route than the wildcard, can arrive first, and the
+// answer is dropped.
 // TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort lost that update so in 6 of 48,000
 // plain runs on two CPUs in the build cluster, and in envoy-go job 140166810178.
 func (c *Cluster) replyRoutesReady() error {

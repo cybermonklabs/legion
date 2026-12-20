@@ -23,10 +23,9 @@ func countedClaim(t *testing.T, key string) claim.Token {
 	return wakeTokenOf(t, key, claim.RoleImplementer)
 }
 
-// countedReturns is what three reviews that requested changes and two failed tests count, at
-// review_round_cap 3 (stepEngine): five passes, three rounds, the cap told at 3, and each move
-// under its own pair.
-var countedReturns = record.ReturnCounts{Pass: 5, Rounds: 3, CapTold: 3,
+// countedReturns is what three reviews that requested changes and two failed tests count: five
+// passes, and each move under its own pair.
+var countedReturns = record.ReturnCounts{Pass: 5,
 	BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 
 // testsFail sends the work of key, in implementing, to its tester and back failed, times times.
@@ -54,7 +53,7 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 func implementerCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
 	row := rowNowOf(t, pool, key, claim.RoleImplementer)
-	return record.ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
+	return record.ReturnCounts{Pass: row.Pass, BackwardMoves: row.BackwardMoves}
 }
 
 // sameReturnCounts compares two counts of returns, an empty map of moves equal to none.
@@ -111,7 +110,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	if got := implementerCounts(t, pool, root.Key); !sameReturnCounts(got, record.ReturnCounts{}) {
 		t.Fatalf("the implementer's phases row of %s counts %+v, want nothing: an issue with plan rows counts on its task", root.Key, got)
 	}
-	if view := implementerView(t, pool, root.Key); view.Pass != 5 || view.Rounds != 3 || !reflect.DeepEqual(view.BackwardMoves, countedReturns.BackwardMoves) {
-		t.Fatalf("the served implementer view of %s counts pass %d, rounds %d, moves %v; want the task's 5, 3 and %v", root.Key, view.Pass, view.Rounds, view.BackwardMoves, countedReturns.BackwardMoves)
+	if view := implementerView(t, pool, root.Key); view.Pass != 5 || !reflect.DeepEqual(view.BackwardMoves, countedReturns.BackwardMoves) {
+		t.Fatalf("the served implementer view of %s counts pass %d, moves %v; want the task's 5 and %v", root.Key, view.Pass, view.BackwardMoves, countedReturns.BackwardMoves)
 	}
 }

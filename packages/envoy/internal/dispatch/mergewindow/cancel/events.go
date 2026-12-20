@@ -318,11 +318,12 @@ func ownedWrite(what string, id int64, rows int64, err error) error {
 }
 
 // purge deletes, at $1 with $2 the retention's cutoff, every event last received before the
-// cutoff that has no active attempt, and every call row whose last attempt and answer are before
-// the cutoff, that is not attempting, and that no event left standing names. An event has an
-// active attempt while a pass holds it whose claim or request deadline has not passed, or while a
-// call row it names is attempting. The calls' delete reads the events as the statement found
-// them, so it leaves out the events the first delete takes.
+// cutoff that has no active attempt, every call row whose last attempt and answer are before the
+// cutoff, that is not attempting, and that no event left standing names, and every recorded run
+// last received before the cutoff. An event has an active attempt while a pass holds it whose
+// claim or request deadline has not passed, or while a call row it names is attempting. The calls'
+// delete reads the events as the statement found them, so it leaves out the events the first
+// delete takes.
 const purge = `
 	with purged as (
 		delete from merge_group_cancel_events e
@@ -337,18 +338,23 @@ const purge = `
 			and not exists (select 1 from merge_group_cancel_events e
 				where e.source_guid = c.delivery_guid and e.id not in (select id from purged))
 		returning 1
+	), runs as (
+		delete from merge_group_cancel_runs where received_at < $2
+		returning 1
 	)
-	select (select count(*) from purged), (select count(*) from calls)`
+	select (select count(*) from purged), (select count(*) from calls), (select count(*) from runs)`
 
 // Purge deletes, at now, every event Dispatch last received more than Retention before now that
 // has no active attempt (no pass holding it whose claim or request deadline has not passed, and
-// no call row of its delivery attempting), and every call row older than Retention by its last
-// attempt and answer that is not attempting and that no event left standing names, and answers
-// how many of each it deleted. A replay after that reads the runs as they stand rather than
-// trusting an old event.
-func Purge(ctx context.Context, db DB, now time.Time) (events, calls int64, err error) {
-	if err := db.QueryRow(ctx, purge, now, now.Add(-Retention)).Scan(&events, &calls); err != nil {
-		return 0, 0, fmt.Errorf("purge the merge group cancel's records: %w", err)
+// no call row of its delivery attempting), every call row older than Retention by its last
+// attempt and answer that is not attempting and that no event left standing names, and every
+// recorded run (RecordRun) whose last delivery Dispatch received more than Retention before now,
+// and answers how many of each it deleted. A replay after that reads the runs as they stand rather
+// than trusting an old event, and a run with no delivery for that long is read only where a
+// listing names it.
+func Purge(ctx context.Context, db DB, now time.Time) (events, calls, runs int64, err error) {
+	if err := db.QueryRow(ctx, purge, now, now.Add(-Retention)).Scan(&events, &calls, &runs); err != nil {
+		return 0, 0, 0, fmt.Errorf("purge the merge group cancel's records: %w", err)
 	}
-	return events, calls, nil
+	return events, calls, runs, nil
 }

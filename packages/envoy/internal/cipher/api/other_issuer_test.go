@@ -122,6 +122,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/credential-requests/{record}/approve":         "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/deny":            "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/dismiss":         "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/github/app-operations":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/enrollments":                                  "403 POD_IDENTITY_MISMATCH",
 		"POST /v1/enrollments/{id}/renew":                       "403 POD_IDENTITY_MISMATCH",
 		"POST /v1/grants/{id}/revoke-by-approver":               "401 ACCOUNT_TOKEN_INVALID",

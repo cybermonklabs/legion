@@ -114,6 +114,9 @@ type failingRecordTx struct {
 	recorded bool
 }
 
+// Unwrap gives the transaction the pool began, so the fact lock reads the class it was counted in.
+func (tx *failingRecordTx) Unwrap() pgx.Tx { return tx.Tx }
+
 func (tx *failingRecordTx) note(sql string) bool {
 	if strings.Contains(sql, "intake_failures") {
 		tx.recorded = true

@@ -19,16 +19,18 @@ import (
 //
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
-//     the ask carries no rewrite.
+//     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
+//     the wording before the run's first rewrite, which the refine's record holds.
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
 
 // askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it: the side question's wait, twice a model call's bound
-// (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. It reads
-// sideQuestionWait when it is called, so a test that shortens the wait shortens the bound too.
+// stopped, and a new request replaces it: twice a model call's bound (reviewer.DefaultTimeout, its
+// wait for the pacer included) and a minute more. A run is rewriting only until its first
+// rewrite is written or fails; its wait for the side question's answer, and its refine, come
+// after.
 func askRewriteBound() time.Duration {
-	return sideQuestionWait + 2*reviewer.DefaultTimeout + time.Minute
+	return 2*reviewer.DefaultTimeout + time.Minute
 }
 
 // askRewriteStopped is the reason a run a stopped process left reads with.
@@ -218,6 +220,9 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Reason: record.Reason,
 				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
+			}
+			if record.Original != nil {
+				rewritten.Original = *record.Original
 			}
 		}
 	}

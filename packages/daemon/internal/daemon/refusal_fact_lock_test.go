@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
@@ -158,8 +160,8 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 // lockProbeOutbox is an outbox over pool whose settle is the workflow engine's, as the daemon's
 // is, so a transaction that settles runs the settle a fact runs.
 func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // lingeringTree records root as a done root lingering at generation 1 and member as its testing
@@ -191,7 +193,7 @@ func lingeringTree(t *testing.T, pool *store.Pool, records record.Store, root, m
 // long fact holds it, and rolls that transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
-	fact, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}

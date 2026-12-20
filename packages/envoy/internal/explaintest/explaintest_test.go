@@ -273,7 +273,7 @@ func nodesApart(t *testing.T, planJSON json.RawMessage, subplan string, parent i
 func describeNode(node planNode) string {
 	// fields drops Node's String method, which names the node alone.
 	type fields Node
-	return fmt.Sprintf("%+v (parent relationship %q, function %q, command %q)", fields(node.asNode()), node.ParentRelationship, node.FunctionName, node.Command)
+	return fmt.Sprintf("%+v (parent relationship %q, command %q)", fields(node.asNode()), node.ParentRelationship, node.Command)
 }
 
 // planNodes decodes a plan whole and answers the nodes, every field of each, its subplan and its

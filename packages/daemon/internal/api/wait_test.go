@@ -146,6 +146,33 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
+// A wait's obligation is named <agent token>/<wait id>, and an agent token holds /, so the id the
+// route mints must hold none.
+func TestADeclaredWaitsIDHoldsNoSlash(t *testing.T) {
+	_, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	if strings.Contains(wait.ID, "/") {
+		t.Fatalf("the declared wait's id %q holds /", wait.ID)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID {
+		t.Fatalf("the stored wait %+v is not the one answered, %q", run.Wait, wait.ID)
+	}
+}
+
+func TestWaitNewsOfAWaitIDThatHoldsASlashIsRefusedAndEndsNoWait(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID + "/" + wait.ID,
+	}, nil)
+	if message := refused(t, response, http.StatusBadRequest, "WAIT_ID_INVALID"); !strings.Contains(message, "a wait id may not hold /") {
+		t.Fatalf("the refusal %q does not say a wait id may not hold /", message)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil {
+		t.Fatalf("the refused news changed the stored wait: %+v", run.Wait)
+	}
+}
+
 // An update ask reaches a waiting worker under the key the daemon publishes it with
 // (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
 // holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
@@ -238,7 +265,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
-		Project: testProject, Repositories: testRepositories, ReviewRoundCap: 3,
+		Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return now },
 	})

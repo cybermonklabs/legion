@@ -90,11 +90,12 @@ func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) ma
 }
 
 // storedClaim is the record of a claim naming session, as these tests store it straight to the
-// role bucket, where another listener's claim lands. Its ClaimedAt is read from the wall clock,
-// which is the clock these tests' registries read (store.Open's default: setupSessionsTest gives
-// none), and nothing these tests run judges it: a session's roles are read from a claim's holder
-// alone (store.Registry.RolesHeldBy), and a claim's age is weighed only by the claim route
-// (store.Registry.ClaimRenewedWithin, from roleOwnSessionVerdict), which they do not call.
+// role bucket, where another listener's claim lands. Its ClaimedAt is read from the wall clock, at
+// or ahead of the clock these tests' registries read (the still clock setupSessionsTest gives
+// both, or the wall clock of a registry a row opens itself), and nothing these tests run judges it:
+// a session's roles are read from a claim's holder alone (store.Registry.RolesHeldBy), and a
+// claim's age is weighed only by the claim route (store.Registry.ClaimRenewedWithin, from
+// roleOwnSessionVerdict), which they do not call.
 func storedClaim(t *testing.T, session string) []byte {
 	t.Helper()
 	value, err := json.Marshal(store.RoleClaim{HolderSessionID: session, ClaimedAt: time.Now().UnixMilli()})
@@ -569,7 +570,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 			t.Fatalf("read stream %s: %v", roleStream, err)
 		}
 		last := stream.CachedInfo().State.LastSeq
-		for _, consumer := range consumerInfos(t, stream) {
+		for _, consumer := range streamConsumerInfos(t, adminJS, roleStream) {
 			if consumer.Name == watcherConsumer {
 				return fmt.Sprintf("delivered through stream sequence %d of %d, %d pending", consumer.Delivered.Stream, last, consumer.NumPending),
 					consumer.Delivered.Stream == last && consumer.NumPending == 0
@@ -598,7 +599,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	// The fillers go in as one pipelined burst of writes to the bucket's key subjects, and every
 	// acknowledgement is read before reviewer's claim goes in, so that claim is the bucket's last.
-	burst, err := client.Conn.JetStream()
+	burst, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

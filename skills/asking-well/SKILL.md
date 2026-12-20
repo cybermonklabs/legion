@@ -14,7 +14,8 @@ They triage many issues and may remember none of this one's context.
 
 Research what the code, commands, approved request and established practice can settle.
 Use your own access before asking for an act you can do yourself.
-Follow a recorded decision while its underlying facts remain unchanged.
+Do not ask again a question a person answered while its underlying facts and factors remain unchanged.
+Their answer settles only that question: cite it as `skill://using-dispatch` says, and never call their words a rule unless they did.
 Read `skill://using-dispatch` to find existing work and answers.
 
 Make routine implementation choices within the approved request yourself.

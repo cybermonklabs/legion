@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactMinRows is how many rows older than compactTail a document has after its first row before
@@ -279,7 +279,7 @@ type compactionEntry struct {
 // startCompactionQueue creates a compaction queue on c whose worker runs step, and starts the
 // worker.
 func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room string, retrying bool) compactionNext) *compactionQueue {
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	q := &compactionQueue{
 		step:   step,
 		cancel: cancel,

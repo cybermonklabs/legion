@@ -2504,7 +2504,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
 	}
-	inputs := a.attributionInputsFrom(facts)
+	inputs := attributionInputsFrom(facts)
 	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
 	var picked, passed *attributionCandidate
 	held := -1
@@ -2580,7 +2580,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // routes call, pass slog.Default(), where those callers write. The commit pages wait between their
 // tries on waits, the caller's clock (readGitHubPage). messages is the results read's memo of its
 // commit-message reads, so one read pages one pull request's commits once however many of its
-// commits name that pull request (CommitMessageReads), and nil for every other caller.
+// commits name that pull request (CommitMessageReads), the intake's last read of a pull request's
+// commits for an `edited` envelope at that read's head and base (headCommitMessages.commitReads),
+// and nil for every other caller.
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {
@@ -2727,7 +2729,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -2758,7 +2760,8 @@ func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	return read.head, read.answered, err
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2777,8 +2780,14 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
-	return answered && head.AttributionComplete, err
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
+	return read.answered && read.head.AttributionComplete, err
+}
+
+type headRefresh struct {
+	head     FreshHead
+	answered bool
+	refusal  error
 }
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
@@ -2788,39 +2797,43 @@ func (a *Attributor) refreshPullRequestHead(
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
-) (FreshHead, bool, error) {
+) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now)
 	if stamp {
 		if !owedRead && a.servesWindow(repoFull) {
-			return FreshHead{}, false, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
+			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
 		}
-		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
+		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
-	return FreshHead{
-		PullRequestHead:      *head,
-		HeadRepository:       read.headRepo,
-		Locked:               read.locked,
-		BaseArchived:         read.baseArchived,
-		CommitReadUnanswered: read.commitReadUnanswered,
-	}, true, nil
+	return headRefresh{
+		head: FreshHead{
+			PullRequestHead:      *head,
+			HeadRepository:       read.headRepo,
+			Locked:               read.locked,
+			BaseArchived:         read.baseArchived,
+			CommitReadUnanswered: read.commitReadUnanswered,
+		},
+		answered: true,
+	}, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
 // attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
 	head              PullRequestHead
+	refusal           error
 	facts             attributionFacts
 	headRepo          string
 	commitReadRefused bool
@@ -2847,14 +2860,14 @@ func (a *Attributor) readPullRequestHead(
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, err
 	}
@@ -3105,18 +3118,29 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // The envelope's own `repo` comes from outside — the topic a publisher built — and the row is
 // written under it as it is given. It is also what the head is held to (headInOwnRepository).
 //
-// The split, the attribution and the write can fail here, and each failure is marked, or left
-// bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
-// ErrHeadNotStored). The attribution's read of Postgres comes before the head row is written, so
-// its failure loses the head row exactly as a refused insert does and is marked. The split this
-// function makes for itself is the one failure it returns bare: a name that is not `owner/repo` is
-// malformed in the envelope, so the next delivery of the same envelope carries the same name and
-// would fail on it again.
+// A delivery that wrote the head before (effectClaimed, effectPullRequestHead) writes nothing
+// again and reads nothing for it: its write would claim nothing and so write nothing
+// (upsertPullRequestHead), and the attribution before it can page the pull request's commits
+// from GitHub, a read a redelivery would spend for nothing. A merge whose CI runs could not be
+// kept is handed back for redelivery after its head write landed (errMergedHeadCINotKept).
+//
+// The split, the claim's read, the attribution and the write can fail here, and each failure is
+// marked, or left bare, by what a redelivery of the envelope would do with it
+// (markHeadNotStored, ErrHeadNotStored). The claim's read and the attribution's read of Postgres
+// come before the head row is written, so their failure loses the head row exactly as a refused
+// insert does and is marked. The split this function makes for itself is the one failure it
+// returns bare: a name that is not `owner/repo` is malformed in the envelope, so the next delivery
+// of the same envelope carries the same name and would fail on it again.
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, err
+	}
+	if written, err := effectClaimed(ctx, in.pool, effectPullRequestHead); err != nil {
+		return nil, markHeadNotStored(fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err))
+	} else if written {
+		return nil, nil
 	}
 	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
 	// past the cut may override an issue mentioned before it. A truncated body therefore cannot
@@ -3142,9 +3166,12 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if payload["body_truncated"] == "true" {
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 	} else {
+		// An `edited` envelope at the head and base of this intake's last read of the pull
+		// request's commits takes that read's messages, since an edit changes no commit
+		// (headCommitMessages); every read of them is kept for the next edit.
 		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-			nil, facts, headRepo, number)
+			in.headCommits.commitReads(repoFull, number, payload), facts, headRepo, number)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
 				"repo", repoFull, "number", number, "error", limited)
@@ -3152,6 +3179,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		}
 		if err != nil {
 			return nil, markHeadNotStored(err)
+		}
+		if attributed.messages != nil && payload["head_sha"] != "" {
+			in.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
 		}
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the

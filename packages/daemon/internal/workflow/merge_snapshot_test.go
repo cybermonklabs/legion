@@ -116,11 +116,20 @@ func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
 // beforeMergeNoResult is a before_merge check of the root's Verification document as the results
 // read answers it: compared with the root's merged pull request at head, where it has no result.
 func beforeMergeNoResult(id, head string) dispatch.CheckBlock {
+	return beforeMergeAnswered(id, head, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
+}
+
+// beforeMergeAnswered is beforeMergeNoResult where the check stands with answer and reason. A fail
+// names its deciding result result-<id>.
+func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 	number := waitRootNumber
 	basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: true}
+	subject := dispatch.PassStandsSubject{Basis: basis, Answer: answer, Reason: reason}
+	if reason == dispatch.PassStandsReasonFail {
+		subject.Results = []string{"result-" + id}
+	}
 	return dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{basis},
-		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult,
-			Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}
+		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
 // An entry into verifying on a merge a release before recorded on the pull request's row alone,

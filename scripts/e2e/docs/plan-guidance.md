@@ -21,7 +21,7 @@ It needs no `bun`.
 `LEGION_OMP_PATH` must name the real Oh My Pi build `.omp-pin` pins, not a launcher script or mise shim.
 The hosted registry row sets `omp: true`, so `.github/actions/install-omp` installs the pinned, digest-checked build as `LEGION_TEST_OMP`, and `.github/workflows/e2e.yaml` passes that path as `LEGION_OMP_PATH`.
 The script uses [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `native_program` for that path and `first_native` for `git`, `jj`, `gh` and `tmux`, exporting the native tools as `LEGION_<TOOL>_PATH`.
-`LEGION_E2E_NATS_BIN` may name a `nats-server`; otherwise the shared driver installs its pinned version.
+`LEGION_E2E_NATS_BIN` may name a `nats-server`; otherwise the shared driver builds its pinned version.
 It makes [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s run twice, each with its own broker:
 first the control, a test binary of `TestPlanGuidanceControlLive`, then the proof, one of `TestPlanGuidanceLive` (both in `internal/daemon/plan_guidance_live_test.go`, `-tags e2e`).
 The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.

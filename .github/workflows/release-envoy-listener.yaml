@@ -12,7 +12,12 @@ on:
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      - "packages/envoy/infra/go.mod"
+      - "packages/envoy/infra/go.sum"
+      - "packages/envoy/infra/**/*.go"
+      - "!packages/envoy/infra/**/*_test.go"
       - "packages/contracts/**"
+      - "packages/design/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
       - "package.json"
@@ -26,14 +31,19 @@ on:
       - "packages/claude-envoy/package.json"
       - "packages/test-fixtures/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # The image's and the binaries' third-party notices, and the archives' target list.
+      # The image's and the binaries' third-party notices, the module the Go notices build
+      # go-licenses from, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
+      - ".github/scripts/check-intake-receiver-image.sh"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
     inputs:
@@ -65,10 +75,12 @@ env:
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
+    --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
+    scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
+    scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 
@@ -89,9 +101,10 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker_push, image_index, attest, release_publish
-  # and the worker's merge_window_push, merge_window_index and merge_window_attest use, derived here
-  # because the jobs holding credentials may run no script to derive it.
+  # The archives' architectures, and the image docker_push, image_index, attest, release_publish,
+  # the worker's merge_window_push, merge_window_index and merge_window_attest, and the receiver's
+  # intake_receiver_push, intake_receiver_index and intake_receiver_attest use, derived here because
+  # the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
@@ -110,8 +123,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker_push, image_index, attest, release_publish and the worker's three jobs would all
-          # read.
+          # docker_push, image_index, attest, release_publish, the worker's three jobs and the
+          # receiver's three jobs would all read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {
@@ -138,11 +151,27 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # Go for go-envoy's restore below, whose key carries the version this step sets up.
+      - &setup_go_envoy
+        id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
+          cache: false
+      # go-envoy, which ci-caches.yaml fills on a push to main with this listener's build; restored
+      # and never saved.
+      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - &restore_go_envoy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -213,14 +242,11 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          # The amd64 leg keeps its module cache; an arm64 entry (setup-go-Linux-arm64) would add
-          # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
-          cache: ${{ matrix.arch == 'amd64' }}
+      # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
+      # restored slower than the build it saved.
+      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
+      - *setup_go_envoy
+      - *restore_go_envoy
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
@@ -434,6 +460,71 @@ jobs:
       IMAGE_ARTIFACT: merge-window-image-digest
     steps: *push_steps
 
+  # why: .github/ci-notes/release-envoy-listener.md#the-receiver-image
+  intake_receiver_docker:
+    name: intake receiver docker (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - name: Build the receiver image for its smoke check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          load: true
+          provenance: false
+          build-args: LEGION_COMMIT=${{ github.sha }}
+          tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
+      - name: List files and check the receiver entrypoint
+        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - name: Export the tested receiver image with provenance
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - *record_archive_digest
+      - *upload_archive_digest
+      - *upload_archive
+      - *image_credential_tripwire
+
+  intake_receiver_push:
+    name: intake receiver push (${{ matrix.arch }})
+    needs: [intake_receiver_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: *push_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+    steps: *push_steps
+
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
   # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
@@ -504,6 +595,21 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
 
+  intake_receiver_index:
+    needs: [intake_receiver_push, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: *index_steps
+
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
@@ -541,6 +647,20 @@ jobs:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
           subject-digest: ${{ needs.merge_window_index.outputs.digest }}
 
+  intake_receiver_attest:
+    needs: [intake_receiver_index, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+          subject-digest: ${{ needs.intake_receiver_index.outputs.digest }}
+
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
@@ -548,7 +668,9 @@ jobs:
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # About 3 times the 277 s a run took with no go-agent-secrets entry; a warm run took 121 s.
+    # why: .github/ci-notes/release-envoy-listener.md#release_builds-time-limit
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -556,10 +678,18 @@ jobs:
       skip: ${{ steps.version.outputs.skip }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The run's commit at depth 1, then its whole history without old file versions and the
+      # legion-envoy-v* tags, which are all the version step and fold-notes read; release_publish
+      # runs the same two steps. No other branch or tag is fetched.
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-release-jobs-fetch-only-the-runs-history-and-the-release-tags
+      - &release_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - &release_history
+        name: Fetch the run's history and the legion-envoy-v* tags
+        run: git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" 'refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
       # First, before setup-go: no dependency code has run when the tags are read.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
@@ -587,12 +717,26 @@ jobs:
           name: envoy-release-notes
           path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.version.outputs.skip != 'true'
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
+          cache: false
+      # go-agent-secrets: this job's own builds and modules, keyed on what decides them, restored by
+      # the exact key and saved below, on main alone, when that key missed.
+      # why: .github/ci-notes/release-envoy-listener.md#go-agent-secrets-release_builds-own-go-cache
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - id: go-cache
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', 'tools/pinned/go-licenses/go.mod', 'tools/pinned/go-licenses/go.sum', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
       # CGO_ENABLED=0 for a static binary; each archive is wrapped in one agent-secrets directory,
       # which mise strips.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
@@ -647,6 +791,17 @@ jobs:
           name: agent-secrets-assets
           path: agent-secrets-assets/
           if-no-files-found: error
+      # A missed key's entry, without the module zips no build reads (as the fills delete them).
+      - name: Delete the module zips before the save
+        if: steps.version.outputs.skip != 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        run: .github/scripts/go-cache-working-set.sh zips
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.version.outputs.skip != 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
@@ -664,11 +819,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
+      # go-envoy, as in build: the grant's packages are all but one among the listener's.
+      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
+      - *setup_go_envoy
+      - *restore_go_envoy
       - name: Render the Dispatch grant
         run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
         working-directory: packages/envoy
@@ -711,13 +865,14 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [attest, build, dispatch_grant, image_index, merge_window_attest, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
       needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
+      needs.intake_receiver_attest.result == 'success' &&
       needs.targets.result == 'success'
     concurrency:
       # One run at a time, and every run's turn comes (`queue: max`).
@@ -744,13 +899,12 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      # For release-push.sh and the tag, with every tag. No credential is left in the checkout: the
-      # deploy key reaches the "Tag release" step alone.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
+      # release_build's two steps: the run's history and the legion-envoy-v* tags, which Confirm the
+      # version and the two-build step read, fetched once this job holds its concurrency group. No
+      # credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-release-jobs-fetch-only-the-runs-history-and-the-release-tags
+      - *release_checkout
+      - *release_history
 
       - name: Determine latest
         id: latest
@@ -761,7 +915,7 @@ jobs:
           OWN_DIGEST: ${{ needs.image_index.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch origin main --tags
+          git fetch --no-tags origin main
 
           image_digest() {
             local sha=$1

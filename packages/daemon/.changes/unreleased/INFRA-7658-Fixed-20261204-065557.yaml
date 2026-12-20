@@ -6,7 +6,7 @@ body: |-
     have been another input's, so the task now waits for its own result, which comes live after
     `agent_end` for a turn still running at the restart and for any turn after a refused write, and
     which the shim replays after its hello for a turn that ended while the daemon was down. The task
-    goes out again under a new id when no result comes within `worker_rpc_timeout_seconds` after
+    goes out again when no result comes within `worker_rpc_timeout_seconds` after
     the turn's end as the daemon sees it (the hello, for a claim whose turn ended while the daemon
     was down), or by the end of the write window after a refused write, whichever is later. The
     confirmation the restart's question makes on the agent's word that it is in a turn waits the
@@ -17,7 +17,7 @@ body: |-
     rests on no result of its prompt; it waits for that result, and the task goes out again if none
     comes` at the rebuild or the question, and `supervise: no result came for a task whose
     confirmation was in doubt; it is taken back and goes out again` at the bound, each with
-    `delivery` and `event`, the second with `sentAs`. A newer task that takes the place of a task a
+    `delivery` and `event`. A newer task that takes the place of a task a
     turn confirmed in doubt, and the workflow's stop of that task's phase, now give back what the
     confirmation told (the records of the session the claim abandoned and of the last let-go), so
     the next prompt carries that sentence again. An unconfirmed pending task whose phase the issue

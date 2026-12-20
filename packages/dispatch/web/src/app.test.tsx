@@ -13,19 +13,21 @@ import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import * as liveSocket from "./api/live-socket";
 import { liveSocketFor } from "./api/live-socket";
+import { myRepliesCountQuery } from "./api/queries";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
-import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import * as issueDetail from "./features/issue/useIssueDetail";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -42,6 +44,126 @@ import * as rum from "./lib/rum";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+// The shell draws the page inside it, so an answer that draws the shell again draws the whole page
+// again, a long thread with it. The Inbox number's reads answer on every event that moves a count:
+// the number they make is drawn again, and the shell is not.
+test("an answer of the Inbox number's reads draws the number again and not the shell around the page", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  // The desktop shell, whose sidebar draws the Inbox number.
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const sockets = installFakeLiveSockets();
+  const shellDraws = spyOn(liveSocket, "useLiveSocketPill");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(myRepliesCountQuery().queryKey)).toBeDefined()
+    );
+    expect(shellDraws).toHaveBeenCalled();
+    const drawn = shellDraws.mock.calls.length;
+    const unread = queryClient.getQueryData<number>(myRepliesCountQuery().queryKey) ?? 0;
+    act(() => {
+      queryClient.setQueryData(myRepliesCountQuery().queryKey, unread + 7);
+    });
+    expect(shellDraws).toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    shellDraws.mockRestore();
+    whoAmI.mockRestore();
+    window.matchMedia = originalMatchMedia;
+    listIssues.mockRestore();
+    listProjects.mockRestore();
+    getMyState.mockRestore();
+    getInbox.mockRestore();
+    queryClient.clear();
+  }
+});
+
+// The shell draws the page through the router's routes, which hand every link and every page
+// that navigates the route context. A render of the shell hands them none that is new, so it
+// draws no page again: the connection pill's change, here, draws the pill and not the issue page
+// under it.
+test("a render of the shell, the connection pill's, draws no page under it again", async () => {
+  const sockets = installFakeLiveSockets();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  const pageDraws = spyOn(issueDetail, "useIssueDetail");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { name: "Issue not found" });
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+    act(() => sockets.latest().open());
+    const drawn = pageDraws.mock.calls.length;
+
+    act(() => sockets.latest().drop(1006));
+    expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
+    expect(pageDraws, "the issue page is not drawn again").toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    pageDraws.mockRestore();
+    for (const read of reads) read.mockRestore();
+    window.matchMedia = originalMatchMedia;
+    queryClient.clear();
+  }
 });
 
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {
@@ -847,13 +969,28 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
     expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
-    const answers = screen.getByRole("link", { name: "Answered by you" });
-    expect(answers).toHaveAttribute("href", "/answers");
-    await user.click(answers);
-    expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
-    expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
-    expect(startView).toHaveBeenLastCalledWith("/answers");
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    expect(screen.queryByRole("link", { name: "Answered by you" })).not.toBeInTheDocument();
+    expect(listMyAnswers).not.toHaveBeenCalled();
     inbox.unmount();
+
+    const answers = renderRoute("/answers");
+    await screen.findByRole("heading", { name: "Inbox" });
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(
+      await screen.findByText(
+        "Nothing here yet. The threads you dismiss and the asks you answer come here."
+      )
+    ).toBeTruthy();
+    expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    answers.unmount();
 
     const machinePath = "/credentials/machine";
     const machine = renderRoute(machinePath);

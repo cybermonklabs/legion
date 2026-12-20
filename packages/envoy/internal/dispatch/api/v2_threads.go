@@ -302,9 +302,10 @@ type handoffV2 struct {
 // members, with the phase, which /api/v1 names in its path, as a field of the handoff (the route
 // map's row 105).
 type createHandoffV2Input struct {
-	Actor *model.Actor `json:"actor"`
-	Phase string       `json:"phase" required:"true"`
-	Body  *string      `json:"body" required:"true"`
+	Actor       *model.Actor `json:"actor"`
+	Phase       string       `json:"phase" required:"true"`
+	Body        *string      `json:"body" required:"true"`
+	StepSession *string      `json:"step_session"`
 }
 
 // requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists, and where
@@ -1141,5 +1142,5 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, input.Phase)
 		return
 	}
-	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body})
+	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})
 }

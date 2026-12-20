@@ -14,9 +14,10 @@
  *  precondition is an unexercised schedule, never no loss.
  *
  *  Once every hold is released and the room has settled it reads the room's verdict on each
- *  process, waits one schema-admission re-check and reads it again, then reads the stored state,
- *  the live Markdown and newest version on each process, each writer page's pending edits before
- *  and after a reload, the reloaded page, and a fresh reader in a fresh context on each process.
+ *  process, has each process run one schema-admission re-check and reads it again, then reads the
+ *  stored state, the live Markdown and newest version on each process, each writer page's pending
+ *  edits before and after a reload, the reloaded page, and a fresh reader in a fresh context on
+ *  each process.
  *  Every read is made here, inside the row, before any quiesce or reset: `resetDatabase`'s
  *  quiesce closes rooms and cancels settlement (`docs/service.go`), so it is cleanup, never an
  *  observation barrier. It judges every surface (`judge.ts`), writes and attaches the record
@@ -24,10 +25,12 @@
  *  `WitnessError` after the record is attached, so no error reads as a loss or as no loss.
  *
  *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
- *  has, and adds no hook of its own. */
+ *  has, and asks a process for nothing its own ticker does not do. The one hook it calls that
+ *  earlier builds lack, the schema-admission re-check, runs the pass that build's ticker runs, and
+ *  a process of such a build gets a whole live window to run it instead (`recheckEachProcess`,
+ *  `settle.ts`). */
 
 import { execFile } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -43,7 +46,6 @@ import {
   harnessProcessCount,
   webDistOf,
 } from "../harness-processes";
-import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
@@ -59,6 +61,7 @@ import {
 } from "./record";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
+import { note, recheckEachProcess, remaining, type Settling, settle } from "./settle";
 import {
   applyAndRead,
   containsUpdate,
@@ -108,15 +111,6 @@ export class WitnessError extends Error {
 /** The session the harness seeds the case as. */
 const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
 
-/** How long the frames must be quiet, the store and every read unchanged, for a room to count as
- *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
- *  settlement, its version and the catch-up of the other process. */
-const QUIET_MS = 1_500;
-
-/** How long past a schema-admission re-check a run waits for one to have run: the re-check runs
- *  every live window of the registry (`RunSchemaAdmission`, `processes.LiveWindow`). */
-const RECHECK_MS = (liveWindowSeconds + 2) * 1_000;
-
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -137,16 +131,11 @@ async function sourceCommit(): Promise<string | null> {
   }
 }
 
-/** What a run holds while it drives. */
-interface Driving {
+/** What a run holds while it drives: what settling reads (`Settling`), and the rest. */
+interface Driving extends Settling {
   readonly browser: Browser;
   readonly run: WitnessRun;
-  readonly record: WitnessRecord;
-  readonly deadline: number;
-  readonly processes: readonly DispatchProcess[];
   readonly contexts: BrowserContext[];
-  readonly probes: Map<DispatchProcess, RoomProbe>;
-  readonly pages: Map<"A" | "B", DocumentPage>;
   readonly readers: DocumentPage[];
   /** Each page writer's intended content updates, as its hold queued them. */
   readonly held: Map<"A" | "B", Uint8Array[]>;
@@ -156,19 +145,6 @@ interface Driving {
   seed: (StoredState & { doc: Y.Doc }) | undefined;
   /** When the seed was stored, in epoch milliseconds. */
   seededAt: number;
-}
-
-/** What is left of the run's deadline, at most `cap` and at least one second. */
-function remaining(driving: Driving, cap: number): number {
-  return Math.max(1_000, Math.min(cap, driving.deadline - Date.now()));
-}
-
-function note(driving: Driving, what: string, detail?: unknown): void {
-  driving.record.order.events.push({
-    at: Date.now(),
-    what,
-    ...(detail === undefined ? {} : { detail }),
-  });
 }
 
 /** Why `tree` does not show `step`, read from its words: a word it deletes still there, a word it
@@ -418,44 +394,6 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
     );
   }
   release(driving, "B", "in");
-}
-
-/** When the last sync frame of `frames` arrived, or 0 where none did. */
-function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { kind: string } }[]) {
-  return frames.filter((entry) => entry.frame.kind === "sync").at(-1)?.at ?? 0;
-}
-
-/** Waits until nothing moves: no sync frame on any wire or observer for `QUIET_MS`, and the store,
- *  each process's live text and each room the same on two reads in a row. */
-async function settle(driving: Driving, what: string): Promise<void> {
-  const wires = [...driving.pages.values()].map((page) => page.wire);
-  const probes = [...driving.probes.values()];
-  let last: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        const stored = await readStored(driving.artifactId);
-        const texts = await Promise.all(
-          driving.processes.map((target) => readText(driving.artifactId, target))
-        );
-        const rooms = probes.map((probe) => Buffer.from(probe.state()).toString("base64"));
-        const moved = Math.max(
-          0,
-          ...wires.map((wire) => lastSyncAt(wire.frames)),
-          ...probes.map((probe) => lastSyncAt(probe.frames))
-        );
-        const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms]);
-        const same = fingerprint === last;
-        last = fingerprint;
-        return same && Date.now() - moved >= QUIET_MS;
-      },
-      {
-        intervals: [500, 500, 1_000],
-        message: `${what} settled: quiet frames, and the store, live text and rooms unchanged`,
-        timeout: remaining(driving, 90_000),
-      }
-    )
-    .toBe(true);
 }
 
 /** A page's admission on its current connection, its access and its tree, where it has one.
@@ -743,9 +681,9 @@ function recordMerge(driving: Driving, baseline: Uint8Array): void {
 async function observe(driving: Driving): Promise<void> {
   const { record, run } = driving;
   record.verdict.settled = await verdictNow(driving);
-  // The claim is a span: the room's verdict once one schema-admission re-check has run, which the
-  // server makes on its own ticker, every live window of the registry, and reports nowhere.
-  await sleep(RECHECK_MS);
+  // The claim is a span: the room's verdict once one schema-admission re-check has run on each
+  // process.
+  await recheckEachProcess(driving);
   record.verdict.rechecked = await verdictNow(driving);
 
   const final = await readStored(driving.artifactId);

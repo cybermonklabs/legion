@@ -51,6 +51,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -396,8 +397,8 @@ func pointKey(repo string, number int) PullRequestLink {
 
 // ReviewResolver is the handler that makes a kept review's reads of GitHub before the recorder's
 // transaction applies it (the workflow engine, with the daemon's readers): ResolveKeptReview
-// answers the review with its body restored and its author's permission read, as the consumer
-// resolves a recorded pull request's review (resolveReviewBody, resolveReviewPermission), and a
+// answers the review with its author's permission read, as the consumer resolves a recorded pull
+// request's review (resolveReviewPermission), and a
 // ReviewGone where GitHub answers a read 404 or 410; PullRequestNames answers the names a pull
 // request of repo can be kept under, repo and the other name of its configured rename pair;
 // Project is the project whose daemon records the pull request, whose kept reviews alone its
@@ -424,33 +425,6 @@ type resolvingKeptReviewKey struct{}
 func ResolvingKeptReview(ctx context.Context) bool {
 	resolving, _ := ctx.Value(resolvingKeptReviewKey{}).(bool)
 	return resolving
-}
-
-// ResolveReview is review with its body restored by body, where the normalizer capped a review with
-// an id and an author (restoreReviewBody), and then its author's write access read by permission
-// (ResolveAuthorCanWrite): the reads a review takes before it applies, which the consumer makes for a
-// recorded pull request's review and a recorder makes for a kept one. A nil reader reads nothing.
-func ResolveReview(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error),
-	permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	review, err := restoreReviewBody(ctx, review, body)
-	if err != nil {
-		return review, err
-	}
-	return ResolveAuthorCanWrite(ctx, review, permission)
-}
-
-// restoreReviewBody is review with its full body read by body where the normalizer capped it
-// (BodyTruncated) and it names the id and the author to read it by; every other review as it is.
-func restoreReviewBody(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error)) (PullRequestReview, error) {
-	if body == nil || !review.BodyTruncated || review.ID == 0 || review.Author == "" {
-		return review, nil
-	}
-	restored, err := body(ctx, review)
-	if err != nil {
-		return review, err
-	}
-	review.Body, review.BodyTruncated = restored, false
-	return review, nil
 }
 
 // keptResolution is what a recorder's reads before its transaction made of the reviews kept for the
@@ -622,7 +596,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		}
 		recordedAt := StreamPoint{Created: created, Seq: seq}
 		if slices.Contains(stateKinds, kind) && recordedAt.Known() && !recordedAt.Before(message.point) {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				slog.Debug("intake: a fact older than its pull request's recording does nothing",
 					"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number,
 					"stream_seq", message.point.Seq, "recorded_seq", seq)
@@ -640,7 +614,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		message.message()); err != nil {
 		return false, false, err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		slog.Debug("intake: a fact of a pull request the daemon does not record yet is kept",
 			"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number, "stream_seq", message.point.Seq)
 	})
@@ -777,7 +751,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			}
 			applied++
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			slog.Info("intake: a pull request was recorded, and the facts kept for it applied in stream order",
 				"repo", strings.Join(pr.names, ","), "number", pr.number, "recorded_seq", pr.point.Seq, "applied", applied, "older", older)
 		})
@@ -811,7 +785,7 @@ func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution
 			return err
 		}
 		logger := resolution.resolver.Logger()
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			logGiveUp(logger, given, uint64(given.Deliveries), gone.err.Error(), "answer", gone.status, "pull_request", pr.number)
 		})
 	}
@@ -981,7 +955,7 @@ func keptFactsBound(maxAge time.Duration) time.Duration {
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	bound := keptFactsBound(c.maxAge)
 	before := c.spec.Now().Add(-bound)
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	var expired bool
 	if err := store.TransactWith(ctx, c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

@@ -355,15 +355,16 @@ func preflight(snapshot consumerSnapshot, total int) string {
 
 // runListRules checks the before snapshot's layout (preflight) and writes the case's rules for the
 // proxy (listRules), with the consumer the case's sweep must reach and delete (Target) and the
-// offsets a complete read of the list asks (ExpectedOffsets: 0 and every page of 256 positions
-// below the total). A layout that differs prints `INVALID <reason>` and exits 4.
+// offsets a complete read of the list asks (ExpectedOffsets: 0, then each page at the last position
+// of the page of 256 positions before it, as the listener's read asks each page after the first,
+// until a page reaches the total). A layout that differs prints `INVALID <reason>` and exits 4.
 //
-//   - missing-only: the second page, positions 256 to 511, reported missing, all of them stale;
-//     the target is the stale consumer at 512, the last position, which only a read that counts
-//     the missing names as positions reaches. It needs the total 513.
+//   - missing-only: positions 256 to 511 reported missing, all of them stale; the target is the
+//     stale consumer at 512, the last position, which only a read that counts the missing names as
+//     positions reaches. It needs the total 513.
 //   - boundary: the live consumer at position 100 replaced by a stand-in, its name reported
 //     missing, and every position after 256 reported missing; the target is the stale consumer at
-//     256, the first position of the second page, which a read that counts the stand-in's empty
+//     256, the first position past the first page, which a read that counts the stand-in's empty
 //     name as a position asks past.
 //   - refusal: the first page refused, as a cluster with no meta leader refuses it; the grant
 //     probe's page, past the end of the list, is answered as the server answers it.
@@ -422,8 +423,11 @@ func runListRules(args []string) error {
 	case caseRefusal:
 		rules.RefuseOffsets = []int{0}
 	}
-	for offset := 0; offset < snapshot.Total; offset += page {
+	for offset := 0; ; offset += page - 1 {
 		rules.ExpectedOffsets = append(rules.ExpectedOffsets, offset)
+		if offset+page >= snapshot.Total {
+			break
+		}
 	}
 	data, err := json.MarshalIndent(rules, "", "  ")
 	if err != nil {

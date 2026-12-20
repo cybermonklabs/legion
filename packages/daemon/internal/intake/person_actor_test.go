@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A route's own status write says who asked for it (Requester), and the person who asked through
@@ -23,6 +24,7 @@ import (
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := store.NewPool(pool)
 	ctx := context.Background()
 	// ACME-1 stands done, as its close leaves it.
 	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",
@@ -50,7 +52,7 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 		view := ObservedIssue(written)
 		view.Delivered = &event
 		seen = nil
-		if _, err := ApplyFact(ctx, pool, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
+		if _, err := ApplyFact(ctx, counted, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
 			t.Fatalf("apply %s: %v", tc.name, err)
 		}
 		if len(seen) != 1 || seen[0].Requester != tc.requester || seen[0].PersonActor != tc.person {

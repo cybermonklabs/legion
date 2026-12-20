@@ -321,6 +321,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
@@ -1327,7 +1328,7 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
+  const { deleted_by: _by, title_piece: _piece, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 

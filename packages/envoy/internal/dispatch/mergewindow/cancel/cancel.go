@@ -1,9 +1,11 @@
 // Package cancel is the merge-group cancel's durable record: the
 // merge-group events of the repositories DISPATCH_MERGE_GROUP_CANCELS lists, which the delivery
-// intake records before it acknowledges each message (RecordEvent), and the force-cancels the
-// cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its two tables are migration
-// 20261206044103's, merge_group_cancel_events and merge_group_cancel_calls, and no other package
-// sends a statement to either.
+// intake records before it acknowledges each message (RecordEvent), the runs of their workflows on
+// merge queue branches, which the intake records from each workflow_run envelope (RecordRun), and
+// the force-cancels the cancel worker asks GitHub for (RecordAttempt, RecordAnswer). Its tables are
+// merge_group_cancel_events and merge_group_cancel_calls, migration 20261206044103's, and
+// merge_group_cancel_runs, migration 20261216092429's, and no other package sends a statement to
+// any of them.
 //
 // Every function but RecordEvent is one statement on the pool it is given, so a worker holds no
 // transaction and no connection across a GitHub request. Every time is an argument from the

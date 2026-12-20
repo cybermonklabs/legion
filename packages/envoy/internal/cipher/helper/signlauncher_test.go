@@ -63,6 +63,7 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		{http.MethodPost, broker + "/v1/operator/machines/" + id + "/revoke"},
 		{http.MethodGet, broker + "/v1/operator/grants"},
 		{http.MethodPost, broker + "/v1/operator/grants/" + id + "/revoke"},
+		{http.MethodPut, broker + "/v1/operator/containers/githubtoken.ada"},
 	} {
 		resp := r.call(t, Request{Op: "sign-launcher", Method: call.method, URL: call.url})
 		if !resp.OK || resp.Proof == "" {
@@ -89,6 +90,11 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		"a list with a query":              {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/operator/grants?approver=x"},
 		"no method":                        {Op: "sign-launcher", URL: broker + "/v1/operator/grants"},
 		"no url":                           {Op: "sign-launcher", Method: "GET"},
+		"a container under POST":           {Op: "sign-launcher", Method: "POST", URL: broker + "/v1/operator/containers/githubtoken.ada"},
+		"a container of a split name":      {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken/ada"},
+		"a container with a query":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken.ada?x"},
+		"a container with no name":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/"},
+		"a container at another broker":    {Op: "sign-launcher", Method: "PUT", URL: "https://elsewhere.test/v1/operator/containers/githubtoken.ada"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := r.call(t, req); got.OK || got.Code != CodeBadRequest || got.Proof != "" {

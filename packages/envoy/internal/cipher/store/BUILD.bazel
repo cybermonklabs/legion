@@ -46,6 +46,7 @@ go_test(
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
+        "earlier_texts_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",
@@ -94,6 +95,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",

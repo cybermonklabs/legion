@@ -79,7 +79,7 @@ stamp=''
 # An OLD row runs the proof twice on this broker, and the second run deletes the first run's
 # streams before it creates its own (testnats.Empty), which a server older than 2.15.3 can race.
 if [ -n "$plugins_ref" ]; then
-  nats_version=v2.15.3
+  nats_version=v2.15.4
 fi
 if [ -n "$server_ref$plugins_ref" ]; then
   export LATE_COMPLETION_EVIDENCE_DIR=${LATE_COMPLETION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree-evidence.XXXXXXXX")}

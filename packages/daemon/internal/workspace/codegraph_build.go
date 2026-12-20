@@ -28,13 +28,15 @@ import (
 // 3,347 MiB and the cap 3,328 MiB, 19% above the larger peak (INFRA-5717 R1). At an issue pod's
 // mark of 75%, 6,144 MiB at 8Gi, the same median gives a bound of 2,528 MiB, below the cap and
 // below the larger peak itself: a build near its peak beside roles at their median can take the pod
-// past the mark, and a build is a process group the guard may end, so the guard can end it with
-// SIGKILL before the host's kill point and no role's turn ends. The cap stays above that bound,
-// since a cap at the rule's bound at the 75% mark, 2,304 MiB, would end every build of
-// cybermonklabs/legion. The warm-up records such a build as ended by a signal (warmOutcomeKilled),
-// which holds every later warm-up of that workspace under the same CodeGraph and cap
-// (warmBuild.holds), so the workspace has no warm-up index until one of the two changes or the
-// workspace is made again. It is a variable so that a test can lower it.
+// past the mark. At a ranked decision, the guard ends the largest warm-up set that holds its floor
+// before ranked commands, each process through its own pidfd. At or above the urgent share, the
+// urgent rule ends eligible processes beside the batch. A warm-up set adds no reason to act during
+// the wait, and the give-up can end a grown agent while another set stands. The cap stays above
+// that bound, since a cap at the rule's bound at the 75% mark, 2,304 MiB, would end every build of
+// cybermonklabs/legion. A build the guard ends is recorded as killed by a signal
+// (warmOutcomeKilled). That record holds every later warm-up of that workspace under the same
+// CodeGraph and cap (warmBuild.holds), so the workspace has no warm-up index until one of the two
+// changes or the workspace is made again. It is a variable so that a test can lower it.
 var codegraphMemoryCap uint64 = 3328 << 20
 
 // codegraphMemoryPoll is how often runCodegraph reads its build's group against the cap: a build

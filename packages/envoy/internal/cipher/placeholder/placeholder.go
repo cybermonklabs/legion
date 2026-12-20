@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 )
@@ -71,6 +72,13 @@ func Mint(prefix string) (string, error) {
 		out = append(out, Alphabet[binary.BigEndian.Uint64(draws[8*i:])%uint64(len(Alphabet))])
 	}
 	return string(out), nil
+}
+
+// Whole is whether text is a placeholder Mint(prefix) can draw and nothing more: prefix, then
+// Length characters of Alphabet.
+func Whole(text, prefix string) bool {
+	tail, ok := strings.CutPrefix(text, prefix)
+	return ok && len(tail) == Length && strings.Trim(tail, Alphabet) == ""
 }
 
 // Hash is a placeholder's SHA-256 in hex: the key airlock_placeholders and result_grants hold it

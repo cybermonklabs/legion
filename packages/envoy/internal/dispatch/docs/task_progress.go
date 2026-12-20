@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
@@ -237,7 +238,7 @@ var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Ca
 // failed batch is, and stays drift for a later pass. It reports whether it gave up with drift
 // left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
 	after, page := "", taskProgressBatch
 	// remaining is what the latest publish found: drift past the issues it wrote, in all of issues.

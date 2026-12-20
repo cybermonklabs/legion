@@ -119,19 +119,21 @@ func (l logLine) serversOwn() bool { return l.form && !connectionMessage.MatchSt
 
 // routeCreated finds the message a server logs for each route connection it makes, accepted or
 // solicited, with its peer's address and the connection's id: `<ip>:<port> - rid:<n> - Route
-// connection created` (route.go:2104, the connection's prefix at client.go:821, the address from
-// RemoteAddr at :785-790).
-var routeCreated = regexp.MustCompile(`^(\S+) - rid:(\d+) - Route connection created$`)
+// connection created`, which nats-server 2.15.3 and later follow with ` (<host>)`, the URL it
+// dialed, on a connection it solicited (route.go:2123-2127 in v2.15.4; :2104 in v2.15.1, which
+// wrote no URL), the connection's prefix at client.go:821, the address from RemoteAddr at :785-790.
+var routeCreated = regexp.MustCompile(`^(\S+) - rid:(\d+) - Route connection created(?: \([^\s()]+\))?$`)
 
 // routeAuthError finds the message a server logs, at ERR, when a route connection's CONNECT fails
 // the credential check (client.go:2448, 2586-2588), with the peer's address and the connection's id.
 var routeAuthError = regexp.MustCompile(`^(\S+) - rid:(\d+) - authentication error(?: - .*)?$`)
 
 // routeClosed finds the message a server logs, at INF, when a route connection closes, with the
-// connection's id and its reason (client.go:2128-2130). The reason ends with "- Remote: <name>"
-// once the peer's INFO named a server with a name that is not empty; a login the credential
-// refused, a peer that waited out the auth timeout or closed at once, and a peer that named itself
-// with an empty name end without it.
+// connection's id and its reason (client.go:2159-2168 in v2.15.4). The reason holds "- Remote:
+// <name>" once the peer's INFO named a server with a name that is not empty; a login the
+// credential refused, a peer that waited out the auth timeout or closed at once, and a peer that
+// named itself with an empty name hold none. From 2.15.3 a route that knows its peer's URL ends the
+// line with ", Host: <host>", or " - Host: <host>" when the peer named no server.
 var routeClosed = regexp.MustCompile(`^\S+ - rid:(\d+) - Router connection closed: (.+)$`)
 
 // remoteTag is in a route's close line once its peer named a server.

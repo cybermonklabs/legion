@@ -1,0 +1,327 @@
+{
+  "data": [
+    {
+      "type": "rum",
+      "id": "event-51",
+      "attributes": {
+        "timestamp": "2026-12-22T13:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 2100,
+            "whole_ms": 2100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-52",
+      "attributes": {
+        "timestamp": "2026-12-22T14:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 9400,
+            "whole_ms": 9400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-53",
+      "attributes": {
+        "timestamp": "2026-12-22T15:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 2500,
+            "whole_ms": 2500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-54",
+      "attributes": {
+        "timestamp": "2026-12-22T16:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 2900,
+            "whole_ms": 2900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-55",
+      "attributes": {
+        "timestamp": "2026-12-22T17:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 6900,
+            "whole_ms": 6900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-56",
+      "attributes": {
+        "timestamp": "2026-12-22T18:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 3100,
+            "whole_ms": 3100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-57",
+      "attributes": {
+        "timestamp": "2026-12-22T19:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 3600,
+            "whole_ms": 3600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-58",
+      "attributes": {
+        "timestamp": "2026-12-22T20:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 4200,
+            "whole_ms": 4200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-59",
+      "attributes": {
+        "timestamp": "2026-12-22T21:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 4800,
+            "whole_ms": 4800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-60",
+      "attributes": {
+        "timestamp": "2026-12-22T22:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 5300,
+            "whole_ms": 5300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-61",
+      "attributes": {
+        "timestamp": "2026-12-22T23:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "failed",
+            "web_build": "/assets/index-AFTER111.js"
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-62",
+      "attributes": {
+        "timestamp": "2026-12-23T00:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "abandoned",
+            "web_build": "/assets/index-AFTER111.js"
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-63",
+      "attributes": {
+        "timestamp": "2026-12-23T01:00:00.000Z",
+        "tags": ["env:staging", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "failed",
+            "web_build": "/assets/index-AFTER111.js"
+          }
+        }
+      }
+    }
+  ],
+  "meta": {
+    "status": "done",
+    "page": {}
+  }
+}

@@ -1656,7 +1656,7 @@ describe("renderInbound dispatch events", () => {
       const { body: _body, ...kept } = askReply;
       const raw = copy({ ...kept, payload_omitted: true });
 
-      for (const wholeBody of [undefined, askReply.body]) {
+      for (const wholeBody of [undefined, { body: askReply.body }]) {
         const owner = decode(renderInbound(raw, asker, undefined, wholeBody).content) as Card;
         expect(owner.envoy.dispatch.relation).toBe("replied on your ask");
         expect(owner.envoy.reply_with).toEqual(replyToAsk);
@@ -2215,6 +2215,55 @@ describe("renderInbound dispatch events", () => {
       expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
     });
 
+    // A check.state_changed that names one check carries the head's whole set of checks beside it
+    // (`checks`), which the Legion daemon keeps each head's set from: a card that prints it repeats
+    // every check name of the issue on the state of each one check. The set form names no check,
+    // and its `checks` is all it says, so its card keeps them. Both payloads are the ones Go writes
+    // (the contracts fixture), each with a head of three checks.
+    describe("a check.state_changed card", () => {
+      const fixture = JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../contracts/fixtures/dispatch-events/check-state-changed.json",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      ) as {
+        actor: Record<string, unknown>;
+        check_form: Record<string, unknown>;
+        set_form: Record<string, unknown>;
+      };
+      const checks = ["k1", "k2", "k3"];
+      const payloadOf = (payload: object) =>
+        (
+          decode(
+            renderInbound(
+              dispatchEvent("check.state_changed", { ...payload, checks }, fixture.actor, {
+                notify: false,
+                quiet: false,
+              }),
+              reader
+            ).content
+          ) as { envoy: { dispatch: { payload: Record<string, unknown> } } }
+        ).envoy.dispatch.payload;
+
+      test("of one check's state leaves out the head's set of checks", () => {
+        const state = payloadOf(fixture.check_form);
+        expect(state.checks).toBeUndefined();
+        expect(state).toMatchObject({
+          check: "k1",
+          head: fixture.check_form.head,
+          state: "no",
+          reason: "fail",
+        });
+      });
+
+      test("of a head's set form keeps the head's set of checks", () => {
+        expect(payloadOf(fixture.set_form).checks).toEqual(checks);
+      });
+    });
+
     test("a payload left with no field prints no payload", () => {
       const decoded = decode(
         renderInbound(
@@ -2733,7 +2782,7 @@ describe("renderInbound non-dispatch envelopes", () => {
         ),
         reader,
         undefined,
-        wholeBody
+        { body: wholeBody }
       );
 
     // A body read whole is never cut to the part the frame carried, in a card shown as text too.
@@ -3625,7 +3674,7 @@ describe("a body an event carried only in part", () => {
       ),
       reader,
       undefined,
-      wholeBody
+      { body: wholeBody }
     );
 
     expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);
@@ -3660,7 +3709,7 @@ describe("a body an event carried only in part", () => {
       ),
       reader,
       undefined,
-      wholeBody
+      { body: wholeBody }
     );
 
     expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);

@@ -12,10 +12,10 @@ whose request waits in every member's Inbox until the first member to decide it 
 all of them; or anyone who signs in to the broker, for a shared secret. A
 shared secret's request waits in the Inbox of the person responsible for the agent that asked: the
 person whose session it is (their own `agent-secrets login`, the machine login they approved, or
-[their pod](/legion/broker/concepts/#a-persons-pod), when the broker's `BROKER_POD_OPERATORS` maps
-its account to them as the pod asks), the person a fleet machine's `BROKER_VM_EXCHANGE_ACCOUNTS`
-entry names, or the assignee of the Dispatch issue a Legion worker pod works on. Where none of these
-names a person, it waits in every person's Inbox, so no request waits where nobody sees it. Where
+[their pod](/legion/broker/concepts/#a-persons-pod), while it acts for them as it asks), the
+person a fleet machine's `BROKER_VM_EXCHANGE_ACCOUNTS` entry names, or the assignee of the
+Dispatch issue a Legion worker pod works on. Where none of these names a person, it waits in
+every person's Inbox, so no request waits where nobody sees it. Where
 that person may not see the request, because it belongs to a private project they are not on, it
 waits in the Inbox of everyone who may see it, for as long as Dispatch answers within the list's
 two seconds for such requests. Anyone signed in who may see it may still decide it from its page

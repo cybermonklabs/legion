@@ -43,7 +43,8 @@ func sha256Hex(token string) string {
 // profile of value app writes one line of the value slot naming the App alone, since the App's
 // JSON Web Token has no account, repository or permission, whatever the profile names; an
 // anthropic-federation release writes one line naming the service account it was minted as. Each
-// line names the enrollment, the grant, the secret, the way and the type, and its sha256 is the
+// line names the enrollment, the grant, the secret, the way, its reason (each of these releases
+// minted its own token: release-minted) and the type, and its sha256 is the
 // hex SHA-256 of the token. No line holds a token: the whole captured log is searched for each,
 // and the same search finds one logged on purpose, so it can see a token where one is. A release
 // of stored values alone writes no such line.
@@ -120,15 +121,15 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	}
 
 	want := map[string]map[string]any{
-		acmeToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "type": policy.TypeGitHubApp,
+		acmeToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotGitHubPrefix + "acme", "app": appID, "account": "acme", "permissions": "metadata:read", "sha256": sha256Hex(acmeToken)},
-		adaToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "type": policy.TypeGitHubApp,
+		adaToken: {"enrollment": enr, "grant": apps, "secret": "APP_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotGitHubPrefix + "ada", "app": appID, "account": "ada", "permissions": "metadata:read", "sha256": sha256Hex(adaToken)},
-		bareToken: {"enrollment": enr, "grant": apps, "secret": "APP_ADA_TOKEN", "way": "mint", "type": policy.TypeGitHubApp,
+		bareToken: {"enrollment": enr, "grant": apps, "secret": "APP_ADA_TOKEN", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotValue, "app": appID, "account": "ada", "repositories": "ada/widgets", "permissions": "metadata:read", "sha256": sha256Hex(bareToken)},
-		appJWT: {"enrollment": enr, "grant": jwt, "secret": "APP_JWT", "way": "mint", "type": policy.TypeGitHubApp,
+		appJWT: {"enrollment": enr, "grant": jwt, "secret": "APP_JWT", "way": "mint", "reason": "release-minted", "type": policy.TypeGitHubApp,
 			"slot": SlotValue, "app": appID, "sha256": sha256Hex(appJWT)},
-		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "type": policy.TypeAnthropicFederation,
+		anthropicToken: {"enrollment": enr, "grant": decided.GrantID, "secret": "FEDERATION_KEY", "way": "mint", "reason": "release-minted", "type": policy.TypeAnthropicFederation,
 			"slot": SlotValue, "account": serviceAccount, "sha256": sha256Hex(anthropicToken)},
 	}
 	lines := mintLines(t, capture)

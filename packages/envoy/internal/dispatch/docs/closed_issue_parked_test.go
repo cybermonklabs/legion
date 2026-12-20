@@ -108,7 +108,7 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	if err := testwait.Receive(t, "the room's observer of alice's update to close the issue", closed); err != nil {
 		t.Fatalf("close issue DOC-1 in the database: %v", err)
 	}
-	if pending := live.PendingStats(); pending.Items == 0 {
+	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing of alice's update (%+v), so no parked bytes meet the gate and nothing here is tested", pending)
 	}
 	testwait.Receive(t, "the room to fail or begin its close for its issue once the gate refused the parked bytes", decided)
@@ -138,7 +138,8 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 var errParkedAppendBroke = errors.New("the store broke while appending the parked bytes")
 
 // failingParkedStore stores a document's updates as the store does, but fails every append of a
-// commit's parked bytes (AppendParkedUpdate) with errParkedAppendBroke, and counts those appends.
+// commit's parked bytes (AppendParkedUpdate and AppendGuardedUpdate) with errParkedAppendBroke,
+// and counts those appends.
 type failingParkedStore struct {
 	VersionedStore
 	appends atomic.Int64
@@ -147,6 +148,10 @@ type failingParkedStore struct {
 func (s *failingParkedStore) AppendParkedUpdate(context.Context, string, []byte) (persistence.Version, error) {
 	s.appends.Add(1)
 	return 0, errParkedAppendBroke
+}
+
+func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
+	return s.AppendParkedUpdate(ctx, room, update)
 }
 
 // The gate's refusal of a commit's parked bytes (ErrIssueClosed) closes their room for its issue,
@@ -236,7 +241,7 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 		t.Fatalf("send alice's update that types a paragraph and parks: %v", err)
 	}
 	testwait.Receive(t, "the room's observer of alice's update", credited)
-	if pending := live.PendingStats(); pending.Items == 0 {
+	if pending := live.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing of alice's update (%+v), so no parked bytes meet the store and nothing here is tested", pending)
 	}
 	testwait.Receive(t, "the room to fail or begin its close for its issue once the store failed the parked bytes' append", decided)

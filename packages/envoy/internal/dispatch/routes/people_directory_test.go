@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -16,7 +16,7 @@ func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
 	rig := newDomainSignInRig(t)
 	options := rig.options
 	options.Store = database
-	options.People = store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	options.People = peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	options.AgentTokens = sharedAgentTokens(t, "agent-token")
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {

@@ -262,3 +262,47 @@ test("a row whose comment its author deleted keeps its place as the deleted line
     page.restore();
   }
 });
+
+// The person nodes read sends `title_piece` beside `title_tree` for a first line after its
+// text's first byte, where a leading U+FEFF is text, and omits it for a line that starts the text,
+// where the mark is a byte order mark the server drops.
+for (const whole of [true, false]) {
+  test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      documents: [],
+      key: "CORE-1",
+      project: "CORE",
+      status: "in_progress",
+      title: "Cut the release",
+    });
+    const title = "\ufeffCORE-1 ships Friday.";
+    const id = whole ? "comment-whole" : "comment-piece";
+    const page = renderPage([
+      commentNode(id, {
+        title,
+        ...(whole
+          ? { title_tree: displayTree("CORE-1 ships Friday.") }
+          : { title_piece: true, title_tree: displayTree(`\n${title}`) }),
+      }),
+    ]);
+    try {
+      if (whole) {
+        await waitFor(() => {
+          const drawn = page.row(id);
+          if (!(drawn instanceof HTMLElement)) throw new Error("the page drew no row for the node");
+          expect(
+            within(drawn).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
+          ).toHaveAttribute("href", "/issues/CORE-1");
+        });
+        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+      } else {
+        await waitFor(() => expect(page.row(id)?.textContent).toContain("ships Friday."));
+        expect(getIssueSummary).not.toHaveBeenCalled();
+        expect(page.row(id)?.querySelector("[data-dispatch-ref]")).toBeNull();
+      }
+    } finally {
+      page.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+}

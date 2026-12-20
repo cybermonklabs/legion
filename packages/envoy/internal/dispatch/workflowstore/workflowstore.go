@@ -100,7 +100,8 @@ const (
 // tasks are held. A run may hold AttributeStartCommit and AttributeEndCommit, the commits its
 // task's head was at when it started and when it ended, and a fix, a run of kind step that fixes a
 // CI check failed at that head, holds AttributeFixCheck, the block id of that check in the issue's
-// Verification document.
+// Verification document. A run may hold AttributeRepo and AttributePullRequest, the repository and
+// the number of the pull request it worked on, both or neither.
 const (
 	AttributeIssue        = "issue"
 	AttributeProject      = "project"
@@ -128,6 +129,8 @@ const (
 	AttributeStartCommit  = "start_commit"
 	AttributeEndCommit    = "end_commit"
 	AttributeFixCheck     = "fix_check"
+	AttributeRepo         = "repo"
+	AttributePullRequest  = "pull_request"
 )
 
 // The attributes of a plan beside its issue, its project and its generation: its source, the
@@ -174,7 +177,8 @@ var (
 // and a time, ReturnedTo, Rating or Experiment nil; a ReturnedTo of 0 is place 0 (StepWrite).
 // Answers is nil where the node holds none, and an empty list is a run whose agent made no call.
 // StartCommit and EndCommit are the commits the task's head was at when the run started and when it
-// ended, and FixCheck is the block id of the CI check a fix run fixes.
+// ended, and FixCheck is the block id of the CI check a fix run fixes. PullRequest is the pull
+// request the run worked on, nil where the node holds none.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -183,6 +187,7 @@ type Step struct {
 	ReturnedTo                                                                                           *int
 	Rating                                                                                               *StepRating
 	Experiment                                                                                           *StepExperiment
+	PullRequest                                                                                          *StepPullRequest
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
 }
@@ -212,15 +217,25 @@ type StepExperiment struct {
 	Variant    string
 }
 
+// StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
+// it, and its number. They are one value, so a run never holds or is written a repository without
+// its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
+// that half, which the write refuses. The Legion daemon names the pull request given to the run
+// where one was, and else its task's own pull request on its branch when the run started.
+type StepPullRequest struct {
+	Repo   string
+	Number int
+}
+
 // StepWrite is one write of a run: the id and the issue it writes, and each field it states, nil
 // where it states nothing. An empty text states nothing either, so a write that knows no model
 // leaves the model to a later write that knows it. ReturnedTo is the place a run returned its task
 // to, and 0 is a place: the retro's and the merge's, which a place alone does not tell apart.
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
-// Only a retro takes a Rating. Any run takes an Experiment. Answers pointing to an empty list
-// states a run whose agent made no call, which a nil Answers does not: it states nothing. A commit
-// is 40 lowercase hexadecimal digits, and only a run of kind step takes a FixCheck, which has the
-// form of a block id.
+// Only a retro takes a Rating. Any run takes an Experiment and a PullRequest. Answers pointing to
+// an empty list states a run whose agent made no call, which a nil Answers does not: it states
+// nothing. A commit is 40 lowercase hexadecimal digits, and only a run of kind step takes a
+// FixCheck, which has the form of a block id.
 type StepWrite struct {
 	ID, Issue                                                                                 string
 	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string
@@ -229,6 +244,7 @@ type StepWrite struct {
 	Place, ReturnedTo                                                                         *int
 	Rating                                                                                    *StepRating
 	Experiment                                                                                *StepExperiment
+	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
 }

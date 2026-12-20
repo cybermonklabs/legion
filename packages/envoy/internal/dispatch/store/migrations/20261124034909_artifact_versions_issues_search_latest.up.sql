@@ -24,7 +24,8 @@
 -- A statement-level trigger with a transition table re-vectors each issue once too and measured
 -- the same (39-47 s against 39-42 s for this, 67-72 s before, two seeds a run, three runs on each
 -- of two nodes), but replacing a row trigger with one takes a lock on artifact_versions; this is
--- a function body alone, so it takes none, and the census exempts it.
+-- a function body alone, so it takes no lock on that table.
+-- replaces: 20261124034909_artifact_versions_issues_search_latest.up.sql sha256:87fd7c44a9c87ff2c788999a582e4da0e2a63d24468c5f71a43334f4a4378919
 create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

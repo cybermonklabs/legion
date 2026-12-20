@@ -82,7 +82,8 @@ const (
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
 // ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request the loss of its connection
-// cut off: nats.go's report of the connection dropped - reconnecting, disconnected or closed - or a
+// cut off: nats.go's report of the connection dropped - reconnecting (not a failed reconnect
+// handshake's, connLife), disconnected or closed - or a
 // connection event of the client (Client.ConnectionChanged) that found it lost: a reconnect in
 // place, a close, or a connection dialled to replace a closed one (connWatch). The pull sends
 // nothing more for that request. The server does not drop it with its connection: it keeps a

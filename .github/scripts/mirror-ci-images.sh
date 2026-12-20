@@ -2,11 +2,11 @@
 # Copies every image .github/ci-images.yaml names an upstream for into the package that file's
 # `registry:` names, so no CI job fetches an image from a third-party registry
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
-# upstream's digest, and every consumer names that one string. A row carrying `built:` where a
-# copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing for it,
-# and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
-# holds it.
+# upstream's digest, and a consumer that pins the row pins that one string. A row carrying
+# `built:` where a copied row carries `upstream:` is an image this repository builds rather than
+# copies: .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing
+# for it, and the package mode of .github/scripts/check-ci-images.sh is what reads whether the
+# package holds it.
 #
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
@@ -17,7 +17,8 @@
 # whatever tag the row's upstream carries. The copy never names the row's upstream tag alone:
 # an upstream tag floats, and two runs that read it on different days copy different bytes
 # under one mirror tag. A copy that lands at another digest fails, naming the row: a consumer
-# pins the digest the row says, and the package now holds other bytes under that tag.
+# moved onto the row pins the digest the row says, and the package now holds other bytes under
+# that tag.
 #
 # NO READ OF AN UPSTREAM TAG CAN STAND HERE. An upstream tag floats: the bytes
 # docker.io/library/nats:2.15.1-alpine names this month are not the bytes it named last month.

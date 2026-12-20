@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted: the rig is not quiet while
@@ -185,7 +186,7 @@ func holdSignals(t *testing.T, rig *intakeRig) (signal *testnats.Hold, let func(
 	}
 	// A day is past any deadline of the test, so the pause's own timer never ends it: let's resume
 	// does, and nothing waits for the pause to pass.
-	paused, err := js.PauseConsumer(t.Context(), bus.Stream, bus.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
+	paused, err := js.PauseConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
 	if err != nil || !paused.Paused {
 		t.Fatalf("pause the intake's durable: %+v, %v", paused, err)
 	}
@@ -198,7 +199,7 @@ func holdSignals(t *testing.T, rig *intakeRig) (signal *testnats.Hold, let func(
 		testnats.Where(fmt.Sprintf("stream sequence after %d", stored), func(e testnats.Event) bool { return e.Seq > stored }))
 	let = func() {
 		t.Helper()
-		resumed, err := js.ResumeConsumer(t.Context(), bus.Stream, bus.DispatchLegionStateDurable)
+		resumed, err := js.ResumeConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable)
 		if err != nil || resumed.Paused {
 			t.Fatalf("resume the intake's durable: %+v, %v", resumed, err)
 		}
