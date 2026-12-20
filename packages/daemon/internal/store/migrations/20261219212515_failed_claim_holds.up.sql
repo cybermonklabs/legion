@@ -23,10 +23,11 @@
 -- phase of a task being retro or merging at its retro or merge and, at a step, the phase its plan
 -- step's role runs as (planner planning, implementer implementing, tester testing, reviewer
 -- reviewing, acceptance or the owner's architect accepting, any other role step: plan.RunsAs and
--- pods.RunPhase); where none runs and a task is stopped, held from the phase of the stopped task
--- first by that order for its stop ('task-stopped'); and otherwise at admitted with no hold. An
--- issue whose copy names a stop or a hold for its children and none of whose tasks runs keeps its
--- copy. An issue with no plan rows of its generation stands at the phase its copy's hold came from
+-- pods.RunPhase); where none runs and a task is stopped or still held for another reason, held
+-- from the phase of the first such task by that order, for its stop ('task-stopped') or for the
+-- reason its row holds; and otherwise at admitted with no hold. An issue whose copy names a stop or
+-- another kept reason and none of whose tasks runs keeps its copy. An issue with no plan rows of
+-- its generation stands at the phase its copy's hold came from
 -- (admitted where the copy names none). A hold changes no status, so issues.status already names
 -- the status of the phase the issue goes back to. issue_holds keeps its row, which no issue that is
 -- not held reads.
@@ -57,7 +58,7 @@ update plan_tasks set state = case when running_kind = '' then 'waiting' else 'r
   where state = 'held' and hold_reason in ('', 'escalated');
 
 with task_phases as (
-  select t.issue, t.task, t.state,
+  select t.issue, t.task, t.state, case t.state when 'stopped' then 'task-stopped' else t.hold_reason end as reason,
     case t.running_kind
       when 'retro' then 'retro'
       when 'merge' then 'merging'
@@ -77,7 +78,8 @@ with task_phases as (
 ), standing as (
   select r.issue,
     (select at from ranked where ranked.issue = r.issue and ranked.state = 'running' order by rank, task collate "C" limit 1) as running,
-    (select at from ranked where ranked.issue = r.issue and ranked.state = 'stopped' order by rank, task collate "C" limit 1) as stopped,
+    (select at from ranked where ranked.issue = r.issue and ranked.state in ('stopped', 'held') order by rank, task collate "C" limit 1) as holding,
+    (select reason from ranked where ranked.issue = r.issue and ranked.state in ('stopped', 'held') order by rank, task collate "C" limit 1) as holding_reason,
     exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation where p.issue = r.issue) as planned
   from failed_claim_released r
 )
@@ -85,10 +87,10 @@ update issues i set
     phase = case
       when s.running is not null then s.running
       when not s.planned then coalesce(i.held_from, 'admitted')
-      when s.stopped is not null then 'held'
+      when s.holding is not null then 'held'
       else 'admitted' end,
-    held_from = case when s.running is null and s.planned and s.stopped is not null then s.stopped end,
-    hold_reason = case when s.running is null and s.planned and s.stopped is not null then 'task-stopped' end
+    held_from = case when s.running is null and s.planned then s.holding end,
+    hold_reason = case when s.running is null and s.planned and s.holding is not null then nullif(s.holding_reason, '') end
   from standing s
   where i.key = s.issue and i.phase = 'held'
     and (s.running is not null or coalesce(i.hold_reason, '') in ('', 'escalated'));

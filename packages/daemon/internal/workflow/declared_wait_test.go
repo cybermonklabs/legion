@@ -232,7 +232,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
+	for _, name := range []string{"unchanged", "completion", "stopped", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -258,8 +258,8 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := records.PutPhase(ctx, tx, row); err != nil {
 						return err
 					}
-				case "held":
-					if err := records.HoldTask(ctx, tx, run.Ref.Task(), record.HoldForChildren); err != nil {
+				case "stopped":
+					if err := records.StopTask(ctx, tx, run.Ref.Task(), "its owner stopped it", record.StopOwner); err != nil {
 						return err
 					}
 				case "phase changed":

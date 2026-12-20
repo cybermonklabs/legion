@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // failedClaimOf is the failure of the claim of agent on key, whose role is role, as the daemon
@@ -46,77 +44,6 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	if got := tasks[task].HoldReason; got != "" {
 		t.Fatalf("task %s runs holding the reason %q, want none", task, got)
 	}
-}
-
-// heldReview writes the plan of key at generation of three tasks: a runs at its implementer's step,
-// b stands held at its reviewer's for its children (record.HoldForChildren, a hold the engine takes
-// at a retro, written here at a step, since every reader of the steps reads a held step alike),
-// each step its own agent's, and c, which needs both, waits; and last the copy of where those rows
-// put key (standAsRows).
-func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
-	t.Helper()
-	seedTasks(t, pool, key, generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), record.HoldForChildren)
-	})
-	standAsRows(t, pool, key)
-}
-
-// A held task's step is among its issue's running steps, held (record.RunningStep.Held), and no
-// reader of the steps that take work reads it (OpenStepsOf): task a runs at its implementer's step
-// and task b stands held at its reviewer's, each step its own agent's, and c, which needs both,
-// waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
-// given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
-// issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWakeRoles).
-//
-// The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
-// held steps, under which the ready queues the reviewer's start and the settlement wakes the
-// reviewer).
-func TestAHeldTasksStepTakesNoWork(t *testing.T) {
-	t.Parallel()
-	t.Run("the ready of its worker is given no task", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		heldReview(t, pool, root.Key, root.Generation)
-		seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		if issue := issueOf(t, pool, engine, root.Key); !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
-			return step.Task == "b" && step.Role == claim.RoleReviewer && step.Held
-		}) {
-			t.Fatalf("premise: the running steps of %s = %+v, want b's reviewer's step among them, held", root.Key, issue.Running)
-		}
-
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
-			intake.ClaimReady{Issue: root.Key, Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
-			t.Fatalf("apply the reviewer's ready: %v", err)
-		}
-
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-			t.Fatalf("the ready of the reviewer queued the starts %+v, want none: b's step is held", starts)
-		}
-	})
-
-	t.Run("a CI settlement wakes the running task's agent alone", func(t *testing.T) {
-		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { heldReview(t, pool, "LEGION-208", wakeIssueGeneration) })
-		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
-		var woke []claim.Token
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-			return err
-		}); err != nil {
-			t.Fatalf("wake on the settlement: %v", err)
-		}
-		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
-			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
-		}
-	})
 }
 
 // A stopped task holds its issue only where no other task runs, and the write that puts the issue

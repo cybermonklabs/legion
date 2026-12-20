@@ -126,8 +126,8 @@ func TestATaskAFailedClaimHeldMovesAgainAfterTheDeploy(t *testing.T) {
 		}
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskWaiting, record.TaskPlace{})
-		assertHeld(t, tasks, "b", record.TaskPlace{Kind: record.PlaceRetro}, record.HoldForChildren)
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldForChildren) || issue.Hold.From != phase.Retro {
+		assertHeld(t, tasks, "b", record.TaskPlace{Kind: record.PlaceRetro}, "children")
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != "children" || issue.Hold.From != phase.Retro {
 			t.Fatalf("%s after the deploy stands in %s (hold %+v), want held from retro for its children", root.Key, issue.Phase, issue.Hold)
 		}
 	})

@@ -32,8 +32,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // the two to one answer. An issue whose two tasks stand at step 1 and at step 2 of `implementer
 // checker` reads both steps in both; one whose task stands at step 2 reads the checker's in both,
 // one at step 1 the implementer's, though it is a child of the issue at the checker's step, whose
-// steps a read over its tree root would answer; one held from step 2, its task held there for its
-// children, reads the checker's held in both; and an issue on the default plan of today's steps
+// steps a read over its tree root would answer; and an issue on the default plan of today's steps
 // reads the one step of its phase in both. Each issue is seeded over its plan's rows
 // (recordtest.SeedAt).
 //
@@ -87,18 +86,16 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		}
 		return nil
 	}
-	held := issue("LEGION-212", phase.Held)
-	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldForChildren}
 	child := issue("LEGION-209", phase.Implementing)
 	child.Tree = "LEGION-208"
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
+		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}} {
 			if err := planAt(tx, key, positions...); err != nil {
 				return err
 			}
 		}
 		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
-			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
+			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing)} {
 			if _, err := recordtest.SeedAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
@@ -108,7 +105,7 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		t.Fatalf("seed the issues and their plans: %v", err)
 	}
 
-	steps := map[string]int{"LEGION-208": 1, "LEGION-209": 1, "LEGION-210": 1, "LEGION-211": 2, "LEGION-212": 1}
+	steps := map[string]int{"LEGION-208": 1, "LEGION-209": 1, "LEGION-210": 1, "LEGION-211": 2}
 	for key, count := range steps {
 		view := idleViewOf(t, st, key)
 		var recorded *record.Issue

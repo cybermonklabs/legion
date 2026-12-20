@@ -210,8 +210,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // An issue reads each of its running steps with the issue, from its plan rows: of five tasks, a at
 // the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing, its two running
-// tasks held for their children, reads the same two steps, each marked held as its task is.
+// LiveIssues, SlottedIssues and TreeIssues alike.
 // RunningAt(implementing) holds a alone. Each step names two agents (PlaceAgents): the plan's name
 // of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), which is the step's
 // stored name: b's are r and r. So the running step whose plan agent is "r" is b, and "reviewer",
@@ -230,20 +229,15 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	planned := issueFixture("LEGION-208")
-	held := issueFixture("LEGION-209")
-	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldForChildren}
 	bare := issueFixture("LEGION-210")
 	admitted := issueFixture("LEGION-211")
 	admitted.Phase = phase.Admitted
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{planned, held} {
+		for _, issue := range []Issue{planned} {
 			v, tasks, steps := fiveTasks(issue.Key, issue.Generation)
 			putPlan(t, tx, v, tasks, steps)
 		}
-		for _, task := range []string{"a", "b"} {
-			must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))
-		}
-		for i, issue := range []Issue{planned, held, bare, admitted} {
+		for i, issue := range []Issue{planned, bare, admitted} {
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: i, AdmittedAt: planGivenAt}))
 		}
@@ -252,11 +246,8 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
 	a := RunningStep{Task: "a", Place: step1, At: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}
 	b := RunningStep{Task: "b", Place: step2, At: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", RunsAsAgent: "r"}
-	heldA, heldB := a, b
-	heldA.Held, heldB.Held = true, true
 	want := map[string][]RunningStep{
 		planned.Key:  {a, b},
-		held.Key:     {heldA, heldB},
 		bare.Key:     {{Task: plan.DefaultTask, Place: step2, At: step2, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}},
 		admitted.Key: nil,
 	}
@@ -360,7 +351,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		}
 		// The read of the running steps alone, which a move of a task reads again, answers what
 		// the issue's own read answers.
-		for _, key := range []string{planned.Key, held.Key, bare.Key} {
+		for _, key := range []string{planned.Key, bare.Key} {
 			issue, err := records.Issue(ctx, tx, key)
 			must(t, err)
 			alone, err := records.RunningSteps(ctx, tx, *issue, PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
@@ -375,9 +366,8 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 // The step a stop ended is no running step, and is read from the plan rows while the issue's stop
 // holds it (StoppedStep): the role, the phase and the agent of the step the stopped task stands
 // at, here checker's step 5, a role the deployment defines, whose role the phase step does not name,
-// read for the stopped task by its id and for the issue that names no task alike. An issue held
-// for its children with its task held has none, and so does an issue that is not held, and an
-// issue whose task was stopped before its first step.
+// read for the stopped task by its id and for the issue that names no task alike. An issue that
+// is not held has none, and so does an issue whose task was stopped before its first step.
 //
 // The fault it catches is the step read from the issue's phase rather than its plan rows (its
 // control), which names no role at step.
@@ -387,8 +377,6 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 	records := NewStore()
 	stopped := issueFixture("LEGION-208")
 	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
-	held := issueFixture("LEGION-209")
-	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldForChildren}
 	working := issueFixture("LEGION-210")
 	working.Phase = phase.Step
 	early := issueFixture("LEGION-211")
@@ -401,7 +389,6 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 			place TaskPlace
 		}{
 			{stopped, TaskStopped, atChecker},
-			{held, TaskHeld, atChecker},
 			{working, TaskRunning, atChecker},
 			{early, TaskStopped, TaskPlace{}},
 		} {
@@ -423,7 +410,7 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 				t.Errorf("StoppedStep of %s for task %q = %+v (%t), want %+v", stopped.Key, task, step, ok, want)
 			}
 		}
-		for _, key := range []string{held.Key, working.Key, early.Key} {
+		for _, key := range []string{working.Key, early.Key} {
 			other, err := records.Issue(ctx, tx, key)
 			must(t, err)
 			for _, task := range []string{"", "a"} {

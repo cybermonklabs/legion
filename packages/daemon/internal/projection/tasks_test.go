@@ -78,7 +78,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			}
 			branches[id] = branch
 		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldForChildren))
+		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), "its owner stopped h", record.StopOwner))
 		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it", record.StopOwner))
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
@@ -131,8 +131,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
 		{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
 			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
-		{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
-			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "children"},
+		{ID: "h", State: "stopped", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
+			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", StoppedReason: "its owner stopped h"},
 		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
 			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
 		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
@@ -154,7 +154,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 // Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
 // builder, first works task d's implementer step, so its tester steps of tasks e, f and g are of
 // another role and start on the tester's own claim (record.PlaceAgents). e's run is open on that
-// claim; f is held with no run open, and names the claim its start takes; g's run is open on the
+// claim; f is stopped with no run open, and names the claim its start takes; g's run is open on the
 // claim of builder's own name, as a release before started such a step, and names that claim.
 //
 // The fault it catches is the plan's name served as the claim (e and f would name builder's), the
@@ -191,7 +191,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
 		}
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldForChildren))
+		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), "its owner stopped f", record.StopOwner))
 		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
 			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
 		}

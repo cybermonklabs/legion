@@ -436,10 +436,10 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 
 // The actual controller tick must keep b's current queued start, not finish and recreate it
 // because a keeps the issue in implementing. Stale task/run/generation identities are finished;
-// a replacement run is repaired on its actual claim and entry, and a held task is not restarted.
+// a replacement run is repaired on its actual claim and entry, and a stopped task is not restarted.
 func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []string{"current", "another task", "an ended run", "an earlier generation", "a held task"} {
+	for _, tc := range []string{"current", "another task", "an ended run", "an earlier generation", "a stopped task"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -475,8 +475,8 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 						t.Fatalf("replace b's ended run: %+v, %v; want a later attempt", replacement, err)
 					}
 				}
-				if tc == "a held task" {
-					if err := records.HoldTask(ctx, tx, task, record.HoldForChildren); err != nil {
+				if tc == "a stopped task" {
+					if err := records.StopTask(ctx, tx, task, "the owner stopped b", record.StopOwner); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -509,9 +509,9 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 				t.Fatalf("the tick kept original queued row %d = %t, want %t: task/run identity, not aggregate phase, decides", queued.ID, kept, tc == "current")
 			}
 			starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
-			if tc == "a held task" {
+			if tc == "a stopped task" {
 				if len(starts) != 0 {
-					t.Fatalf("the tick restarted held task b: %+v", starts)
+					t.Fatalf("the tick restarted stopped task b: %+v", starts)
 				}
 				return
 			}

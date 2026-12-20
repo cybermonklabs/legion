@@ -292,16 +292,16 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 }
 
 // The read applies a missing pull request (intake.PullRequestMissing) only for a task whose step
-// stands at implementing unheld: a held task waits on its owner, whose decision restarts its
-// implementer, and no step works on the pull request the fact would ask its architect for. The
-// read of the held task's pull request lists its branch, applies no fact and tells nobody: for
-// task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1,
-// and for the one task of a plan of one, held as the workflow holds it, with its issue held from
-// implementing. Each implementer completed with no pull request open on its task's branch.
+// stands at implementing and runs: a stopped task waits on its owner, whose later version or a
+// person's todo restarts it, and no step works on the pull request the fact would ask its architect
+// for. The read of the stopped task's pull request lists its branch, applies no fact and tells
+// nobody: for task b of CAPTURE-1's two, stopped while a stands at its review with #86 open on
+// legion/CAPTURE-1, and for the one task of a plan of one, with its issue held from implementing
+// for the stop. Each implementer completed with no pull request open on its task's branch.
 //
-// The fault it catches is a held step read as implementing, so the read applies a fact for a task
-// that waits on its owner.
-func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
+// The fault it catches is a stopped step read as implementing, so the read applies a fact for a
+// task that waits on its owner.
+func TestAStoppedTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, task, branch string
@@ -320,28 +320,28 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldForChildren); err != nil || !tc.issueHeld {
+				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), "its owner stopped it", record.StopOwner); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")
 				if err != nil {
 					return err
 				}
-				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldForChildren}
+				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 				_, err = seedIssueAt(ctx, tx, records, *issue, phase.Held)
 				return err
 			}); err != nil {
-				t.Fatalf("hold task %s: %v", tc.task, err)
+				t.Fatalf("stop task %s: %v", tc.task, err)
 			}
 			server, listed := listingStandIn(t)
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", tc.task)
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+tc.branch {
-				t.Fatalf("the read listed the open pull requests on %v, %v; want the held task's branch %s alone, no error", got, err, tc.branch)
+				t.Fatalf("the read listed the open pull requests on %v, %v; want the stopped task's branch %s alone, no error", got, err, tc.branch)
 			}
 			if applied, reasons := headReads(t, pool, "pull-request-missing"), noticeReasons(t, pool, "pull-request-missing"); applied != 0 || len(reasons) != 0 {
-				t.Fatalf("the read applied %d missing pull requests and told %q, want none: task %s is held", applied, reasons, tc.task)
+				t.Fatalf("the read applied %d missing pull requests and told %q, want none: task %s is stopped", applied, reasons, tc.task)
 			}
 		})
 	}

@@ -237,7 +237,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 	entered := at.Add(-time.Minute)
 	f.transact(func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: f.key, Tree: f.key, Project: f.project, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
-			Title: "A new check joins the same change", Rank: made.Rank, Phase: phase.Held, Hold: &record.Hold{From: from}, Status: "in_progress", DispatchStatus: "in_progress",
+			Title: "A new check joins the same change", Rank: made.Rank, Phase: from, Status: "in_progress", DispatchStatus: "in_progress",
 			Generation: 2, TreeGeneration: 1, NextChange: 2, NextChanges: 1, NextChangeFollows: doneByChecksPull, HandedOver: true, LastDispatchSeq: made.LastSeq, CloseWaitSince: &entered}
 		if err := f.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 			return err
@@ -305,9 +305,6 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 			return err
 		}
 		if err := f.records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
-			return err
-		}
-		if err := f.records.HoldTask(ctx, tx, task, record.HoldForChildren); err != nil {
 			return err
 		}
 		if _, err := f.records.StartRun(ctx, tx, task, place, record.RunStart{
