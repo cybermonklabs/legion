@@ -406,7 +406,7 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
 	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
 		built = append(built, issue+"/"+string(role))
-	}), apps, nil)()
+	}), apps)()
 	for _, ask := range []struct {
 		issue string
 		role  claim.Role
@@ -437,9 +437,9 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 // beforeEachBuild is mint with before called at the start of each build as an App its caller read,
 // which is how a walk's memo builds (Bundles.Bundle).
 func beforeEachBuild(mint appMint, before func(issue string, role claim.Role)) appMint {
-	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository, named []ghrepo.Repository) (ghconfig.Bundle, error) {
+	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		before(issue, role)
-		return mint(ctx, app, issue, role, repo, named)
+		return mint(ctx, app, issue, role, repo)
 	}
 }
 
@@ -488,7 +488,7 @@ func TestABundleIsHeldUnderTheAppItsAskRead(t *testing.T) {
 	if built != 1 {
 		t.Errorf("two asks of the tester for one repository built %d bundles, want one", built)
 	}
-	if keys, want := slices.Collect(maps.Keys(bundles.built)), []bundleKey{{app: Review, repo: "sjawhar/legion", named: "sjawhar/legion"}}; !slices.Equal(keys, want) {
+	if keys, want := slices.Collect(maps.Keys(bundles.built)), []bundleKey{{app: Review, repo: "sjawhar/legion"}}; !slices.Equal(keys, want) {
 		t.Errorf("the walk holds its bundles under %v, want %v", keys, want)
 	}
 }
@@ -520,7 +520,7 @@ func TestAPlanVersionTakenDuringABuildLeavesTheAppItsAskRead(t *testing.T) {
 			committed = true
 		}
 		built = append(built, issue+"/"+string(role))
-	}), apps, nil)()
+	}), apps)()
 	for _, ask := range []struct {
 		issue string
 		app   string

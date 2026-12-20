@@ -117,4 +117,3 @@ var leaveOutReasons = map[leaveOut]string{
 	leaveOutGrantedNone:      "granted none",
 	leaveOutNarrowingRefused: "narrowing refused",
 }
-

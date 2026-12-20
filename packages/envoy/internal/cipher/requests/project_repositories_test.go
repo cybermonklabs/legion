@@ -77,17 +77,17 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 		privProject: {Visibility: "private", Owner: otherPerson, Listed: []string{fixtureOperator, insider}, Resolved: []string{"acme/gadgets", "acme/widgets"}},
 	}, nil)
 	m := &Machine{
-		Store:               st,
-		Policy:              policytest.ProfiledCurrent(t, local, file, fixtureService),
-		Secrets:             local,
-		PendingTTL:          12 * time.Hour,
-		Audience:            testAudience,
-		Skew:                time.Minute,
-		Replay:              replayer(st),
-		ServicesByAccount:   map[string]string{fixtureSubject: fixtureService},
-		Subjects:            identities(t),
-		Minters:             map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
-		Projects:            projectaccess.New(dispatch.URL, dispatch.Account, nil),
+		Store:             st,
+		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
+		Secrets:           local,
+		PendingTTL:        12 * time.Hour,
+		Audience:          testAudience,
+		Skew:              time.Minute,
+		Replay:            replayer(st),
+		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Subjects:          identities(t),
+		Minters:           map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+		Projects:          projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	if served, ok := m.Policy.Get().Secrets["GITHUB_TASK"]; !ok || served.Profile.GitHub == nil {

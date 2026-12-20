@@ -123,8 +123,8 @@ func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 
 // Bundles holds the role credentials built during one runtime walk.
 type Bundles struct {
-	mint   appMint
-	apps   RoleApps
+	mint appMint
+	apps RoleApps
 	// names says which Apps' leases tell their role (leaseRoleNames); nil tells none.
 	names func(AppRole) bool
 	built map[bundleKey]ghconfig.Bundle

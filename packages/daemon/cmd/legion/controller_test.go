@@ -306,7 +306,7 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.controllerRepository,
 		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
-		State:               fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
+		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

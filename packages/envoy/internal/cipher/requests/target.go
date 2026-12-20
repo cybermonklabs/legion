@@ -42,7 +42,6 @@ import (
 // tokens a minter made ahead of the request, which cannot be cut once they are minted, so a
 // target of it names its account alone, and one naming repositories is refused
 // (ErrTargetRepositoriesRefused).
-//
 func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
