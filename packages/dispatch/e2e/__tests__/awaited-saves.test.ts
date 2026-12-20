@@ -534,6 +534,10 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     countChanging: false,
     reason: "Looks up a kept request to draw pending or refused state; it sends no request.",
   },
+  "features/ask-body/decline-write.ts#noteOf|request|builder:writes.requestOf|<dynamic>": {
+    countChanging: false,
+    reason: "Reads a kept decline's note to draw its refused or out state; it sends no request.",
+  },
   "features/conversation/held-sends.ts#<top-level>|api.send|<WriteRequest>|<none>": {
     countChanging: false,
     reason: "Transport wrapper that replays a WriteRequest already classified at its builder site.",

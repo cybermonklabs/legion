@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { issueDetailKeys } from "./issue-cache";
+import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1745,7 +1746,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "user_state.updated") {
     // A pin, a read mark, a dismissal or a snooze in another tab or device of this viewer: the
     // state's own read always (its `seq` moved), the pinned list only for a pin. Of these the Inbox
-    // reads only a snooze, its row's `snoozed_until`, from which its Later band, its banner and the
+    // reads only a snooze, its row's `snoozed_until`, from which its Snoozed band, its banner and the
     // Needs-you badge are all counted: every Inbox read, since the event names no ask (every
     // signed-in feed carries it). An event without `changed` predates snooze events.
     if (!isViewer(payloadString(event, "login"), viewer)) {
@@ -2634,6 +2635,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
