@@ -590,6 +590,17 @@ var errPatchParentMoved = fmt.Errorf("%w: the parent of the issue moved", store.
 // issueClosedRead reads whether an issue is closed.
 const issueClosedRead = `select closed_at is not null from issues where key = $1`
 
+// readPatchHoldIssue reads what patchHold builds its hold from in issue key's row through q: its
+// parent, and for a status write (status) whether it is closed, in the same statement.
+func readPatchHoldIssue(ctx context.Context, q store.Queryer, key string, status bool) (parent *string, closed bool, err error) {
+	if !status {
+		err = q.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent)
+		return parent, false, err
+	}
+	err = q.QueryRow(ctx, `select parent_key, closed_at is not null from issues where key = $1`, key).Scan(&parent, &closed)
+	return parent, closed, err
+}
+
 // patchHold is the first locks writeIssue's transaction takes for call, in the order it takes
 // them, held before it begins so that it waits for none of them inside:
 //
@@ -675,8 +686,11 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 	}
 	readsParent := input.Status != nil || p0.namesParent
 	var current *string
+	var closed, writesDocuments bool
+	var documents []string
 	if readsParent {
-		switch err := pool.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&current); {
+		var err error
+		switch current, closed, err = readPatchHoldIssue(ctx, pool, key, input.Status != nil); {
 		case errors.Is(err, pgx.ErrNoRows):
 			return patchHolding{}, pgx.ErrNoRows
 		case err != nil:
@@ -689,15 +703,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 			owners = append(owners, *current)
 		}
 	}
-	var closed, writesDocuments bool
-	var documents []string
 	if input.Status != nil {
-		switch err := pool.QueryRow(ctx, issueClosedRead, key).Scan(&closed); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return patchHolding{}, pgx.ErrNoRows
-		case err != nil:
-			return patchHolding{}, fmt.Errorf("read whether %s is closed before its transaction: %w", key, err)
-		}
 		// A close of an open issue and a reopen of a closed one write its documents (closing,
 		// reopening).
 		writesDocuments = (strings.TrimSpace(*input.Status) == "done") != closed
@@ -709,25 +715,17 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 		}
 	}
 	ownerStep := holdIssueOwners(owners...)
-	if readsParent || input.Status != nil {
+	if readsParent {
 		ownerStep = ownerStep.Then(func(ctx context.Context, q store.Queryer) error {
-			if readsParent {
-				var held *string
-				if err := q.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&held); err != nil {
-					return err
-				}
-				if !stringPointersEqual(current, held) {
-					return errPatchParentMoved
-				}
+			heldParent, heldClosed, err := readPatchHoldIssue(ctx, q, key, input.Status != nil)
+			if err != nil {
+				return err
 			}
-			if input.Status != nil {
-				var held bool
-				if err := q.QueryRow(ctx, issueClosedRead, key).Scan(&held); err != nil {
-					return err
-				}
-				if held != closed {
-					return fmt.Errorf("%w: %s's closed state is %t, and was %t", store.ErrHoldStale, key, held, closed)
-				}
+			if !stringPointersEqual(current, heldParent) {
+				return errPatchParentMoved
+			}
+			if heldClosed != closed {
+				return fmt.Errorf("%w: %s's closed state is %t, and was %t", store.ErrHoldStale, key, heldClosed, closed)
 			}
 			if writesDocuments {
 				held, err := docs.IssueDocuments(ctx, q, key)
