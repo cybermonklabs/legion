@@ -1165,7 +1165,8 @@ theorem waitMember_shape (q : Stepping) (t : Task) (place : Int64) (step : LineS
       fun _ => ⟨rfl, rfl, rfl⟩⟩, rfl,
     fun y hy h => hy (Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.1 (Ordering.then_eq_eq.1 h).2).1),
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    by rw [agentOn_eq], by rw [agentOn_eq], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    by first | rfl | (rw [agentOn_eq]; rfl) | simp [waiterOfAwait, agentOn_eq],
+    by first | rfl | (rw [agentOn_eq]; rfl) | simp [waiterOfAwait, agentOn_eq], rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `waitMember` mints the withdrawals of the member's waits at its place, at most one per held start, then the
 `await_agent`, whose id is the next one, and its open. -/
@@ -1967,7 +1968,7 @@ theorem memberBusyBlock_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool
       (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role) Core.EntrySuperseded = X at hXw ⊢
     obtain ⟨-, -, -, -, t4, -⟩ := tellEnded_shape (waitMember X t p (stepAt t p).1
       (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, e6, -⟩ := waitMember_shape X t p (stepAt t p).1
+    obtain ⟨-, -, -, _w, _cmp, -, -, -, -, -, e6, -⟩ := waitMember_shape X t p (stepAt t p).1
       (memberWaitOwe st t p mb c reason fd X.carry) X.«at»
     rw [t4, e6]
     refine Nat.le_trans (length_put _ _ _) (Nat.add_le_add_right ?_ 1)
@@ -2065,7 +2066,7 @@ theorem enterMember_starts_at (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
       refine ⟨ms ++ [aa] ++ [op] ++ tail, by rw [h1]; simp only [List.append_assoc], fun e he hs => ?_⟩
       simp only [List.mem_append, List.mem_singleton] at he
       rcases he with ((he | rfl) | rfl) | he
-      · exact absurd hs (not_isStartKind_of_kind (hms e he).kind_eq (by decide) (by decide) (by decide))
+      · exact absurd hs (not_isStartKind_of_kind (MootOf.kind_eq (hms e he)) (by decide) (by decide) (by decide))
       · rw [hao]
         exact ⟨rfl, rfl⟩
       · exact absurd hs (not_isStartKind_of_kind hor.1 (by decide) (by decide) (by decide))
@@ -2076,7 +2077,7 @@ theorem enterMember_starts_at (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
       refine ⟨ms ++ [ot] ++ [op] ++ tail, by rw [h1]; simp only [List.append_assoc], fun e he hs => ?_⟩
       simp only [List.mem_append, List.mem_singleton] at he
       rcases he with ((he | rfl) | rfl) | he
-      · exact absurd hs (not_isStartKind_of_kind (hms e he).kind_eq (by decide) (by decide) (by decide))
+      · exact absurd hs (not_isStartKind_of_kind (MootOf.kind_eq (hms e he)) (by decide) (by decide) (by decide))
       · rw [hot]
         exact ⟨rfl, rfl⟩
       · exact absurd hs (not_isStartKind_of_kind hor.1 (by decide) (by decide) (by decide))
@@ -2114,7 +2115,7 @@ theorem enterGroup_effects (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
     (isStepPlace_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl t.«at»).trans hs
   have hga : groupAfter { t with groupTaken := [], groupReturnTo := 0 } t.«at» = groupAfter t t.«at» := by
     unfold groupAfter
-    exact groupAfterLoop_congr rfl _ _
+    exact groupAfterLoop_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl _ _
   have hg : groupOf { t with groupTaken := [], groupReturnTo := 0 } = t.«at» :: groupAfter t t.«at» := by
     unfold groupOf
     simp only [hs', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -2837,12 +2838,12 @@ theorem enterMember_start (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     obtain ⟨ms, aa, op, tail, -, -, h1, -, hak, hao, hor, ht, -⟩ :=
       memberBusyBlock_shape st t p mb c reason default default
     rw [endedTail_default ht] at h1
-    refine ⟨ms, aa, op, by rw [h1]; simp, by rw [hak]; decide, by rw [hao], by rw [hao], hor.1⟩
+    refine ⟨ms, aa, op, by rw [h1]; simp, by rw [hak]; decide, by rw [hao]; try rfl, by rw [hao]; try rfl, hor.1⟩
   · simp only [hb, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨ms, ot, op, tail, h1, -, hok, hot, hor, ht, -⟩ := enterReady_shape st (memberView t p) (stepAt t p).1
       (claimOf st.s (memberView t p) p) mb c reason default hm
     rw [endedTail_default ht] at h1
-    refine ⟨ms, ot, op, by rw [h1]; simp, by rw [hok]; decide, by rw [hot], by rw [hot], hor.1⟩
+    refine ⟨ms, ot, op, by rw [h1]; simp, by rw [hok]; decide, by rw [hot]; try rfl, by rw [hot]; try rfl, hor.1⟩
 
 /-- No children hold an entry whose move names no phase it left. -/
 theorem not_childrenHold_default (s : State) (t : Task) : ¬ ChildrenHold s t (default : Notice).phase := by
@@ -2964,6 +2965,7 @@ theorem inputTail_group (st : Stepping) (id : String) (Y : Task) (why : FailedIn
     show putTask (putTask st.s.tasks k Y) (taskIndex (putTask st.s.tasks k Y) Y.id).1 Y' = _
     rw [show (taskIndex (putTask st.s.tasks k Y) Y.id).1 = k from hidx]
     simp only [putTask, List.set_set]
+    rfl
   · -- the starts
     have hTs : starts i X = starts i st3 := by
       show X.effects.countP (isStart i) = _
@@ -3006,7 +3008,7 @@ theorem returnInput_group (st : Stepping) (id : String) (place : Int64) (why : F
     count_leftFrom _ (moot_not_start i) st X place
   generalize hLdef : leftFrom st X place = L at hout hLt hLs
   have hgR : (grouped R && isStepPlace R R.«at») = true := by
-    rw [isStepPlace_congr (u := R) (t := X) rfl]
+    rw [grouped_congr (u := R) (t := { X with «at» := place }) rfl rfl, isStepPlace_congr (u := R) (t := X) rfl]
     exact hg
   obtain ⟨hT, hS, hE⟩ := inputTail_group L id R why carried k (by rw [hLt]; exact hkk) (by rw [hLt]; exact hk)
     (by rw [hLt]; exact hid) hid hgR ha hr hm
@@ -3783,7 +3785,7 @@ theorem returnInput_group_keeps (st : Stepping) (id : String) (place : Int64) (w
   have hout0 : out = inputTail (leftFrom st X place) id R why carried := heq
   rw [hL] at hout0
   have hgR : (grouped R && isStepPlace R R.«at») = true := by
-    rw [isStepPlace_congr (u := R) (t := X) rfl]
+    rw [grouped_congr (u := R) (t := { X with «at» := place }) rfl rfl, isStepPlace_congr (u := R) (t := X) rfl]
     exact hg
   obtain ⟨⟨more, hmore⟩, hw, hc⟩ :=
     inputTail_group_keeps (leftShape st ow M) id R why carried k hkk hk hid hid hgR ha hr hm
@@ -4293,7 +4295,9 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
       have hX0mem : X0 ∈ st.s.tasks := hX0eq ▸ getD_mem hj0
       obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
       obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
-      have hgX := grouped_lastImplementation (hJ X0 hX0mem) (hN X0 hX0mem) hc'.2
+      have hgX : grouped { X0 with «at» := lastImplementation X0 } = false :=
+        grouped_at_implementation (u := { X0 with «at» := lastImplementation X0 }) (hJ X0 hX0mem) (hN X0 hX0mem)
+          ((lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2).2
       obtain ⟨r1, r2, r3, M, -, rB, rN⟩ := returnInput_exact x a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hidx
         (by rw [hxlen]; exact hj0) (by rw [hxX0, hX0]) (by rw [hxX0]; exact hgX) (by rw [hxX0]; exact ha)
