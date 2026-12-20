@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
 
-export interface Runner {
+interface Runner {
   /** Whether the process is `bun test`, or one of the workers `bun test --parallel` starts. */
   readonly inBunTest: boolean;
   /** That command's `--timeout` in milliseconds, Bun's default when it sets none; 0 is no guard. */
@@ -36,7 +36,7 @@ export interface Deadline {
  * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
  * waits' deadline.
  */
-export function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
+function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
@@ -54,15 +54,13 @@ export function runnerFrom(args: readonly string[], declaredGuardMs?: number): R
 
 /**
  * A process's command line as `ps` prints it, for a host with no `/proc` (macOS). `-ww` asks for
- * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut. `ps` is
- * the program asked: its test hands it a stand-in, since procps-ng's `ps -p` reads every process
- * on the machine (docs/testing.md, "A test that looks for a process it started").
+ * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut.
  */
-export function psCommandLine(pid: number, ps = "ps"): string[] {
-  const run = Bun.spawnSync([ps, "-ww", "-o", "args=", "-p", String(pid)]);
+function psCommandLine(pid: number): string[] {
+  const run = Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(pid)]);
   if (run.exitCode !== 0) {
     throw new Error(
-      `could not read the command line of process ${pid}: \`${ps} -ww -o args= -p ${pid}\` ` +
+      `could not read the command line of process ${pid}: \`ps -ww -o args= -p ${pid}\` ` +
         `exited ${run.exitCode}: ${run.stderr.toString().trim()}`
     );
   }

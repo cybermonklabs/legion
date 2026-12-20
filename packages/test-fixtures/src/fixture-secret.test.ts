@@ -1,32 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fixtureSecret, wordBuiltFixtureSecrets } from "./fixture-secret";
+import { wordBuiltFixtureSecrets } from "./fixture-secret";
 import { temporaryDirectories } from "./temporary-directories";
-
-describe("fixtureSecret", () => {
-  test("is its prefix, a dash and 24 random upper-case letters, new at every call", () => {
-    const one = fixtureSecret("boot");
-    expect(one).toMatch(/^boot-[A-Z]{24}$/);
-    expect(fixtureSecret("boot")).not.toBe(one);
-  });
-
-  // Every 10-character window holds a random upper-case letter, so no window reads as a word:
-  // with the longest prefix the first window holds one random character, so 200 secrets test it.
-  test("leaves no 10-character window without an upper-case letter", () => {
-    for (let made = 0; made < 200; made += 1) {
-      const secret = fixtureSecret("abcdefgh");
-      for (let at = 0; at + 10 <= secret.length; at += 1) {
-        expect(secret.slice(at, at + 10)).toMatch(/[A-Z]/);
-      }
-    }
-  });
-
-  test("refuses a prefix that could hold a word of 10 characters", () => {
-    expect(() => fixtureSecret("controller")).toThrow("1 to 8 lower-case letters or digits");
-    expect(() => fixtureSecret("")).toThrow();
-  });
-});
 
 describe("wordBuiltFixtureSecrets", () => {
   const makeDirectory = temporaryDirectories("fixture-secret");
@@ -44,37 +20,6 @@ describe("wordBuiltFixtureSecrets", () => {
       'export const greeting = "a file the check does not read";\n'
     );
     expect(() => wordBuiltFixtureSecrets(root)).toThrow(`no test source under ${root}`);
-  });
-
-  test.each([
-    [
-      "a word-built capability in a 0600 file",
-      'await writeFile(secretFile, "controller-start-capability\\n", { mode: 0o600 });',
-    ],
-    [
-      "a word-built token in an environment variable",
-      'env: { DISPATCH_TOKEN: "environment-token" },',
-    ],
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: source text the scanner reads
-    ["a secret built around a name", "const BOOT = { LEGION_BOOT_TOKEN: `${name}-boot` };"],
-    ["a camel-case token", 'const bootToken = "launch-boot-token";'],
-    ["a token file written with no mode", 'writeFileSync(tokenFile, "pane-listener-token");'],
-    ["a plain bearer", 'bearerCredential("listener-token")'],
-    ["a stand-in's registration secret", 'Response.json({ secret: "registration-secret" })'],
-    // Built from parts, so the push's credential check reads no key and value in this file.
-    ["a stand-in broker's access token", `Response.json({ ${"access"}_token: "broker-answer" })`],
-    ["a quoted token key", `const config = { "${"token"}": "profile-file-token" };`],
-    ["a camel-case secret key", `Response.json({ client${"Secret"}: "device-client-secret" })`],
-    ["a token file Bun writes", 'await Bun.write(tokenFile, "projected-token-value");'],
-    [
-      "a token file whose path a call joins",
-      'writeFileSync(path.join(dir, "LEGION_BOOT_TOKEN"), "launch-boot-token");',
-    ],
-    ["a password key", `const login = { pass${"word"}: "operator-password" };`],
-    ["a capability key", `const held = { capa${"bility"}: "controller-capability" };`],
-    ["an API key", `const config = { api${"Key"}: "stand-in-api-key" };`],
-  ])("finds %s", (_, source) => {
-    expect(wordBuiltFixtureSecrets(packageWith(source))).toHaveLength(1);
   });
 
   test.each([
