@@ -3,11 +3,12 @@
 timeout from the attempts CI's runs measured, by the rule bazel/timeouts.bzl states.
 
 Each <dir> holds one ci.yaml run's build-event files, as `gh run download <id> -p 'bazel-bep-*' -D
-<dir>` writes them, and is named for its run id. A test's longest attempt is its longest
-testAttemptDurationMillis, of any status, in any of the runs; a cache-served attempt reports the time
-of the execution that stored it. The head's tests, and the line that sets each one's timeout, come
-from `bazel query 'tests(//...)'` with instantiation stacks, found as timeout_raises.py finds them
-(--head reads a saved answer instead).
+<dir>` writes them, and is named for its run id; a file that copies another of its run byte for byte
+(a leg's go-test-events copy of its bep.json) is read once. A test's longest attempt is its longest
+testAttemptDurationMillis, of any status, in any of the runs, rounded up to a tenth of a second (the
+time its line cites); a cache-served attempt reports the time of the execution that stored it. The
+head's tests, and the line that sets each one's timeout, come from `bazel query 'tests(//...)'` with
+instantiation stacks, found as timeout_raises.py finds them (--head reads a saved answer instead).
 
 A line that sets a timeout, `timeout = "<category>",`, and cites a time (its comment starts
 `longest ...: <seconds> s`) takes the shortest category whose seconds, less the 30 s a Go test's
@@ -31,8 +32,10 @@ a summary on stderr. Exits 0, or 2 on a usage error or input it cannot read.
 
 import argparse
 import collections
+import hashlib
 import io
 import json
+import math
 import re
 import sys
 import tokenize
@@ -59,6 +62,12 @@ def need(seconds):
     return next((category for category in raises.ORDER if SECONDS[category] - MARGIN >= 2 * seconds), "eternal")
 
 
+def tenths_up(seconds):
+    """`seconds`, taken to whole milliseconds and rounded up to a tenth of a second: the time a line
+    cites and the rule judges, which is never less than the attempt it stands for."""
+    return math.ceil(round(seconds * 1000) / 100) / 10
+
+
 def attempt_seconds(result):
     if "testAttemptDurationMillis" in result:
         return int(result["testAttemptDurationMillis"]) / 1000
@@ -68,9 +77,11 @@ def attempt_seconds(result):
 
 
 def measure(directories):
-    """({label: {run: its longest attempt}}, attempts read, lines that are no JSON)."""
+    """({label: {run: its longest attempt}}, attempts read, lines that are no JSON, files skipped
+    because they copy another of their run byte for byte, as a leg's go-test-events copy of its
+    bep.json does)."""
     times = collections.defaultdict(dict)
-    attempts = skipped = 0
+    attempts = skipped = copies = 0
     for directory in directories:
         run = Path(directory).name
         if not RUN_ID.match(run):
@@ -78,24 +89,30 @@ def measure(directories):
         files = sorted(Path(directory).glob("bazel-bep-*/**/bep.json"))
         if not files:
             raise raises.Unreadable(f"UNKNOWN: {directory} holds no bazel-bep-*/**/bep.json")
+        seen = set()
         for path in files:
-            with path.open(errors="replace") as events:
-                for line in events:
-                    if not line.strip():
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        skipped += 1
-                        continue
-                    result = event.get("testResult")
-                    seconds = attempt_seconds(result) if isinstance(result, dict) else None
-                    if seconds is None:
-                        continue
-                    label = event["id"]["testResult"]["label"]
-                    attempts += 1
-                    times[label][run] = max(times[label].get(run, 0.0), seconds)
-    return times, attempts, skipped
+            content = path.read_bytes()
+            digest = hashlib.sha256(content).digest()
+            if digest in seen:
+                copies += 1
+                continue
+            seen.add(digest)
+            for line in content.decode(errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    skipped += 1
+                    continue
+                result = event.get("testResult")
+                seconds = attempt_seconds(result) if isinstance(result, dict) else None
+                if seconds is None:
+                    continue
+                label = event["id"]["testResult"]["label"]
+                attempts += 1
+                times[label][run] = max(times[label].get(run, 0.0), seconds)
+    return times, attempts, skipped, copies
 
 
 def innermost(root, frames):
@@ -246,14 +263,15 @@ def main(argv):
     root = Path(args.root)
     runs = [Path(directory).name for directory in args.runs]
     try:
-        times, attempts, skipped = measure(args.runs)
+        times, attempts, skipped, copies = measure(args.runs)
         head = raises.tests(raises.head_answer(root, args.head))
     except (raises.Unreadable, OSError, ValueError, KeyError) as failure:
         print(f"::error::timeout_regen.py: {failure}", file=sys.stderr)
         return 2
     lines_word = "line that is" if skipped == 1 else "lines that are"
+    copies_word = "file that copies" if copies == 1 else "files that copy"
     print(f"timeout_regen.py: {len(runs)} runs, {attempts} attempts of {len(times)} tests ({skipped} {lines_word} "
-          "no JSON skipped)", file=sys.stderr)
+          f"no JSON skipped, {copies} {copies_word} another skipped)", file=sys.stderr)
     if not any(label in times for label in head):
         print("::error::timeout_regen.py: UNKNOWN: the head's answer holds no test the runs measured", file=sys.stderr)
         return 2
@@ -276,7 +294,7 @@ def main(argv):
         measured = [label for label in members if label in times]
         if not measured:
             continue
-        longest_of = {label: round(max(times[label].values()), 1) for label in measured}
+        longest_of = {label: tenths_up(max(times[label].values())) for label in measured}
         (plan.line if kind == "line" else plan.call)(relative, number, members, measured, longest_of)
 
     print("# label\t" + "\t".join(runs) + "\tlongest\tbefore\tafter\twhat")
@@ -285,12 +303,12 @@ def main(argv):
         before, after, action = plan.decisions[label]
         before = before or head[label][0]
         after = after or head[label][0]
-        took = "\t".join(f"{times[label][run]:.1f}" if run in times[label] else "" for run in runs)
-        print(f"{label}\t{took}\t{max(times[label].values()):.1f}\t{before}\t{after}\t{action}")
+        took = "\t".join(f"{tenths_up(times[label][run]):.1f}" if run in times[label] else "" for run in runs)
+        print(f"{label}\t{took}\t{tenths_up(max(times[label].values())):.1f}\t{before}\t{after}\t{action}")
     for label in absent:
         print(f"{label}\t\t\t\t\tnot a test at the head")
     for label in sorted(plan.unreachable):
-        current, took = head[label][0], round(max(times[label].values()), 1)
+        current, took = head[label][0], tenths_up(max(times[label].values()))
         holds = "holds" if SECONDS[current] - MARGIN >= 2 * took else "does not hold"
         print(f"timeout_regen.py: {label}: {current} ({SECONDS[current]} s) {holds} {MARGIN} s plus twice {took:.1f} s")
 

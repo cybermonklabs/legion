@@ -73,6 +73,11 @@ go_test(
     srcs = ["w_test.go"],
 )
 
+sh_test(
+    name = "fraction_test",
+    srcs = ["f.sh"],
+)
+
 [
     sh_test(
         name = "lane_%s_test" % lane,
@@ -124,7 +129,8 @@ ATTEMPTS = {
     "111": {"cited_test": [100.0], "floor_test": [20.0], "bare_test": [10.0], "bare_slow_test": [40.0, 100.0],
             "above_test": [5.0], "keep_test": [100.0], "margin_test": [20.0], "new_test": [50.0], "quick_test": [5.0],
             "lane_a_test": [30.0],
-            "part_a_test": [10.0], "slow_part_a_test": [100.0], "alone_x_test": [400.0], "wrapped_test": [50.0]},
+            "part_a_test": [10.0], "slow_part_a_test": [100.0], "alone_x_test": [400.0], "wrapped_test": [50.0],
+            "fraction_test": [15.004]},
     "222": {"cited_test": [60.0], "lane_b_test": [200.0], "alone_y_test": [100.0], "tool_a_test": [10.0],
             "tool_b_test": [40.0]},
 }
@@ -142,6 +148,7 @@ HEAD = {
     "quick_test": ("short", 'name = "quick_test"'),
     "wrapped_test": ("short", 'name = "wrapped_test"'),
     "wrapped_test_inner": ("short", 'name = "wrapped_test"', "manual"),
+    "fraction_test": ("short", 'name = "fraction_test"'),
     "lane_a_test": ("eternal", 'name = "lane_%s_test"'),
     "lane_b_test": ("eternal", 'name = "lane_%s_test"'),
     "part_a_test": ("long", 'name = "part_%s_test"'),
@@ -181,6 +188,10 @@ class Regen(unittest.TestCase):
                         "testResult": {"testAttemptDurationMillis": str(int(value * 1000)),
                                        "status": "FAILED" if attempt < len(seconds) else "PASSED"}}))
             events.write_text("\n".join(lines) + "\n")
+            # A leg's go-test-events directory holds a copy of its bep.json, byte for byte.
+            copy = events.parent / "go-test-events/bazel/test-arm64-1/bep.json"
+            copy.parent.mkdir(parents=True)
+            copy.write_bytes(events.read_bytes())
             self.runs.append(str(events.parents[2]))
 
     def head(self, omit=()):
@@ -257,6 +268,11 @@ class Regen(unittest.TestCase):
         status, out, _ = self.regen("--write", head=self.head())
         self.assertIn("//a:keep_test\t100.0\t\t100.0\tmoderate\tmoderate\tkept: no cited time", out)
 
+    def test_a_fractional_attempt_is_rounded_up_before_the_rule(self):
+        self.regen("--write")
+        self.assertEqual(self.line_of('name = "fraction_test"'),
+                         '    timeout = "moderate",  # longest CI run: 15.1 s (runs 111 222)')
+
     def test_a_call_whose_other_test_is_its_manual_inner_is_not_shared(self):
         self.regen("--write")
         self.assertEqual(self.line_of('name = "wrapped_test"'),
@@ -312,8 +328,9 @@ class Regen(unittest.TestCase):
 
     def test_the_summary_counts_each_decision_and_the_skipped_lines(self):
         _, out, err = self.regen()
-        self.assertIn("timeout_regen.py: 2 runs, 20 attempts of 18 tests (2 lines that are no JSON skipped)", err)
-        self.assertIn("timeout_regen.py: 18 measured tests at the head: 5 set, 3 raised, 2 inserted, 4 kept, "
+        self.assertIn("timeout_regen.py: 2 runs, 21 attempts of 19 tests (2 lines that are no JSON skipped, "
+                      "2 files that copy another skipped)", err)
+        self.assertIn("timeout_regen.py: 19 measured tests at the head: 5 set, 3 raised, 3 inserted, 4 kept, "
                       "4 unreachable", err)
 
     def test_a_run_with_no_build_event_file_is_unknown(self):

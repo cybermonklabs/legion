@@ -344,9 +344,9 @@ def ci_run_targets():
     # files: a cited line lowered or raised to the rule, a cited time kept as a floor, a line with no
     # cited time or under a comment only raised, a line a loop shares set from its slowest test and
     # kept where a test no run measured shares it, a call given a timeout after its name, twice the
-    # longest attempt inside testwait's margin (held to both testwait.go files), an expression and a
-    # shared call with no timeout reported, a second run that changes nothing, and runs or an answer
-    # it cannot read.
+    # longest attempt inside testwait's margin (held to both testwait.go files), a fractional attempt
+    # rounded up, a leg's copy of its bep.json read once, an expression and a shared call with no
+    # timeout reported, a second run that changes nothing, and runs or an answer it cannot read.
     harness_test(
         name = "timeout_regen_test",
         src = "//bazel/sh:python-unittest.sh",
