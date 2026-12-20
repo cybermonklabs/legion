@@ -82,6 +82,9 @@ var (
 	costFifth        = costHead{705, "success"}
 	costSixth        = costHead{706, "success"}
 	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
+	// costReadAt is the head of the first issue that its marked read at a commit names: not the
+	// newest, which the read that names no commit answers about.
+	costReadAt = costProvedHeads[0]
 )
 
 func (h costHead) commit() string { return costCommit(h.number) }
@@ -143,6 +146,8 @@ const (
 	costStepSettle          = "the listener's webhooks and the settles they cause"
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
+	costStepProvedAt        = "the marked read at one of its heads of the issue whose checks CI proves"
+	costStepNoneAt          = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
 	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
 	costStepFifthFirst      = "the first marked read of the fifth head's issue"
 	costStepSixthFirst      = "the first marked read of the sixth head's issue"
@@ -336,21 +341,23 @@ func (b *costBuild) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
-	b.read(t, costStepProved, b.proved)
-	b.read(t, costStepNone, b.none)
-	b.read(t, costStepSetting, b.setting)
+	b.read(t, costStepProved, b.proved, "")
+	b.read(t, costStepNone, b.none, "")
+	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
+	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
+	b.read(t, costStepSetting, b.setting, "")
 	if !b.base {
 		for _, at := range costSettingHeads {
 			b.settingAsked = append(b.settingAsked, b.wholeRead(t, at))
 		}
-		b.read(t, costStepFifthFirst, b.fifth)
-		b.read(t, costStepSixthFirst, b.sixth)
+		b.read(t, costStepFifthFirst, b.fifth, "")
+		b.read(t, costStepSixthFirst, b.sixth, "")
 		b.steps.during(costStepPass, func() { b.server.reconcileOnce(t) })
 		b.steps.during(costStepSettleAfterPass, func() {
 			b.requireStored(t, b.fifth, costFifth, "c-build", "yes", "success")
 		})
-		b.read(t, costStepFifthSecond, b.fifth)
-		b.read(t, costStepSixthSecond, b.sixth)
+		b.read(t, costStepFifthSecond, b.fifth, "")
+		b.read(t, costStepSixthSecond, b.sixth, "")
 	}
 	b.server.github.setMain(costCommitMoved, costChecksFile)
 	b.steps.during(costStepMoved, func() { b.server.sync(t, costProject, costCommitMoved) })
@@ -537,16 +544,21 @@ func (b *costBuild) requireStored(t *testing.T, issue string, head costHead, che
 }
 
 // read sends the build's marked results request of issue as step: GET
-// /api/v1/issues/{issue}/results under a user agent no other request of the process carries, and
-// reads the db_calls of its request line, which the process writes once the handler has returned.
-func (b *costBuild) read(t *testing.T, step, issue string) {
+// /api/v1/issues/{issue}/results, at the commit at where at is not empty (?at=), under a user agent
+// no other request of the process carries, and reads the db_calls of its request line, which the
+// process writes once the handler has returned.
+func (b *costBuild) read(t *testing.T, step, issue, at string) {
 	t.Helper()
 	userAgent := fmt.Sprintf("results-rules-cost/%s/%d", strings.ReplaceAll(b.name, " ", "-"), len(b.reads))
 	header := asUser(dispatchTestLogin)
 	header.Set("User-Agent", userAgent)
+	target := "/api/v1/issues/" + issue + "/results"
+	if at != "" {
+		target += "?at=" + at
+	}
 	var answer httpAnswer
 	b.steps.during(step, func() {
-		answer = b.server.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", header)
+		answer = b.server.process.send(t, http.MethodGet, target, "", header)
 	})
 	if answer.status != http.StatusOK {
 		t.Fatalf("%s of the %s answered %s", step, b.name, answer)
@@ -581,28 +593,27 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the six leases", b.run)
 	}
 
-	t.Run("the head's db_calls are at most the base's plus 1 for the issue whose checks CI proves and the base's for the issue with none", func(t *testing.T) {
+	t.Run("the head's db_calls are at most the base's plus 1 for the issue whose checks CI proves and at most the base's for the issue with none, also at a commit", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone} {
-			baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls
-			switch {
-			case step == costStepNone && headCalls != baseCalls:
-				t.Errorf("%s: the head's db_calls are %d, want the base's %d", step, headCalls, baseCalls)
-			case step == costStepProved && headCalls > baseCalls+1:
-				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 1", step, headCalls, baseCalls)
+		for _, bound := range []struct {
+			step string
+			more int
+		}{{costStepProved, 1}, {costStepProvedAt, 1}, {costStepNone, 0}, {costStepNoneAt, 0}} {
+			if baseCalls, headCalls := base.reads[bound.step].calls, head.reads[bound.step].calls; headCalls > baseCalls+bound.more {
+				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus %d", bound.step, headCalls, baseCalls, bound.more)
 			}
 		}
 	})
 
-	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack sets both whole-read requests in one statement, making at most the base's db_calls plus 2", func(t *testing.T) {
+	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack makes at most one database operation more than the base's read of the same heads, and sets ci_read_whole_sha on both heads in one statement", func(t *testing.T) {
 		requireRan(t, builds...)
 		for index, at := range costSettingHeads {
 			if asked := head.settingAsked[index]; asked != at.commit() {
 				t.Errorf("%s: the head's whole-read request of %s#%d reads %q after the read, want %s", costStepSetting, rulesRepo, at.number, asked, at.commit())
 			}
 		}
-		if baseCalls, headCalls := base.reads[costStepSetting].calls, head.reads[costStepSetting].calls; headCalls > baseCalls+2 {
-			t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 2", costStepSetting, headCalls, baseCalls)
+		if baseCalls, headCalls := base.reads[costStepSetting].calls, head.reads[costStepSetting].calls; headCalls > baseCalls+1 {
+			t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 1", costStepSetting, headCalls, baseCalls)
 		}
 	})
 
@@ -621,9 +632,18 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 					requireDerived(t, build, costDerived(at.namedBuild()), verdict, rulesActionsAppSlug)
 					requireDerived(t, lint, costDerived(at.laterLint()), "pass", rulesActionsAppSlug)
 				}
-				docs := rulesChecks(t, b.reads[costStepNone].body, "checks", "c-docs")
-				if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
-					t.Errorf("check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", docs.CI, docs.Results)
+				provedAt := b.reads[costStepProvedAt].body
+				buildAt := rulesChecks(t, provedAt, "checks", "c-build")
+				requireCI(t, buildAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.namedBuild()))
+				requireDerived(t, buildAt, costDerived(costReadAt.namedBuild()), "pass", rulesActionsAppSlug)
+				lintAt := rulesChecks(t, provedAt, "checks", "c-lint")
+				requireCI(t, lintAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.laterLint()))
+				requireDerived(t, lintAt, costDerived(costReadAt.laterLint()), "pass", rulesActionsAppSlug)
+				for _, step := range []string{costStepNone, costStepNoneAt} {
+					docs := rulesChecks(t, b.reads[step].body, "checks", "c-docs")
+					if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
+						t.Errorf("%s: check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", step, docs.CI, docs.Results)
+					}
 				}
 			})
 		}
@@ -631,23 +651,27 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 
 	t.Run("during each marked read the loopback GitHub records the same requests at the head as at the base: one check-run listing for each head and none for the issue with none", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
 			if baseCalls, headCalls := costCalls(base.steps.of(step)), costCalls(head.steps.of(step)); !slices.Equal(baseCalls, headCalls) {
 				t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", step, headCalls, baseCalls)
 			}
 		}
 		for _, b := range builds {
-			proved := b.steps.of(costStepProved)
-			for _, at := range costProvedHeads {
-				if listed := costCount(proved, costCheckRunsPath(at.commit())); listed != 1 {
-					t.Errorf("%s: the %s listed the check runs of %s %d times, want once", costStepProved, b.name, at.commit(), listed)
+			for _, step := range []string{costStepProved, costStepProvedAt} {
+				proved := b.steps.of(step)
+				for _, at := range costProvedHeads {
+					if listed := costCount(proved, costCheckRunsPath(at.commit())); listed != 1 {
+						t.Errorf("%s: the %s listed the check runs of %s %d times, want once", step, b.name, at.commit(), listed)
+					}
+				}
+				if listed := costPrefixed(proved, "/repos/"+rulesRepo+"/commits/"); listed != len(costProvedHeads) {
+					t.Errorf("%s: the %s made %d requests under /commits/, want the %d check-run listings", step, b.name, listed, len(costProvedHeads))
 				}
 			}
-			if listed := costPrefixed(proved, "/repos/"+rulesRepo+"/commits/"); listed != len(costProvedHeads) {
-				t.Errorf("%s: the %s made %d requests under /commits/, want the %d check-run listings", costStepProved, b.name, listed, len(costProvedHeads))
-			}
-			if none := b.steps.of(costStepNone); len(none) != 0 {
-				t.Errorf("%s: the %s's loopback GitHub answered %v, want nothing", costStepNone, b.name, none)
+			for _, step := range []string{costStepNone, costStepNoneAt} {
+				if none := b.steps.of(step); len(none) != 0 {
+					t.Errorf("%s: the %s's loopback GitHub answered %v, want nothing", step, b.name, none)
+				}
 			}
 			want := make([]string, len(costSettingHeads))
 			for index, at := range costSettingHeads {
@@ -662,7 +686,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+			for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
 				if heads := costWorkflowRunListings(b.steps.of(step)); len(heads) != 0 {
 					t.Errorf("%s: the %s listed the workflow runs of %q", step, b.name, heads)
 				}
@@ -747,7 +771,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {

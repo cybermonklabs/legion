@@ -103,6 +103,20 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	}
 }
 
+// A suite's facts folded into a record its listener has settled leave it settled: the facts move
+// neither the settlement nor its generation, which Checks alone decides.
+func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
+	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
+	st.SettledEmitted, st.SettledHash = true, st.Hash()
+	generation := st.Generation
+	if !applySuiteEvent(st, suiteEvent("100", 1, "2026-12-10T23:00:35Z")) {
+		t.Fatal("the fold of a suite the record lacks changed nothing")
+	}
+	if !st.SettledEmitted || st.SettledHash == "" || st.Generation != generation {
+		t.Fatalf("the record is settled %t at %q, generation %d, want it settled at generation %d", st.SettledEmitted, st.SettledHash, st.Generation, generation)
+	}
+}
+
 // An attempt keeps the first start any write gave it: each action of one attempt (requested,
 // in_progress, completed) keeps the first start, a second attempt adds its own and keeps the
 // first's, attempt 2 before attempt 1 leaves both, a delivery with no start records its attempt

@@ -54,7 +54,8 @@ import (
 // answered.
 //
 // What GitHub holds of each head the case tells the stand-in (holds): the check runs it answers a
-// read of that head's check runs with. Every other head holds none.
+// read of that head's check runs with, and the workflow run of each, which it answers a listing of
+// that head's workflow runs with (statesWorkflowRunObject). Every other head holds none.
 
 // The makers a request of the stand-in's log is attributed to.
 const (
@@ -82,6 +83,15 @@ var statesInstallationGrant = map[string]string{
 // pass sends: `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci-results.yaml or
 // ci-results-push.yaml, escaped>/runs`.
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
+
+// statesWorkflowRunsListing is the listing of a head's workflow runs,
+// `/repos/{owner}/{repo}/actions/runs?head_sha=<head>`, which the CI reconcile pass sends for a
+// head whose record lacks the facts of a suite of its runs.
+var statesWorkflowRunsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs$`)
+
+// statesWorkflowFile is the workflow file of every check run's workflow run: a pull request's run of
+// ci.yaml.
+const statesWorkflowFile = ".github/workflows/ci.yaml"
 
 // statesCIEvidence is every read of a commit's CI evidence: its check runs, its check suites, its
 // combined status or its statuses, and one check run or check suite by id.
@@ -169,7 +179,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	maker := g.makerLocked(token, path)
 	g.mu.Unlock()
-	status, answer := g.answer(maker, req.Method, path, body)
+	status, answer := g.answer(maker, req.Method, path, req.URL.Query().Get("head_sha"), body)
 	g.mu.Lock()
 	g.logged = append(g.logged, statesGitHubRequest{at: arrived, method: req.Method, path: path, query: req.URL.RawQuery,
 		token: token, asked: maker, status: status})
@@ -324,15 +334,15 @@ func (g *statesGitHub) summary(from time.Time) string {
 	return strings.Join(parts, ", ")
 }
 
-// answer is the stand-in's answer to a request of maker.
-func (g *statesGitHub) answer(maker, method, path string, body []byte) (int, any) {
+// answer is the stand-in's answer to a request of maker; headSHA is the request's head_sha query.
+func (g *statesGitHub) answer(maker, method, path, headSHA string, body []byte) (int, any) {
 	switch maker {
 	case statesMakerSettlement:
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesMakerApp:
 		return g.appAnswer(method, path, body)
 	case statesMakerReconcile, statesMakerIntake:
-		return g.installationAnswer(method, path)
+		return g.installationAnswer(method, path, headSHA)
 	case statesMakerDaemon:
 		return g.daemonAnswer(method, path)
 	}
@@ -367,8 +377,9 @@ func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
 
 // installationAnswer answers a read with an installation token: the installation's repositories,
 // a pull request, its commits and the pull requests of a commit, the listing of the CI-results runs
-// (none), and a head's check runs (what holds set), check suites (none) and statuses (none).
-func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
+// (none), the listing of headSHA's workflow runs (the workflow run of each check run holds set), and
+// a head's check runs (what holds set), check suites (none) and statuses (none).
+func (g *statesGitHub) installationAnswer(method, path, headSHA string) (int, any) {
 	if method != http.MethodGet {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
@@ -377,6 +388,16 @@ func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
+	}
+	if statesWorkflowRunsListing.MatchString(path) {
+		g.mu.Lock()
+		held := slices.Clone(g.runs[headSHA])
+		g.mu.Unlock()
+		runs := make([]any, 0, len(held))
+		for _, run := range held {
+			runs = append(runs, statesWorkflowRunObject(headSHA, run))
+		}
+		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
 	}
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
 		head := match[2]
@@ -496,7 +517,7 @@ func statesRunObject(head string, run statesRun) map[string]any {
 		"details_url": fmt.Sprintf("https://github.com/%s/runs/%d", liveRepo, run.id),
 		"started_at":  run.startedAt.UTC().Format(time.RFC3339),
 		"app":         map[string]any{"id": 15368, "slug": "github-actions"},
-		"check_suite": map[string]any{"id": run.id + 1_000_000},
+		"check_suite": map[string]any{"id": statesSuiteOf(run)},
 	}
 	if run.conclusion != "" {
 		object["conclusion"] = run.conclusion
@@ -509,4 +530,23 @@ func statesRunObject(head string, run statesRun) map[string]any {
 		object["completed_at"] = nil
 	}
 	return object
+}
+
+// statesSuiteOf is the check suite of run: the suite of the one workflow run that made it.
+func statesSuiteOf(run statesRun) int64 {
+	return run.id + 1_000_000
+}
+
+// statesWorkflowRunObject is the workflow run that made run at head, as the listing of a head's
+// workflow runs answers it and as the workflow_run object of a webhook carries it: its id, run's
+// check suite, the workflow file, the event pull_request and its one attempt, started as run started.
+// These are the facts of the suite the CI record needs before Dispatch reads a run of an open
+// pull request's current head.
+func statesWorkflowRunObject(head string, run statesRun) map[string]any {
+	started := run.startedAt.UTC().Format(time.RFC3339)
+	return map[string]any{
+		"id": run.id + 2_000_000, "name": "ci", "check_suite_id": statesSuiteOf(run), "head_sha": head,
+		"path": statesWorkflowFile, "event": "pull_request", "run_attempt": 1,
+		"run_started_at": started, "updated_at": started,
+	}
 }

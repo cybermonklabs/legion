@@ -469,8 +469,9 @@ export const CHECK_CI_CASES_ENDED = [
  *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
  *  tests nothing, counts as none), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, the
- *  read had not started when its batch's bound ended, or the runs of its name at the head disagree
- *  in a way no rule of Dispatch's selection decides. Generated into Go as
+ *  read had not started when its batch's bound ended, or the runs of its name at the head are of
+ *  two or more workflow files, or stand in one suite where no recorded attempt tells them apart, so
+ *  no rule of Dispatch's selection decides. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",

@@ -231,7 +231,7 @@ func (s *selection) choose(name string) choice {
 		switch {
 		case named && known && suite.Path == workflow:
 			counted = append(counted, run)
-		case named && (known || skipped(run)):
+		case named && ((known && suite.Path != "") || skipped(run)):
 			dropped = append(dropped, run)
 		case named:
 			unknownWorkflow = append(unknownWorkflow, run)
@@ -247,7 +247,7 @@ func (s *selection) choose(name string) choice {
 	case len(unknownWorkflow) > 0:
 		return choice{answer: Answer{Case: CaseReadFailed, Detail: s.unknownWorkflowDetail(name, workflow, unknownWorkflow)}, held: true, app: app, others: others}
 	case len(counted) == 0:
-		return choice{answer: Answer{Case: CaseAbsent, Detail: s.droppedDetail(name, workflow, named, dropped)}, dropped: true, app: app, others: others}
+		return choice{answer: Answer{Case: CaseAbsent, Detail: s.droppedDetail(name, workflow, named, dropped, others)}, dropped: true, app: app, others: others}
 	}
 	return choice{answer: s.decide(name, counted), held: true, app: app, others: others}
 }
@@ -285,8 +285,12 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 // decide is the answer of counted, the runs of name that count, by id: R7's rules 4 to 7.
 func (s *selection) decide(name string, counted []Run) Answer {
 	var ran []Run
+	bySuite := map[int64][]Run{}
 	for _, suite := range suitesOf(counted) {
-		ran = append(ran, withoutCopies(suite)...)
+		facts, _ := s.factsOf(suite[0])
+		kept := withoutCopies(suite, recordedAttempts(facts.Attempts))
+		bySuite[suite[0].SuiteID] = kept
+		ran = append(ran, kept...)
 	}
 	slices.SortFunc(ran, byID)
 	counting := withoutSkipped(ran)
@@ -311,24 +315,64 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	case len(files) > 1:
 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
 	}
-	latest := counting[len(counting)-1]
-	var suite []Run
-	for _, run := range ran {
-		if run.SuiteID == latest.SuiteID {
-			suite = append(suite, run)
-		}
+	// A suite of another App has no workflow run, so rule 5's two readings are of GitHub Actions'
+	// suites alone: another App's suites are decided by the name's latest counting run.
+	if latest := counting[len(counting)-1]; latest.AppID != GitHubActionsAppID {
+		return decided(latest)
 	}
-	return s.suiteOutcome(name, suite)
+	// Rule 5 reads two suites: the newest, whose runs GitHub's required check reads, and the suite
+	// of the latest run, a copy included, which a reader of the head's runs sees last.
+	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
+	latest := slices.MaxFunc(withoutSkipped(counted), byID)
+	byLatest := s.suiteOutcome(name, bySuite[latest.SuiteID])
+	if newest.SuiteID == latest.SuiteID {
+		return byLatest
+	}
+	byNewest := s.suiteOutcome(name, bySuite[newest.SuiteID])
+	// A reading that decided carries its run's conclusion and an ambiguous one carries none, so a
+	// decided byLatest whose conclusion byNewest shares means both decided alike.
+	if byLatest.Case == "" && byLatest.Conclusion == byNewest.Conclusion {
+		return byLatest
+	}
+	return Answer{Case: CaseAmbiguous, Detail: s.readingsDetail(name, newest, byNewest, latest, byLatest),
+		AttemptsUnrecorded: byNewest.AttemptsUnrecorded || byLatest.AttemptsUnrecorded}
 }
 
-// suiteOutcome is the outcome of one suite whose runs of name, copies left out and every counting
-// one completed, are ran, by id (R7's rule 4).
+// readingsDetail is the ambiguous detail of name where the newest suite of its workflow, newest's,
+// and the suite of its latest run, latest's, give no one outcome: it names each suite, in a sentence
+// of its own, with its workflow run and the run it gives, or its own ambiguity, whose detail carries
+// its recovery. Where both decided, the two outcomes' recovery follows.
+func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, latest Run, byLatest Answer) string {
+	reading := func(of Run, answer Answer) string {
+		where := fmt.Sprintf("check suite %d", of.SuiteID)
+		if suite, known := s.factsOf(of); known {
+			where = fmt.Sprintf("workflow run %d (check suite %d)", suite.WorkflowRunID, of.SuiteID)
+		}
+		if answer.Case == "" {
+			run := answer.Runs[0]
+			return fmt.Sprintf("%s, which gives check run %d (%s, %s).", where, run.ID, answer.Conclusion, run.URL)
+		}
+		read := fmt.Sprintf("%s, which reads %s: %s", where, answer.Case, answer.Detail)
+		if !strings.HasSuffix(read, ".") {
+			read += "."
+		}
+		return read
+	}
+	outcome, recovery := "do not give one outcome", ""
+	if byNewest.Case == "" && byLatest.Case == "" {
+		outcome, recovery = "give two outcomes", " Re-run the job in the newest workflow run, or push a new head."
+	}
+	return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, %s. The newest suite is %s The suite of the latest run is %s%s",
+		name, s.head.Place, s.workflowWords(latest), outcome, reading(newest, byNewest), reading(latest, byLatest), recovery)
+}
+
+// suiteOutcome is the outcome of one GitHub Actions suite whose runs of name, copies left out and
+// every counting one completed, are ran, by id (R7's rule 4); decide reads another App's runs by
+// their latest.
 func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 	counting := withoutSkipped(ran)
 	latest := counting[len(counting)-1]
-	// A suite of another App has no workflow run and so no attempts: its latest run decides it,
-	// as GitHub's required check reads it.
-	if latest.AppID != GitHubActionsAppID || concludedAlike(counting) {
+	if concludedAlike(counting) {
 		return decided(latest)
 	}
 	suite, _ := s.factsOf(latest)
@@ -408,6 +452,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 			notes = append(notes, sub.answer.Detail)
 		case CaseNotCompleted:
 			pending = true
+			notes = append(notes, sub.answer.Detail)
 		case CaseAbsent:
 			absent = true
 			if sub.dropped {
@@ -510,7 +555,9 @@ func (s *selection) ciOKUntestedDetail(run Run) string {
 		run.Name, s.head.Place, run.StartedAt.UTC().Format(time.RFC3339), end)
 }
 
-func (s *selection) droppedDetail(name, workflow string, named bool, dropped []Run) string {
+// droppedDetail is the absent detail of name where the map's workflow or the counted events drop
+// each of dropped, its App's runs, and others are its runs by another App, which R2 left out.
+func (s *selection) droppedDetail(name, workflow string, named bool, dropped, others []Run) string {
 	items := make([]string, len(dropped))
 	for index, run := range dropped {
 		suite, known := s.factsOf(run)
@@ -518,17 +565,23 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped []R
 		case !known:
 			items[index] = fmt.Sprintf("check run %d, skipped, of a workflow not known (%s)", run.ID, run.URL)
 		case named:
-			items[index] = fmt.Sprintf("check run %d of %s (%s)", run.ID, suite.Path, run.URL)
+			items[index] = fmt.Sprintf("check run %d %s (%s)", run.ID, s.workflowWords(run), run.URL)
 		default:
-			items[index] = fmt.Sprintf("check run %d of %s, event %s (%s)", run.ID, suite.Path, suite.Event, run.URL)
+			items[index] = fmt.Sprintf("check run %d %s, event %s (%s)", run.ID, s.workflowWords(run), suite.Event, run.URL)
 		}
 	}
+	var detail string
 	if named {
-		return fmt.Sprintf("No CI run named %s of %s, the workflow that the repository's %s names for it, is on %s, only %s.",
+		detail = fmt.Sprintf("No CI run named %s of %s, the workflow that the repository's %s names for it, is on %s, only %s.",
 			name, workflow, Path, s.head.Place, joinAnd(items))
+	} else {
+		detail = fmt.Sprintf("No CI run named %s that GitHub counts for a pull request is on %s, only %s. A run that GitHub does not count for the pull request proves a check only through a workflows entry of the repository's %s.",
+			name, s.head.Place, joinAnd(items), Path)
 	}
-	return fmt.Sprintf("No CI run named %s that GitHub counts for a pull request is on %s, only %s. A run that GitHub does not count for the pull request proves a check only through a workflows entry of the repository's %s.",
-		name, s.head.Place, joinAnd(items), Path)
+	if len(others) > 0 {
+		detail += fmt.Sprintf(" Its runs by %s prove nothing for it.", appNames(others))
+	}
+	return detail
 }
 
 func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64) string {
@@ -665,18 +718,48 @@ func suitesOf(runs []Run) [][]Run {
 	return suites
 }
 
-// withoutCopies is suite, the runs of one name in one suite by id, less each run whose start, end
-// and conclusion equal those of a run with a lower id: GitHub's copy of that run, which a partial
-// re-run makes of each job it does not run, and which is no second job.
-func withoutCopies(suite []Run) []Run {
+// withoutCopies is suite, the runs of one name in one suite by id, less GitHub's copies: a partial
+// re-run copies each job it does not run into its attempt, with the run's start, end and
+// conclusion. c runs that share those, whose start falls in attempt s of attempts (the suite's
+// recorded attempts, recordedAttempts), are one job's run and its copies only where no other run
+// of the name, skipped or not, starts in attempts s+1 to s+c-1: a job that later re-runs leave
+// alone has exactly one such run in each attempt from s on. Otherwise two jobs of the name share
+// them, and none is dropped, so the rules for two runs in one attempt decide.
+func withoutCopies(suite []Run, attempts []Attempt) []Run {
+	type shared struct {
+		start, end int64
+		conclusion string
+	}
+	groups := map[shared][]int{}
+	for index, run := range suite {
+		if completed(run) && !run.StartedAt.IsZero() && !run.CompletedAt.IsZero() {
+			key := shared{run.StartedAt.UnixNano(), run.CompletedAt.UnixNano(), run.Conclusion}
+			groups[key] = append(groups[key], index)
+		}
+	}
+	dropped := map[int]bool{}
+	for _, members := range groups {
+		first := attemptOf(suite[members[0]], attempts)
+		last := first + len(members) - 1
+		if len(members) < 2 || first == 0 {
+			continue
+		}
+		alone := true
+		for _, run := range suite {
+			if at := attemptOf(run, attempts); at > first && at <= last {
+				alone = false
+				break
+			}
+		}
+		if alone {
+			for _, member := range members[1:] {
+				dropped[member] = true
+			}
+		}
+	}
 	var kept []Run
 	for index, run := range suite {
-		copied := completed(run) && !run.StartedAt.IsZero() && !run.CompletedAt.IsZero() &&
-			slices.ContainsFunc(suite[:index], func(earlier Run) bool {
-				return completed(earlier) && earlier.Conclusion == run.Conclusion &&
-					earlier.StartedAt.Equal(run.StartedAt) && earlier.CompletedAt.Equal(run.CompletedAt)
-			})
-		if !copied {
+		if !dropped[index] {
 			kept = append(kept, run)
 		}
 	}

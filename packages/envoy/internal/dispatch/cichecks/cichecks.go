@@ -31,8 +31,7 @@ const (
 )
 
 // GitHubActionsAppID is the numeric id of the GitHub App that GitHub Actions
-// runs as (15368), the same on every repository. internal/cistore's
-// githubActionsAppID names the same GitHub Actions App.
+// runs as (15368), the same on every repository.
 const GitHubActionsAppID int64 = 15368
 
 // Limits on one .dispatch/ci-checks.yaml file.

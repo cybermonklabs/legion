@@ -281,13 +281,17 @@ func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id str
 }
 
 // attemptsWatchStored samples the stored state of check of issue at head of rulesRepo every 100 ms
-// until the stop it answers is called, which answers each distinct state it saw, in the order it
-// first saw them.
-func (s *rulesServer) attemptsWatchStored(issue, head, check string) (stop func() []rulesCheckState) {
+// until the stop it answers is called, or t ends, and stop answers each distinct state it saw, in
+// the order it first saw them.
+func (s *rulesServer) attemptsWatchStored(t *testing.T, issue, head, check string) (stop func() []rulesCheckState) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	var seen []rulesCheckState
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(100 * time.Millisecond)
@@ -798,7 +802,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.github.setWorkflowRuns(rulesRepo, dispatchedHead, dispatchedSuite)
 		issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequestAt(t, issue, rulesRepo, dispatched, dispatchedHead, datedBack)
-		stop := server.attemptsWatchStored(issue, dispatchedHead, "c-build")
+		stop := server.attemptsWatchStored(t, issue, dispatchedHead, "c-build")
 		server.listener.postCheckRun(t, rulesRepo, dispatchedHead, dispatched, "completed", dispatchedRun)
 		server.attemptsSettled(t, records, issue, dispatched, dispatchedHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: dispatchedHead, Check: "c-build", Want: attemptsUnread})
