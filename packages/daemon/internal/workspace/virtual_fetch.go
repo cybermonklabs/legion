@@ -240,7 +240,9 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 // part of it (ReadWork, historyWhole). The trees the workspace reads came with shallowHistory's and
 // fetchCommit's fetches; this adds commits alone, about 1.1 KB each (Legion's 7,464 commits of
 // origin/main measured 8.0 MB). It asks for the commits those two refs name, not for the refs, so
-// no ref moves past what jj imported. A clone with no .git/shallow holds that history already.
+// no ref moves past what jj imported. It fetches from the provision's own remote (f.url, the
+// request's GitOrigin), as every other fetch of the provision does, and names none of its own. A
+// clone with no .git/shallow holds that history already.
 func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
 	gitDir := filepath.Join(dir, ".git")
 	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {

@@ -175,13 +175,19 @@ func (r *virtualRig) provision() Workspace {
 // it has one and its repository cache where not.
 func (r *virtualRig) try() (Workspace, error) {
 	r.t.Helper()
+	return r.tryWith(r.run)
+}
+
+// tryWith is try through run, a runner that wraps the rig's own.
+func (r *virtualRig) tryWith(run Runner) (Workspace, error) {
+	r.t.Helper()
 	request := r.request
 	if r.gitCache != nil {
 		request.Source = ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
 	} else {
 		request.Source = ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), r.cache.serve(r.t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
 	}
-	return ProvisionVirtual(testwait.Context(r.t), r.run, request, vwsclient.New(r.vwsd.Run))
+	return ProvisionVirtual(testwait.Context(r.t), run, request, vwsclient.New(r.vwsd.Run))
 }
 
 // virtualDir is the workspace ProvisionVirtual mounts: <WorkspaceRoot>/acme/widgets/widgets-42.

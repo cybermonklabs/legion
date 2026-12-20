@@ -1,8 +1,11 @@
 package workspace
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -237,5 +240,55 @@ func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
 				t.Errorf("the fetch = %v (a refusal: %v), want the cache's refusal of the token", err, refused)
 			}
 		})
+	}
+}
+
+// virtualOriginAtLocalRemote is a virtual rig's runner whose every fetch and ls-remote reaches each
+// of urls at the rig's local bare remote (reachLocalRemote).
+type virtualOriginAtLocalRemote struct {
+	*k6Runner
+	urls []string
+}
+
+func (r virtualOriginAtLocalRemote) Run(ctx context.Context, command Command) (Result, error) {
+	return r.k6Runner.Run(ctx, reachLocalRemote(command, r.remote, r.urls))
+}
+
+// Step commit-history fetches through the provision's own remote (GitOrigin), as every other
+// fetch of the provision does, and names no remote of its own: a pod whose origin is the git cache
+// sends that fetch to the cache. Here the pod reads the rig's git cache and its origin is the
+// cache's base URL. Every fetch of that URL reaches the rig's remote at the local bare remote, as a
+// fetch of GitHub's does (recordingRunner), since the fixture cache admits no credential the
+// provision's GitHub-scoped helper gives. So a step that named GitHub's URL would fetch too, and
+// the test reads where the step's fetch was sent. The default branch has commits behind the
+// depth-one fetch, so the step has a history to complete.
+func TestTheCommitHistoryFetchGoesToTheProvisionsOrigin(t *testing.T) {
+	t.Parallel()
+	r := newVirtualRigOnGitCache(t)
+	r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
+	r.history.write(map[string]*string{"m1.txt": new("m1\n")}, "m1")
+	r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+	r.history.push("main")
+	r.request.Origin = GitOrigin{Base: r.gitCache.URL}
+	origin := r.request.Origin.URL(r.request.Repo)
+
+	working, err := r.tryWith(virtualOriginAtLocalRemote{k6Runner: r.run, urls: []string{origin}})
+	if err != nil {
+		t.Fatalf("ProvisionVirtual: %v\nit logged:\n%s", err, strings.Join(r.lines(), "\n"))
+	}
+	var sent [][]string
+	for _, call := range r.run.Calls() {
+		if slices.Contains(call.Argv, "--unshallow") {
+			sent = append(sent, call.Argv)
+		}
+	}
+	if len(sent) != 1 {
+		t.Fatalf("the provision made %d commit-history fetches, want 1: %q", len(sent), sent)
+	}
+	if !slices.Contains(sent[0], origin) || slices.Contains(sent[0], GitHubURL(r.request.Repo)) {
+		t.Errorf("the commit-history fetch was sent as %q, want it sent to the provision's origin %s and not to GitHub", sent[0], origin)
+	}
+	if _, err := os.Lstat(filepath.Join(working.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the clone still has a .git/shallow (%v), want the fetch to have completed its history", err)
 	}
 }
