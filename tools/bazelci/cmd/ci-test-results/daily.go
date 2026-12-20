@@ -61,11 +61,14 @@ var legNames = func() []string {
 }()
 
 // inPopulation says the reading reads the run's results: a pull-request run, a merge group, the
-// schedule, and a dispatch of main, of a merge bot's staging or merge-group ref, or of the train.
+// schedule, the merge bot's staging push, and a dispatch of main, of a merge bot's staging or
+// merge-group ref, or of the train.
 func inPopulation(r gh.Run) bool {
 	switch r.Event {
 	case "pull_request", "merge_group", "schedule":
 		return true
+	case "push":
+		return strings.HasPrefix(r.HeadBranch, "automation/merge-bot/")
 	case "workflow_dispatch":
 		return r.HeadBranch == "main" || strings.HasPrefix(r.HeadBranch, "automation/merge-bot/") ||
 			strings.HasPrefix(r.HeadBranch, "gh-readonly-queue/main/") || strings.HasPrefix(r.HeadBranch, "force-march/")
@@ -556,8 +559,13 @@ func (co *collector) admitRun(ctx context.Context, iv *loadedInterval, s catalog
 	case run.Status != "completed":
 		return unread(false, fmt.Sprintf("the run is %s", run.Status))
 	case !co.diagnostic && (run.Fork() || !inPopulation(*run)):
-		iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: run.RunAttempt, Excluded: true,
-			Outcome: fmt.Sprintf("not of the reading's population: %s of %s", run.Event, run.HeadBranch)})
+		// The outcome names no branch: a branch can carry private identifiers, and an excluded run
+		// has no row whose witness needs its ref.
+		outcome := "not of the reading's population: a " + run.Event + " run"
+		if run.Fork() {
+			outcome = "not of the reading's population: a fork's " + run.Event + " run"
+		}
+		iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: run.RunAttempt, Excluded: true, Outcome: outcome})
 		skip[s.Run] = ""
 		return false
 	case run.RunAttempt > reportAttempts:
