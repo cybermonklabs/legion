@@ -4138,6 +4138,7 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"server_process_keyword_spec_vectors":      recoveryStartupSideAllowance,
 	"server_process_excerpts_owed_by_document": recoveryStartupSideAllowance,
 	"server_process_mergeable_barriers":        recoveryStartupSideAllowance,
+	"server_process_rank_lock_order":           recoveryStartupSideAllowance,
 	"duty_holds": {
 		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
