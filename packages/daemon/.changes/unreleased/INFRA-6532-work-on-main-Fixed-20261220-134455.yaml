@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    The report of a step's agent alone decides a step of a task whose own work is already on main
+    (its own pull request merged to main, or its passed head on the issue's base). A pass moves the
+    task on whatever GitHub holds, at the head the report names. A fail records a defect of the issue,
+    which starts the issue's next change, and moves the task on, its run ending failed; the step's
+    agent is told once that the work is on main. A request for changes on GitHub, on the task's own
+    pull request or a linked one, records no defect and decides nothing for such a task: the reviewer
+    is told once that the verdict of its completion decides. Before, a request for changes there was
+    read as the failure, a pass waited on GitHub, a fail beside an approval was refused
+    `FAILED_TASKS_NEED_REJECTION`, and the step's agent was told nothing. Each fail of one task's
+    work at one head on main, from any step, run or attester, is now one defect (the defect's new
+    `failure_key`, migration `20261220120907`, which keeps that fail's key); a later head of the task
+    on main is a new defect. A reviewer's verdict on a task whose work is not on main changes nothing
+    yet.
+time: 2026-12-20T13:44:55Z
+custom:
+    Issue: INFRA-6532
