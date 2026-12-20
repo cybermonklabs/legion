@@ -13,8 +13,8 @@ import (
 // signOff is the owner's sign-off of task, "" where the call names none, at time at (the engine's
 // signOff): refused, 409, by its judgement (signOffJudged), changing nothing but the effect
 // counter; otherwise the acceptance's row completes at at, keeping a completion it holds (the
-// store's MarkSignedOff keeps the first moment), and the settle's sign-off pass runs
-// (settleSignOffs): one rule, with one guard, for the event and the settle. An acceptance that is
+// store's MarkSignedOff keeps the first moment), and the settle's sign-off pass runs to rest
+// (settleSignOffsToRest): one rule, with one guard, for the event and the settle. An acceptance that is
 // the task's first step accepts no step's report and hands on none (acceptedReport).
 //
 // Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
@@ -27,7 +27,7 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
-	st.settleSignOffs()
+	st.settleSignOffsToRest()
 	return st.s, st.effects
 }
 
