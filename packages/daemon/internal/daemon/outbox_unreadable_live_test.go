@@ -111,7 +111,8 @@ func TestOutboxUnreadableHeadMigrates(t *testing.T) {
 
 // TestOutboxUnreadableBaseOnHeadSchema writes a notice and a row of the lifecycle lane, each with no
 // stored lane, as a build before the stored lane writes them, and boots on the database the
-// head migrated: the daemon serves, and each row leaves the outbox or records an attempt.
+// head migrated: the daemon serves, each row leaves the outbox or records an attempt, and the
+// daemon still runs at the end of the window.
 func TestOutboxUnreadableBaseOnHeadSchema(t *testing.T) {
 	// Not parallel: a live proof on the one database LEGION_E2E_OUTBOX_UNREADABLE_DSN names, the one
 	// NATS server LEGION_E2E_NATS_URL names and the file LEGION_E2E_DAEMON_LOG names.
@@ -137,6 +138,7 @@ func TestOutboxUnreadableBaseOnHeadSchema(t *testing.T) {
 		}
 		r.fails("row-runs", "within %s of /readyz, %s", outboxUnreadableWindow, left)
 	})
+	r.step("runs-the-window", r.runsTheWindow)
 }
 
 // TestOutboxUnreadableRows writes, where no row of the project's issue 1 stands yet, the rows the
@@ -196,6 +198,7 @@ func TestOutboxUnreadableRows(t *testing.T) {
 		}
 		r.kept("row-4-kept", crit)
 	})
+	r.step("runs-the-window", r.runsTheWindow)
 	r.step("unknown-kind-holds-its-lane", func() {
 		r.kept("row-2-kept", kind)
 		r.kept("row-3-waits", later)
@@ -355,6 +358,26 @@ func (r *outboxUnreadableLive) awaitWindow() {
 		r.note("watching the rows for %s more, to the end of the %s window", wait.Round(time.Second), outboxUnreadableWindow)
 		time.Sleep(wait)
 	}
+}
+
+// runsTheWindow fails the step at daemon-runs unless the daemon still runs at the end of the
+// window: its run has not returned, and GET /readyz answers 200. A daemon that stopped early makes
+// fewer lists than the window's two sweeps, and the steps after this one read nothing it did not
+// do. The run's result is put back for the daemon's stop to read; the run is read before the
+// request, since a request to a daemon that no longer serves ends the step at no named assertion
+// (the request's own Fatalf), where this read names daemon-runs and gives the run's error.
+func (r *outboxUnreadableLive) runsTheWindow() {
+	r.awaitWindow()
+	select {
+	case err := <-r.d.done:
+		r.d.done <- err
+		r.fails("daemon-runs", "the daemon's run returned before the end of the %s window: %v", outboxUnreadableWindow, err)
+	default:
+	}
+	if status, _ := r.d.request(http.MethodGet, "/readyz", nil, false); status != http.StatusOK {
+		r.fails("daemon-runs", "GET /readyz answered %d at the end of the %s window", status, outboxUnreadableWindow)
+	}
+	r.note("the daemon still runs, and GET /readyz answered 200, at the end of the %s window", outboxUnreadableWindow)
 }
 
 // kept fails the step at assertion unless row stands as it stood before the boot: in the outbox,

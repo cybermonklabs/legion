@@ -29,7 +29,7 @@ Each case is [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-dae
 | case | driver | what it must do |
 | :--- | :--- | :--- |
 | `head-migrates` | this checkout's `TestOutboxUnreadableHeadMigrates` | migrate the run's database with this checkout's migrations, `outbox.lane` among them, and write no row: pass |
-| `base-on-head-schema` | the base's `TestOutboxUnreadableBaseOnHeadSchema` | write a `notice` and a `retro_bound` with no stored lane, boot on the database this checkout migrated, answer `/readyz` and `GET /legion/v1/state` 200, and run each row within 75 s: pass |
+| `base-on-head-schema` | the base's `TestOutboxUnreadableBaseOnHeadSchema` | write a `notice` and a `retro_bound` with no stored lane, boot on the database this checkout migrated, answer `/readyz` and `GET /legion/v1/state` 200, run each row within 75 s, and still run, with `/readyz` at 200, at the end of the 75 s (`runs-the-window`): pass |
 | `this-build` | this checkout's `TestOutboxUnreadableRows` | the steps below: pass |
 | `base-retries` | the base's `TestOutboxUnreadableRows` | fail, with `crit-row-unread` failing at `row-4-attempts` and `unknown-field-runs` at `row-7-runs`, each on 3 attempts or more; its other steps are printed as they came |
 
@@ -58,6 +58,7 @@ Each step runs as a subtest of its own and prints `== <step>`, what it read, and
 | :--- | :--- | :--- |
 | `boots-and-serves` | `/readyz` and `GET /legion/v1/state` answer 200 | `readyz`, `state` |
 | `crit-row-unread` | at the end of the window, row 4 has no attempt, no lease, and its `next_at`, `last_error` and payload | `row-4-attempts`, then `row-4-kept` |
+| `runs-the-window` | at the end of the window, the daemon's run has not returned and `/readyz` answers 200, so the window's two sweeps ran | `daemon-runs` |
 | `unknown-kind-holds-its-lane` | rows 2 and 3 stand as they did, with no attempt and no lease | `row-2-kept`, `row-3-waits` |
 | `unknown-why-unread` | row 5 stands as it did | `row-5-kept` |
 | `other-lanes-run` | each row of 6 left the outbox or recorded an attempt | `row-6-runs` |
