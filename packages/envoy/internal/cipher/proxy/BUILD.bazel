@@ -19,6 +19,7 @@ go_library(
         "github_conditional_metadata.go",
         "github_conditional_scan.go",
         "github_events.go",
+        "github_owner.go",
         "github_token_secret.go",
         "intermediate.go",
         "leftover.go",
