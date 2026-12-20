@@ -17,13 +17,15 @@ import (
 // stops are the census's stops resolved over the program: walk stops at a function, which the walk
 // does not enter; site stops at the refusals of one code one function or function literal makes,
 // keyed by its name and the code, past which the walk goes on; route stops at a (route, function)
-// pair; and writers, the writers the walk does not enter and refusalPair, which no rule is. Each
-// walk, route and writer stop holds only what Census.Held pins for it (holdings).
+// pair; and writers, the error and fixed writers the walk does not enter. Each walk, route and
+// writer stop holds only what Census.Held pins for it (holdings). dropped names each Drops walk
+// stop.
 type stops struct {
 	walk    map[string]string
 	site    map[string]map[string]string
 	route   map[string]map[string]RouteStop
 	writers []string
+	dropped map[string]bool
 }
 
 // rule is one rule a route runs: the function that decides it, the codes it makes and where the
@@ -51,29 +53,60 @@ type reach struct {
 type run struct {
 	c       *checker
 	stops   stops
-	beneath map[*node][]maker
+	beneath map[*node][]beneathRead
 	walks   map[string]*walk
 	layers  *walk
 	atCalls []string
+	// startup is each function no route walks (readStartup), whose calls and conversions count
+	// for every route; nil while it is read, where every one counts. startupTypes is each module
+	// type such a function, or a package-level declaration, converts to an interface; routeTypes
+	// is each a route's walk or routeLayers' admits, which a stop's holdings admit (heldBy).
+	startup        map[*node]bool
+	startupTypes   map[string]bool
+	routeTypes     map[string]bool
+	convertedStops map[*node][]string
+	// readFirst is the read check the READ-FIRST rule finds first on each route of
+	// rowsHiddenByHandler and in the keyed layer (checker.readFirst), which Census.Held pins.
+	readFirst map[string]string
 }
 
-// maker is a function of another package that makes a refusal under an entry.
+// beneathRead is the makers beneath an entry for the walks that admit, of the types its calls of
+// methods of interfaces declared outside the module are for, each that admits holds true
+// (makersBeneath).
+type beneathRead struct {
+	admits map[string]bool
+	makers []maker
+}
+
+// maker is a function of another package that makes a refusal under an entry: codes, the codes
+// of its refusals that no site stop names, each of which refusals holds.
 type maker struct {
-	node  *node
-	codes []code
+	node     *node
+	codes    []code
+	refusals []made
 }
 
 // walk is the walk from one origin, under one route's stops. callersByName and into index it
 // (index): the functions it ran by the name of each function a call of theirs can run, and the
-// functions that call or declare each function it ran.
+// functions that call or declare each function it ran. dropped is each function of a Drops stop
+// it met, whose own sinks are its rules all the same (rules). answers marks the walk of a write
+// (a route's handler or routeLayers), which counts a read's not-found only where it runs the
+// function that hands the writer its error (made.by).
 type walk struct {
 	run           *run
 	route         string
+	answers       bool
 	visited       map[*node]bool
+	dropped       map[*node]bool
 	edges         []edge
 	atCalls       []atCall
 	callersByName map[string][]*node
 	into          map[*node][]*node
+	// converted is each module type a function the walk ran converts to an interface (admits), and
+	// pending each call the walk met of a method of an interface declared outside the module, by
+	// each type of its callee it does not admit yet.
+	converted map[string]bool
+	pending   map[string][]edge
 }
 
 type edge struct {
@@ -92,14 +125,125 @@ type atCall struct {
 }
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
-	w := &walk{run: r, route: route, visited: map[*node]bool{}}
+	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
 	return w
 }
 
+// readStartup reads which functions no route walks (run.startup): those the walks of the routes'
+// handlers and of routeLayers do not run, read again while what such a function calls or converts
+// narrows the walks. A function once read as one stays one, so the set only grows and the reading
+// ends; a function it holds that some route does walk counts for every route all the same.
+func (r *run) readStartup(rows []row, layers *node) {
+	r.startup, r.startupTypes = nil, nil
+	for {
+		r.convertedStops = map[*node][]string{}
+		walked := map[*node]bool{}
+		admitted := map[string]bool{}
+		mark := func(w *walk) {
+			for n := range w.visited {
+				walked[n] = true
+			}
+			for n := range w.dropped {
+				walked[n] = true
+			}
+			maps.Copy(admitted, w.converted)
+		}
+		if layers != nil {
+			mark(r.walkFrom("", layers))
+		}
+		for _, each := range rows {
+			if each.handler != nil {
+				mark(r.walkFrom(each.name, each.handler))
+			}
+		}
+		next := maps.Clone(r.startup)
+		if next == nil {
+			next = map[*node]bool{}
+		}
+		for _, n := range r.c.all {
+			if !walked[n] {
+				next[n] = true
+			}
+		}
+		if r.startup != nil && len(next) == len(r.startup) {
+			r.routeTypes = admitted
+			maps.Copy(r.routeTypes, r.startupTypes)
+			return
+		}
+		r.startup = next
+		r.startupTypes = map[string]bool{}
+		for path, types := range r.c.declared {
+			if r.c.productionPath(path) {
+				for _, key := range types {
+					r.startupTypes[key] = true
+				}
+			}
+		}
+		for fn, types := range r.c.converted {
+			if n := r.c.nodes[fn]; n == nil && r.c.productionPath(fn.Package.Path) || n != nil && r.startup[n] && r.c.inProduction(n) {
+				for _, key := range types {
+					r.startupTypes[key] = true
+				}
+			}
+		}
+	}
+}
+
+// callees is what a walk enters at c: its walk callees (call.walk), and what each call c.startup
+// names passes where no route walks that call's function, or while that is read.
+func (r *run) callees(c *call) []*node {
+	callees := c.walk
+	for _, each := range c.startup {
+		if r.startup == nil || r.startup[each.caller] {
+			for _, fn := range each.fns {
+				if !slices.Contains(callees, fn) {
+					callees = append(slices.Clip(callees), fn)
+				}
+			}
+		}
+	}
+	return callees
+}
+
+// admits reports whether w admits a callee implementing a method of an interface declared outside
+// the module for one of types: a type that a function the walk ran, or one no route walks, or a
+// package-level declaration converts to an interface, implicitly or not (program.Converted); every
+// type while run.startup is read, and for no walk (w nil).
+func (w *walk) admits(types []string) bool {
+	if w == nil || w.run.startupTypes == nil {
+		return true
+	}
+	return slices.ContainsFunc(types, func(key string) bool { return w.run.startupTypes[key] || w.converted[key] })
+}
+
+// convert admits each type n converts (reader.convertedBy), and enters each call the walk held for
+// one of them.
+func (w *walk) convert(types []string) {
+	for _, key := range types {
+		if w.converted[key] {
+			continue
+		}
+		w.converted[key] = true
+		pending := w.pending[key]
+		delete(w.pending, key)
+		for _, held := range pending {
+			if !slices.Contains(w.edges, held) {
+				w.edges = append(w.edges, held)
+				w.walk(held.callee)
+			}
+		}
+	}
+}
+
 func (r *run) stopped(route string, n *node) bool {
+	for _, each := range r.c.declaringOf(n) {
+		if _, stop := r.stops.walk[each.name]; stop {
+			return true
+		}
+	}
 	if _, stop := r.stops.walk[n.name]; stop {
 		return true
 	}
@@ -107,28 +251,89 @@ func (r *run) stopped(route string, n *node) bool {
 	return route != "" && stop
 }
 
+// dropsAt reports whether n is the function of a Drops stop on route.
+func (r *run) dropsAt(route string, n *node) bool {
+	if r.stops.dropped[n.name] {
+		return true
+	}
+	stop, held := r.stops.route[route][n.name]
+	return route != "" && held && stop.Kind == Drops
+}
+
 func (w *walk) walk(n *node) {
-	if n == nil || w.visited[n] || w.run.stopped(w.route, n) {
+	if n == nil || w.visited[n] {
+		return
+	}
+	if w.run.stopped(w.route, n) {
+		if w.run.dropsAt(w.route, n) {
+			w.dropped[n] = true
+		}
+		w.convert(w.run.convertedBeneath(n))
 		return
 	}
 	w.enter(n)
 }
 
-// enter runs n, stopped or not, and walks what it calls.
+// enter runs n, stopped or not, and walks what it calls. A call of a method of an interface
+// declared outside the module enters a callee only once the walk admits a type it implements the
+// method for (admits), and holds it until then.
 func (w *walk) enter(n *node) {
 	w.visited[n] = true
+	w.convert(w.run.c.convertedBy(n))
 	for _, c := range n.calls {
 		if c.atCall {
 			w.atCalls = append(w.atCalls, w.run.atCallOf(n, c.expr))
 		}
-		for _, callee := range c.callees {
-			w.edges = append(w.edges, edge{caller: n, call: c, callee: callee})
+		for _, callee := range w.run.callees(c) {
+			held := edge{caller: n, call: c, callee: callee}
+			if types, ok := c.implements[callee]; ok && !w.admits(types) {
+				for _, key := range types {
+					w.pending[key] = append(w.pending[key], held)
+				}
+				continue
+			}
+			w.edges = append(w.edges, held)
 			w.walk(callee)
 		}
 	}
 	for _, literal := range n.literals {
 		w.walk(literal)
 	}
+}
+
+// convertedBeneath is each module type n, a stopped function that runs all the same, and every
+// function it can reach converts to an interface, read once for every walk.
+func (r *run) convertedBeneath(n *node) []string {
+	if r.startupTypes == nil {
+		return nil
+	}
+	if types, ok := r.convertedStops[n]; ok {
+		return types
+	}
+	held := map[string]bool{}
+	seen := map[*node]bool{}
+	var visit func(each *node)
+	visit = func(each *node) {
+		if seen[each] {
+			return
+		}
+		seen[each] = true
+		for _, key := range r.c.convertedBy(each) {
+			held[key] = true
+		}
+		for _, c := range each.calls {
+			for _, callee := range r.callees(c) {
+				visit(callee)
+			}
+		}
+		for _, literal := range each.literals {
+			visit(literal)
+		}
+	}
+	visit(n)
+	types := slices.Sorted(maps.Keys(held))
+	r.convertedStops[n] = types
+	return types
 }
 
 func (r *run) atCallOf(in *node, expr *ast.CallExpr) atCall {
@@ -172,7 +377,9 @@ func (w *walk) atCallCodes() map[string][]code {
 }
 
 // rules is every rule the walk reached: each function of package api it ran that makes a refusal
-// that is a rule, and each entry of another package it called from package api with a refusal
+// that is a rule, each function of a Drops stop it met whose own body makes one at a sink (a Drops
+// stop's reason is that a refusal beneath it never reaches the answer, and a status it writes is
+// the answer), and each entry of another package it called from package api with a refusal
 // beneath it.
 func (w *walk) rules(origin string, handlers []*node) []rule {
 	tainted := map[*node]bool{}
@@ -182,17 +389,11 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 		}
 	}
 	var rules []rule
-	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
-		if !n.api || n.inherits {
-			continue
-		}
-		if _, writes := codeWriters[n.name]; writes {
-			continue
-		}
+	ruleOf := func(n *node, refusals []made) {
 		var codes []code
-		for _, refusal := range w.made(n) {
+		for _, refusal := range refusals {
 			for _, each := range refusal.codes {
-				if !slices.Contains(codes, each) && w.run.qualifies(n, each, refusal.at, tainted[n]) {
+				if !slices.Contains(codes, each) && (refusal.read || w.run.qualifies(n, each, refusal.at, tainted[n])) {
 					codes = append(codes, each)
 				}
 			}
@@ -201,33 +402,53 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 			rules = append(rules, rule{node: n, codes: sortedCodes(codes), origin: origin, inline: slices.Contains(handlers, n)})
 		}
 	}
+	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+		if n.api && !n.inherits {
+			ruleOf(n, w.made(n))
+		}
+	}
+	for _, n := range slices.SortedFunc(maps.Keys(w.dropped), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+		if n.api {
+			ruleOf(n, slices.DeleteFunc(w.made(n), func(refusal made) bool { return !refusal.sink }))
+		}
+	}
 	entered := map[*node]bool{}
 	for _, each := range w.edges {
 		if !each.caller.api || each.callee.api || !w.visited[each.callee] || entered[each.callee] {
 			continue
 		}
 		entered[each.callee] = true
-		if found, ok := w.run.entryRule(each.callee, origin); ok {
+		if found, ok := w.entryRule(each.callee, origin); ok {
 			rules = append(rules, found)
 		}
 	}
 	return rules
 }
 
-// entryRule is the rule an entry of another package counts as: the refusals beneath it.
-func (r *run) entryRule(entry *node, origin string) (rule, bool) {
-	makers := r.makersBeneath(entry)
-	if len(makers) == 0 {
-		return rule{}, false
-	}
+// entryRule is the rule an entry of another package counts as: the refusals beneath it that the
+// walk counts (counts), so a read's not-found beneath it is a rule only where the walk runs the
+// function that hands the writer its error, as it is in package api.
+func (w *walk) entryRule(entry *node, origin string) (rule, bool) {
 	found := rule{node: entry, origin: origin}
-	for _, each := range makers {
-		found.codes = unionCodes(found.codes, each.codes)
-		codes := make([]string, 0, len(each.codes))
-		for _, held := range sortedCodes(each.codes) {
-			codes = append(codes, held.String())
+	for _, each := range w.run.makersBeneath(w, entry) {
+		var codes []code
+		for _, refusal := range each.refusals {
+			if w.counts(refusal) {
+				codes = unionCodes(codes, refusal.codes)
+			}
 		}
-		found.beneath = append(found.beneath, fmt.Sprintf("%s (%s) %s", each.node.name, r.c.line(each.node), strings.Join(codes, ", ")))
+		if len(codes) == 0 {
+			continue
+		}
+		found.codes = unionCodes(found.codes, codes)
+		names := make([]string, 0, len(codes))
+		for _, held := range sortedCodes(codes) {
+			names = append(names, held.String())
+		}
+		found.beneath = append(found.beneath, fmt.Sprintf("%s (%s) %s", each.node.name, w.run.c.line(each.node), strings.Join(names, ", ")))
+	}
+	if len(found.beneath) == 0 {
+		return rule{}, false
 	}
 	found.codes = sortedCodes(found.codes)
 	return found, true
@@ -235,10 +456,13 @@ func (r *run) entryRule(entry *node, origin string) (rule, bool) {
 
 // makersBeneath is every function outside package api that the walk reaches from entry without
 // coming back into package api, and that makes a refusal no site stop names.
-func (r *run) makersBeneath(entry *node) []maker {
-	if makers, ok := r.beneath[entry]; ok {
-		return makers
+func (r *run) makersBeneath(w *walk, entry *node) []maker {
+	for _, read := range r.beneath[entry] {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(read.admits)), func(key string) bool { return w.admits([]string{key}) != read.admits[key] }) {
+			return read.makers
+		}
 	}
+	admits := map[string]bool{}
 	var makers []maker
 	seen := map[*node]bool{}
 	var visit func(n *node)
@@ -250,19 +474,34 @@ func (r *run) makersBeneath(entry *node) []maker {
 			return
 		}
 		seen[n] = true
-		var codes []code
+		held := maker{node: n}
 		for _, refusal := range n.refusals {
+			var codes []code
 			for _, each := range refusal.codes {
 				if _, stop := r.stops.site[n.name][each.key()]; !stop {
 					codes = unionCodes(codes, []code{each})
 				}
 			}
+			if len(codes) > 0 {
+				refusal.codes = codes
+				held.refusals = append(held.refusals, refusal)
+				held.codes = unionCodes(held.codes, codes)
+			}
 		}
-		if len(codes) > 0 {
-			makers = append(makers, maker{node: n, codes: codes})
+		if len(held.codes) > 0 {
+			makers = append(makers, held)
 		}
 		for _, c := range n.calls {
-			for _, callee := range c.callees {
+			for _, callee := range r.callees(c) {
+				if types, ok := c.implements[callee]; ok {
+					admitted := w.admits(types)
+					for _, key := range types {
+						admits[key] = w.admits([]string{key})
+					}
+					if !admitted {
+						continue
+					}
+				}
 				visit(callee)
 			}
 		}
@@ -272,32 +511,49 @@ func (r *run) makersBeneath(entry *node) []maker {
 	}
 	visit(entry)
 	slices.SortFunc(makers, func(x, y maker) int { return strings.Compare(x.node.name, y.node.name) })
-	r.beneath[entry] = makers
+	r.beneath[entry] = append(r.beneath[entry], beneathRead{admits: admits, makers: makers})
 	return makers
 }
 
+// counts reports whether the walk counts refusal: not where a route stop of its route holds it
+// (made.cut), nor, on a write's walk, a read's not-found whose writer it does not run (made.by).
+func (w *walk) counts(refusal made) bool {
+	return !slices.Contains(refusal.cut, w.route) && (!w.answers || refusal.by == nil || w.visited[refusal.by] || w.dropped[refusal.by])
+}
+
 // made is n's refusals with each code a parameter holds read at the call sites the walk reached,
-// less those a site stop names, and each code n passes, at a call, to the parameter a stopped
-// function makes a refusal of (passed). A site stop holds only refusals whose code n's own body
-// names, the ones its count counts (madeOf), so a code a parameter brings is never held.
+// less those a site stop names, those a route stop of the walk's route holds (made.cut), and on a
+// write's walk a read's not-found whose writer it does not run (made.by); and each code n passes,
+// at a call, to the parameter a stopped function makes a refusal of (passed). A site stop holds
+// only refusals whose code n's own body names, the ones its count counts (madeOf), so a code a
+// parameter brings is never held.
 func (w *walk) made(n *node) []made {
 	var refusals []made
 	for _, refusal := range n.refusals {
+		if !w.counts(refusal) {
+			continue
+		}
 		codes, held := refusal.codes, w.run.stops.site[n.name]
 		if refusal.param >= 0 {
 			codes, held = w.parameterCodes(n, refusal.param, map[*node]bool{}), nil
 		}
 		var kept []code
 		for _, each := range codes {
-			if _, stop := held[each.key()]; !stop && each.refuses() {
+			if _, stop := held[each.key()]; !stop && w.refusing(each) {
 				kept = append(kept, each)
 			}
 		}
 		if len(kept) > 0 {
-			refusals = append(refusals, made{at: refusal.at, codes: kept, param: -1})
+			refusals = append(refusals, made{at: refusal.at, codes: kept, param: -1, sink: refusal.sink, read: refusal.read})
 		}
 	}
 	return append(refusals, w.passed(n)...)
+}
+
+// refusing reports whether each refuses on the walk's route: a 4xx or a code whose status the
+// census cannot read, and a 3xx on any route but a GET.
+func (w *walk) refusing(each code) bool {
+	return each.refuses() || each.redirects() && !strings.HasPrefix(w.route, http.MethodGet+" ")
 }
 
 // passed is each refusal a stopped function of package api makes of a code its caller n passes
@@ -424,7 +680,7 @@ func (r *run) codesBeneath(n *node) []code {
 			}
 			continue
 		}
-		for _, each := range r.makersBeneath(visited) {
+		for _, each := range r.makersBeneath(w, visited) {
 			codes = unionCodes(codes, each.codes)
 		}
 	}
@@ -461,7 +717,7 @@ func (r *run) atCallFaults(w *walk) []finding {
 			case !named.api && !named.exported():
 				fault("names at-call %s, an unexported function of another package: name the exported entry through which the write reaches it", named.name)
 				continue
-			case !named.api && len(r.makersBeneath(named)) == 0:
+			case !named.api && len(r.makersBeneath(nil, named)) == 0:
 				fault("names at-call %s, an entry of another package whose walk reaches no rule", named.name)
 				continue
 			}
@@ -496,26 +752,28 @@ func (r rule) String(c *checker) string {
 // from the route's handler, and each one it reaches from routeLayers.
 //
 // A function makes a refusal where its own body builds an *apiError with an apicode code (errorf
-// and the functions over it), calls refusalPair or a writer with a 4xx code (one that writes the
-// code it is given, codeWriters, or one that writes a fixed one, fixedWriters and the writers of
-// handlerErrorWriters that take no error), builds a value of a type writeHandlerError or a
-// forwarding writer maps with errors.As, calls an access predicate (program.AccessPredicates,
-// answered 404), calls a constructor (a function that makes a refusal and returns one on every
-// path, which decides nothing itself), or returns, assigns or passes a package-level error whose
-// initializer makes a refusal, or that a writer maps with errors.Is. A code read off a parameter
-// is read at each call site the walk reached; one read off the value a constructor returned in the
-// same function is that constructor's refusal; one held in any other local or field has no status
-// the census can read.
+// and the functions over it), writes a status at a sink (sink.go: a WritesStatus site of its own,
+// a status or a code it passes a function that writes it, an error it hands a writer that the
+// census cannot follow, a pgx read of one row whose error it returns or hands a writer), calls a
+// writer of a fixed code (fixedWriters and the writers of handlerErrorWriters that take no
+// error), builds a value of a type writeHandlerError or a forwarding writer maps with errors.As,
+// calls an access predicate (program.AccessPredicates, answered 404), calls a constructor (a
+// function that makes a refusal and returns one on every path, which decides nothing itself), or
+// returns, assigns or passes a package-level error whose initializer makes a refusal, or that a
+// writer maps with errors.Is. A code an errorf reads off a parameter is read at each call site the
+// walk reached; one read off the value a constructor returned in the same function is that
+// constructor's refusal; one held in any other local or field has no status the census can read.
 //
 // A rule is a function of package api, other than a constructor or a writer, that makes a refusal
-// of 403, 409 or 410, or whose code it cannot read; or a refusal of another 4xx where it takes a
-// queryer, a store.Queryer or a pgx.Tx, calls an access predicate, takes a row type of package
-// model (rowTypes), makes it after a call that reaches a read of the rows (readReceivers' Query,
-// QueryRow and SendBatch, reached through the program), or is called, at a call site the walk
-// reached, with an argument built from a field of such a row or from a local that a call reaching
-// a read assigned earlier in the caller's body. A refusal another package of the module makes
-// counts whatever its status, at the entry through which the walk left package api: a value of a
-// type a writer maps, or a package-level error a writer maps that it returns, assigns or wraps.
+// of 403, 409 or 410, or whose code it cannot read; a pgx read's not-found; or a refusal of another
+// 4xx, or a 3xx on a route but a GET, where it takes a queryer, a store.Queryer or a pgx.Tx, calls
+// an access predicate, takes a row type of package model (rowTypes), makes it after a call that
+// reaches a read of the rows (readReceivers' Query, QueryRow and SendBatch, reached through the
+// program), or is called, at a call site the walk reached, with an argument built from a field of
+// such a row or from a local that a call reaching a read assigned earlier in the caller's body. A
+// refusal another package of the module makes counts whatever its status, at the entry through
+// which the walk left package api: a value of a type a writer maps, a package-level error a writer
+// maps that it returns, assigns or wraps, or a status it writes.
 //
 // The walk follows calls, the functions passed as arguments and the function literals each
 // function it reaches declares, across the program, as package program resolves a call: an
@@ -531,6 +789,7 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 	var layerRules []rule
 	if layers != nil {
 		r.layers = r.walkFrom("", layers)
+		r.layers.answers = true
 		layerRules = r.layers.rules(fromLayers, nil)
 	}
 	inventory := map[string][]rule{}
@@ -540,6 +799,7 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 			handlers = []*node{each.handler}
 		}
 		w := r.walkFrom(each.name, handlers...)
+		w.answers = true
 		r.walks[each.name] = w
 		inventory[each.name] = append(w.rules(fromHandler, handlers), layerRules...)
 	}

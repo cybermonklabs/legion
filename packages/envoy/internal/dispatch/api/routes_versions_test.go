@@ -261,7 +261,8 @@ func wildcardsOf(pattern string) []string {
 // deletion with the route that answers for it, but a post-freeze row the awaiting list holds,
 // which names none and links GET /api/v2 until its route lands
 // (TestAwaitingV2RoutesMatchTheAwaitingList); the rows marked OfINFRA979 are served in both
-// versions instead; every value the successor's path needs is one the v1 request or its handler
+// versions instead, and the tree's three writes, which it names, take no Idempotency-Key at
+// either version; every value the successor's path needs is one the v1 request or its handler
 // gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names
 // 138 fails; and every successor is a route /api/v2 serves, GET /api/v2 for an awaiting row
 // (successors-are-mounted).
@@ -303,6 +304,9 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 				t.Errorf("%s names its successor %q, which is no path", name, successorRoute(next))
 			}
 		}
+		// The tree's writes are served as that tree writes them, at either version, and so take no
+		// Idempotency-Key: the keyed layer keys none of them (keyedMethod).
+		var writes []string
 		for _, row := range infra979 {
 			name := row.Method + " " + versionPrefix(apiV1) + row.Pattern
 			for _, version := range []apiVersion{apiV1, apiV2} {
@@ -310,8 +314,24 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 				route, ok := mounted[at]
 				if !ok || !route.columns || !route.OfINFRA979 {
 					t.Errorf("%s is a row of the INFRA-979 tree, and the table serves no %s of its routeRow", name, at)
+					continue
+				}
+				if route.Method == http.MethodGet {
+					continue
+				}
+				if keyedMethod(route) {
+					t.Errorf("%s is a write of the INFRA-979 tree, and the keyed layer keys it", at)
+				}
+				if version == apiV2 {
+					writes = append(writes, at)
 				}
 			}
+		}
+		slices.Sort(writes)
+		if want := []string{
+			"DELETE /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/settings/delivery",
+		}; !slices.Equal(writes, want) {
+			t.Errorf("the INFRA-979 tree's writes at /api/v2 are %v, want %v", writes, want)
 		}
 	})
 

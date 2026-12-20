@@ -8,9 +8,12 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -39,8 +42,9 @@ func matrixMessagedKey(number int) string {
 // matrixOtherMessagedIssue, a message its author deleted, a direct message to matrixRecipient,
 // then the messages the corrections ask about: one by brokerTestSession, one by
 // capabilityActingSession, one by brokerTestPerson, a direct message by brokerTestSession, one by
-// brokerTestSession it deleted, one of matrixMessagesPrivate-1 and one a body naming another
-// session asks about, each of the last four by brokerTestSession.
+// brokerTestSession it deleted, one of matrixMessagesPrivate-1, one a body naming another session
+// asks about, and a direct message whose node names brokerTestPerson its one party, each of the
+// last five by brokerTestSession.
 const (
 	matrixRootMessage = iota + 1
 	matrixOtherIssueMessage
@@ -53,6 +57,7 @@ const (
 	matrixSessionWithdrawnMessage
 	matrixPrivateMessage
 	matrixMismatchMessage
+	matrixStatedDirectMessage
 )
 
 // matrixMessageID is the id of the message numbered number.
@@ -64,7 +69,9 @@ func matrixMessageID(number int) string {
 const matrixRecipient = "s1"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "messages",
+	name:    "messages",
+	private: matrixMessagesPrivate,
+	public:  matrixMessages,
 	options: func(t *testing.T) testServerOptions {
 		return testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL}
 	},
@@ -118,8 +125,9 @@ func matrixMessagesListener(t *testing.T, calls *atomic.Int64) *httptest.Server 
 
 // fillCapabilityMatrixMessages files the messages family's states: its two projects, the issues
 // of matrixMessages and the one of matrixMessagesPrivate, the close of matrixClosedMessagedIssue,
-// the messages in the order of their constants, each targeted one with its first attempt sent, the
-// two deletes, and then matrixMessagesPrivate made private.
+// the messages in the order of their constants, each targeted one with its first attempt sent and
+// matrixStatedDirectMessage with its node, the two deletes, and then matrixMessagesPrivate made
+// private.
 func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixMessages, matrixMessagesPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -159,6 +167,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixSessionWithdrawnMessage: {&posted, nil, session, "A message the broker's session deletes."},
 		matrixPrivateMessage:          {&private, nil, session, "A message of a private issue."},
 		matrixMismatchMessage:         {&posted, nil, session, "A message a body naming another session asks about."},
+		matrixStatedDirectMessage:     {nil, &recipient, session, "A direct message whose conversation is the person's."},
 	} {
 		if number == 0 {
 			continue
@@ -168,8 +177,13 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 		id := matrixMessageID(number)
-		if err := fill.exec("message "+id, `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-			id, message.issue, author, message.body, message.target); err != nil {
+		insert := `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`
+		if number == matrixStatedDirectMessage {
+			err = writeStatedMessage(fill, id, message.author, []string{"person:" + brokerTestPerson}, insert, id, message.issue, author, message.body, message.target)
+		} else {
+			err = fill.exec("message "+id, insert, id, message.issue, author, message.body, message.target)
+		}
+		if err != nil {
 			return err
 		}
 		if message.target != nil {
@@ -194,6 +208,32 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	}
 	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixMessagesPrivate, model.ProjectPrivate, person); err != nil {
 		return err
+	}
+	return tx.Commit(fill.ctx)
+}
+
+// writeStatedMessage writes message id's row by insert with args, and with it the node a message's
+// write states (planMessageNode), naming parties and author: queued before the row and its cause
+// after it (graphstore.QueueNodes, graphstore.QueueCaused), in one transaction, with no event, since
+// the fill records none (graphstore.NoEvent). The node is dated with the row's created_at.
+func writeStatedMessage(fill capabilityMatrixFill, id string, author model.Actor, parties []string, insert string, args ...any) error {
+	tx, err := fill.database.Pool.Begin(fill.ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(fill.ctx) }()
+	var at time.Time
+	if err := tx.QueryRow(fill.ctx, `select now()`).Scan(&at); err != nil {
+		return fmt.Errorf("read the time of message %s: %w", id, err)
+	}
+	node := graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, "", parties, author, at))}, nil)
+	if err := store.RunWrite(fill.ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, node)
+		b.Queue("message "+id, insert, args...)
+		graphstore.QueueCaused(b, node, graphstore.NoEvent)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write message %s and its node: %w", id, err)
 	}
 	return tx.Commit(fill.ctx)
 }
@@ -249,11 +289,23 @@ func matrixSessionAuthorWant(want matrixWant) func(credentialClass) matrixWant {
 // project-scoped class is refused 403 PROJECT_SCOPE by the project check, as for a missing one.
 var matrixUnreadableTarget = map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")}
 
-// matrixDirectCorrection is a correction of a direct message by brokerTestSession, a message of no
-// project: refused 403 PROJECT_SCOPE to the project-scoped class by the project check, 409
-// NOT_AN_ISSUE_MESSAGE to each other class that writes as that session, and 403 NOT_AUTHOR to each
-// other writer.
-var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantDenied("NOT_AUTHOR"), map[string]matrixWant{
+// matrixDirectCorrection is a correction of matrixSessionDirectMessage, a direct message by
+// brokerTestSession whose node the fill does not write. A conversation whose parties nothing
+// states passes no viewer once a project is private (access.PartyClause), so each class, the
+// classes writing as its author included, is answered as for a missing message, but the
+// project-scoped class, which the project check refuses 403 PROJECT_SCOPE first, as a missing
+// one.
+var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidden(), map[string]matrixWant{
+	"project-scoped": wantDenied("PROJECT_SCOPE"),
+})
+
+// matrixStatedDirectCorrection is a correction of matrixStatedDirectMessage, a direct message by
+// brokerTestSession whose node names brokerTestPerson its one party, so every viewer that is not a
+// restricted member reads it (access.PartyClause): refused 403 PROJECT_SCOPE to the project-scoped
+// class by the project check, 409 NOT_AN_ISSUE_MESSAGE to each other class that writes as that
+// session, and 403 NOT_AUTHOR to each other writer, whose author rule comes first
+// (messageCorrectionRefusal).
+var matrixStatedDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantDenied("NOT_AUTHOR"), map[string]matrixWant{
 	"person-broker": wantDenied("NOT_AN_ISSUE_MESSAGE"), "box-sign-in": wantDenied("NOT_AN_ISSUE_MESSAGE"),
 	"project-scoped": wantDenied("PROJECT_SCOPE"),
 })
@@ -294,7 +346,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil)},
 	{tool: "dispatch_message", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixMessagesPrivate + "-1"}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+		want:   matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")}),
+		unseen: &matrixUnseenTarget},
 	{tool: "dispatch_message", state: "on-a-missing-issue",
 		targets: map[string]string{"issue": matrixMessagedKey(999)}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
@@ -304,13 +357,17 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), matrixProvingSession)},
 	{tool: "dispatch_message", state: "blank-body",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"body": "   "},
-		want: matrixMessagesWant(matrixIssuesGate, wantDenied("INVALID_MESSAGE"), nil)},
+		want:       matrixMessagesWant(matrixIssuesGate, wantDenied("INVALID_MESSAGE"), nil),
+		restricted: matrixBodyBeforeTheTarget("INVALID_MESSAGE")},
 	{tool: "dispatch_message", state: "body-holding-an-ask-block",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"body": theDecisionBlock},
-		want: matrixMessagesWant(matrixIssuesGate, wantDenied("DECISION_BLOCK_IN_BODY"), nil)},
+		want:       matrixMessagesWant(matrixIssuesGate, wantDenied("DECISION_BLOCK_IN_BODY"), nil),
+		restricted: matrixBodyBeforeTheTarget("DECISION_BLOCK_IN_BODY")},
 	{tool: "dispatch_message", state: "delivery-reply",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixDirectMessage)}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil)},
+		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil),
+		// A delivery reply's body is refused before the message it replies to is read.
+		restricted: new(wantDenied("REPLY_FORBIDDEN"))},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})},
@@ -350,9 +407,15 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_message", state: "direct-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)}, withheld: matrixEditBody,
 		want: matrixDirectCorrection},
+	{tool: "dispatch_edit_message", state: "stated-direct-message",
+		targets: map[string]string{"message": matrixMessageID(matrixStatedDirectMessage)}, withheld: matrixEditBody,
+		want: matrixStatedDirectCorrection},
 	{tool: "dispatch_edit_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)}, withheld: matrixEditBody,
 		want: matrixSessionAuthorWant(wantDenied("POST_DELETED"))},
+	{tool: "dispatch_edit_message", state: "missing-message",
+		targets: map[string]string{"message": capabilityMissingID}, withheld: matrixEditBody,
+		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
 	{tool: "dispatch_edit_message", state: "private-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)}, withheld: matrixEditBody,
 		want: matrixPrivateMessageCorrection},
@@ -379,6 +442,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_message", state: "direct-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)},
 		want:    matrixDirectCorrection},
+	{tool: "dispatch_delete_message", state: "stated-direct-message",
+		targets: map[string]string{"message": matrixMessageID(matrixStatedDirectMessage)},
+		want:    matrixStatedDirectCorrection},
 	{tool: "dispatch_delete_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)},
 		want:    matrixSessionAuthorWant(wantDenied("POST_DELETED"))},
@@ -398,7 +464,7 @@ var _ = capabilityMatrixStates{
 	"api.sessionActorOf": {cases: []string{"dispatch_message/actor-of-another-session",
 		"dispatch_edit_message/actor-of-another-session", "dispatch_delete_message/actor-of-another-session"}},
 	"api.notTheAuthorRefusal":      {cases: []string{"dispatch_edit_message/own-acting-message", "dispatch_delete_message/own-acting-message"}},
-	"api.messageCorrectionRefusal": {cases: []string{"dispatch_edit_message/direct-message", "dispatch_delete_message/direct-message"}},
+	"api.messageCorrectionRefusal": {cases: []string{"dispatch_edit_message/stated-direct-message", "dispatch_delete_message/stated-direct-message"}},
 	"api.withdrawnMessageRefusal": {cases: []string{"dispatch_message/reply-to-a-deleted-message",
 		"dispatch_edit_message/deleted-message", "dispatch_delete_message/deleted-message"}},
 	"POST /api/v2/agents/{session_id}/messages api.withdrawnMessageRefusal": {noFixture: "a reply on this route names a message " +

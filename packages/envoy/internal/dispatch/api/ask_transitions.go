@@ -368,6 +368,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return reviewEvents, nil
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -479,6 +482,9 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
 	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -640,6 +646,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	// (docs.settlementRetraction, which reads that prefix on a retraction alone). A decline is
 	// no retraction, so no note written here can be read as settlement's work and nothing of a
 	// person's words is refused for how they open.
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {

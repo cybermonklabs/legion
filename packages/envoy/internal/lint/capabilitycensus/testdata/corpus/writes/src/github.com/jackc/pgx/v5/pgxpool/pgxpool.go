@@ -16,3 +16,4 @@ func (*Pool) Exec(ctx context.Context, sql string, args ...any) (pgx.CommandTag,
 func (*Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) { return nil, nil }
 func (*Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row        { return nil }
 func (*Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)   { return nil, nil }
+func (*Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults     { return nil }

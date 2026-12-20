@@ -85,6 +85,16 @@ func (s *server) lockedMessageForCorrection(
 	return message, now.UTC(), true
 }
 
+// requireMessageReads holds the caller of a correction of the message the path's {id} names to
+// what it may read (requireCallerReads): one it may not read is answered as
+// lockedMessageForCorrection answers a missing message (pgx.ErrNoRows), on every version that
+// mounts the correction, before every rule of messageCorrectionRefusal: its author rule
+// (notTheAuthorRefusal) and its refusal of a direct message (NOT_AN_ISSUE_MESSAGE). Each
+// correction asks it before it opens its transaction.
+func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathMessage)
+}
+
 // messageCorrectionRefusal is the refusal of a correction of message by actor, in the order every
 // write of the corrections takes them: the author first, so a caller that is not the author learns
 // nothing else about the post (notTheAuthorRefusal), compared as a writer and not field by field,
@@ -136,6 +146,9 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	input.Body = body
+	if !s.requireMessageReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -254,6 +267,9 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 // it answers (messageCorrectionEvent). It answers the message as the delete leaves it, or the
 // refusal.
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireMessageReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
