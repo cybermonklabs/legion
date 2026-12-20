@@ -680,6 +680,10 @@ export const STATE_LINES = joinWords("STATE_LINES", {
    *  (`features/issue/SubscribedAgents.tsx`). */
   subscription_wider:
     "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.",
+  /** The header's two refusals, each a write Dispatch refused (root R22): the reader's pin of
+   *  the issue, and a change to the issue's own fields. */
+  header_pin_failed: "Could not save pin status.",
+  header_update_failed: "Could not update this issue.",
   /** What the outline says over its rows, on load as much as later, of each read they come from
    *  that stands failed, beside that read's Retry (`outline-reads.ts`): the names the rows cite,
    *  which checks serve each statement, the issue's decisions, the checks' results, the

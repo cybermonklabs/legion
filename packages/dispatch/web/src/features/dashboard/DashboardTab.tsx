@@ -1,5 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
@@ -25,6 +26,7 @@ import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
 import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
+import { asksWaitingInView } from "./waiting-in-view";
 
 export interface DashboardTabProps {
   readonly issueKey: string;
@@ -82,6 +84,19 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     setDrawn,
     step: WAITING_STEP,
   });
+  // The header's press of "Waiting on you · N" opens this tab with its list in view: once the list
+  // has drawn, it is scrolled to the top of the window, where the page's column scrolls (at 390 px
+  // the list stands below the phase track), once for each such navigation (plan PR 5 row 12).
+  const location = useLocation();
+  const waitingList = useRef<HTMLElement>(null);
+  const scrolledFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded || !asksWaitingInView(location.state) || scrolledFor.current === location.key) {
+      return;
+    }
+    scrolledFor.current = location.key;
+    waitingList.current?.scrollIntoView({ block: "start" });
+  }, [loaded, location.key, location.state]);
   const shownThreads = items
     .slice(0, drawn)
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
@@ -153,6 +168,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               names={names}
               onMore={() => setDrawn((count) => count + WAITING_STEP)}
               page={page}
+              ref={waitingList}
               viewer={viewer.data?.login}
             />
             {issue.data === undefined ? null : (

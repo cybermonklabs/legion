@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 
 import {
   AGENT_LIST_REFILLING,
@@ -21,6 +22,7 @@ import {
   CloseIssueIcon,
   dsGhostControl,
   dsGhostTrigger,
+  dsHeight,
 } from "../../components/design-controls";
 import { focusOnMount } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
@@ -49,9 +51,11 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { WAITING_IN_VIEW } from "../dashboard/waiting-in-view";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { useCachedAgentText } from "../refs/AgentName";
+import { buildIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -702,17 +706,24 @@ export function IssueHeader({
           {narrow ? null : pullRequestNode}
           {/* Whose turn it is: what waits on the reader in the one orange, as a dot and words
               with no fill, and what waits on agents in the quiet grey (the design's Part 5,
-              21.2 rule 7, and 22.4 row 9). */}
-          {whoseTurn === null ? null : (
+              21.2 rule 7, and 22.4 row 9). What waits on the reader is a link to the Dashboard,
+              which opens with its list of what waits in view, and N is that list's count
+              (`useWaitingItems`; plan PR 5 row 12, the design's Part 2, 11.1 row 6). */}
+          {whoseTurn === null ? null : waitingOnYou > 0 ? (
+            <Link
+              className={`ds-control inline-flex ${dsHeight} shrink-0 items-center gap-2 rounded-md text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${dsOrangeText} ${focusVisibleRing}`}
+              data-testid="issue-whose-turn"
+              state={WAITING_IN_VIEW}
+              to={buildIssuePath({ key: issue.key, kind: "dashboard" })}
+            >
+              <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+              {whoseTurn}
+            </Link>
+          ) : (
             <span
-              className={`inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold ${
-                waitingOnYou > 0 ? dsOrangeText : textMutedOnSurface
-              }`}
+              className={`inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold ${textMutedOnSurface}`}
               data-testid="issue-whose-turn"
             >
-              {waitingOnYou > 0 ? (
-                <span aria-hidden="true" className="size-2 rounded-full bg-current" />
-              ) : null}
               {whoseTurn}
             </span>
           )}
