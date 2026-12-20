@@ -699,7 +699,9 @@ structure Message where
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Defect` (`types.go`): the task the failure names whose work is on main, the failed step's role, the commit
-its report names, and the defect's text. -/
+its report names, the defect's text, and `failureKey`, the key of the failure of that task's work on main
+(`failureKey`), by which every fail of that work at its head on main is one defect: the runner records none where one
+of that key is recorded. -/
 structure Defect where
   task : String
   role : String
@@ -712,6 +714,7 @@ structure Defect where
   reportKey : String := ""
   allOnMain : Bool := false
   noRun : Bool := false
+  failureKey : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Effect where

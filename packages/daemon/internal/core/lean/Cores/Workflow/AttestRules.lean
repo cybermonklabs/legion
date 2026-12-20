@@ -12,13 +12,33 @@ namespace Workflow.AttestRules
 
 open RoundRules (ite_t ite_f bind_id)
 
-/-- doc.go lines 495-496: `r` fails the inputs it attests where its Verdict is fail, or where it is the reviewer's
-and names failed tasks or its row requested changes. -/
-def Fails (row : Row) (r : Report) : Prop :=
-  r.verdict = VerdictFail ∨
-    r.role = Reviewer ∧ (r.failedTasks ≠ [] ∨ row.decision.state = DecisionChangesRequested)
+/-- The tasks `ids` are some, and each is on main (`onMain`: by its own pull request, a merge into another issue's
+branch being none, or by the loader's ancestry fact). -/
+def AllOnMain (s : State) (ids : List String) : Prop :=
+  ids ≠ [] ∧ ∀ id ∈ ids, onMain (taskOf s.tasks id).1 = true
 
-instance (row : Row) (r : Report) : Decidable (Fails row r) := by unfold Fails; infer_instance
+instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
+
+/-- doc.go rule 14c's githubDecides: a request for changes on GitHub, or an approval there, counts in `t`'s step as a
+verdict on the work of `ids`: not where `t`'s own work is on main, nor where every one of `ids` is (INFRA-3570 spec v135,
+"A review round": the report of the step's agent alone decides a step of work on main). -/
+def GitHubDecides (s : State) (t : Task) (ids : List String) : Prop :=
+  onMain t = false ∧ ¬ AllOnMain s ids
+
+instance (s : State) (t : Task) (ids : List String) : Decidable (GitHubDecides s t ids) := by
+  unfold GitHubDecides; infer_instance
+
+/-- doc.go rule 14c: `r`, of `t`'s step, fails the inputs it attests, `inputs`, where its verdict is fail (verdictOf: a
+reviewer's verdict only where `t`'s own work is on main; elsewhere none yet, which INFRA-3570 plan task
+p-mc-review-pass widens), or where it is the reviewer's and names failed tasks, or its row requested changes where
+GitHub decides the step (`GitHubDecides`). -/
+def Fails (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) : Prop :=
+  r.verdict = VerdictFail ∧ (r.role = Reviewer → onMain t = true) ∨
+    r.role = Reviewer ∧ (r.failedTasks ≠ [] ∨ row.decision.state = DecisionChangesRequested ∧ GitHubDecides s t inputs)
+
+instance (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
+    Decidable (Fails s t inputs row r) := by
+  unfold Fails; infer_instance
 
 /-- doc.go line 497: each failed task named is an input, and none is named twice. -/
 def Distinct (inputs failed : List String) : Prop := (∀ id ∈ failed, id ∈ inputs) ∧ failed.Nodup
@@ -26,18 +46,17 @@ def Distinct (inputs failed : List String) : Prop := (∀ id ∈ failed, id ∈ 
 instance (inputs failed : List String) : Decidable (Distinct inputs failed) := by
   unfold Distinct; infer_instance
 
-/-- doc.go lines 497-498 and 501, `failed` holds an input: `r` names failed tasks, or fails the one input it
-attests without naming it.
+/-- doc.go rule 14c, `failed` holds an input: `r` names failed tasks, or fails the one input it attests without naming
+it.
 
-doc.go line 501 says FAILED_TASKS_NEED_REJECTION refuses "an approval [that] names failed tasks", and `attest.go:494`
-refuses an approval whose `failed` holds an input, which also counts the one input of a failure that names none. The
-two part where a reviewer's approved round reports Verdict fail, names no task and attests one input. This states the
-code's reading; LEGION is to reword doc.go:497-501 to "an approval whose report fails an input (failed holds)" rather
-than change the code, and if LEGION decides the other way, `FailedHolds` changes with it. -/
-def FailedHolds (inputs : List String) (row : Row) (r : Report) : Prop :=
-  r.failedTasks ≠ [] ∨ Fails row r ∧ inputs.length = 1
+doc.go says FAILED_TASKS_NEED_REJECTION refuses "an approval whose report fails an input ... failed holds, whether
+r.FailedTasks named it or a fail verdict implied it", which `attest.go`'s refusal of an approval whose `failed` holds an
+input states. -/
+def FailedHolds (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) : Prop :=
+  r.failedTasks ≠ [] ∨ Fails s t inputs row r ∧ inputs.length = 1
 
-instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHolds inputs row r) := by
+instance (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
+    Decidable (FailedHolds s t inputs row r) := by
   unfold FailedHolds; infer_instance
 
 /-- doc.go line 505: `r.Read` read a head, and of another task, place, entry, attempt, head or inputs. -/
@@ -59,26 +78,19 @@ instance (t : Task) (r : Report) (i : Input) : Decidable (OldAt t r i) := by unf
 
 /-- doc.go lines 498-501, the refusals of the failed tasks `r` names against the inputs its step attests, in order;
 "" where none refuses. -/
-def namedCode (inputs : List String) (row : Row) (r : Report) : String :=
+def namedCode (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) : String :=
   if inputs = [] ∧ r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED"
-  else if ¬ Fails row r ∧ r.failedTasks ≠ [] then "FAILED_TASKS_NEED_FAILURE"
+  else if ¬ Fails s t inputs row r ∧ r.failedTasks ≠ [] then "FAILED_TASKS_NEED_FAILURE"
   else if ¬ Distinct inputs r.failedTasks then "FAILED_TASK_INVALID"
-  else if Fails row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length then "FAILED_TASKS_REQUIRED"
+  else if Fails s t inputs row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length then "FAILED_TASKS_REQUIRED"
   else ""
 
 /-- doc.go line 496, the tasks a report that refuses nothing over its named tasks fails: the tasks it names, or the one
 input of a failure that names none; none otherwise. -/
-def Names (inputs : List String) (row : Row) (r : Report) : List String :=
+def Names (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) : List String :=
   if r.failedTasks ≠ [] then r.failedTasks
-  else if Fails row r ∧ inputs.length = 1 then inputs
+  else if Fails s t inputs row r ∧ inputs.length = 1 then inputs
   else []
-
-/-- The tasks `ids` are some, and each is on main by its own pull request (`onMain`, a merge into
-another issue's branch is none). -/
-def AllOnMain (s : State) (ids : List String) : Prop :=
-  ids ≠ [] ∧ ∀ id ∈ ids, onMain (taskOf s.tasks id).1 = true
-
-instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
 
 /-- `r`, of `T`'s current step, would send `T` back, and `T`'s own pull request merged to main: a test or step that
 fails, or, at `T`'s review, the reviewer's row requests changes on `T`'s own pull request, which rejects its round. -/
@@ -103,15 +115,18 @@ A failure that names work already on main is no refusal (INFRA-3570's spec v129,
 records a defect of each such task (`recordMergedDefects`). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18
 09:36Z and 15:40Z on its progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull
 request can change no more and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in
-implementing; one with no pull request known yet is held, as on main, and not refused. Each records nothing. -/
+implementing; one with no pull request known yet is held, as on main, and not refused. FAILED_TASKS_NEED_REJECTION
+refuses an approval whose report fails an input only where GitHub decides the step for the inputs it fails
+(`GitHubDecides`, INFRA-3570 spec v135, "A review round"). Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
-  else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
-  else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
-      row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
+  else if namedCode s t (attestedInputs s t t.«at») row r ≠ "" then namedCode s t (attestedInputs s t t.«at») row r
+  else if r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
+      row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r) then
+    "FAILED_TASKS_NEED_REJECTION"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
@@ -261,20 +276,30 @@ local macro "loop_steps" : tactic =>
 local macro "head_steps" : tactic =>
   `(tactic| ((intro _ _; dsimp only; repeat' split) <;> first | rfl | (exfalso; simp_all [OldAt])))
 
-theorem fails_iff (row : Row) (r : Report) :
-    (r.verdict == VerdictFail ||
-      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested)) =
-      true ↔ Fails row r := by
-  unfold Fails
-  simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff]
+theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s failed = true ↔ AllOnMain s failed := by
+  unfold onMainFailure AllOnMain
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
+
+theorem githubDecides_iff (s : State) (t : Task) (ids : List String) :
+    githubDecides s t ids = true ↔ GitHubDecides s t ids := by
+  unfold githubDecides GitHubDecides
+  rw [← onMainFailure_iff]
+  cases onMain t <;> cases onMainFailure s ids <;> simp
+
+theorem fails_iff (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
+    reportFails s t inputs r.role r.verdict r.failedTasks row.decision = true ↔ Fails s t inputs row r := by
+  unfold reportFails verdictOf Fails
+  rw [← githubDecides_iff]
+  by_cases hR : r.role = Reviewer <;> by_cases hM : onMain t = true <;>
+    simp [hR, hM, VerdictFail, List.length_pos_iff]
 
 /-- The copy's `attestationReport` refuses with `namedCode`, and where it refuses nothing, the failed inputs it settles
 on hold one exactly where `FailedHolds` says. -/
-theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Report} {fails : Bool}
-    {f : List String} {c w : String}
-    (h : attestationReport task inputs r.failedTasks fails = (f, c, w)) (hP : fails = true ↔ Fails row r) :
-    c = namedCode inputs row r ∧ (c = "" → (f ≠ [] ↔ FailedHolds inputs row r)) := by
-  have hfb : fails = decide (Fails row r) := by
+theorem report_rule {s : State} {t : Task} {task : String} {inputs : List String} {row : Row} {r : Report}
+    {fails : Bool} {f : List String} {c w : String}
+    (h : attestationReport task inputs r.failedTasks fails = (f, c, w)) (hP : fails = true ↔ Fails s t inputs row r) :
+    c = namedCode s t inputs row r ∧ (c = "" → (f ≠ [] ↔ FailedHolds s t inputs row r)) := by
+  have hfb : fails = decide (Fails s t inputs row r) := by
     rw [Bool.eq_iff_iff, hP, decide_eq_true_iff]
   subst hfb
   unfold attestationReport at h
@@ -292,14 +317,14 @@ theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Repo
       simp [h1, hF]
   have hl : (inputs.length == 0) = false := by simp [h1]
   simp only [hl, Bool.false_eq_true, ite_false] at h
-  by_cases hN : ¬ Fails row r ∧ r.failedTasks ≠ []
-  · have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = true := by
+  by_cases hN : ¬ Fails s t inputs row r ∧ r.failedTasks ≠ []
+  · have hc : (!decide (Fails s t inputs row r) && decide (r.failedTasks.length > 0)) = true := by
       simp [hN.1, List.length_pos_iff.mpr hN.2]
     simp only [hc, ite_true, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, -⟩ := h
     simp [h1, hN.1, hN.2]
-  have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = false := by
-    by_cases hFl : Fails row r
+  have hc : (!decide (Fails s t inputs row r) && decide (r.failedTasks.length > 0)) = false := by
+    by_cases hFl : Fails s t inputs row r
     · simp [hFl]
     · have hF : r.failedTasks = [] := Classical.byContradiction fun hF => hN ⟨hFl, hF⟩
       simp [hF]
@@ -311,16 +336,16 @@ theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Repo
     simp only [Prod.mk.injEq] at ho
     obtain ⟨rfl, rfl⟩ := ho
     have hD : ¬ Distinct inputs r.failedTasks := fun hd => hok ⟨hd.1, by simp, hd.2⟩
-    have hN' : ¬ (¬ Fails row r ∧ r.failedTasks ≠ []) := hN
+    have hN' : ¬ (¬ Fails s t inputs row r ∧ r.failedTasks ≠ []) := hN
     simp only [h1, false_and, ite_false, hN', hD, not_false_eq_true, ite_true]
     exact ⟨by first | trivial | rfl, fun h => absurd h (by decide)⟩
   · rename_i heq
     have hok := named_none (inputs := inputs) (task := task) (by loop_steps) heq
     have hD : Distinct inputs r.failedTasks := ⟨hok.1, hok.2.2⟩
-    have hN' : ¬ (¬ Fails row r ∧ r.failedTasks ≠ []) := hN
+    have hN' : ¬ (¬ Fails s t inputs row r ∧ r.failedTasks ≠ []) := hN
     have hlen : 0 < inputs.length := List.length_pos_iff.mpr h1
-    by_cases hR : Fails row r ∧ r.failedTasks = []
-    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = true := by simp [hR.1, hR.2]
+    by_cases hR : Fails s t inputs row r ∧ r.failedTasks = []
+    · have hb : (decide (Fails s t inputs row r) && r.failedTasks.length == 0) = true := by simp [hR.1, hR.2]
       simp only [hb, ite_true] at h
       by_cases h2 : inputs.length = 1
       · have hb2 : (inputs.length != 1) = false := by simp [h2]
@@ -332,25 +357,26 @@ theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Repo
         obtain ⟨rfl, rfl, -⟩ := h
         have h2' : 2 ≤ inputs.length := by omega
         exact ⟨by simp [h1, hR.1, hR.2, h2', Distinct], fun h => absurd h (by decide)⟩
-    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = false := by
-        by_cases hFl : Fails row r
+    · have hb : (decide (Fails s t inputs row r) && r.failedTasks.length == 0) = false := by
+        by_cases hFl : Fails s t inputs row r
         · have hF : r.failedTasks ≠ [] := fun hF => hR ⟨hFl, hF⟩
           simp [hFl, hF]
         · simp [hFl]
       simp only [hb, Bool.false_eq_true, ite_false, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl, -⟩ := h
-      have hR' : ¬ (Fails row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length) := fun h' => hR ⟨h'.1, h'.2.1⟩
+      have hR' : ¬ (Fails s t inputs row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length) := fun h' => hR ⟨h'.1, h'.2.1⟩
       refine ⟨by simp only [h1, false_and, ite_false, hN', hD, not_true_eq_false, hR'], fun _ => ⟨Or.inl, ?_⟩⟩
       rintro (hf | ⟨hFl, -⟩)
       · exact hf
       · exact fun hF => hR ⟨hFl, hF⟩
+
 /-- Where the copy's `attestationReport` refuses nothing, the failed tasks it settles on are the tasks doc.go line 496
 says the report names (`Names`). -/
-theorem report_names {task : String} {inputs : List String} {row : Row} {r : Report} {fails : Bool}
-    {f : List String} {c w : String}
-    (h : attestationReport task inputs r.failedTasks fails = (f, c, w)) (hP : fails = true ↔ Fails row r)
-    (hc0 : c = "") : f = Names inputs row r := by
-  have hfb : fails = decide (Fails row r) := by
+theorem report_names {s : State} {t : Task} {task : String} {inputs : List String} {row : Row} {r : Report}
+    {fails : Bool} {f : List String} {c w : String}
+    (h : attestationReport task inputs r.failedTasks fails = (f, c, w)) (hP : fails = true ↔ Fails s t inputs row r)
+    (hc0 : c = "") : f = Names s t inputs row r := by
+  have hfb : fails = decide (Fails s t inputs row r) := by
     rw [Bool.eq_iff_iff, hP, decide_eq_true_iff]
   subst hfb
   unfold attestationReport at h
@@ -368,14 +394,14 @@ theorem report_names {task : String} {inputs : List String} {row : Row} {r : Rep
       exact absurd hc0 (by decide)
   have hl : (inputs.length == 0) = false := by simp [h1]
   simp only [hl, Bool.false_eq_true, ite_false] at h
-  by_cases hN : ¬ Fails row r ∧ r.failedTasks ≠ []
-  · have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = true := by
+  by_cases hN : ¬ Fails s t inputs row r ∧ r.failedTasks ≠ []
+  · have hc : (!decide (Fails s t inputs row r) && decide (r.failedTasks.length > 0)) = true := by
       simp [hN.1, List.length_pos_iff.mpr hN.2]
     simp only [hc, ite_true, Prod.mk.injEq] at h
     obtain ⟨-, rfl, -⟩ := h
     exact absurd hc0 (by decide)
-  have hc : (!decide (Fails row r) && decide (r.failedTasks.length > 0)) = false := by
-    by_cases hFl : Fails row r
+  have hc : (!decide (Fails s t inputs row r) && decide (r.failedTasks.length > 0)) = false := by
+    by_cases hFl : Fails s t inputs row r
     · simp [hFl]
     · have hF : r.failedTasks = [] := Classical.byContradiction fun hF => hN ⟨hFl, hF⟩
       simp [hF]
@@ -387,8 +413,8 @@ theorem report_names {task : String} {inputs : List String} {row : Row} {r : Rep
     simp only [Prod.mk.injEq] at ho
     obtain ⟨-, rfl⟩ := ho
     exact absurd hc0 (by decide)
-  · by_cases hR : Fails row r ∧ r.failedTasks = []
-    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = true := by simp [hR.1, hR.2]
+  · by_cases hR : Fails s t inputs row r ∧ r.failedTasks = []
+    · have hb : (decide (Fails s t inputs row r) && r.failedTasks.length == 0) = true := by simp [hR.1, hR.2]
       simp only [hb, ite_true] at h
       by_cases h2 : inputs.length = 1
       · have hb2 : (inputs.length != 1) = false := by simp [h2]
@@ -399,21 +425,17 @@ theorem report_names {task : String} {inputs : List String} {row : Row} {r : Rep
         simp only [hb2, ite_true, Prod.mk.injEq] at h
         obtain ⟨-, rfl, -⟩ := h
         exact absurd hc0 (by decide)
-    · have hb : (decide (Fails row r) && r.failedTasks.length == 0) = false := by
-        by_cases hFl : Fails row r
+    · have hb : (decide (Fails s t inputs row r) && r.failedTasks.length == 0) = false := by
+        by_cases hFl : Fails s t inputs row r
         · have hF : r.failedTasks ≠ [] := fun hF => hR ⟨hFl, hF⟩
           simp [hFl, hF]
         · simp [hFl]
       simp only [hb, Bool.false_eq_true, ite_false, Prod.mk.injEq] at h
       obtain ⟨rfl, -, -⟩ := h
       by_cases hF : r.failedTasks = []
-      · have hFl : ¬ Fails row r := fun hFl => hR ⟨hFl, hF⟩
+      · have hFl : ¬ Fails s t inputs row r := fun hFl => hR ⟨hFl, hF⟩
         simp [hF, hFl]
       · simp [hF]
-
-theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s failed = true ↔ AllOnMain s failed := by
-  unfold onMainFailure AllOnMain
-  simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
 
 theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
     implementsOnSettledPullRequest s t r = true ↔ standing t = Implementing ∧ Settled s.pullRequest r := by
@@ -447,22 +469,24 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   rw [ite_f hc,
     ite_f (show ¬¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) from fun h => h h0)]
   rcases heq : attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
-    (r.verdict == VerdictFail ||
-      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested))
+    (reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision)
     with ⟨failed, code, words⟩
   try dsimp only
-  obtain ⟨hcode, hfailed⟩ := report_rule heq (fails_iff row r)
-  by_cases hn : namedCode (attestedInputs s t t.«at») row r ≠ ""
+  obtain ⟨hcode, hfailed⟩ := report_rule heq (fails_iff s t (attestedInputs s t t.«at») row r)
+  by_cases hn : namedCode s t (attestedInputs s t t.«at») row r ≠ ""
   · rw [ite_t hn, ← hcode, ite_t (show (code != "") = true by rw [hcode]; simpa using hn)]
   have hc0 : code = "" := by rw [hcode]; exact Classical.not_not.mp hn
   rw [ite_f hn, ite_f (show ¬ ((code != "") = true) by rw [hc0]; decide)]
-  have hrej : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved) = true ↔
-      (r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
-        row.decision.state = DecisionApproved) := by
-    rw [← hfailed hc0]
+  have hnames : failed = Names s t (attestedInputs s t t.«at») row r :=
+    report_names heq (fails_iff s t (attestedInputs s t t.«at») row r) hc0
+  have hrej : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved &&
+        githubDecides s t failed) = true ↔
+      (r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
+        row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r)) := by
+    rw [← hfailed hc0, ← hnames, ← githubDecides_iff]
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff, and_assoc]
-  by_cases hR : r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
-      row.decision.state = DecisionApproved
+  by_cases hR : r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
+      row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r)
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
   have hT : ((attestedInputs s t t.«at»).length == 0 && !(stepAt t t.«at»).1.implements || late) = true ↔
