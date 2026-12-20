@@ -1007,6 +1007,12 @@ const parityRepo = "acme/widgets"
 // default branch is main too.
 const parityLinkedRepo = "acme/tools"
 
+// parityParentRepo is a repository of which parityRepo is a fork: GitHub names a pull request of it
+// among the pull requests of a commit of parityRepo where that commit heads it
+// (parityGitHub.namesParentPulls). The App is installed on it nowhere, so its installation lookup
+// answers 404.
+const parityParentRepo = "acme-upstream/widgets"
+
 // behindHeadCommit is a commit a push left behind: GitHub names a pull request for it whose head
 // is another commit.
 const behindHeadCommit = "7777777777777777777777777777777777777777"
@@ -1097,7 +1103,10 @@ type parityGitHub struct {
 	runs       map[string][]map[string]any
 	details    map[int]string
 	linked     *parityLinked
-	intercept  func(w http.ResponseWriter, r *http.Request, route string) bool
+	// parentPulls is the pull requests of parityParentRepo GitHub names for each commit of
+	// parityRepo, a JSON array each, beside what pulls answers (namesParentPulls).
+	parentPulls map[string]string
+	intercept   func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 // parityLinked is parityLinkedRepo as the script answers it, as linkedGitHub answers each of its
@@ -1196,6 +1205,17 @@ func (g *parityGitHub) namesLinkedPulls(sha, pulls string) {
 	g.linked.pulls[sha] = pulls
 }
 
+// namesParentPulls makes GitHub answer pulls, a JSON array of pull requests of parityParentRepo,
+// among the pull requests of parityRepo's commit sha from now on, after what answersPulls names.
+func (g *parityGitHub) namesParentPulls(sha, pulls string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentPulls == nil {
+		g.parentPulls = map[string]string{}
+	}
+	g.parentPulls[sha] = pulls
+}
+
 // parityScript is a row's GitHub script. Each change of it is a step of the row, made on the
 // script of every stack (parityPair.each), so each stack's stand-in answers as the row's script
 // stood when the step it is running was made.
@@ -1233,6 +1253,10 @@ func (s parityScript) linksTo(linked parityLinked) {
 
 func (s parityScript) namesLinkedPulls(sha, pulls string) {
 	s.pair.each(func(stack *parityStack) { stack.github.namesLinkedPulls(sha, pulls) })
+}
+
+func (s parityScript) namesParentPulls(sha, pulls string) {
+	s.pair.each(func(stack *parityStack) { stack.github.namesParentPulls(sha, pulls) })
 }
 
 // holds is whether repo holds sha: parityLinkedRepo the commits the script names it, and
@@ -1322,9 +1346,16 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	route(parityRepository, func(w http.ResponseWriter, r *http.Request) {
-		if !unread(w, r) {
-			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repoOf(r))
+		if unread(w, r) {
+			return
 		}
+		// parityRepo is a fork of parityParentRepo, as GitHub's `parent` names it, which a read of a
+		// commit's pull requests reads before it takes a parent's pull request for one.
+		parent := ""
+		if repoOf(r) == parityRepo {
+			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, parityParentRepo)
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"%s}`, repoOf(r), parent)
 	})
 	route(parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
@@ -1344,9 +1375,11 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		sha := r.PathValue("sha")
 		script.mu.Lock()
-		pulls, named := script.pulls, ""
+		pulls, named, parents := script.pulls, "", ""
 		if repoOf(r) == parityLinkedRepo {
 			pulls, named = nil, script.linked.pulls[sha]
+		} else {
+			parents = script.parentPulls[sha]
 		}
 		script.mu.Unlock()
 		if pulls != nil {
@@ -1354,6 +1387,20 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		if named == "" {
 			named = `[]`
+		}
+		if parents != "" {
+			var listed, added []json.RawMessage
+			if err := json.Unmarshal([]byte(named), &listed); err != nil {
+				t.Errorf("decode the pull requests the script names for %s: %v", sha, err)
+			}
+			if err := json.Unmarshal([]byte(parents), &added); err != nil {
+				t.Errorf("decode the parent's pull requests the script names for %s: %v", sha, err)
+			}
+			joined, err := json.Marshal(append(listed, added...))
+			if err != nil {
+				t.Errorf("encode the pull requests of %s: %v", sha, err)
+			}
+			named = string(joined)
 		}
 		fmt.Fprint(w, named)
 	})
@@ -1482,6 +1529,17 @@ func parityLinkedPull(number int, head, base, mergeCommit string) string {
 		%s,"updated_at":"2026-11-14T00:00:00Z",
 		"head":{"ref":"work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q}}]`,
 		number, parityLinkedRepo, number, state, head, parityLinkedRepo, base)
+}
+
+// parityParentPull is GitHub's answer naming one open pull request of parityParentRepo whose head
+// is head, from the branch <issueKey>-fix of parityRepo into main: the pull request of a fork's
+// parent that GitHub lists for the fork's commit. Its head branch names issueKey, so a read-through
+// attributes it to that issue, against parityRepo, the repository it was learned through.
+func parityParentPull(number int, head, issueKey string) string {
+	return fmt.Sprintf(`[{"number":%d,"title":"Fix the popup","body":"","html_url":"https://github.com/%s/pull/%d",
+		"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
+		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+		number, parityParentRepo, number, issueKey+"-fix", head, parityRepo, parityParentRepo)
 }
 
 // parityStack is one stack a row runs: its server, its stand-in's script and calls, the listener's
@@ -2010,6 +2068,19 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
+	}
+}
+
+// storeParityParentHead stores the open pull request number of parityParentRepo with its head at
+// sha, read through parityRepo (read_via), attributed to issueKey and learned at learned, as the
+// read-through of a fork's commit leaves a parent's pull request.
+func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6)
+	`, parityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", parityParentRepo, number, err)
 	}
 }
 

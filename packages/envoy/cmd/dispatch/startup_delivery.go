@@ -42,7 +42,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
@@ -50,6 +50,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	}
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
+	}
+	if boot.ParentPullRequestReadEvery > 0 {
+		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}
 	// Each pass reads the CI objects a later event proves owed, before the settings gate, with a
 	// GitHub client of its own (ciRepairStep); it needs NATS, since its answers go onto the CI lane

@@ -3375,3 +3375,80 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 		t.Fatalf("#%d is selectable only by the stamped-head fallback: %t, %v", number, onlyFallback, err)
 	}
 }
+
+// A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
+// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
+// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+//
+//   - a: a head the CI reconcile gave up for good (ci_gave_up_sha): the fork's webhook success at it
+//     settles (the listener's settlement marks the issue, through read_via), the settle stores when
+//     its record expires on the parent's row (ci_record_expires_at), and schedules the mark a second
+//     after that expiry that case 4h schedules for a given-up head of the issue's own repository;
+//   - b: the former heads of an open parent pull request are read by the row's own key, and their
+//     subject is the commit of the fork, carrying the row's key beside its number.
+//
+// Mutants: the expiry's update reads the subject's repository (no deadline, no mark); the former
+// heads' statement reads the subject's repository (no subject at the former head); a former head's
+// subject counts as current (b, its current flag); the settlement's mark reads no read_via (no
+// settle).
+func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCISettlementRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, parent, 70, settledH6, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
+		where repo = $1 and number = 70`, parent, ciJobRepository, settledH6)
+
+	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
+		rig.startIntake(t, rig.issue)
+		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+		rig.awaitSettlement(t, 70, 1)
+
+		settleOwed(t, rig.checkStatesRig)
+
+		want := rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6)
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70`,
+			parent).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", parent, err)
+		}
+		if stored == nil || !stored.Equal(want.Truncate(time.Microsecond)) {
+			t.Fatalf("%s#70's ci_record_expires_at = %v, want the record's expiry %s", parent, stored, want)
+		}
+		wantFutureMark(t, rig.checkStatesRig, want.Add(time.Second))
+	})
+
+	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
+		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
+
+		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
+			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
+		}})
+		if err != nil {
+			t.Fatalf("read the subjects of %s#70: %v", parent, err)
+		}
+		// Each wanted subject, by its head: the one pull request it holds, and whether an open pull
+		// request is at it now (current).
+		want := map[string]struct {
+			pull    checkStatePullRequest
+			current bool
+		}{
+			formerH5:  {checkStatePullRequest{number: 70, isFormer: true, rowRepo: parent}, false},
+			settledH6: {checkStatePullRequest{number: 70, isFormer: false, rowRepo: parent}, true},
+		}
+		seen := map[string]bool{}
+		for _, subject := range subjects {
+			wanted, held := want[subject.head]
+			if !held || seen[subject.head] || subject.repo != ciJobRepository || subject.current != wanted.current ||
+				len(subject.pullRequests) != 1 || subject.pullRequests[0] != wanted.pull {
+				t.Errorf("a subject of %s#70 = %+v, want one subject at each of %s (current) and %s (former), the commit of %s holding %+v, current %v",
+					parent, subject, settledH6, formerH5, ciJobRepository, wanted.pull, wanted.current)
+			}
+			seen[subject.head] = true
+		}
+		if len(seen) != len(want) {
+			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, settledH6, formerH5)
+		}
+	})
+}
