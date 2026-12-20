@@ -79,7 +79,8 @@ type landingGitHub struct {
 	texts map[string]string
 }
 
-func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
+func (g *landingGitHub) PrepareMerge(ctx context.Context, repo string, workflows bool) (out context.Context, err error) {
+	defer func() { g.recordCall("PrepareMerge", []any{repo, workflows}, nil, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failPrepare {
@@ -146,7 +147,8 @@ func (g *landingGitHub) pushMain() {
 	g.main = sha
 }
 
-func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (mergebot.PullRequestState, error) {
+func (g *landingGitHub) PullRequest(_ context.Context, repo string, number int) (out mergebot.PullRequestState, err error) {
+	defer func() { g.recordCall("PullRequest", []any{repo, number}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	p, ok := g.pulls[number]
@@ -159,7 +161,8 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 // OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
 // its head now, whether or not the window's read holds it, with the App's merge-bot check there
 // unless the head is unpaged.
-func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
+func (g *landingGitHub) OpenPullRequests(_ context.Context, repo string) (out []mergebot.HeadCheck, err error) {
+	defer func() { g.recordCall("OpenPullRequests", []any{repo}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.listFail {
@@ -178,7 +181,8 @@ func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebo
 	return open, nil
 }
 
-func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
+func (g *landingGitHub) BranchHead(_ context.Context, repo string, branch string) (out string, err error) {
+	defer func() { g.recordCall("BranchHead", []any{repo, branch}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if branch != botBranch {
@@ -188,7 +192,8 @@ func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (
 	return g.main, nil
 }
 
-func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebot.Commit, error) {
+func (g *landingGitHub) Commit(_ context.Context, repo string, sha string) (out mergebot.Commit, err error) {
+	defer func() { g.recordCall("Commit", []any{repo, sha}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	c, ok := g.commits[sha]
@@ -198,7 +203,8 @@ func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebo
 	return c, nil
 }
 
-func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+func (g *landingGitHub) PostCheck(_ context.Context, repo string, post githubapp.CheckRunPost) (out int64, err error) {
+	defer func() { g.recordCall("PostCheck", []any{repo, post}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if post.Name != "merge-bot" {
@@ -230,7 +236,8 @@ func (g *landingGitHub) text(head string) string {
 	return g.texts[head]
 }
 
-func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) (string, error) {
+func (g *landingGitHub) MergeBotCheck(_ context.Context, repo string, head string) (out string, err error) {
+	defer func() { g.recordCall("MergeBotCheck", []any{repo, head}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.checkReadFail[head] {
@@ -275,7 +282,8 @@ func (g *landingGitHub) posts() []string {
 	return out
 }
 
-func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string, workflows bool) (string, error) {
+func (g *landingGitHub) SquashMerge(_ context.Context, repo string, number int, head string, workflows bool) (out string, err error) {
+	defer func() { g.recordCall("SquashMerge", []any{repo, number, head, workflows}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge #%d %s", number, head)
@@ -305,7 +313,8 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	return sha, nil
 }
 
-func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string, workflows bool) (string, error) {
+func (g *landingGitHub) MergeStack(_ context.Context, repo string, top int, head string, workflows bool) (out string, err error) {
+	defer func() { g.recordCall("MergeStack", []any{repo, top, head, workflows}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -323,7 +332,8 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head st
 	return id, nil
 }
 
-func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id string) (mergebot.StackMerge, error) {
+func (g *landingGitHub) StackMerge(_ context.Context, repo string, top int, id string) (out mergebot.StackMerge, err error) {
+	defer func() { g.recordCall("StackMerge", []any{repo, top, id}, out, err) }()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	r, ok := g.requests[id]

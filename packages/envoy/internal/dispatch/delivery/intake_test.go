@@ -118,7 +118,9 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 // build past its lock bound and fail whichever test migrated first (dispatch://INFRA-3904).
 func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
-	return storetest.Open(t).Pool, t.Context()
+	pool := storetest.Open(t).Pool
+	storetest.DumpDatabaseOnCleanup(t, pool)
+	return pool, t.Context()
 }
 
 // branchCommitsMigration is the migration that creates branch_commits, the one table a test of
