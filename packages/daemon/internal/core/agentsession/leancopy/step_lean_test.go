@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The fixed seeds TestStepAgreesWithLean compares, so each run compares the same events.
-const (
-	seedBase  uint64 = 9156
-	seedCount        = 600
-	runLength        = 80
-)
-
 // requireLean stops a comparison where no copy is linked. This file builds only with the tag
 // leancopy; where the run expects the copy (leanlink.Expected) and none is linked, the binary was
 // built without cgo or without the entry's archive, and the test fails rather than report a
@@ -157,9 +150,10 @@ var stepTypes = []any{
 	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
 	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
 	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
-	agentsession.CompactFailed{},
+	agentsession.CompactFailed{}, agentsession.CloseRequested{}, agentsession.LimitReached{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
+	agentsession.CompactSkipped{},
 	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
 }
 

@@ -17,7 +17,10 @@
       "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
       "Cores.AgentSession.Faults.CancelKillsNothing",
       "Cores.AgentSession.Faults.CompactSplits",
+      "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "Cores.AgentSession.Faults.LimitKillsNothing",
       "Cores.AgentSession.Faults.NoLeaseCheck",
+      "Cores.AgentSession.Faults.OpenedAtPlanned",
       "Cores.AgentSession.Faults.RunInDoubt"
     ],
     "archive": "Cores.AgentSession.Link"
@@ -59,6 +62,16 @@
       "name": "AgentSession.noStaleWrite",
       "module": "Cores.AgentSession.Proofs",
       "test": "TestLean_noStaleWrite"
+    },
+    {
+      "name": "AgentSession.endsTurnAfterAllResults",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_endsTurnAfterAllResults"
+    },
+    {
+      "name": "AgentSession.limitKillsRunning",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_limitKillsRunning"
     },
     {
       "name": "AgentSession.state_get_put",
@@ -136,6 +149,42 @@
       "test": "TestLean_Faults_AckNextSeq_breaks",
       "valid": "AgentSession.Faults.AckNextSeq.valid",
       "valid_test": "TestLean_Faults_AckNextSeq_valid"
+    },
+    {
+      "id": "lean-opened-at-planned",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.OpenedAtPlanned",
+      "refutes": "AgentSession.checkpointKeepsPairs",
+      "witness": "AgentSession.Faults.OpenedAtPlanned.breaks_checkpointKeepsPairs",
+      "test": "TestLean_Faults_OpenedAtPlanned_breaks",
+      "valid": "AgentSession.Faults.OpenedAtPlanned.valid",
+      "valid_test": "TestLean_Faults_OpenedAtPlanned_valid"
+    },
+    {
+      "id": "lean-ends-turn-ignored",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.EndsTurnIgnored.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_EndsTurnIgnored_breaks",
+      "valid": "AgentSession.Faults.EndsTurnIgnored.valid",
+      "valid_test": "TestLean_Faults_EndsTurnIgnored_valid"
+    },
+    {
+      "id": "lean-limit-kills-nothing",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.LimitKillsNothing",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.LimitKillsNothing.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_LimitKillsNothing_breaks",
+      "valid": "AgentSession.Faults.LimitKillsNothing.valid",
+      "valid_test": "TestLean_Faults_LimitKillsNothing_valid"
+    },
+    {
+      "id": "go-opened-at-planned",
+      "kind": "go",
+      "test": "TestCompactKeepsEachCallWithItsReply",
+      "refutes": "TestCompactKeepsEachCallWithItsReply"
     },
     {
       "id": "go-run-a-started-call",

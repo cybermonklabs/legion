@@ -15,16 +15,19 @@ import (
 // session. Each other line is an event's name, then its fields in the order of its Go struct; a
 // string is Go-quoted, a seq or turn is decimal, and an enum is the log's word for it. A Reply's
 // calls follow its fault as pairs of an id and a placement; Recovered's lists follow the words
-// live, exited and missing. Blank lines and lines that start with # are skipped.
+// live, exited and missing; a tool_planned whose call ends the turn ends with the word ends_turn.
+// Blank lines and lines that start with # are skipped.
 //
 //	opened ""
 //	input 1 wake
 //	turn_started 2 1
 //	reply 3 1 1 more none "a" executor "b" driver
-//	tool_planned 4 "a"
+//	tool_planned 4 "a" ends_turn
 //	tool_started 5 "a"
 //	tool_result 6 "a" ok
 //	cancel_requested 7
+//	close_requested 13
+//	limit_reached 2
 //	cancel_applied 8 1
 //	turn_ended 9 1 cancelled
 //	checkpoint 10 9
@@ -76,13 +79,21 @@ func FormatEvent(e agentsession.Event) string {
 		}
 		return line
 	case agentsession.ToolPlanned:
-		return fmt.Sprintf("tool_planned %d %s", e.Seq, q(string(e.Call)))
+		line := fmt.Sprintf("tool_planned %d %s", e.Seq, q(string(e.Call)))
+		if e.EndsTurn {
+			line += " ends_turn"
+		}
+		return line
 	case agentsession.ToolStarted:
 		return fmt.Sprintf("tool_started %d %s", e.Seq, q(string(e.Call)))
 	case agentsession.ToolResult:
 		return fmt.Sprintf("tool_result %d %s %s", e.Seq, q(string(e.Call)), e.Status)
 	case agentsession.CancelRequested:
 		return fmt.Sprintf("cancel_requested %d", e.Seq)
+	case agentsession.CloseRequested:
+		return fmt.Sprintf("close_requested %d", e.Seq)
+	case agentsession.LimitReached:
+		return fmt.Sprintf("limit_reached %d", e.Turn)
 	case agentsession.CancelApplied:
 		return fmt.Sprintf("cancel_applied %d %d", e.Seq, e.Turn)
 	case agentsession.TurnEnded:
@@ -172,7 +183,12 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		}
 		e = r
 	case "tool_planned":
-		e = agentsession.ToolPlanned{Seq: p.int(), Call: agentsession.CallID(p.str())}
+		tp := agentsession.ToolPlanned{Seq: p.int(), Call: agentsession.CallID(p.str())}
+		if p.more() {
+			p.word("ends_turn")
+			tp.EndsTurn = true
+		}
+		e = tp
 	case "tool_started":
 		e = agentsession.ToolStarted{Seq: p.int(), Call: agentsession.CallID(p.str())}
 	case "tool_result":
@@ -180,6 +196,10 @@ func ParseEvent(line string) (agentsession.Event, error) {
 			Status: agentsession.ResultStatus(p.enum(resultWordsOf()))}
 	case "cancel_requested":
 		e = agentsession.CancelRequested{Seq: p.int()}
+	case "close_requested":
+		e = agentsession.CloseRequested{Seq: p.int()}
+	case "limit_reached":
+		e = agentsession.LimitReached{Turn: p.int()}
 	case "cancel_applied":
 		e = agentsession.CancelApplied{Seq: p.int(), Turn: p.int()}
 	case "turn_ended":
@@ -234,7 +254,7 @@ func resultWordsOf() []string {
 }
 
 func codeWordsOf() []string {
-	return wordsOf(int(agentsession.CodeRefusedLoop)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
+	return wordsOf(int(agentsession.CodeClosed)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
 }
 
 func faultWordsOf() []string {

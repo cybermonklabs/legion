@@ -10,7 +10,8 @@ import (
 
 var proofs = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Proofs",
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
-	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite")
+	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
+	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning")
 
 func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
 func TestLean_noEffectAfterLeaseLost(t *testing.T) {
@@ -22,6 +23,10 @@ func TestLean_checkpointKeepsPairs(t *testing.T) {
 func TestLean_cancelKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.cancelKillsRunning") }
 func TestLean_ackAfterCommit(t *testing.T)     { proofs.Check(t, "AgentSession.ackAfterCommit") }
 func TestLean_noStaleWrite(t *testing.T)       { proofs.Check(t, "AgentSession.noStaleWrite") }
+func TestLean_endsTurnAfterAllResults(t *testing.T) {
+	proofs.Check(t, "AgentSession.endsTurnAfterAllResults")
+}
+func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
 
 var wire = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")
@@ -44,6 +49,9 @@ var (
 	compactSplits       = fault("CompactSplits", "breaks_checkpointKeepsPairs")
 	cancelKillsNothing  = fault("CancelKillsNothing", "breaks_cancelKillsRunning")
 	ackNextSeq          = fault("AckNextSeq", "breaks_ackAfterCommit")
+	openedAtPlanned     = fault("OpenedAtPlanned", "breaks_checkpointKeepsPairs")
+	endsTurnIgnored     = fault("EndsTurnIgnored", "breaks_endsTurnAfterAllResults")
+	limitKillsNothing   = fault("LimitKillsNothing", "breaks_limitKillsRunning")
 )
 
 func TestLean_Faults_NoLeaseCheck_breaks(t *testing.T) {
@@ -81,4 +89,22 @@ func TestLean_Faults_AckNextSeq_breaks(t *testing.T) {
 }
 func TestLean_Faults_AckNextSeq_valid(t *testing.T) {
 	ackNextSeq.Check(t, "AgentSession.Faults.AckNextSeq.valid")
+}
+func TestLean_Faults_OpenedAtPlanned_breaks(t *testing.T) {
+	openedAtPlanned.Check(t, "AgentSession.Faults.OpenedAtPlanned.breaks_checkpointKeepsPairs")
+}
+func TestLean_Faults_OpenedAtPlanned_valid(t *testing.T) {
+	openedAtPlanned.Check(t, "AgentSession.Faults.OpenedAtPlanned.valid")
+}
+func TestLean_Faults_EndsTurnIgnored_breaks(t *testing.T) {
+	endsTurnIgnored.Check(t, "AgentSession.Faults.EndsTurnIgnored.breaks_endsTurnAfterAllResults")
+}
+func TestLean_Faults_EndsTurnIgnored_valid(t *testing.T) {
+	endsTurnIgnored.Check(t, "AgentSession.Faults.EndsTurnIgnored.valid")
+}
+func TestLean_Faults_LimitKillsNothing_breaks(t *testing.T) {
+	limitKillsNothing.Check(t, "AgentSession.Faults.LimitKillsNothing.breaks_limitKillsRunning")
+}
+func TestLean_Faults_LimitKillsNothing_valid(t *testing.T) {
+	limitKillsNothing.Check(t, "AgentSession.Faults.LimitKillsNothing.valid")
 }
