@@ -291,7 +291,9 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
 
 // Only the first issue select names every column. Supply the same names for a subset that
 // starts with a different kind, so ranking, text reads, and visibility use the same shape.
-func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+// extra names the columns an arm set carries past that shape, in their order after r: the
+// present's legs carry issue_author there (searchBM25Legs), and every other caller none.
+func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string, extra ...string) string {
 	selected := make([]string, 0, len(arms))
 	for index, arm := range arms {
 		if kinds&(1<<index) == 0 {
@@ -302,9 +304,13 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 	if kinds&1 == 0 {
 		return sql
 	}
+	columns := "kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,\n" +
+		"                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r"
+	for _, name := range extra {
+		columns += ", " + name
+	}
 	return `select * from (` + sql + `
-) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
-                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
+) keyword_arms(` + columns + `)`
 }
 
 // searchRowFilters is the status, author and date filter every leg of every search narrows by,
@@ -428,7 +434,7 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
 // (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
-// and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
+// and its meaning list by the reciprocal of each hit's place in each (searchBM25Fused).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -625,16 +631,24 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 
 // searchPresentPageAndTail is the page and tail of a search of the present (searchBM25QueryBody,
 // searchBM25MeaningPage), the RE9 counterpart of searchPageAndTailReading
-// (dispatch://INFRA-5540/spec#b-re9-placement). It pages the fused ranking as that function does,
-// over legs_unique and fused, which now carry each issue's passage_id - its best matching
-// document's id (searchBM25Fused) - and an issue added above its own document when the issue is not
-// itself a hit (searchBM25LegsUniqueSQL). It then cuts each page row's snippet once, in the
-// snippets CTE, with the same laterals searchPageAndTailReading cuts them with, and the final
-// select shows each row its own snippet except that an issue whose best matching document is on
-// the page (its passage_id names a page row) shows that document's already-cut headline, source
-// and matched block instead of its title. The borrow is a self-join over the computed page rows,
-// so it reads nothing beyond main's: the passage comes from a document already on the page, and an
-// added issue, which carries no owner or text location of its own, reads no text of its own.
+// (dispatch://INFRA-5540/spec#b-re9-placement). It pages the fused ranking, over legs_unique and
+// fused, which now carry each issue's passage_id - its best matching document's id - and
+// passage_score, that document's score where the lift decides the issue's place (searchBM25Fused),
+// plus an issue added above its own document when the issue is not itself a hit
+// (searchBM25LegsUniqueSQL). The order holds each such issue directly above its document: it ranks
+// the page by the group's score (the issue's passage_score, else the row's own score), then an
+// issue before the document it names, so the two are adjacent even where another row shares the
+// document's score, and every row the lift does not move keeps main's order.
+//
+// It then cuts each page row's snippet once, in the snippets CTE, with the same laterals
+// searchPageAndTailReading cuts them with, and the final select shows each row its own snippet
+// except that an issue whose best matching document is on the page (its passage_id names a
+// document page row) shows that document's already-cut headline, source and window instead of its
+// title. The borrow is a self-join over the computed page rows, so it reads nothing beyond main's:
+// the passage comes from a document already on the page, and an added issue, which carries no
+// owner or text location of its own, reads no text of its own. An issue borrows the passage text
+// alone, not the document's matched block: its own block_id stays null, since an issue hit lands
+// on its own page and names no block (searchHref).
 //
 // The select answers scanSearchRows's column shape, as searchPageAndTailReading's does. seen is
 // the parameter the acting credential is bound at; $3 is the limit, $5 the headline options and $6
@@ -644,15 +658,16 @@ func searchPresentPageAndTail(seen int) string {
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
 	return fmt.Sprintf(`page as (
-  select l.*, f.score, f.own_lead, f.passage_id
+  select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
     from legs_unique l join fused f using (kind, id)
-   order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
+   order by coalesce(f.passage_score, f.score) desc, f.passage_id is null, f.score desc,
+            case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
 ),
 snippets as (
   select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
          r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
-         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
          ts_headline('english', src.text, q.tsq,
@@ -697,7 +712,7 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        x.issue_key, x.issue_title, x.issue_status,
        x.owner_project, x.owner_slug, x.owner_artifact_id::text, x.owner_name,
        x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false), x.id, x.block_id,
-       case when p.id is not null then p.match_block_id else x.match_block_id end as block_id,
+       x.match_block_id as block_id,
        x.score::float8,
        case when p.id is not null then p.headline else x.headline end as headline,
        case when p.id is not null then p.source else x.source end as text,
@@ -715,8 +730,9 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        t.capped
   from totals t cross join q
   left join snippets x on true
-  left join snippets p on x.passage_id is not null and p.id = x.passage_id
- order by x.score desc, case when x.own_lead then x.id end, x.updated_at desc, x.id
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
+ order by coalesce(x.passage_score, x.score) desc, x.passage_id is null, x.score desc,
+          case when x.own_lead then x.id end, x.updated_at desc, x.id
 `, searchPresentTexts, visibleBlock, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
 }
 
@@ -1774,7 +1790,7 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
 	return searchMeaningArms(seen, scope, window, arms) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen, false))
 }
 
 // searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
@@ -2059,7 +2075,7 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // its count would let text that reader may not read change their results
 // (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
-func searchOwnWindowLegs(kinds searchKinds, seen int) string {
+func searchOwnWindowLegs(kinds searchKinds, seen int, withAuthor bool) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
 		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
@@ -2067,7 +2083,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 		}
 		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
 			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
-		legs.WriteString(searchOwnWindowLeg(own, visible))
+		legs.WriteString(searchOwnWindowLeg(own, visible, withAuthor))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	if names.Len() == 0 {
@@ -2143,7 +2159,10 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
-func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
+// withAuthor adds the candidate's issue_author last, the column a search of the present's legs
+// carry past the shared shape (searchBM25Legs) and the related-item check's do not, so the
+// own-window leg matches its statement's legs either way.
+func searchOwnWindowLeg(own searchOwnWindowKind, visible string, withAuthor bool) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	// seen is true of a window of alias the reader may see: every block it covers passes visible.
 	seen := func(alias string) string {
@@ -2185,7 +2204,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
   select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
          w.window_id, w.covers,
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
-         false as own, w.r,
+         false as own, w.r` + author(withAuthor, "l") + `,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
@@ -2200,6 +2219,15 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
    where w.r >= $10
 ),
 `
+}
+
+// author is the issue_author column an own-window meaning leg carries when withAuthor is set, as
+// a comma and the aliased column after r, and nothing otherwise (searchOwnWindowLeg).
+func author(withAuthor bool, alias string) string {
+	if withAuthor {
+		return ", " + alias + ".issue_author"
+	}
+	return ""
 }
 
 // searchMeaningIssueArm is searchQueryMeaningBody's issue arm. Under a joined scope it is

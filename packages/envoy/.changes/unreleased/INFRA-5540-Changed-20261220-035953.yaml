@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A full-text search of the present now ranks each issue directly above the highest-ranked of its
+  own documents that match the query, unless it already ranks higher, and adds an issue that does
+  not itself match there, as a row of kind issue, where the issue passes the search's status, author
+  and date filters and the query writes no quoted phrase, excluded word or OR. When one or more of
+  those documents are on the page, the issue shows the matched passage of the highest-ranked of them
+  on the page as its snippet, not its title. An added issue counts toward reachable, not total.
+time: 2026-12-20T03:59:53Z
+custom:
+  Issue: INFRA-5540

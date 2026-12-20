@@ -3,6 +3,7 @@ package api
 import (
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -35,10 +36,17 @@ import (
 // A buggy build that forces every owning issue to its document's score plus the lift, rather than
 // taking the greater of that and the issue's own score, would pull issueAbove down below the
 // moved and added issues; this test's requirement that issueAbove lead the page catches that.
+//
+// The handler runs with a fake embedder, so keywords_only=false runs the fused meaning statement
+// (searchBM25MeaningPage), not the keyword-degraded fallback newTestHandler would give, and the
+// run asserts the answer is not degraded in that mode: both present statements get RE9 by the CTEs
+// they share. An issue hit carries no block_id, since it lands on its own page and names no block
+// (RE9 borrows the passage text alone).
 func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	const word = "zygquxflux"
-	handler := newTestHandler(t)
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 
 	// issueAdded is not itself a hit; only its plan holds the word.
 	issueAdded := createInteractionIssue(t, handler, "PLACE", "Pelican roster duties", "Weekly crew notes.")
@@ -54,10 +62,40 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	planAbove := uploadSearchDocument(t, handler, issueAbove, "above-notes.md",
 		"# Notes\n\nThe "+word+" rollout checklist for crews.\n")
 
+	// issueAuthor is a hit's owner by alice, whose own plan is written by bob: an author= filter the
+	// plan passes but the issue does not must still leave the issue out (M1, the added issue meets
+	// the search's own narrowing). uploadSearchDocument uploads as alice; this one is bob's.
+	issueAuthor := createSearchIssue(t, handler, "PLACE", "Falcon ledger upkeep", "Routine notes.")
+	bobPlan := multipartRequest(t, handler, "/api/v1/issues/"+issueAuthor+"/artifacts",
+		map[string]string{"name": "bob-plan.md"}, "body.md", "text/markdown",
+		[]byte("# Ledger\n\nThe "+word+" ledger rollout for the north.\n"), "bob")
+	if bobPlan.Code != 201 {
+		t.Fatalf("upload bob's plan: status=%d body=%.200s", bobPlan.Code, bobPlan.Body.String())
+	}
+	bobPlanID := decodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, bobPlan).Artifact.ID
+
+	processAllPending(t, database, embedder)
+
 	for _, mode := range []string{"true", "false"} {
 		t.Run("keywords_only="+mode, func(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
 			results := body.Results
+
+			// The full statement must not degrade to the keyword path: the fused meaning statement
+			// (searchBM25MeaningPage) is the one RE9 must also hold.
+			if mode == "false" && body.Degraded != "" {
+				t.Fatalf("keywords_only=false answered degraded=%q; want the full fused statement, not a keyword fallback", body.Degraded)
+			}
+			// An issue hit names no block of its own, even when it shows a document's passage.
+			for _, r := range results {
+				if r.Kind == "issue" && r.BlockID != nil {
+					t.Errorf("issue %s carries block_id %q; want none on an issue hit", r.ID, *r.BlockID)
+				}
+			}
 
 			issuePlace := func(key string) int {
 				return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == key })
@@ -115,13 +153,53 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				t.Errorf("keywords_only=%s: issue %s snippet %q; want its plan document's passage (holding \"checklist\")", mode, issueAbove, hit.Snippet)
 			}
 
+			// With no narrowing, the owner-by-alice of a bob-written plan is added above it too.
+			if issuePlace(issueAuthor) < 0 || docPlace(issueAuthor) < 0 {
+				t.Errorf("keywords_only=%s: issue %s at %d and its plan at %d; want the unfiltered search to add it above its plan\n%s",
+					mode, issueAuthor, issuePlace(issueAuthor), docPlace(issueAuthor), dumpPlacement(results))
+			}
+
 			// A sanity check that the fixture ids resolve so the slices.Index lookups mean
-			// something: the two plan documents are distinct rows.
-			if planAdded.ID == planAbove.ID {
-				t.Fatalf("the two plan documents share an id %s; the fixture is wrong", planAdded.ID)
+			// something: the plan documents are distinct rows.
+			if planAdded.ID == planAbove.ID || planAdded.ID == bobPlanID {
+				t.Fatalf("the plan documents share ids (%s, %s, %s); the fixture is wrong", planAdded.ID, planAbove.ID, bobPlanID)
 			}
 		})
 	}
+
+	// M1(a): an author= filter the issue's own created_by fails leaves the issue out, though its
+	// own document, by that author, is a hit. The plan bob wrote is answered; the issue alice owns
+	// is not added, because the added issue must meet the search's own author narrowing.
+	t.Run("author filter excludes an added issue", func(t *testing.T) {
+		body := searchResponse(t, handler, url.Values{"q": {word}, "author": {"bob"}}.Encode())
+		if slices.IndexFunc(body.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issueAuthor }) < 0 {
+			t.Fatalf("author=bob did not answer bob's plan on issue %s, so the case decides nothing:\n%s", issueAuthor, dumpPlacement(body.Results))
+		}
+		if at := slices.IndexFunc(body.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == issueAuthor }); at >= 0 {
+			t.Errorf("author=bob added issue %s (owned by alice) at %d; want it left out, the added issue failing the author filter\n%s",
+				issueAuthor, at, dumpPlacement(body.Results))
+		}
+	})
+
+	// M1(b): a query that writes conditions - here a phrase - adds no issue at all, since whether
+	// the issue's own text meets the conditions cannot be answered without reading its row, a read
+	// past main's (dispatch://INFRA-4896/spec#b-r10-cost). The plans that hold the phrase are
+	// answered; no issue is.
+	t.Run("a condition query adds no issue", func(t *testing.T) {
+		body := searchResponse(t, handler, url.Values{"q": {`"` + word + ` rollout"`}}.Encode())
+		docs := 0
+		for _, r := range body.Results {
+			if r.Kind == "document" {
+				docs++
+			}
+			if r.Kind == "issue" {
+				t.Errorf("the phrase query answered issue %s; a query that writes conditions adds no issue\n%s", r.ID, dumpPlacement(body.Results))
+			}
+		}
+		if docs == 0 {
+			t.Fatalf("the phrase %q answered no document, so the case decides nothing:\n%s", word+" rollout", dumpPlacement(body.Results))
+		}
+	})
 }
 
 // dumpPlacement renders a search page as one "rank kind id snippet" line each, for a failure to
@@ -134,20 +212,8 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 			snippet = snippet[:60]
 		}
 		b.WriteString("  ")
-		b.WriteString(strings.TrimSpace(strings.Join([]string{itoa(i), r.Kind, r.ID, "owner=" + r.Owner.Key, snippet}, " ")))
+		b.WriteString(strings.Join([]string{strconv.Itoa(i), r.Kind, r.ID, "owner=" + r.Owner.Key, snippet}, " "))
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }

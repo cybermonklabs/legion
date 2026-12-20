@@ -700,7 +700,7 @@ func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	}
 }
 
-// An issue stands above a matching document of its own (searchBM25FusedSQL):
+// An issue stands above a matching document of its own (searchBM25Fused):
 // the issue's text holds its spec's, so both match, and BM25 alone ranks the shorter spec document
 // above the issue. The comment, which holds the word in four words, keeps its place above both.
 func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
@@ -930,97 +930,126 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 // what main's did: it ranks by BM25 and reciprocal rank fusion where main
 // weighed ts_rank_cd and the cosine onto one scale, so the order and the score of its rows are its
 // own and are not compared, and it counts at most searchTotalCap matches. added is how many issues
-// RE9 adds above their own documents in got's reachable set (re9AddedIssues): main predates RE9,
-// so got's total and reachable stand exactly that many above main's. What is held:
+// RE9 adds above their own documents in got's whole reachable set (re9AddedIssues). What is held:
 //
-//   - every hit got answers is of a kind the search asks for, and matches the query: the item's
-//     search vector holds a lexeme of one of the words it ranks by, or, for a query of conditions
-//     alone, meets the conditions, and meets every condition the query writes (readSearchEngine).
-//     An issue RE9 adds above its own document (dispatch://INFRA-5540/spec#b-re9-placement) is the
-//     one exception, since it is added for its document's match and not its own: an issue item
-//     that owns a document matching the query is accepted whether or not the issue itself matches,
-//     wherever that document falls, since the issue sits directly above it in the whole fused
-//     order and the document can be the first row of the next page;
-//   - the total is main's plus added, where main's is within the cap, and the cap plus added where
-//     main's is past it: the same filters and kinds narrow the matches both count, and RE9 adds the
-//     same issues above their documents;
-//   - where both answers end on this page, the page holds main's hits, as a set. This is checked
-//     only where RE9 adds nothing, since an added issue is a page row main's answer has not.
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added int64) {
+//   - every hit got answers is of a kind the search asks for, and matches the query, and no item
+//     repeats: the item's search vector holds a lexeme of one of the words it ranks by, or, for a
+//     query of conditions alone, meets the conditions, and meets every condition the query writes
+//     (readSearchEngine). An issue RE9 adds above its own document
+//     (dispatch://INFRA-5540/spec#b-re9-placement) is the one exception, since it is added for its
+//     document's match and not its own: an issue item that owns a document matching the query is
+//     accepted whether or not the issue itself matches, wherever that document falls;
+//   - the total is main's within the cap, and the cap where main's is past it: RE9 adds no item to
+//     the count, only to reachable (searchBM25Totals), so an added issue counts in reachable as an
+//     issue named by key does, and total keeps its meaning;
+//   - reachable is main's plus the issues RE9 adds, where reachableComparable says it is main's to
+//     compare (the keyword statement); a meaning statement of the present finds fewer by its
+//     own-window legs than main's full arms, so its reachable is its own, as before RE9;
+//   - where both answers end on this page, the page less the issues RE9 adds holds main's hits, as
+//     a set, and each added issue on the page sits directly above one of its own documents, unless
+//     that document is the first row of the next page.
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added int64, reachableComparable bool) {
 	t.Helper()
+	seen := make(map[string]bool, len(got.items))
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
 		at := slices.Index(searchIndexedKinds[:], kind)
 		if at < 0 || parameters.kinds&(1<<at) != 0 {
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
+		if seen[item] {
+			t.Errorf("the page holds %s twice", item)
+		}
+		seen[item] = true
 	}
 	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
+	addedOnPage := re9AddedAmong(t, ctx, database, got.items, engine)
+	onPage := make(map[string]bool, len(addedOnPage))
+	for _, item := range addedOnPage {
+		onPage[item] = true
+	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
-		with items as (select unnest($1::text[]) as item),
-		     re9 as (select 'issue/' || a.issue_key as item
-		               from artifacts a
-		               join search_items s on s.kind = 'document' and s.id = a.id::text
-		              where a.kind = 'doc' and a.issue_key is not null
-		                and `+searchPresentMatches("s", "$2", "$3")+`)
+		with items as (select unnest($1::text[]) as item)
 		select coalesce(array_agg(i.item order by i.item), '{}')
 		  from items i
-		 where i.item not in (select item from re9)
+		 where i.item <> all($4::text[])
 		   and not exists (
 		       select from search_items s
 		        where s.kind || '/' || s.id = i.item
 		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
-		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
+		got.items, engine.ranked, engine.conditions, addedOnPage).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
 		t.Errorf("the page holds %v, which match no word of %q nor its conditions and own no matching document (RE9)", unmatched, parameters.text)
 	}
 	switch {
-	case want.total <= searchTotalCap && got.total != want.total+added:
-		t.Errorf("total = %d, want main's %d plus %d issues RE9 adds: the same filters and kinds narrow the matches both count", got.total, want.total, added)
-	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total+added):
-		t.Errorf("total = %d, want the cap of %d matches plus %d issues RE9 adds, and at most main's %d plus those", got.total, searchTotalCap, added, want.total)
+	case want.total <= searchTotalCap && got.total != want.total:
+		t.Errorf("total = %d, want main's %d: RE9 adds no item to the count, only to reachable", got.total, want.total)
+	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total):
+		t.Errorf("total = %d, want the cap of %d matches and at most main's %d; RE9 adds no item to the count", got.total, searchTotalCap, want.total)
+	}
+	// reachable grows by exactly the issues RE9 adds, where it is main's to compare: the keyword
+	// statement counts the same hits main does. A meaning statement of the present finds comments
+	// and documents by their own windows where main's read every window of the kind
+	// (searchOwnWindowLegs), so its reachable is its own and no count of main's, as it was before
+	// RE9; reachableComparable is false for it, and the added count is still held by the keyword
+	// statement of the same search and by the adjacency and page checks below.
+	if reachableComparable && got.reachable != want.reachable+added {
+		t.Errorf("reachable = %d, want main's %d plus the %d issues RE9 adds above their own documents", got.reachable, want.reachable, added)
 	}
 	end := int64(parameters.offset + parameters.limit)
-	if added == 0 && got.reachable <= end && want.reachable <= end {
-		gotItems, wantItems := slices.Sorted(slices.Values(got.items)), slices.Sorted(slices.Values(want.items))
+	if got.reachable-added <= end && want.reachable <= end {
+		gotItems := make([]string, 0, len(got.items))
+		for _, item := range got.items {
+			if !onPage[item] {
+				gotItems = append(gotItems, item)
+			}
+		}
+		slices.Sort(gotItems)
+		wantItems := slices.Sorted(slices.Values(want.items))
 		if !slices.Equal(gotItems, wantItems) {
-			t.Errorf("the page holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+			t.Errorf("the page less its RE9 additions holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+		}
+	}
+	// Each issue RE9 adds that is not the page's last row sits directly above one of its own
+	// documents (re9DocumentOwners reads which issue each page document belongs to).
+	owners := re9DocumentOwners(t, ctx, database, got.items)
+	for index, item := range got.items {
+		if !onPage[item] || index == len(got.items)-1 {
+			continue
+		}
+		next := got.items[index+1]
+		key := strings.TrimPrefix(item, "issue/")
+		if kind, id, _ := strings.Cut(next, "/"); kind != "document" || owners[id] != key {
+			t.Errorf("RE9 added %s at %d, but the row below it is %s, not one of the issue's own documents:\n%s", item, index, next, strings.Join(got.rows, "\n"))
 		}
 	}
 }
 
 // searchPresentMatches is the predicate that a search_items row alias matches the words a search of
 // the present ranks by (words, as searchBM25Matches tests it), or, for a query whose words hold no
-// lexeme, the conditions it writes (must). It is the test requirePresentAnswer and re9AddedIssues
+// lexeme, the conditions it writes (must). It is the test requirePresentAnswer and re9AddedAmong
 // read a hit by, so both read a hit as the statement itself does.
 func searchPresentMatches(alias, words, must string) string {
 	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
 }
 
-// re9AddedIssues is how many issues RE9 adds above their own documents in reachable, a search of
-// the present's whole reachable set as "kind/id" (dispatch://INFRA-5540/spec#b-re9-placement): the
-// issue items among them that own a document matching the query and are not themselves matches. A
-// caller counts them over its build's reachable set to hold total and reachable to main's plus
-// this many (requirePresentAnswer). Reading each item by the statement's own match test
-// (searchPresentMatches) makes a bogus issue row no document owns count for nothing, so a wrong
-// count still fails the totals.
-func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable []string, queryText string) int64 {
+// re9AddedAmong is the issue items among items that RE9 adds above their own documents
+// (dispatch://INFRA-5540/spec#b-re9-placement): an issue that owns a document matching the query
+// and is not itself a match. Reading each by the statement's own match test (searchPresentMatches)
+// makes a bogus issue row no document owns count for nothing, so a wrong set still fails the checks.
+func re9AddedAmong(t *testing.T, ctx context.Context, database *store.Store, items []string, engine searchEngine) []string {
 	t.Helper()
-	engine, err := readSearchEngine(ctx, database.Pool, queryText)
-	if err != nil {
-		t.Fatalf("read the query: %v", err)
-	}
-	var count int64
+	var added []string
 	if err := database.Pool.QueryRow(ctx, `
 		with items as (select unnest($1::text[]) as item)
-		select count(*)
+		select coalesce(array_agg(i.item order by i.item), '{}')
 		  from items i
 		 where i.item like 'issue/%'
 		   and exists (select 1 from artifacts a
@@ -1031,10 +1060,50 @@ func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, re
 		   and not exists (select from search_items s
 		                    where s.kind || '/' || s.id = i.item
 		                      and `+searchPresentMatches("s", "$2", "$3")+`)`,
-		reachable, engine.ranked, engine.conditions).Scan(&count); err != nil {
-		t.Fatalf("count the issues RE9 adds to the reachable set: %v", err)
+		items, engine.ranked, engine.conditions).Scan(&added); err != nil {
+		t.Fatalf("read which issues of %v RE9 adds: %v", items, err)
 	}
-	return count
+	return added
+}
+
+// re9DocumentOwners maps each document item of items ("document/<artifact id>") to its issue's
+// key, for the adjacency check (requirePresentAnswer); a project document, which no issue owns, is
+// left out.
+func re9DocumentOwners(t *testing.T, ctx context.Context, database *store.Store, items []string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, a.issue_key
+		  from artifacts a
+		  join unnest($1::text[]) as x(item) on x.item = 'document/' || a.id::text
+		 where a.kind = 'doc' and a.issue_key is not null`, items)
+	if err != nil {
+		t.Fatalf("read the owners of the page's documents: %v", err)
+	}
+	defer rows.Close()
+	owners := map[string]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			t.Fatalf("scan a document owner: %v", err)
+		}
+		owners[id] = key
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the document owners: %v", err)
+	}
+	return owners
+}
+
+// re9AddedIssues is how many issues RE9 adds above their own documents in a search of the present's
+// whole reachable set (re9AddedAmong): a caller counts them over its build's reachable set to hold
+// reachable to main's plus this many (requirePresentAnswer).
+func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable []string, queryText string) int64 {
+	t.Helper()
+	engine, err := readSearchEngine(ctx, database.Pool, queryText)
+	if err != nil {
+		t.Fatalf("read the query: %v", err)
+	}
+	return int64(len(re9AddedAmong(t, ctx, database, reachable, engine)))
 }
 
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement on database, and

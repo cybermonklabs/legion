@@ -3032,16 +3032,16 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
 								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, page, got, want, added)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
 									if project != every {
 										matches /= 2
 									}
-									if counted := min(matches, searchTotalCap) + added; got.total != counted {
-										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d, plus %d issues RE9 adds",
-											got.total, counted, matches, kind.word, searchTotalCap, added)
+									if counted := min(matches, searchTotalCap); got.total != counted {
+										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d; RE9 adds no item to the count",
+											got.total, counted, matches, kind.word, searchTotalCap)
 									}
 								case totalNone:
 									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
