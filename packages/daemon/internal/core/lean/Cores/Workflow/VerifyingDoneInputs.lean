@@ -45,9 +45,10 @@ and the done-attester rerun's rule, read without its guard, holds of no task) ar
 `EventOK` and `VerifyingAllFinished` on the states before and after:
 - `pull_repass_breaks`: x's own pull request event moves x, passed, on again at its row's commit, which is not its
   passed head; the event does not settle, so a done attester of x stands stale while `m` verifies.
-- `merge_beside_running`: a person's merge taken beside a running input of a stale done attester. The adapter keeps the
-  issue verifying only where every other task is done or passed (`VerifyingAllFinished`), so this one is excluded on the
-  state after the take, not on the state before.
+- `merge_beside_running`: a person's merge taken beside a running input of a stale done attester; `VerifyingAllFinished`
+  fails on the state after the take. VerifyReturns holds such a running task for the verifying (`waitVerifying`), and
+  the loader keeps the verifying beside it, so this state is reachable and the stale attester's rerun waits for the
+  verifying's end (the owner's wait 1).
 - `pull_then_merge`, `fact_pull_then_merge`: in one fact, x's own pull request event passes x at a new head (no settle),
   then a person's merge is taken; the close's settle then skips the stale attester's rerun.
 
@@ -72,16 +73,18 @@ def VerifyingDoneInputs (s : State) : Prop :=
 
 instance (s : State) : Decidable (VerifyingDoneInputs s) := by unfold VerifyingDoneInputs; infer_instance
 
-/-- While a task verifies, no task runs: backed by the adapter round trip (Go's `ownStateAfter` keeps the issue
-verifying only where every task is done, passed or left, `workflow/line.go:419-422, 592-603`, and the loader then reads
-the merger as `TaskDone`, `corerun/workflowcore/line.go:211-217`), Go test pending: retro_passed_verify_test.go subtest. -/
+/-- While a task verifies, no task runs. Not an invariant of the copy after VerifyReturns: a running task that waits
+for its attestation is held beside the verifying (`waitVerifying`, `holdable`). It is a hypothesis of `inputDone_kept`,
+which `verifyingStill_step_verifying` derives from `VerifyingStill` (every other task finished), and it names the
+counterexamples' states. -/
 def NoRunWhileVerifying (s : State) : Prop :=
   ∀ v ∈ s.tasks, v.state = TaskVerifying → ∀ u ∈ s.tasks, u.state ≠ TaskRunning
 
 instance (s : State) : Decidable (NoRunWhileVerifying s) := by unfold NoRunWhileVerifying; infer_instance
 
-/-- While a task verifies, every other task is done or passed: the issue a loader reads verifying (the loader reads a
-task the issue left as `TaskDone`, `corerun/workflowcore/line.go`, `state`). -/
+/-- While a task verifies, every other task is done or passed. Not an invariant of the copy after VerifyReturns, which
+holds a running task beside the verifying (`waitVerifying`) and whose loader keeps that verifying. Stated only to name the
+counterexamples' states; no theorem takes it as a premise. -/
 def VerifyingAllFinished (s : State) : Prop :=
   ∀ v ∈ s.tasks, v.state = TaskVerifying → ∀ u ∈ s.tasks, u.id ≠ v.id → u.state = TaskDone ∨ u.state = TaskPassed
 
@@ -1052,8 +1055,8 @@ theorem cx4_merge : EngineWrite cx4 mid4 [("m", 2)] [] := by
   have h := mergedPull_write cx4 (by unfold GitHubWrite; decide +kernel)
   rwa [show mergeTakes cx4 (mergedTasks cx4) = [("m", 2)] by decide +kernel] at h
 
-/-- A person's merge taken beside the running `z`: `m` verifies, `k` stale. The adapter does not keep that issue
-verifying (`VerifyingAllFinished` fails after the take), so it is excluded on the state after, not before. -/
+/-- A person's merge taken beside the running `z`: `m` verifies, `k` stale; `VerifyingAllFinished` fails after the take.
+VerifyReturns holds `z` beside the verifying, so `k`'s rerun waits for the verifying's end. -/
 theorem merge_beside_running :
     Inv cx4 ∧ VerifyingAttestersFresh cx4 ∧ (settlePassDone { s := cx4, effects := [], «at» := 0 }).s = cx4 ∧
       (settlePassDone { s := cx4, effects := [], «at» := 0 }).effects.length = 0 ∧
