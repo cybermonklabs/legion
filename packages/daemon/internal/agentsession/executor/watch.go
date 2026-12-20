@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
 const (
@@ -63,19 +65,19 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
 	for {
-		rec, err := readRecord(path)
+		rec, err := toolwrap.ReadRecord(path)
 		if err != nil || rec == nil {
 			return err
 		}
 		out.epoch = rec.Epoch
-		if rec.State == StateExited {
+		if rec.State == toolwrap.StateExited {
 			return out.finish(rec)
 		}
 		if err := out.pump(false); err != nil {
 			return err
 		}
-		supervised := alive(rec.Supervisor, rec.SupervisorStart)
-		if !supervised && !alive(rec.PID, rec.Start) {
+		supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
+		if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
 			s := e.session(sid)
 			err := e.markLost(sid, call)
 			s.mu.Unlock()
@@ -84,7 +86,7 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 			}
 			continue
 		}
-		if !supervised && rec.State == StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
+		if !supervised && rec.State == toolwrap.StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
 			if err := e.endPastDeadline(sid, call); err != nil {
 				return err
 			}
@@ -106,15 +108,15 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	s := e.session(sid)
 	defer s.mu.Unlock()
 	path := recordPath(e.cfg.Dir, sid, call)
-	rec, err := readRecord(path)
-	if err != nil || rec == nil || rec.State != StateRunning || alive(rec.Supervisor, rec.SupervisorStart) {
+	rec, err := toolwrap.ReadRecord(path)
+	if err != nil || rec == nil || rec.State != toolwrap.StateRunning || toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 		return err
 	}
-	if start, ok := startTime(rec.PID); !ok || start == rec.Start {
-		stopGroup(rec.PGID, e.cfg.Grace, killBound)
+	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
+		toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
 	}
-	rec.State, rec.Ended = StateExited, EndedTimeout
-	return writeRecord(path, rec)
+	rec.State, rec.Ended = toolwrap.StateExited, toolwrap.EndedTimeout
+	return toolwrap.WriteRecord(path, rec)
 }
 
 // output is a follower's read of one call's output file.
@@ -221,7 +223,7 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 
 // finish appends the rest of the output and the call's result, then deletes the call's record and
 // files: the log holds its bytes and its result now, so the record has nothing left to tell.
-func (o *output) finish(rec *Record) error {
+func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
 	}
@@ -252,6 +254,10 @@ func (o *output) finish(rec *Record) error {
 	}
 	s := o.e.session(o.sid)
 	defer s.mu.Unlock()
+	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
+	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
+		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
+	}
 	o.e.removeCall(o.sid, o.call)
 	return nil
 }
@@ -304,15 +310,15 @@ const NotStartedText = "the tool did not run: its executor ended before it relea
 
 // ending is the result status of an exited call and, for any status but ok, the line that tells
 // the model why.
-func ending(rec *Record) (event.ResultStatus, string) {
+func ending(rec *toolwrap.Record) (event.ResultStatus, string) {
 	switch rec.Ended {
-	case EndedCancelled:
+	case toolwrap.EndedCancelled:
 		return event.StatusCancelled, "cancelled"
-	case EndedTimeout:
+	case toolwrap.EndedTimeout:
 		return event.StatusTimeout, "timed out"
-	case EndedLost:
+	case toolwrap.EndedLost:
 		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
-	case EndedNotStarted:
+	case toolwrap.EndedNotStarted:
 		return event.StatusError, NotStartedText
 	}
 	switch {
