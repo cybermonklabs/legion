@@ -436,6 +436,23 @@ theorem KeepsMain.recordDefect {a x : Stepping} {t failed : Task} {role head sum
   unfold Workflow.recordDefect
   first | exact KeepsMain.emit h | (split; exact KeepsMain.emit h)
 
+/-- A tell once (`tellOnce`): its told record and a role message, no task written. -/
+theorem KeepsMain.tellOnce {a x : Stepping} {t : Task} {kind : String} {entry : Int64}
+    {pull head claim role body : String} (h : KeepsMain a x) :
+    KeepsMain a (Workflow.tellOnce x t kind entry pull head claim role body) := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · split
+    · exact KeepsMain.emit (KeepsMain.mk h rfl)
+    · exact KeepsMain.mk h rfl
+
+theorem KeepsMain.tellFailStands {a x : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : KeepsMain a x) : KeepsMain a (Workflow.tellFailStands x t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact KeepsMain.tellOnce h
+
 theorem KeepsMain.spend {a x : Stepping} {r : Report} (h : KeepsMain a x) : KeepsMain a (spend x r) :=
   KeepsMain.mk h rfl
 
@@ -1298,7 +1315,7 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
          returnAttested_false (by simpa using ‹¬ (Workflow.returnAttested x ti c).1 = true›)
        have hon := ‹onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = true›
        rw [he] at hon
-       rw [DoneOnly.recordDefect_tasks, he]
+       rw [DoneOnly.tellFailStands_tasks, DoneOnly.recordDefect_tasks, he]
        first | exact (hmv hon).1 | exact (hmv hon).2)
 
 theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
