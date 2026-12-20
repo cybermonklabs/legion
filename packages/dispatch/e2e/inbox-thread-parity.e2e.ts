@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { shortSessionId } from "@legion/contracts";
-import type { Route } from "@playwright/test";
+import type { Locator, Route } from "@playwright/test";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame } from "../web/src/api/types";
@@ -1180,11 +1180,12 @@ for (const { shape, kind, legacy } of OWN_SEND_SHAPES) {
 }
 
 /** Records, from the page's first script on, each Element Timing entry the page receives, with
- *  the page clock's time at its arrival, and each read mark the page sends (a `PUT` to one of
- *  `paths`), with the time on the browser's own clock and on the page's: the page's clock, which
- *  the row spends, times the mark's dwell, and the browser's times every paint. A text block of
- *  the reading pane put in with no `elementtiming`, as the base builds them, is given one before
- *  its first paint, so either build's paints are read alike. */
+ *  the page clock's time at its arrival, each read mark the page sends (a `PUT` to one of
+ *  `paths`), with the time on the browser's own clock and on the page's, and each element the
+ *  dwell's own observer reports, with whether three-quarters of it was in view: the page's clock,
+ *  which the row spends, times the mark's dwell, and the browser's times every paint. A text block
+ *  of the reading pane put in with no `elementtiming`, as the base builds them, is given one
+ *  before its first paint, so either build's paints are read alike. */
 async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<void> {
   await page.addInitScript((paths) => {
     const clock = Reflect.get(window, "__pwClock") as
@@ -1198,7 +1199,35 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
       arrived: number;
     }[] = [];
     const marks: { browser: number; page: number }[] = [];
-    Reflect.set(window, "__dwellPaints", { marks, paints });
+    const reports: { target: Element; inView: boolean }[] = [];
+    Reflect.set(window, "__dwellPaints", { marks, paints, reports });
+    // The dwell's observer is the one `useDwell` builds with its 21 shares, at both builds. Only
+    // its first test of three-quarters in view is read: the seeded replies are shorter than the
+    // pane, so it is the one that holds.
+    const Native = window.IntersectionObserver;
+    class Watched extends Native {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        const shares = options?.threshold;
+        const dwell = Array.isArray(shares) && shares.length === 21 && shares.includes(0.75);
+        super(
+          dwell
+            ? (entries, observer) => {
+                for (const entry of entries) {
+                  reports.push({
+                    target: entry.target,
+                    inView:
+                      entry.isIntersecting &&
+                      entry.intersectionRect.height >= 0.75 * entry.boundingClientRect.height,
+                  });
+                }
+                callback(entries, observer);
+              }
+            : callback,
+          options
+        );
+      }
+    }
+    window.IntersectionObserver = Watched;
     type ElementEntry = PerformanceEntry & {
       element: Element | null;
       intersectionRect: DOMRectReadOnly;
@@ -1243,8 +1272,8 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
 }
 
 /** Waits two frames the browser draws, through its own `requestAnimationFrame`, which the page's
- *  clock keeps in `__pwClock.builtins`: by then the dwell's observer has reported what the first
- *  of them showed. */
+ *  clock keeps in `__pwClock.builtins`. The dwell's observer usually reports in them, but it need
+ *  not: a step timed from its report waits for that report (`reportedInView`). */
 function browserFrames(page: Page): Promise<void> {
   return page.evaluate(() => {
     const clock = Reflect.get(window, "__pwClock") as
@@ -1255,6 +1284,39 @@ function browserFrames(page: Page): Promise<void> {
     frame(() => frame(() => done.resolve()));
     return done.promise;
   });
+}
+
+/** How many reports the dwell's observer has made so far (`watchDwellPaints`). */
+function dwellReports(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (Reflect.get(window, "__dwellPaints") as { reports: unknown[] }).reports.length
+  );
+}
+
+/** Waits for a report of the dwell's observer after the first `since` that has `turn`, or an
+ *  element of it, three-quarters in view: the dwell's timer starts at that report, so an exposure
+ *  timed against the dwell is spent from it, not from the frames after the reply was shown. */
+async function reportedInView(turn: Locator, since: number): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        turn.evaluate((turn, since) => {
+          const { reports } = Reflect.get(window, "__dwellPaints") as {
+            reports: { target: Element; inView: boolean }[];
+          };
+          return reports
+            .slice(since)
+            .some(
+              ({ target, inView }) =>
+                inView && (target === turn || turn.contains(target) || target.contains(turn))
+            );
+        }, since),
+      {
+        message: "cannot decide: the dwell's observer never reported the newest reply in view",
+        timeout: 10_000,
+      }
+    )
+    .toBe(true);
 }
 
 /** Spends `ms` of the page's clock, which runs the dwell's timer, then makes one round trip, which
@@ -1340,8 +1402,13 @@ for (const kind of [
         // view: a scroll after it would move the reply in with no entry of it.
         if (visible) turn.scrollIntoView({ block: "nearest" });
       }, visible);
+    // An open ask or a decision waits on its reader and is never watched (below), so its
+    // observer reports nothing to wait for.
+    const marksNothing = kind === "open-ask" || kind === "decision";
+    const before = await dwellReports(page);
     await expose(true);
     await browserFrames(page);
+    if (!marksNothing) await reportedInView(newest, before);
     // A third of the dwell is too short to mark: a mark sent by its end would be early.
     await spendDwell(page, Math.floor(DWELL_MS / 3));
     const short = structuredClone(marks);
@@ -1354,7 +1421,6 @@ for (const kind of [
     expect(hidden).toEqual([]);
     await expose(true);
     await browserFrames(page);
-    const marksNothing = kind === "open-ask" || kind === "decision";
     if (!marksNothing) {
       // The dwell's timer is armed only once its observer has reported the reply, so the jump
       // repeats until the mark is sent.
