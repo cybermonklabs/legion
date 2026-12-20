@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] report step",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
     "references to other records",
   ],
   [
@@ -41,7 +41,7 @@ const BODY = exclusions(
     "existing text and positions used to address a passage",
   ],
   [
-    "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program read_head repo repos.[] screenshots.[] source_head start_commit url",
+    "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] screenshots.[] start_commit url",
     "references to code, deployments or attachments",
   ],
   [
@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] verdict visibility",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -66,7 +66,7 @@ const BODY = exclusions(
     "filters and personal read state",
   ],
   [
-    "answers.[].model design_gates.[].artifact_id experiment fix_check gates.[].artifact_id model set_model task tasks.[].attesters.[].task tasks.[].id tasks.[].needs.[] tasks.[].steps.[] variant",
+    "answers.[].model design_gates.[].artifact_id experiment fix_check gates.[].artifact_id model set_model task tasks.[].id tasks.[].needs.[] tasks.[].steps.[] variant",
     "model, check, task and experiment identifiers or settings",
   ],
   [
@@ -114,6 +114,30 @@ const SCOPED_BODY = [
     fields: exclusions([
       "profile",
       "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+    ]),
+    fields: exclusions(
+      [
+        "step report",
+        "the attesting run's step record id and its handoff id, references to other records",
+      ],
+      ["source_head read_head", "commit ids, references to code"],
+      ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/plans/{id}"],
+      ["PUT", "/api/v2/issues/{key}/plans/{id}"],
+    ]),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
     ]),
   },
   {
