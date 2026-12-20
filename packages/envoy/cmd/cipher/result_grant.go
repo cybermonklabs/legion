@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -33,11 +32,12 @@ import (
 // holds the run's results token and the key it is bound to. This process holds neither: the DPoP
 // key it proves the trade with is made here, in memory, never written, and dies with the exec.
 //
-// Nothing runs when the trade is refused, when the placeholder answered is not of the form the
-// broker mints a result grant's in, when DISPATCH_URL names a host the grant does not bind or
-// is not https on port 443 - the command's writes would go around the proxy with the placeholder in
-// them - or when the airlock release cannot be prepared. In a GitHub job the placeholder, which is the proxy's
-// password and which a proxy's error can quote, is masked in the job's log first.
+// Nothing runs when the trade is refused, when the client refuses the placeholder answered as not
+// of the form the broker mints a result grant's in (cipherclient.ErrPlaceholderForm), when
+// DISPATCH_URL names a host the grant does not bind or is not https on port 443 - the command's
+// writes would go around the proxy with the placeholder in them - or when the airlock release
+// cannot be prepared. In a GitHub job the placeholder, which is the proxy's password and which a
+// proxy's error can quote, is masked in the job's log first.
 func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	sep := -1
 	for i, arg := range args {
@@ -103,15 +103,11 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "agent-secrets result-grant: only a GitHub workflow identity can request results")
 			return exitUsageError
 		}
+		if errors.Is(err, cipherclient.ErrPlaceholderForm) {
+			fmt.Fprintf(stderr, placeholderFormRefusal, err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(subject.cut(err.Error())))
-		return 1
-	}
-	if results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord); !placeholder.Whole(grant.Placeholder, results) {
-		// The placeholder goes on stdout as a workflow command in a GitHub job, and into the
-		// child's environment and its proxy's URL in every run: a line break in it would let the
-		// broker's answer write workflow commands of its own into the job's log.
-		fmt.Fprintf(stderr, "agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
-			results, placeholder.Length)
 		return 1
 	}
 	release := airlockReleaseOf(grant.Release)
@@ -119,8 +115,11 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	dispatchURL := os.Getenv("DISPATCH_URL")
 	host := dispatchHost(dispatchURL)
 	if !proxyrules.HostBound(hosts, host) {
-		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock does not bind (it binds %s), so the command's writes would go around it; nothing was run\n",
-			redact.OneLine(cmp.Or(host, "no host")), strings.Join(hosts, ", "))
+		// No host of the broker's answer goes in this line: it prints before the mask, on stderr,
+		// which a GitHub job's log shows, so such a host could write a workflow command there or
+		// show the placeholder unmasked.
+		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock does not bind, so the command's writes would go around it; nothing was run\n",
+			redact.OneLine(cmp.Or(host, "no host")))
 		return 1
 	}
 	if !throughTheProxy(dispatchURL) {
@@ -183,6 +182,12 @@ var oidcRequestVars = []string{cipherclient.ActionsIDTokenRequestURLVar, cipherc
 // errNotAWorkflowRun is runIdentity's refusal of a token the identity answered under another type
 // than a GitHub workflow run's.
 var errNotAWorkflowRun = errors.New("the identity is no GitHub workflow run")
+
+// placeholderFormRefusal is result-grant's line on stderr for the client's refusal of a
+// placeholder that is not of the form the broker mints a result grant's in
+// (cipherclient.ErrPlaceholderForm), whose text names the form by its public prefix and length and
+// quotes no part of the placeholder.
+const placeholderFormRefusal = "agent-secrets result-grant: %s; nothing was run\n"
 
 // runIdentity is the run's identity as the trade reads it: a workflow run's token and nothing
 // else, and each token it answered kept so that an error this command prints can be cut of it.
