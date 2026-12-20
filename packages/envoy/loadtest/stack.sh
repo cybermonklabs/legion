@@ -991,6 +991,7 @@ fsync = on
 full_page_writes = on
 synchronous_commit = on
 track_commit_timestamp = on
+track_wal_io_timing = on
 logging_collector = on
 log_directory = '$PGDIR/log'
 log_filename = 'postgresql-%Y%m%d-%H%M.log'

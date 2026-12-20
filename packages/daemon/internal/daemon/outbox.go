@@ -4941,6 +4941,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
 		}
+		// An operator's or the controller's stop cut this row's launch short and retired the claim
+		// (supervise.ErrStartStopped). The row's work ends with that stop: retried, it would find the
+		// claim retired and launch it again with fresh budgets (the StateRetired case above), so the
+		// stop would not hold. Before a stop cut a start, it waited for the row's launch, the row
+		// finished, and the stop retired the claim; the row ends the same way here.
+		if errors.Is(brought, supervise.ErrStartStopped) {
+			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return nil
+		}
 		if brought != nil {
 			return brought
 		}

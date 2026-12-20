@@ -39,6 +39,14 @@
 #                 hosts and addresses made placeholders: at the base the priority page's lines, as
 #                 issue-list-base-advances.txt; at the head the forms' lines with first_byte_ms,
 #                 stream_end, status=499 or query_keys, as issue-list-stack.txt.
+#                 Its Job runs on build-nosandbox with its scratch on an emptyDir of the node's local
+#                 SSD (render_mode's disk). After stack.sh setup, disk.txt names the data
+#                 directory's device and pg_test_fsync.txt holds pg_test_fsync on it, and a device
+#                 other than an md array fails the run (disk_reading). Through the step, a 1 s
+#                 sampler of the backends that hold or wait for PostgreSQL's NOTIFY commit lock
+#                 writes notify-lock.tsv and pg_stat_io's WAL rows every 15 s write wal-io.tsv (stack.sh
+#                 turns track_wal_io_timing on), and report.md's last section counts both over the
+#                 window beside the disk (disk_report).
 #   heap-only     c-heap-only. load's setup, seed and step at ISSUE_LIST_SIDE's commit (the same Job
 #                 shape, mix, sessions, writes and warm-up) with a 10-minute window, no EXPLAIN of
 #                 the forms and no judge, and with LOADTEST_STATS_SNAPSHOT=1: run-step.sh vacuums and
@@ -157,7 +165,10 @@
 #                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), with
 #                 the all-visible share after the updates and at the window's start and end, and
 #                 the autovacuum runs on issues from the first reading to the window's start and
-#                 in the window. Then the totals after
+#                 in the window. Visibility recovery is judged separately from latency: at least
+#                 one autovacuum must complete after the dirty reading and at least 90% of issues'
+#                 pages must be all-visible at window start. No manual vacuum follows the dirty
+#                 reading. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -195,8 +206,12 @@
 #                 totals must differ on each form whose count is above 1,000; and with
 #                 ISSUE_LIST_BASE_COMMIT a scratch commit of the head without the migration that
 #                 sets the autovacuum settings of issues, pushed and never merged, no autovacuum
-#                 may run on issues, at least 50% of its heap pages stay not all-visible through
-#                 the window, and GET /api/v2/issues's plain form must fail the read limits.
+#                 completes before the window and at least 50% of its pages remain not all-visible,
+#                 so it fails visibility recovery. Report both builds' three visibility readings,
+#                 autovacuum counts and plain-list latency percentiles. This control need not fail
+#                 latency; the head keeps every latency limit.
+#                 Its Job, its disk reading, its two samplers and its report's last section are
+#                 load's (build-nosandbox, local SSD, disk_reading, disk_report).
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -321,7 +336,8 @@
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
-#   ISSUE_LIST_WORK         default /scratch, the build scratch claim
+#   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load and v2-tenfold an
+#                           emptyDir of the node's local SSD (render_mode's disk)
 #   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
 #                           is 2h, and 3h20m for v1-same, which one pod's run fits under, inside
 #                           its deadline; set, it is every mode's
@@ -406,15 +422,26 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 # ---- render: the submitter's side ---------------------------------------------------------------
 
 # render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with, and timed, true for a mode whose runs are timed in c-limits' shape (load, heap-only,
-# v2-explain and v2-tenfold), whose Job render gives a guaranteed CPU and no gVisor. A number no
-# run of its kind has measured is [placeholder], with the figures it was estimated from; a measured
-# number is [measured], with the run it was read from (references/sizing.md).
+# with, timed, true for a mode whose runs are timed in c-limits' shape (load, heap-only,
+# v2-explain and v2-tenfold), whose Job render gives a guaranteed CPU and no gVisor, and disk,
+# local-ssd for a mode whose scratch render puts on an emptyDir of the node's local SSD (load and
+# v2-tenfold), else claim, the manifest's build-scratch claim. A number no run of its kind has
+# measured is [placeholder], with the figures it was estimated from; a measured number is
+# [measured], with the run it was read from (references/sizing.md).
 render_mode() {
+  disk=claim
   case $1 in
     load)
-      # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
-      # its whole run (references/sizing.md, "Which class").
+      # class: build-nosandbox, the on-demand class without gVisor whose machines with local SSD
+      # come first: the run cannot resume, and one rerun from scratch would cost its whole run
+      # (references/sizing.md, "Which class").
+      # disk: local-ssd, a disk no slower than production's SSD persistent disk. Each event write's
+      # commit holds PostgreSQL's NOTIFY commit lock through its WAL flush, so the flush's time sets
+      # every writer's: [measured] pg_test_fsync's one 8 kB fdatasync took 504 and 546 us on the
+      # build-scratch claim and 30 us on a local SSD emptyDir, and pgbench -c 20 of a row insert and
+      # a pg_notify in one transaction committed 1,559 and 23,352 times a second on them
+      # (disk-probe-scratch-1, -scratch-2 and -localssd-1). disk_reading refuses a data directory on
+      # any other device.
       # deadline: [placeholder] about 1 h estimated: the builds (envoy-dispatch, the listener,
       # loadgen, nats-server), the stack's own seed (37 to 50 min on 2 vCPU, loadtest/README.md "The
       # seed"; less on 8) with the issue list's corpus by SQL, the EXPLAIN of each form, the step's
@@ -435,7 +462,7 @@ render_mode() {
       # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections (stack.sh
       # initdb), Dispatch holding the largest listings (the base buffers each whole), the Go builds,
       # and the page cache of the corpus, which, with no gVisor, the kernel can evict.
-      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      class=build-nosandbox disk=local-ssd deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     heap-only)
       # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
@@ -482,8 +509,8 @@ render_mode() {
       class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     v2-tenfold)
-      # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
-      # cost its whole run (references/sizing.md, "Which class").
+      # class and disk: load's, build-nosandbox and local-ssd, for load's reasons: the run cannot
+      # resume, and c-v2-tenfold's commits flush the WAL as c-limits' do.
       # deadline: about 2 h 20 min estimated, from: the setup and start, [measured] 2.3 min in
       # v2-explain-1 (run.txt's start at 10:57:46Z to envoy-dispatch.json at 11:00:05Z); the seed,
       # [measured] 4,095 s in v2-explain-1 (seed.meta.json's seed_seconds: the Tenfold corpus
@@ -506,7 +533,7 @@ render_mode() {
       # memory: [placeholder] v2-explain's 32 GiB: Postgres's 1 GB of shared buffers, the seed's
       # layout of 163,710 issues in loadgen, the step's 1,000 sessions and its pages of 250 issues,
       # whose bodies the pagers read, and the page cache of the corpus.
-      class=default deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
       # class: Spot: the run is cheap to rerun, and one pod of it ends inside the 4 h the Spot
@@ -573,11 +600,17 @@ render_mode() {
 # equal to the limit), the same expression gives the pod template the label theorem.dev/cpu-qos
 # "guaranteed", so the manager's CPU-burst policy keeps that request, and deletes its
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); the other modes keep gVisor. The container's own script names its
-# variables without braces, so the render leaves it alone; a ${NAME} left in the printed Job is
-# refused.
+# (references/timing.md); the other modes keep gVisor. For a mode whose row sets disk=local-ssd
+# (load and v2-tenfold), it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
+# build-scratch claim, and asks 550Gi of ephemeral storage: build-nosandbox takes a machine without
+# local SSD when its local-SSD shapes cannot be had, and such a machine's boot disk holds at most
+# 500 GiB, while a 32-vCPU local-SSD shape holds about 737 GB, on which the kubelet keeps emptyDirs
+# (disk_reading checks it). GKE refuses a node selector on the local-SSD label, the machine type or
+# the family beside a ComputeClass, so the request is what picks the machine. The container's own
+# script names its variables without braces, so the render leaves it alone; a ${NAME} left in the
+# printed Job is refused.
 render() {
-  local mode=${1:-} class deadline cpu_request cpu_limit memory timed session title rendered
+  local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
     printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same and lint-counts\n' "$mode" >&2
     return 2
@@ -618,12 +651,16 @@ render() {
     OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title ISSUE_LIST_MODE=$mode ISSUE_LIST_CLASS=$class \
       ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_TIMED=$timed \
       ISSUE_LIST_CPU_LIMIT=$cpu_limit ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
-      ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} \
+      ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} ISSUE_LIST_DISK=$disk \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
         with(select(strenv(ISSUE_LIST_TIMED) == "true");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
-          del(.spec.template.spec.runtimeClassName))' \
+          del(.spec.template.spec.runtimeClassName)) |
+        with(select(strenv(ISSUE_LIST_DISK) == "local-ssd");
+          (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
+          (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
+           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi")' \
       "$job_dir/issue-list-job.yaml"
   ) || return 2
   # shellcheck disable=SC2016 # yq's regular expression
@@ -1405,6 +1442,7 @@ load_setup() {
   [ "$built" = "$dispatch_commit" ] || fail "stack.sh built Dispatch at '$built', not $dispatch_commit (bin/envoy-dispatch.json)"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
   upload "$out/setup.log" "$out/envoy-dispatch.json"
+  case $mode in load | v2-tenfold) disk_reading ;; esac
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
@@ -1476,14 +1514,17 @@ load_step() {
   # The step: every form of the mix at its rate, the writes at ten times production's, behind the
   # probe, after its own reset of the database from the template.
   step=$LOADTEST_ROOT/runs/issue-lists
+  case $mode in load | v2-tenfold) disk_watch_start ;; esac
   cgroup_reading >"$out/cgroup-start.txt"
   logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
     --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe "${before[@]}" --out "$step" ||
     {
+      disk_watch_stop
       [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
       upload "$out/step.log"
       fail "run-step.sh failed (step.log)"
     }
+  disk_watch_stop
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/step.log" "$out/cgroup-start.txt" "$out/cgroup-end.txt"
   grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
@@ -1496,6 +1537,80 @@ load_step() {
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
   done
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
+}
+
+# disk_reading: load's and v2-tenfold's data volume before the seed, into disk.txt and
+# pg_test_fsync.txt (in the bucket): the stack's data directory, the device and filesystem under
+# it, and pg_test_fsync there. render puts these modes' scratch on an emptyDir of the node's local
+# SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine without local
+# SSD, whose emptyDir is its boot disk, so a data directory on any device but an md array fails
+# here rather than measure a disk slower than production's SSD persistent disk.
+disk_reading() {
+  local pgdata=$LOADTEST_ROOT/pg/data dev
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  {
+    printf 'data directory: %s\n' "$pgdata"
+    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+    df -h "$pgdata" || true
+  } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+    note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$pgdata/../pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+  [[ $dev == /dev/md* ]] ||
+    fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
+}
+
+# disk_watch_start, disk_watch_stop: through load's and v2-tenfold's step, pg_stat_io's WAL rows
+# every 15 s (stack.sh turns track_wal_io_timing on) into wal-io.tsv, and each second every backend
+# that holds or waits for PostgreSQL's NOTIFY commit lock, with its wait event, into
+# notify-lock.tsv. Every event write notifies, and that lock is held through each such commit's WAL
+# flush, so a slow flush stalls every writer behind it (disk_report counts it).
+notify_sampler="" wal_sampler=""
+disk_watch_start() {
+  local notify_sql wal_sql
+  notify_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), l.pid, l.granted,
+  coalesce(a.state, ''), coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
+  coalesce(extract(epoch from now() - a.xact_start)::numeric(10, 3)::text, ''),
+  left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 60)
+  from pg_locks l left join pg_stat_activity a using (pid)
+  where l.locktype = 'object' and l.classid = 'pg_database'::regclass and l.objid = 0"
+  wal_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
+  printf 'at\tpid\tgranted\tstate\twait_event_type\twait_event\txact_s\tquery\n' >"$out/notify-lock.tsv"
+  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
+  (while :; do stack_psql postgres -F $'\t' -c "$notify_sql" >>"$out/notify-lock.tsv" 2>/dev/null || true; sleep 1; done) &
+  notify_sampler=$!
+  (while :; do stack_psql postgres -F $'\t' -c "$wal_sql" >>"$out/wal-io.tsv" 2>/dev/null || true; sleep 15; done) &
+  wal_sampler=$!
+}
+disk_watch_stop() {
+  [ -n "$notify_sampler" ] || return 0
+  kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
+  wait "$notify_sampler" "$wal_sampler" 2>/dev/null || true
+  notify_sampler="" wal_sampler=""
+  upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
+}
+
+# disk_report FROM TO: the report's section of what the commits waited on in the window FROM..TO:
+# the seconds with a NOTIFY commit lock holder and with a waiter, each holder's wait event, the WAL
+# fsyncs with their time, and the data volume with pg_test_fsync's fdatasync on it.
+disk_report() {
+  local from=$1 to=$2 window_s
+  window_s=$(($(date -d "$to" +%s) - $(date -d "$from" +%s)))
+  printf '\n## The WAL and the NOTIFY commit lock in the window\n\n'
+  awk -F'\t' -v from="${from:0:19}" -v to="${to:0:19}" -v window_s="$window_s" 'NR > 1 && substr($1, 1, 19) >= from && substr($1, 1, 19) <= to {
+      s = substr($1, 1, 19); seen[s] = 1; if ($3 == "f") waited[s] = 1; else if ($6 != "") holder[$5 ":" $6]++; else holder["no wait event"]++ }
+    END { n = 0; w = 0; for (s in seen) { n++; if (s in waited) w++ }
+      printf "Seconds of the %d s window with a backend holding the lock: %d; with a backend waiting for it: %d (%.1f%%).\n", window_s, n, w, 100 * w / window_s
+      for (h in holder) printf "Samples of a holder waiting on %s: %d.\n", h, holder[h] }' "$out/notify-lock.tsv"
+  awk -F'\t' -v from="${from:0:19}" -v to="${to:0:19}" 'NR > 1 { t = substr($1, 1, 19); if (t <= from) { first = t } if (t <= to) { last = t }
+      f[t] += $6; ms[t] += $7 }
+    END { if (first == "" || last == "" || f[last] == f[first]) { print "No WAL fsync was counted in the window."; exit }
+      printf "WAL fsyncs from %s to %s: %d, %.1f ms in all, %.3f ms each.\n", first, last, f[last] - f[first], ms[last] - ms[first], (ms[last] - ms[first]) / (f[last] - f[first]) }' "$out/wal-io.tsv"
+  printf '\nThe disk: %s; pg_test_fsync, one 8 kB write: %s.\n' "$(sed -n 2p "$out/disk.txt")" \
+    "$(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
 }
 
 # report_head CHECK WINDOW_NOTE: the first two lines of a run's report: its title, the check CHECK,
@@ -1532,6 +1647,7 @@ run_load() {
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
+    disk_report "$from" "$to"
   } >"$out/report.md"
   upload "$out/report.md"
   printf '\n========== the report ==========\n' >&2
@@ -2064,6 +2180,7 @@ run_v2_tenfold() {
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
+    disk_report "$from" "$to"
     printf '\n## The totals after the window\n\n%s\n\n' "$v2_totals_how"
     cat -- "$out/totals.md"
   } >"$out/report.md"

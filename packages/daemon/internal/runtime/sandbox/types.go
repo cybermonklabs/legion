@@ -499,6 +499,11 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
+	// configured pair's two names are one repository, so a launch keeps a pod still in
+	// workspace-init that fills the other name of its own repository (relaunch). The zero value
+	// compares names without case alone.
+	RepositoryRenames ghrepo.Renames
 	// Paused is the project's pause flag: the id of the open pause and true while the project is
 	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
 	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes

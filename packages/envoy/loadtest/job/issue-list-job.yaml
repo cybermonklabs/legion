@@ -124,12 +124,13 @@ spec:
       activeDeadlineSeconds: ${ISSUE_LIST_DEADLINE}   # equal to the Job's
       terminationGracePeriodSeconds: 30
       nodeSelector:
-        # The mode's (the render's table): the on-demand class default for load, heap-only,
-        # v2-explain and v2-tenfold, which cannot resume and whose one rerun from scratch would cost
-        # the whole run; the Spot class spot for check-stream, v1-same and lint-counts: each is
-        # cheap to rerun, one pod of it ends inside the 4 hours the Spot class's use rule gives a
-        # pod that cannot resume, and its deadline holds one full rerun after a reclaim
-        # (references/sizing.md, "Which class").
+        # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
+        # machines with local SSD come first, for load and v2-tenfold, whose scratch the render puts
+        # on that SSD; the on-demand class default for heap-only and v2-explain; each of these
+        # cannot resume and one rerun from scratch would cost the whole run. The Spot class spot for
+        # check-stream, v1-same and lint-counts: each is cheap to rerun, one pod of it ends inside
+        # the 4 hours the Spot class's use rule gives a pod that cannot resume, and its deadline
+        # holds one full rerun after a reclaim (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
       volumes:
         - name: scratch
@@ -140,15 +141,14 @@ spec:
                 storageClassName: build-scratch
                 resources:
                   requests:
-                    # [placeholder] the largest mode, load: the issue list's corpus (17,502 issues)
-                    # under the stack's own seed (about 520 MB, loadtest/README.md "Requirements"),
-                    # held twice (the template dispatch_seed and the step's clone), Go's build and
-                    # module caches (about 6 GB for envoy-dispatch, the listener, loadgen and
-                    # nats-server), a source snapshot of each commit, the step directory and the
-                    # logs: about 15 GB, with a margin of about 2.5. v2-explain and v2-tenfold hold
-                    # Tenfold's corpus, ten times the issues, twice the same way. The test modes hold
-                    # less: the D/api test binaries, two trees and the Job's own Postgres with the
-                    # Scale(75580) corpora.
+                    # [placeholder] the largest mode here, v2-explain: Tenfold's corpus (163,710
+                    # issues) under the stack's own seed, held twice (the template dispatch_seed and
+                    # a clone), Go's build and module caches (about 6 GB for envoy-dispatch, the
+                    # listener, loadgen and nats-server), a source snapshot of each commit, the step
+                    # directory and the logs. The test modes hold less: the D/api test binaries, two
+                    # trees and the Job's own Postgres with the Scale(75580) corpora. load and
+                    # v2-tenfold do not use this claim: the render puts their scratch on a 200Gi
+                    # emptyDir of the node's local SSD.
                     storage: 40Gi
         # /dev/shm: the stack's Postgres keeps a parallel query's dynamic shared memory there
         # (dynamic_shared_memory_type posix, its default). A container's own /dev/shm is 64 MB,
@@ -225,6 +225,8 @@ spec:
             # heap-only's, v2-explain's and v2-tenfold's CPU request = their limit, a timed run's,
             # which the pod template's theorem.dev/cpu-qos label keeps; every other mode's CPU limit
             # is at least its request + 1, so the CPU-burst policy leaves the request alone.
-            # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
+            # ephemeral-storage: [placeholder] the container's own layer, where the work is on the
+            # claim; the render asks 550Gi for load and v2-tenfold, whose work is on a 200Gi emptyDir,
+            # more than any build machine without local SSD holds (the render's comment).
             requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}

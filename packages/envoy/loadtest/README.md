@@ -1020,7 +1020,7 @@ The processes:
 - **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
   `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
-  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
+  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
   Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
   The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
@@ -4499,6 +4499,15 @@ mode, which the script's header describes in full:
   the first 20 lines of the priority page's forms, `issue-list-base-advances.txt`; at the head, of
   the forms' lines, the first 5 with each of `first_byte_ms`, `stream_end`, `status=499` and
   `query_keys`, `issue-list-stack.txt`. The base side alone fetches the base commit.
+  Its Job runs on the compute class `build-nosandbox` with its scratch on a disk-backed emptyDir of
+  the node's local SSD, since each event write's commit holds PostgreSQL's NOTIFY commit lock
+  through its WAL flush, so the disk's flush time sets every writer's, and production's Cloud SQL
+  runs on SSD persistent disk. After `stack.sh setup`, `disk.txt` names the data directory's device
+  and `pg_test_fsync.txt` holds `pg_test_fsync` on it; a device other than an md array fails the
+  run. Through the step, `notify-lock.tsv` samples each second every backend that holds or waits for
+  that lock with its wait event, and `wal-io.tsv` the WAL rows of `pg_stat_io` every 15 s
+  (`stack.sh` sets `track_wal_io_timing = on`); `report.md`'s last section counts both over the
+  window beside the disk.
 - `heap-only`, c-heap-only, at the base and at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `load`'s setup, seed and step, with the same mix, sessions, writes and warm-up,
   a 10-minute window (`ISSUE_LIST_DURATION` overrides it),
@@ -4654,7 +4663,10 @@ mode, which the script's header describes in full:
   and each form's count, pages, each page's verdict, and totals,
   beside `totals-pages.jsonl`, `totals-counts.tsv` and the totals' `totals-dispatch.log`.
   It passes only when every row meets the read limits over both spans and every page's `total` is its form's count.
-  Its two negative controls run the same Job at `ISSUE_LIST_SIDE=base`,
+  Visibility recovery is judged separately from latency: at least one autovacuum of `issues` completes
+  after the dirty reading and at least 90% of its pages are all-visible at window start.
+  No manual vacuum follows the dirty reading.
+  Its three load negative controls run the same Job at `ISSUE_LIST_SIDE=base`,
   whose `load_setup` builds the base commit's Dispatch with the head's harness, as `load`'s base side does.
   With `ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d`, the head of #6938 when R7 was written,
   whose page statement gathers, sorts and counts the whole filtered list in one statement,
@@ -4662,6 +4674,13 @@ mode, which the script's header describes in full:
   With `ISSUE_LIST_BASE_COMMIT` a scratch commit of the head with `job/v2-tenfold-count-cap.patch` applied
   (`git apply`, pushed and never merged), whose `total` counts at most 1,000 issues,
   the totals must differ on each form whose count is above 1,000.
+  With `ISSUE_LIST_BASE_COMMIT` a scratch commit of the head without the migration that sets
+  the autovacuum settings of `issues` (pushed and never merged), no autovacuum completes before the window
+  and at least 50% of its pages remain not all-visible, so it fails visibility recovery.
+  Report both builds' three visibility readings, autovacuum counts and plain-list latency percentiles.
+  This control need not fail latency; the head keeps every latency limit.
+  Its Job, `disk.txt`, `pg_test_fsync.txt`, the two samplers and the report's last section are
+  `load`'s.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,

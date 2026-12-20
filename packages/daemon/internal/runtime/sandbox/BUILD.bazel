@@ -138,6 +138,7 @@ go_test(
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
+        "launch_failing_cache_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_rebind_test.go",

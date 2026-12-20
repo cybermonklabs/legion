@@ -12,8 +12,9 @@ import (
 
 // An insert of a row of events outside the files of eventinsert.Writers is reported: in a constant
 // (the plant), in any case and whitespace, built from a constant, from another package's variable,
-// and around a call whose literals fill the gap. Each writer's inserts, a test file's, another
-// table's and a read are not.
+// ending at the table's name, and around a call whose literals fill the gap. Each writer's
+// inserts, a test file's, another table's, one into a table that events. qualifies (the ClickHouse
+// event store's) and a read are not.
 func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), eventinsert.Analyzer,
