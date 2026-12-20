@@ -184,6 +184,84 @@ theorem starts_enter_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (
 /-- info: 'Workflow.Rows.starts_enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms starts_enter_exact
 
+/-! ## A group's entry: one start for each member that is not its acceptance -/
+
+/-- A member's entry adds at most one start of its task and none of any other. -/
+theorem starts_enterMember_le (i : String) (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) :
+    starts i (enterMember st t p mb c reason told fa fd) ≤ starts i st + one t.id i := by
+  have hr := fun x step claim => starts_enterReady_le i x (memberView t p) step claim mb c reason told fa fd
+  have hmo := fun x m b => starts_mootOwed i x m b
+  have hwm := fun x a b c d e => starts_waitMember_eq i x a b c d e
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  simp only [starts] at hr hmo hwm ⊢
+  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo, hwm]
+  kinds
+  simp only [beq_of_one]
+  repeat' split
+  all_goals first | omega | exact hr _ _ _
+
+/-- A member's entry at a step that is not the merge: one start of its task, unless the step is its acceptance, which
+puts a run and starts nothing; none of any other task. -/
+theorem starts_enterMember_exact (i : String) (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) :
+    starts i (enterMember st t p mb c reason told fa fd) =
+      starts i st + (if (stepAt t p).1.phase = Accepting then 0 else one t.id i) := by
+  by_cases ha : (stepAt t p).1.phase = Accepting
+  · have ha' : ((stepAt t p).1.phase == Accepting) = true := by simpa using ha
+    simp only [ha, ↓reduceIte, Nat.add_zero]
+    unfold enterMember
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, ha', ↓reduceIte]
+    simp only [starts, count_tellEnded, count_mk]
+    (try kinds) <;> (try omega)
+  · simp only [ha, ↓reduceIte]
+    have hle := starts_enterMember_le i st t p mb c reason told fa fd
+    by_cases h : t.id = i
+    · subst h
+      have hlt := starts_enterMember_lt st t p mb c reason told fa fd ha hm
+      simp only [one, ite_true] at hle ⊢
+      omega
+    · have hge := starts_enterMember_ge i st t p mb c reason told fa fd
+      simp only [one, h, ite_false] at hle ⊢
+      omega
+
+/-- The members of `ps` whose step is not the acceptance: each owes or holds a start of its task. -/
+def activeMembers (t : Task) (ps : List Int64) : Nat := ps.countP (fun q => (stepAt t q).1.phase != Accepting)
+
+/-- The members' entries add one start of the task for each member that is not its acceptance, and none of any other
+task. -/
+theorem starts_enterMembers_exact (i : String) (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), (∀ q ∈ ps, (stepAt t q).1.phase ≠ Merging) →
+      starts i (enterMembers st t mb c reason ps told) = starts i st + (if t.id = i then activeMembers t ps else 0)
+  | [], _, _, _ => by simp [enterMembers, activeMembers]
+  | p :: ps, st, told, hm => by
+    simp only [enterMembers]
+    rw [starts_enterMembers_exact i t mb c reason ps _ _ (fun q hq => hm q (List.mem_cons_of_mem _ hq)),
+      starts_enterMember_exact i st t p mb c reason told false default (hm p List.mem_cons_self)]
+    unfold activeMembers
+    by_cases ha : (stepAt t p).1.phase = Accepting <;> by_cases h : t.id = i <;>
+      simp [List.countP_cons, ha, h, one] <;> omega
+
+/-- A group's entry (`enterGroup`): its withdrawals remove no start, and each active member that is not its
+acceptance owes or holds one start of the task; no other task gains a start. Each member is a step place
+(`mem_groupOf_isStepPlace`), so none is the merge. -/
+theorem starts_enterGroup_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) (hs : isStepPlace t t.«at» = true) :
+    starts i (enterGroup st t mb c reason ended) =
+      starts i st + (if t.id = i then activeMembers t (groupOf t) else 0) := by
+  have hm : ∀ q ∈ groupOf { t with groupTaken := [], groupReturnTo := 0 },
+      (stepAt { t with groupTaken := [], groupReturnTo := 0 } q).1.phase ≠ Merging := fun q hq =>
+    (isStepPlace_eq_true (mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) hs hq)).2.2
+  have hg : groupOf { t with groupTaken := [], groupReturnTo := 0 } = groupOf t := groupOf_congr rfl rfl
+  have ha : activeMembers { t with groupTaken := [], groupReturnTo := 0 } (groupOf t) = activeMembers t (groupOf t) := by
+    unfold activeMembers
+    simp only [Workflow.stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl]
+  unfold enterGroup
+  dsimp only
+  rw [starts_enterMembers_exact i _ mb c reason _ _ ended hm, starts_mootAgentTask, hg, ha]
+  rfl
+
 /-! ## The start a return owes, field by field -/
 
 /-- What the rule names of the start owed for a task entered at a working step: its task, place, role,
