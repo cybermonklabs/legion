@@ -307,8 +307,9 @@ const (
 	windowFileReadsLeast = 45 * time.Second
 	// windowFileChooseTimeout bounds a complete pass's choosing of the pull requests whose files it
 	// reads (passFileHeads): ReadWindow and the failed reads of each repository, about 970 open pull
-	// requests in cybermonklabs/legion on 2026-12-20. A choosing it cuts short reads no file that
-	// pass; the pass's log line names the time the choosing took (files_choosing).
+	// requests in cybermonklabs/legion on 2026-12-20. A choosing it cuts short reads the files of the
+	// repositories it chose before the cut; the others wait for the next pass, and only
+	// files_choosing at the bound on the pass's log line shows it.
 	windowFileChooseTimeout = 10 * time.Second
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
