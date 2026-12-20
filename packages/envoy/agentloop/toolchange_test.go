@@ -567,15 +567,20 @@ func TestToolChangeRefused(t *testing.T) {
 		name    string
 		changes []ToolChange
 		choice  ToolChoice
+		// cause is what the error must name, so that the row cannot pass on another refusal.
+		cause string
 	}{
-		{name: "a tool not offered", changes: []ToolChange{{After: 2, Allowed: []string{"read", "edit"}}}},
-		{name: "after the last message", changes: []ToolChange{{After: 3, Allowed: []string{}}}},
-		{name: "before the first message", changes: []ToolChange{{After: -1, Allowed: []string{}}}},
-		{name: "out of order", changes: []ToolChange{{After: 2, Allowed: []string{}}, {After: 0, Allowed: []string{}}}},
-		{name: "two at one message", changes: []ToolChange{{After: 2, Allowed: []string{}}, {After: 2, Allowed: everyTool}}},
-		{name: "a forced choice of a withdrawn tool", changes: []ToolChange{{After: 2, Allowed: []string{"read"}}}, choice: ToolChoice{Type: ToolChoiceTool, Name: "write"}},
-		{name: "a forced choice among two kept", changes: []ToolChange{{After: 2, Allowed: []string{"read", "write"}}}, choice: ToolChoice{Type: ToolChoiceTool, Name: "read"}},
-		{name: "a required call with no tool kept", changes: []ToolChange{{After: 2, Allowed: []string{}}}, choice: ToolChoice{Type: ToolChoiceRequired}},
+		{name: "a tool not offered", changes: []ToolChange{{After: 2, Allowed: []string{"read", "edit"}}}, cause: `allows tool "edit", which the call does not offer`},
+		{name: "after the last message", changes: []ToolChange{{After: 3, Allowed: []string{}}}, cause: "follows message 3, and the call holds 3 messages"},
+		{name: "before the first message", changes: []ToolChange{{After: -1, Allowed: []string{}}}, cause: "follows message -1, and the call holds 3 messages"},
+		{name: "out of order", changes: []ToolChange{{After: 2, Allowed: []string{}}, {After: 0, Allowed: []string{}}}, cause: "tool change 1 follows message 0, which is not after the change before it"},
+		{name: "two at one message", changes: []ToolChange{{After: 2, Allowed: []string{}}, {After: 2, Allowed: everyTool}}, cause: "tool change 1 follows message 2, which is not after the change before it"},
+		{name: "a forced choice of a withdrawn tool", changes: []ToolChange{{After: 2, Allowed: []string{"read"}}}, choice: ToolChoice{Type: ToolChoiceTool, Name: "write"},
+			cause: `names tool "write", and its newest tool change keeps ["read"]`},
+		{name: "a forced choice among two kept", changes: []ToolChange{{After: 2, Allowed: []string{"read", "write"}}}, choice: ToolChoice{Type: ToolChoiceTool, Name: "read"},
+			cause: `names tool "read", and its newest tool change keeps ["read" "write"]`},
+		{name: "a required call with no tool kept", changes: []ToolChange{{After: 2, Allowed: []string{}}}, choice: ToolChoice{Type: ToolChoiceRequired},
+			cause: "requires a tool call and its newest tool change keeps no tool"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -583,8 +588,8 @@ func TestToolChangeRefused(t *testing.T) {
 			req := changeRequest(t, s, AnthropicMessages, "claude-haiku-5-5", true)
 			talk(&req)
 			req.ToolChanges, req.ToolChoice = c.changes, c.choice
-			if result, err := Call(context.Background(), req); err == nil {
-				t.Errorf("Call answered %+v, want an error", result)
+			if result, err := Call(context.Background(), req); err == nil || !strings.Contains(err.Error(), c.cause) {
+				t.Errorf("Call answered %+v, %v; want an error naming %q", result, err, c.cause)
 			}
 			if n := len(s.attempts()); n != 0 {
 				t.Errorf("the endpoint got %d requests, want none", n)
