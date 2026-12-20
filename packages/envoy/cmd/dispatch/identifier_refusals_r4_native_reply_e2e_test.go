@@ -925,6 +925,98 @@ func TestR4NativeRoleCaptureLeaksFindTheRawHolder(t *testing.T) {
 	}
 }
 
+// TestR4NativeRoleWakeDrawsBindByTheReportEachCarries holds the draws of a role post's two wake
+// reports on the shared wake subject, a role report and an agent report each side's listener
+// stored in an order of its own, to the report each carries (r4BindDraws): in either order each
+// report's dedupe_key, event_id and trace_id bind to the other side's of the same report, and a
+// draw already bound to another report's draw is a difference naming its member and both values.
+func TestR4NativeRoleWakeDrawsBindByTheReportEachCarries(t *testing.T) {
+	t.Parallel()
+	const session, role = "0195d1a0-3242-7000-8000-00000000a2f6", "r4-d05-reply-role"
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	draw := func(digit string) string { return strings.Repeat(digit, 32) }
+	type wake struct{ key, trace, payload string }
+	at := func(win identifierTimeWindow) int64 { return win.Start.Add(500 * time.Millisecond).UnixMilli() }
+	roleWake := func(win identifierTimeWindow, key, trace string) wake {
+		return wake{key, trace, fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d,"kept":true}`, role, at(win))}
+	}
+	agentWake := func(win identifierTimeWindow, event int, trace string) wake {
+		return wake{fmt.Sprintf("legion.wake.agent.%s.dispatch-%d", session, event), trace,
+			fmt.Sprintf(`{"kind":"agent_message","session":%q,"at":%d}`, session, at(win))}
+	}
+	window := func(win identifierTimeWindow, wakes ...wake) r4Observation {
+		var calls []map[string]any
+		for i, w := range wakes {
+			event := identifierKeyedEventID(w.key)
+			data, err := json.Marshal(map[string]string{
+				"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": w.key,
+				"topic": identifierSharedWakeSubject, "trace_id": w.trace, "payload": w.payload,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": identifierSharedWakeSubject,
+				"headers": map[string]any{"Nats-Msg-Id": []any{w.key}}, "data": identifierEffectPayload(data),
+			})
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "post_comment", &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		})
+		return obs
+	}
+	// compare binds b's and h's draws after the pairs earlier holds, as r4BindWindows does after a
+	// case's own bindings, and compares them.
+	compare := func(b, h r4Observation, earlier ...[2]string) (r4ComparisonConfig, identifierComparisonResult) {
+		cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+		for _, pair := range earlier {
+			if err := cfg.IDBinder.BindPair(pair[0], pair[1], "an earlier binding"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r4BindWindows(&cfg, b, h)
+		return cfg, compareR4BToH(b, h, cfg)
+	}
+	lFresh, rFresh := "legion.wake."+draw("b"), "legion.wake."+draw("c")
+	lRole, lAgent := roleWake(lWin, lFresh, draw("5")), agentWake(lWin, 3, draw("6"))
+	rRole, rAgent := roleWake(rWin, rFresh, draw("7")), agentWake(rWin, 7, draw("8"))
+	b := window(lWin, lRole, lAgent)
+	for name, h := range map[string]r4Observation{
+		"in-one-order":       window(rWin, rRole, rAgent),
+		"in-the-other-order": window(rWin, rAgent, rRole),
+	} {
+		cfg, res := compare(b, h)
+		for _, w := range [][2]wake{{lRole, rRole}, {lAgent, rAgent}} {
+			for _, pair := range [][2]string{{w[0].key, w[1].key}, {identifierKeyedEventID(w[0].key), identifierKeyedEventID(w[1].key)}, {w[0].trace, w[1].trace}} {
+				if got := cfg.IDBinder.leftToRight[pair[0]]; got != pair[1] {
+					t.Errorf("%s: draw %s must bind to %s of the same report, got %q", name, pair[0], pair[1], got)
+				}
+			}
+		}
+		if len(cfg.DrawFaults) != 0 || !res.Equal {
+			t.Errorf("%s: each report's draws must bind to its own and compare equal: faults=%v differences=%v", name, cfg.DrawFaults, res.Differences)
+		}
+	}
+	// The left role report's trace already bound to the right agent report's, as a pairing by
+	// stream order binds it.
+	cfg, res := compare(b, window(rWin, rAgent, rRole), [2]string{lRole.trace, rAgent.trace})
+	named := false
+	for _, fault := range cfg.DrawFaults {
+		named = named || fault.Answer == "window:post_comment" && fault.Member == "trace_id" && fault.Left == lRole.trace && fault.Right == rRole.trace && fault.Reason != ""
+	}
+	text := fmt.Sprintf("answer:window:post_comment: wake-draw:trace_id left=%q right=%q", lRole.trace, rRole.trace)
+	differs := false
+	for _, d := range res.Differences {
+		differs = differs || strings.HasPrefix(d, text)
+	}
+	if !named || !differs || res.Equal {
+		t.Errorf("a wake draw bound to another report's draw must fail by name (%s): faults=%v differences=%v", text, cfg.DrawFaults, res.Differences)
+	}
+}
+
 // post posts kind on rr's issue to rr's role in aside mode, as a person, and returns the post's id
 // and the Dispatch lines its request logged.
 func (rr *r4NativeRoleRig) post(t *testing.T, h *identifierRefusalsHarness, kind r4NativePostKind, text string) (string, []string) {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -551,7 +552,8 @@ func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string,
 // binding of each time the window copied from an older row of its side's database
 // (identifierRequestEffectDelta.SourceTimes), found before the window as the row that holds it
 // was, its row named on the right as the binder pairs the left's name (r4BoundSource), and the ids
-// each side drew on its own (r4BindDraws).
+// each side drew on its own (r4BindDraws), each wake draw that would not bind a difference of cfg's
+// (r4ComparisonConfig.DrawFaults).
 func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -581,7 +583,10 @@ func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 			}
 		}
 		cfg.AnswerConfigs[name] = answer
-		r4BindDraws(binder, l, r)
+		for _, fault := range r4BindDraws(binder, l, r) {
+			fault.Answer = name
+			cfg.DrawFaults = append(cfg.DrawFaults, fault)
+		}
 	}
 }
 
@@ -590,19 +595,22 @@ func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 // Nats-Msg-Id) and envelope event_id, source_event_id and trace_id the listener draws for each
 // report (cmd/listener/wake.go), and the event_id, source_event_id and trace_id of each direct
 // send's envelope (contracts.AgentSendEnvelope) whose event_id no delivery row of the window holds,
-// each paired with the other side's of its kind in their order on one subject; and the envelope_id
-// of a delivery attempt both windows wrote once, which no row pairing binds, after which the
-// comparison binds the draws of the envelope it names (bindEnvelopeDraws). A pair that does not
-// bind leaves its values to the comparison, which records them.
-func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) {
-	type drawn struct{ kind, subject string }
+// each paired with the other side's of its kind in their order on one subject, a wake on
+// identifierSharedWakeSubject in its order among the reports of its own identity there
+// (identifierNotificationPairKey, as its notification pairs); and the envelope_id of a delivery
+// attempt both windows wrote once, which no row pairing binds, after which the comparison binds
+// the draws of the envelope it names (bindEnvelopeDraws). A pair that does not bind leaves its
+// values to the comparison, which records them, but a wake draw the binder refuses, one already
+// bound to another report's draw, which it answers as a fault.
+func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) []r4DrawFault {
+	type drawn struct{ kind, at string }
 	// A send's dedupe key is agent.<session>.<idempotency key> (contracts.AgentSendDedupeKey), which
 	// names the message it delivers rather than a draw, so it binds through that message's id.
 	members := map[string][]string{
 		"wake": {"dedupe_key", "event_id", "source_event_id", "trace_id"},
 		"send": {"event_id", "source_event_id", "trace_id"},
 	}
-	draws := func(d *identifierRequestEffectDelta) map[drawn][]map[string]any {
+	draws := func(d *identifierRequestEffectDelta, left bool) map[drawn][]map[string]any {
 		// An attempt the session answered before its send settled keeps no envelope_id
 		// (settleDeliveryAttempt), so its send's envelope binds here or not at all.
 		held := map[string]bool{}
@@ -623,16 +631,23 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			event, _ := envelope["event_id"].(string)
 			switch {
 			case strings.HasPrefix(key, "legion.wake."):
-				out[drawn{"wake", subject}] = append(out[drawn{"wake", subject}], envelope)
+				at := subject
+				if subject == identifierSharedWakeSubject {
+					at = identifierNotificationPairKey(call, left, binder)
+				}
+				out[drawn{"wake", at}] = append(out[drawn{"wake", at}], envelope)
 			case strings.HasPrefix(key, "agent.") && !held[event]:
 				out[drawn{"send", subject}] = append(out[drawn{"send", subject}], envelope)
 			}
 		}
 		return out
 	}
-	rDraws := draws(r)
-	for at, ls := range draws(l) {
-		rs := rDraws[at]
+	lDraws, rDraws := draws(l, true), draws(r, false)
+	var faults []r4DrawFault
+	for _, at := range slices.SortedFunc(maps.Keys(lDraws), func(a, b drawn) int {
+		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.at, b.at))
+	}) {
+		ls, rs := lDraws[at], rDraws[at]
 		if len(rs) != len(ls) {
 			continue
 		}
@@ -640,8 +655,11 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			for _, member := range members[at.kind] {
 				lv, _ := ls[i][member].(string)
 				rv, _ := rs[i][member].(string)
-				if lv != "" && rv != "" && lv != rv {
-					_ = binder.BindPair(lv, rv, "listener "+at.kind+" "+member)
+				if lv == "" || rv == "" || lv == rv {
+					continue
+				}
+				if err := binder.BindPair(lv, rv, "listener "+at.kind+" "+member); err != nil && at.kind == "wake" {
+					faults = append(faults, r4DrawFault{Member: member, Left: lv, Right: rv, Reason: err.Error()})
 				}
 			}
 		}
@@ -672,6 +690,7 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			}
 		}
 	}
+	return faults
 }
 
 // r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
