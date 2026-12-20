@@ -1,5 +1,6 @@
 -- 20261207062052_project_rank_orders_one_board_order.up.sql — the value of the delivery-rank
 -- cutover.
+-- replaces: 20261207062052_project_rank_orders_one_board_order.up.sql sha256:84e2e0abd85b8140f64241f1137c5eee1385ff64d3915a14543651ac16aacc85
 --
 -- This release ranks every issue by one board order across projects, and no project has a rank
 -- setting. It reads project_rank_orders in the cutover's check (api/delivery_rank_cutover.go,
@@ -15,7 +16,7 @@
 -- than the release after the one that stops reading and writing it.
 --
 -- The check widens what the table takes and narrows nothing, so it rolls
--- (packages/envoy/cmd/dispatch/README.md, "Database migrations"): the release before this one
+-- (internal/dispatch/store/README.md, "Rolling releases"): the release before this one
 -- writes no value (its create's row holds the column's default, null) and reads the two it knows,
 -- which this check still takes. It is dropped without `cascade` and added back `not valid`, which
 -- records the check for every row written from now on and reads no stored row: every stored row

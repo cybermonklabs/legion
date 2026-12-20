@@ -182,6 +182,13 @@ type Credential struct {
 	// token as, which a successor's reply is held to (api's callerPrincipal and
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
+	// PersonPod is a broker-issued token the secrets broker minted for a person's pod
+	// (ciphertoken.Caller.PersonPod): an agent in that person's pod, acting for them. It writes
+	// what any of the person's agents writes, and is refused where a route records a person's own
+	// decision rather than a write made for them: the answer, the approval, the decline and the
+	// hand-on of that person's ask, and the close of another session's approval request
+	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
+	PersonPod bool
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
 	// nil for every other credential until a later slice sets a personal token's
 	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
@@ -575,6 +582,21 @@ func (p Project) WithRankRevision(revision *int64) any {
 	return p
 }
 
+// ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
+// visibility after the write, which Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
+// Project, which carries no visibility.
+type ProjectCreatedPayload struct {
+	Project
+	Visibility string `json:"visibility" enum:"public,private"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.
@@ -694,11 +716,13 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project, which change it was
-// and the project's delivery-rank revision, and nothing else: every reader of the project's events
-// reads it - the event log, the live socket's events view and the bus, credentials without the
-// person scope included - so it carries no email, group name or channel id. Who the change named,
-// and the project's owner and visibility as it left them, are the server's own record of the event
+// visibility, access list or Slack channels committed. It names the project, which change it was,
+// the project's visibility as the write left it and its delivery-rank revision, and nothing else:
+// every reader of the project's events reads it - the event log, the live socket's events view and
+// the bus, credentials without the person scope included - so it carries no email, group name or
+// channel id. The visibility is what Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
+// the project's owner as it left it, are the server's own record of the event
 // (project_access_changes), which a later slice's live resume is to read to tell whether the
 // change moved what its caller sees. A reader that needs the list reads it under the read rule of
 // the route a later slice adds, and every reader that resolved a viewer resolves again. It is
@@ -706,6 +730,8 @@ const (
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// Visibility is ProjectPublic or ProjectPrivate, the project's visibility after the write.
+	Visibility string `json:"visibility" enum:"public,private"`
 	// RankRevision is the project's delivery-rank revision after the change, which a change of
 	// its visibility advances.
 	RankRevision *int64 `json:"rank_revision,omitempty"`
@@ -2281,12 +2307,14 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
-	// Quiet marks an event that publishes a state a release that withheld check.state_changed
-	// stored before this process's settler started, unchanged since: the backlog the first start
-	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
-	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
-	// stream, the event log and the Legion daemon read it as every other. A change of state never
-	// sets it.
+	// Quiet marks an event that tells a follower of no change it can act on: a state a release
+	// that withheld check.state_changed stored before this process's settler started, unchanged
+	// since, the backlog the first start of a release that appends the event publishes (api's
+	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
+	// that held no state, such as each check of a push's new head, or after a state of no result
+	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
+	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
+	// as every other. Any other change of state never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 
@@ -4648,7 +4676,10 @@ type HandoffRecordedEventPayload struct {
 // write them). StartCommit and EndCommit are the commits the task's head was at when the run
 // started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
 // fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them).
+// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
+// worked on, its repository as owner/name and its number, both null where the record holds none:
+// a run of a Legion daemon before the field, or one that named no pull request (PUT
+// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4677,6 +4708,8 @@ type StepRecord struct {
 	StartCommit  *string      `json:"start_commit"`
 	EndCommit    *string      `json:"end_commit"`
 	FixCheck     *string      `json:"fix_check"`
+	Repo         *string      `json:"repo"`
+	PullRequest  *int         `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
