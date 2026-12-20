@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 const failedTargetsSummary = "Writes a test leg's failed-target file (mergebot.FailedTargetsFile) after its verdict failed."
@@ -30,8 +31,14 @@ Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cac
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
 of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed files
-(ci-executed.json) and the checkout. A file it cannot show complete says so (complete false,
-reason), and the run then cannot land on it.
+(ci-executed.json), the failed targets' own rules (their tags and local attribute, from bazel
+query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
+(complete false, reason), and the run then cannot land on it: a failed test that can read a state
+no input shows (outside the sandbox, on the network, on a server the job's tests share, or tagged
+external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
+with a failed status goes in, and only when its files all read; every other target is left out,
+as a reason. The file is compact JSON within
+the reader's FailedTargetsLimit; past it the targets whose entries are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
 // globalNames can change every target's actions while no graph edge reaches them.
@@ -40,8 +47,6 @@ var globalNames = []string{
 	"WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", "bun.lock", "go.mod", "go.sum", "go.work",
 	"go.work.sum", "package.json",
 }
-
-var failedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
@@ -63,7 +68,7 @@ type legVerdict struct {
 }
 
 type failedTargetsInput struct {
-	verdict, inputs, tools, executed, workspace string
+	verdict, inputs, tools, executed, rules, workspace string
 }
 
 func runFailedTargets(args []string, stdout, stderr io.Writer) int {
@@ -79,6 +84,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
 	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
 	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
+	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.workspace, "workspace", os.Getenv("BUILD_WORKSPACE_DIRECTORY"), "the checkout's root")
 	fs.StringVar(&out, "out", "", "the failed-target file to write")
 	if err := fs.Parse(args); err != nil {
@@ -92,7 +98,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	file := failedTargetsFile(in)
-	b, err := json.MarshalIndent(file, "", "  ")
+	b, file, err := limited(file, mergebotgithub.FailedTargetsLimit)
 	if err == nil {
 		err = os.WriteFile(out, append(b, '\n'), 0o600)
 	}
@@ -137,20 +143,33 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		reason("%v", err)
 	}
-	shared, err := executedInputs(in.executed, in.tools)
-	if err != nil {
-		reason("%v", err)
+	shared, sharedErr := executedInputs(in.executed, in.tools)
+	if sharedErr != nil {
+		reason("%v", sharedErr)
 	}
+	rules, rulesErr := readRules(in.rules)
+	if rulesErr != nil {
+		reason("%v", rulesErr)
+	}
+	failed := 0
 	for _, t := range verdict.Targets {
 		if t.Outcome == "PASS" && t.Complete {
 			continue
 		}
+		failed++
 		if t.Outcome != "FAIL" || !t.Complete {
 			reason("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
 		}
-		target := mergebot.FailedTarget{Label: t.Label, Status: t.Status}
-		if !slices.Contains(failedStatuses, target.Status) {
-			reason("%s has the status %q, none of %s", t.Label, target.Status, strings.Join(failedStatuses, ", "))
+		failedStatus := slices.Contains(mergebot.FailedStatuses, t.Status)
+		if !failedStatus {
+			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
+		}
+		if t.Outcome != "FAIL" || !failedStatus {
+			// A test that never ran (a run cut or crashed before it) or a pass the
+			// verdict could not show whole failed nothing a member could have broken: kept, it
+			// would name a member alone whose change caused nothing.
+			reason("%s is left out, as it did not fail", t.Label)
+			continue
 		}
 		own, ok := queried[t.Label]
 		if !ok {
@@ -160,11 +179,24 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		if len(missing) > 0 {
 			reason("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
 		}
-		target.Inputs = inputs
-		file.Targets = append(file.Targets, target)
+		if !ok || len(missing) > 0 || sharedErr != nil {
+			// The reader removes a member that a failed target names alone, so a target whose inputs
+			// did not read whole could name one where another member's change reaches it through
+			// what did not read.
+			reason("%s is left out, as the files it reads did not read whole", t.Label)
+			continue
+		}
+		if rulesErr == nil {
+			if rule, ok := rules[ruleLabel(t.Label)]; !ok {
+				reason("no rule of %s was read, so whether it can read a state no input shows is unknown", t.Label)
+			} else if found := rule.undeclaredState(); len(found) > 0 {
+				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
+			}
+		}
+		file.Targets = append(file.Targets, mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs})
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
-	if len(file.Targets) == 0 {
+	if failed == 0 {
 		reason("the verdict names no failed target")
 	}
 	packages, err := bazelPackages(in.workspace, deleted)
@@ -182,6 +214,138 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
 	return file
+}
+
+type failedRule struct {
+	tags  []string
+	local bool
+}
+
+// undeclaredState names what lets the test fail from a state no input shows, so its failure cannot
+// show that a group whose members reach none of its inputs is not at fault: the tags no-sandbox and
+// local, and local = True, run it outside Bazel's sandbox; requires-network lets it reach the
+// network (bazel/go/services.bzl's SANDBOX_EXITS); job-service=<service> gives it a server the
+// job's tests share (its JOB_SERVICE_TAG); external marks a test whose result its inputs do not
+// decide, as service_test_tags keeps it on a service owner whose sandbox exits it takes away, since
+// its tests still read the checkout and the host's tools.
+func (r failedRule) undeclaredState() []string {
+	var found []string
+	if r.local {
+		found = append(found, "local = True")
+	}
+	for _, tag := range r.tags {
+		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || tag == "external" || strings.HasPrefix(tag, "job-service=") {
+			found = append(found, tag)
+		}
+	}
+	return found
+}
+
+// readRules reads `bazel query --output=streamed_jsonproto` of the failed targets: each rule's tags
+// and local attribute, by label.
+func readRules(name string) (rules map[string]failedRule, err error) {
+	if name == "" {
+		return nil, errors.New("no rules of the failed targets were read (--rules), so whether each can read a state no input shows is unknown")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("the failed targets' rules are unreadable: %v", err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			rules, err = nil, fmt.Errorf("the failed targets' rules are unreadable: %v", closeErr)
+		}
+	}()
+	rules = map[string]failedRule{}
+	dec := json.NewDecoder(f)
+	for {
+		var target struct {
+			Rule *struct {
+				Name      string `json:"name"`
+				Attribute []struct {
+					Name            string   `json:"name"`
+					StringListValue []string `json:"stringListValue"`
+					BooleanValue    bool     `json:"booleanValue"`
+				} `json:"attribute"`
+			} `json:"rule"`
+		}
+		if err := dec.Decode(&target); errors.Is(err, io.EOF) {
+			return rules, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("the failed targets' rules are not query JSON: %v", err)
+		}
+		if target.Rule == nil {
+			continue
+		}
+		var rule failedRule
+		for _, a := range target.Rule.Attribute {
+			switch a.Name {
+			case "tags":
+				rule.tags = a.StringListValue
+			case "local":
+				rule.local = a.BooleanValue
+			}
+		}
+		rules[ruleLabel(target.Rule.Name)] = rule
+	}
+}
+
+// ruleLabel is a main-repository label as both the verdict and a query write it.
+func ruleLabel(label string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(label, "@@"), "@")
+}
+
+// limited is file's compact JSON within limit bytes with the newline it is written with, and the
+// file it encodes. Past the limit it keeps whole the failed targets whose entries are smallest that
+// fit, in label order, and is not complete: a target it leaves out is a failure it does not
+// explain, so no group lands on it, and each target it keeps still names every member whose change
+// reaches it. Where not one target fits, the file holds none.
+func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.FailedTargetsFile, error) {
+	data, err := json.Marshal(file)
+	if err != nil || len(data)+len("\n") <= limit {
+		return data, file, err
+	}
+	sizes := make([]int, len(file.Targets))
+	smallest := make([]int, len(file.Targets))
+	for i, target := range file.Targets {
+		encoded, err := json.Marshal(target)
+		if err != nil {
+			return nil, file, err
+		}
+		sizes[i], smallest[i] = len(",")+len(encoded), i
+	}
+	slices.SortStableFunc(smallest, func(a, b int) int { return sizes[a] - sizes[b] })
+	all := len(file.Targets)
+	for keep := all - 1; keep >= 0; keep-- {
+		cut := file
+		cut.Complete, cut.Targets = false, []mergebot.FailedTarget{}
+		cut.Reason = fmt.Sprintf("%d of the leg's %d failed targets are left out, those whose entries are largest, so the file fits within the %d bytes the merge bot reads", all-keep, all, limit)
+		if file.Reason != "" {
+			cut.Reason = file.Reason + "; " + cut.Reason
+		}
+		head, err := json.Marshal(cut)
+		if err != nil {
+			return nil, file, err
+		}
+		size := len(head)
+		if keep > 0 {
+			size -= len(",")
+		}
+		for _, i := range smallest[:keep] {
+			size += sizes[i]
+		}
+		if size+len("\n") > limit {
+			continue
+		}
+		kept := slices.Clone(smallest[:keep])
+		slices.Sort(kept)
+		for _, i := range kept {
+			cut.Targets = append(cut.Targets, file.Targets[i])
+		}
+		data, err := json.Marshal(cut)
+		return data, cut, err
+	}
+	return nil, file, fmt.Errorf("not even a file with no failed target fits within %d bytes", limit)
 }
 
 func readQueryFiles(dir string) (map[string][]string, error) {
