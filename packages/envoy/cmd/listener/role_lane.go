@@ -648,7 +648,11 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	role, _ := roleOfLaneTopic(forward.item.Topic)
 	msgID := forward.msgID(contracts.LegacyAgentSubject(forward.sessionID))
 	if meets {
-		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, msgID, ack.Sequence, nil, cfg.holdBoundOf(forward.held))
+		read, err := readLaneDuplicate(ctx, cfg, forward.sessionID, forwarded, ack.Sequence)
+		if err != nil {
+			return storedDelivered, err
+		}
+		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, msgID, ack.Sequence, &read, cfg.holdBoundOf(forward.held))
 	}
 	forward.item = forwarded
 	verdict, read, err := judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late, bus.Keep{})
@@ -656,6 +660,16 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return verdict, err
 	}
 	return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, msgID, ack.Sequence, read, cfg.holdBoundOf(forward.held))
+}
+
+// readLaneDuplicate reads back the frame that a duplicate acknowledgement of a lane forward to
+// sessionID names, at seq. Its roleForwardTimeout is armed on the listener's clock (cfg.clk()),
+// ending by ctx where that is sooner, so a loaded machine's wall clock cannot end a read that the
+// clock a test holds lets finish.
+func readLaneDuplicate(ctx context.Context, cfg listenerDeliveryHandlerConfig, sessionID string, item contracts.Envelope, seq uint64) (roleStoredFrame, error) {
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardTimeout)
+	defer cancel()
+	return readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, contracts.LegacyAgentSubject(sessionID), item, seq)
 }
 
 // judgeStoredCopy settles a forward's own acknowledged copy once its resolution may be late or
@@ -674,9 +688,7 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	var read *roleStoredFrame
 	if late && ack.Duplicate {
-		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
-		stored, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
-		cancelRead()
+		stored, err := readLaneDuplicate(ctx, cfg, forward.sessionID, forward.item, ack.Sequence)
 		if err != nil {
 			return storedDelivered, nil, fmt.Errorf("read back the copy its forward met at sequence %d on %s: %w", ack.Sequence, subject, err)
 		}
