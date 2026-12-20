@@ -680,6 +680,7 @@ GITHUB_URL="$(stand '.stands.github.url')"
 GITHUB_GIT_ROOT="$(stand .github_git_root)"
 GITHUB_CALLS_URL="$(stand .github_calls_url)"
 GITHUB_DROP_URL="$(stand .github_drop_url)"
+GITHUB_HOLD_URL="$(stand .github_hold_url)"
 GOOGLE_URL="$(stand '.stands.google.url')"
 ANTHROPIC_TOKEN_URL="$(stand '.stands["anthropic-token"].url')/v1/oauth/token"
 IAM_URL="$(stand '.stands.iam.url')"
@@ -1160,6 +1161,7 @@ dev-airlock: ready.
   export AIRLOCK_POD_GITHUB_OWNER=$POD_GITHUB_OWNER
   export AIRLOCK_POD_GITHUB_INSTALLATION=$POD_GITHUB_INSTALLATION
   export AIRLOCK_GITHUB_DROP_URL=$GITHUB_DROP_URL
+  export AIRLOCK_GITHUB_HOLD_URL=$GITHUB_HOLD_URL
   export AIRLOCK_ROUTED_GITHUB_PROFILE=$ROUTED_GITHUB_PROFILE
   export AIRLOCK_PUBLIC_GITHUB_PROFILE=$PUBLIC_GITHUB_PROFILE
   export AIRLOCK_GITHUB_OWNER=$GITHUB_OWNER
@@ -1201,8 +1203,9 @@ $BROKER_BANNER
                        asked for by $SERVICE: the proxy chooses the secret and the installation
                        from each request. The GitHub stand holds $GITHUB_REPOSITORY ($GITHUB_REPOSITORY_ID) and
                        $SECOND_GITHUB_REPOSITORY ($SECOND_GITHUB_REPOSITORY_ID), reads $PUBLIC_GITHUB_REPOSITORY with that
-                       token alone, records every call at $GITHUB_CALLS_URL and cuts
-                       the next comment's answer on a POST to $GITHUB_DROP_URL; GitHub's names
+                       token alone, records every call at $GITHUB_CALLS_URL, cuts the next
+                       comment's answer on a POST to $GITHUB_DROP_URL and holds the next
+                       comment on a POST to $GITHUB_HOLD_URL?seconds=N; GitHub's names
                        reach it at ${GITHUB_PROXIED:-no address, since DEV_AIRLOCK_PROXIED_GITHUB is unset}
   judge:               $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
                        POSTs another answer to $MODEL_ANSWER_URL; it reads, as data for the

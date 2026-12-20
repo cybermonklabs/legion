@@ -120,7 +120,9 @@
 // validators sent, the status, and whether its answer was cut. The stand makes and lists issue
 // comments (POST and GET /repos/{o}/{r}/issues/{n}/comments, and GraphQL addComment), and POST
 // <records URL>/answers/github-drop (github_drop_url) has the next comment it makes made and its
-// answer cut before a byte of it is sent, the lost answer a write's key is checked against.
+// answer cut before a byte of it is sent, the lost answer a write's key is checked against, and POST
+// <records URL>/answers/github-hold?seconds=N (github_hold_url) has the next comment wait N seconds
+// before it is made, so a write is in flight while an identical one arrives.
 //
 // Every stand's requests are read back at the recording route this prints for it, GET
 // <records URL>/records/<stand>, whose answer is the JSON array of what that stand was sent:
@@ -568,6 +570,10 @@ type report struct {
 	// GitHubDropURL is where a check has the GitHub stand cut the answer of the next comment it
 	// makes, POST <records URL>/answers/github-drop (proxyrulestest.GitHubStand.DropNextWrite).
 	GitHubDropURL string `json:"github_drop_url"`
+	// GitHubHoldURL is where a check has the GitHub stand hold the next comment it makes before it
+	// makes it, POST <records URL>/answers/github-hold?seconds=N
+	// (proxyrulestest.GitHubStand.HoldNextWrite).
+	GitHubHoldURL string `json:"github_hold_url"`
 	// Stands is each stand by name.
 	Stands map[string]standReport `json:"stands"`
 }
@@ -744,7 +750,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	out.RecordsURL = recordsURL
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
 	out.GitHubCallsURL = recordsURL + githubCallsPath
-	out.GitHubDropURL = recordsURL + githubDropPath
+	out.GitHubDropURL, out.GitHubHoldURL = recordsURL+githubDropPath, recordsURL+githubHoldPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
@@ -827,6 +833,15 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		github.DropNextWrite()
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST "+githubHoldPath, func(w http.ResponseWriter, r *http.Request) {
+		seconds, err := strconv.ParseFloat(r.URL.Query().Get("seconds"), 64)
+		if err != nil || seconds < 0 || seconds > 600 {
+			http.Error(w, "seconds is the hold, a number of seconds from 0 to 600", http.StatusBadRequest)
+			return
+		}
+		github.HoldNextWrite(time.Duration(seconds * float64(time.Second)))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST "+anthropicAnswerPath, answerRoute(anthropicAnswerOf, exchange.Answers,
 		func(expiresIn int64) map[string]string {
 			return map[string]string{"expires_in": strconv.FormatInt(expiresIn, 10)}
@@ -869,6 +884,7 @@ const (
 	modelAnswerPath     = "/answers/model"
 	githubAnswerPath    = "/answers/github"
 	githubDropPath      = "/answers/github-drop"
+	githubHoldPath      = "/answers/github-hold"
 	anthropicAnswerPath = "/answers/anthropic"
 	iamTokensPath       = "/tokens/iam"
 	anthropicTokensPath = "/tokens/anthropic"

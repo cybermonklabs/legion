@@ -4,7 +4,8 @@
 // the pull request or issue its subjectId names. A pull request's conversation comments are its
 // issue's, as on GitHub. DropNextWrite makes the next comment and then cuts its answer before a
 // byte of it is sent, which is the lost answer a write's key must survive: the comment exists and
-// its caller never learns so.
+// its caller never learns so. HoldNextWrite holds the next comment before it is made, so a write is
+// still in flight when an identical one arrives, which a write's key must join.
 package proxyrulestest
 
 import (
@@ -41,6 +42,15 @@ func (g *GitHubStand) DropNextWrite() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.dropWrites++
+}
+
+// HoldNextWrite has the next comment the stand makes, by REST or by GraphQL, wait d before it is
+// made and answered: a GitHub slow to make it, so the write is in flight while another arrives.
+// Every write after it is made at once.
+func (g *GitHubStand) HoldNextWrite(d time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.holdWrite = d
 }
 
 // Comments is every comment the stand made on issue or pull request number of owner/repository,
@@ -129,10 +139,15 @@ func (g *GitHubStand) answerIssueComments(w http.ResponseWriter, seen Request, r
 }
 
 // makeComment makes one comment on owner/repository's issue number under call's installation and
-// answers it; where DropNextWrite asked for it, it records the call as dropped and cuts the answer
-// (panic with http.ErrAbortHandler, which net/http answers by closing the connection or resetting
-// the stream), after the comment is made.
+// answers it, first waiting out a hold HoldNextWrite asked for; where DropNextWrite asked for it,
+// it records the call as dropped and cuts the answer (panic with http.ErrAbortHandler, which
+// net/http answers by closing the connection or resetting the stream), after the comment is made.
 func (g *GitHubStand) makeComment(owner, repository string, number int64, body string, call *GitHubCall) GitHubComment {
+	g.mu.Lock()
+	hold := g.holdWrite
+	g.holdWrite = 0
+	g.mu.Unlock()
+	time.Sleep(hold)
 	g.mu.Lock()
 	if g.comments == nil {
 		g.comments = map[string][]GitHubComment{}

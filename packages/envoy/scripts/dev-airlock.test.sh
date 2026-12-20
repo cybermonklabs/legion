@@ -275,6 +275,7 @@ cat <<REPORT
   "github_git_root": "$dir/github-git",
   "github_calls_url": "http://127.0.0.1:$$/calls/github",
   "github_drop_url": "http://127.0.0.1:$$/answers/github-drop",
+  "github_hold_url": "http://127.0.0.1:$$/answers/github-hold",
   "model_answer_url": "http://127.0.0.1:$$/answers/model",
   "anthropic_answer_url": "http://127.0.0.1:$$/answers/anthropic",
   "anthropic_tokens_url": "http://127.0.0.1:$$/tokens/anthropic",
@@ -599,7 +600,8 @@ for want in "AIRLOCK_ROUTED_GITHUB_PROFILE=GITHUB_ROUTED_TEST" "AIRLOCK_PUBLIC_G
   "AIRLOCK_GITHUB_REPOSITORY=acme-org/a" "AIRLOCK_GITHUB_REPOSITORY_ID=700000101" \
   "AIRLOCK_SECOND_GITHUB_REPOSITORY=beta-org/b" "AIRLOCK_SECOND_GITHUB_REPOSITORY_ID=900000202" \
   "AIRLOCK_PUBLIC_GITHUB_REPOSITORY=upstream/u" "AIRLOCK_GITHUB_CALLS_URL=$(exported AIRLOCK_RECORDS_URL)/calls/github" \
-  "AIRLOCK_GITHUB_DROP_URL=$(exported AIRLOCK_RECORDS_URL)/answers/github-drop"; do
+  "AIRLOCK_GITHUB_DROP_URL=$(exported AIRLOCK_RECORDS_URL)/answers/github-drop" \
+  "AIRLOCK_GITHUB_HOLD_URL=$(exported AIRLOCK_RECORDS_URL)/answers/github-hold"; do
   if [[ "$(exported "${want%%=*}")" != "${want#*=}" ]]; then
     echo "FAIL: the banner exports ${want%%=*}=$(exported "${want%%=*}"); want ${want#*=}" >&2
     exit 1
