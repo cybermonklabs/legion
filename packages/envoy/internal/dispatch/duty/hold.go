@@ -264,6 +264,7 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
+	time.Sleep(600 * time.Millisecond) // CONTROL ONLY: a stall past the 500 ms bound
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
 	}
