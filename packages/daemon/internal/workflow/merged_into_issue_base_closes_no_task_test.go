@@ -22,6 +22,10 @@ var otherIssueBranch = claim.IssueBranch("LEGION-300")
 // alone makes it another issue's branch (workflow's OtherIssueBase).
 var unrecordedIssueBranch = claim.IssueBranch("LEGION-999")
 
+// otherJoinBranch is the join branch Legion makes for the task of LEGION-300 that holds its own
+// branch (claim.JoinBranchSuffix, record.PlanTask.JoinBranchOf): a branch of LEGION-300 too.
+var otherJoinBranch = claim.IssueBranch("LEGION-300") + claim.JoinBranchSuffix
+
 // mergeCase is the merge of a's own #42 that mergedIntoBase makes: the base it merges into, whether
 // LEGION-300 holds its open pull request #50 on otherIssueBranch (otherPull) or none yet, whether
 // LEGION-208 is a child of LEGION-300 (child), and whether the merge went into another issue's
@@ -77,9 +81,10 @@ func mergedIntoBase(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, inta
 // none of their open pull requests (closeOtherTaskPullRequests). LEGION-208's task a, which merges,
 // holds #42; b's #45 and c's #46 are open. #42 merges into another issue's branch, and the outbox
 // holds no close: the branch of LEGION-300 with its open #50, the same branch while LEGION-300 has
-// opened no pull request yet, as a root or as LEGION-208's parent, and the branch of LEGION-999, an
-// issue the record does not hold. The controls are the merges into main, the issue's own base, for
-// a root and for a child, and into a branch of no Legion name, which queue the close of #45 and
+// opened no pull request yet, as a root or as LEGION-208's parent, the join branches Legion makes
+// for LEGION-300's tasks, and the branch of LEGION-999, an issue the record does not hold. The
+// controls are the merges into main, the issue's own base, for a root and for a child, into a
+// branch of no Legion name and into the issue's own join branch, which queue the close of #45 and
 // #46, "Merged in #42.".
 //
 // The fault it catches is a merge into another issue's branch that closes the open pull requests of
@@ -100,6 +105,9 @@ func TestAMergeIntoAnotherIssuesBranchClosesNoOtherTasksPullRequest(t *testing.T
 		{"into the issue's own base, the other issue with no pull request", mergeCase{base: "main"}, closesOf42},
 		{"a child's into its own base", mergeCase{base: "main", child: true}, closesOf42},
 		{"into a branch of no Legion name", mergeCase{base: "release/2026-12"}, closesOf42},
+		{"into another issue's join branch", mergeCase{base: otherJoinBranch, stacked: true}, noCloses},
+		{"into the join branch of another issue's task", mergeCase{base: claim.TaskBranch("LEGION-300", "b") + claim.JoinBranchSuffix, stacked: true}, noCloses},
+		{"into the issue's own join branch", mergeCase{base: claim.IssueBranch("LEGION-208") + claim.JoinBranchSuffix}, closesOf42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
