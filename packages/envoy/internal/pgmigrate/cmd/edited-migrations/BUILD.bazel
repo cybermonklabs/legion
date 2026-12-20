@@ -21,6 +21,7 @@ go_test(
     name = "edited-migrations_test",
     srcs = [
         "main_test.go",
+        "order_test.go",
         "statement_rule_test.go",
     ],
     embed = [":edited-migrations_lib"],

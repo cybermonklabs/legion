@@ -153,6 +153,39 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
+// The same command holds each store to the order rule ([CheckOrder]): a forward migration a change
+// adds, one whose version the set before the change lacks, must sort above every migration landed
+// before it. The runner applies the versions a database lacks in version order, so a migration
+// added below a landed one runs after it on each database that ran it and before it on a fresh
+// one, and the two apply the set in two orders, which may leave two schemas. The rule reads
+// versions alone, never a file's text, as a non-linear migration lint does: a change whose
+// migrations would commute is refused too, since nothing then has to judge whether they commute.
+// The refusal names the added file and its version, the newest landed file and its version, and a
+// git mv, run from the repository's root, that renames every migration the change adds to fresh
+// versions in their order, each rollback script beside its migration: in a timestamped set the
+// check's clock or the second after the newest landed one, in a numbered set the next numbers,
+// and in either above every version an earlier refusal of the same run offered and every version
+// another entry of the range lands, since the refused change lands again after them.
+// It then names the old versions for git grep, since a file the rename does not move, such as a
+// rollback script that deletes its own version's row, can still name one.
+// Where the test leg marks the run MIGRATIONS_LAND=entries (the group route: a merge group, the
+// merge bot's staging push and the train's dispatch; and a dispatch of main), the command judges
+// each first-parent entry of base..HEAD against the base and every entry below it, the order they
+// land in, so two pull requests that each sort above the base's newest but land out of order
+// against each other are refused at the later one. A migration an entry deletes stays landed for
+// the entries above it. The train keeps the contract that makes its branch its landing order: a
+// flat chain of one merge per pull request, each pull request's own head as the merge's second
+// parent, each landed as its own squash on main in that order. A batch built on an older main may
+// merge the main it lands on once, and names that main as its migration-base, so each member is
+// judged against that main's newest migration, which the chain merges after it. An entry that
+// merges several members in one commit, an octopus merge, records no landing order, so it is
+// refused where more than one member adds migrations to a set ([OrderCheck.HoldMembers]); and the
+// bypass check starts a run of main for a squash that adds a migration, a train member's or the
+// merge bot's own landing, whose check judges the order it landed in. Every other run is one
+// change, the working tree against the base: a branch's own commits need not land one by one. It
+// reads each commit's migration names from its tree ([Named], and gitfs.Names), so it fetches no
+// blob.
+//
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included

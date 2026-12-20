@@ -275,6 +275,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
                              (f"ci-{sha}", False))
+        # A dispatch of main keys on its migration-base too: the bypass check starts one for each
+        # push, all at main's tip, and their migration checks judge different ranges, so two of one
+        # commit must not share a group, where GitHub replaces a pending run with the next.
+        for base in (OLD_SHA, NEW_SHA):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=HEAD_SHA,
+                                              inputs={"migration-base": base}), (f"ci-{HEAD_SHA}-{base}", False))
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
                          (f"ci-{OLD_SHA}", False))
@@ -325,6 +331,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
+        no_base_key = mutate_ci((
+            "github.event_name == 'workflow_dispatch' && inputs.migration-base && format('{0}-{1}', github.sha, inputs.migration-base) || ", ""))
+        self.assertEqual(eval_concurrency(no_base_key, "workflow_dispatch", ref="refs/heads/main", sha=HEAD_SHA,
+                                          inputs={"migration-base": OLD_SHA}), (f"ci-{HEAD_SHA}", False))
 
     def test_the_base_step_runs_on_every_route_and_hands_on_migration_base(self):
         staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"

@@ -74,6 +74,79 @@ func TestReadRefusesADirectoryInsideDir(t *testing.T) {
 	}
 }
 
+// Names lists the names of a directory a commit holds from its tree alone: in a partial clone that
+// lacks every blob, it lists the base's fileCount names and fetches nothing. A directory the commit
+// does not hold is no error, and says so; a commit the repository cannot read is an error, so it
+// never reads as a commit that holds an empty directory.
+func TestNamesListsADirectoryWithoutFetchingABlob(t *testing.T) {
+	src, base := history(t)
+	clone := partialClone(t, src)
+	before := fetches(t, clone)
+
+	names, held, err := Names(clone, base, "migrations")
+	if err != nil || !held {
+		t.Fatalf("Names of migrations at the base: held %t, err %v; want it held", held, err)
+	}
+	if len(names) != fileCount {
+		t.Fatalf("Names answered %q, want %d names", names, fileCount)
+	}
+	for i, name := range names {
+		if want := fmt.Sprintf("%02d.up.sql", i); name != want {
+			t.Errorf("name %d = %q, want %q", i, name, want)
+		}
+	}
+	if got := fetches(t, clone) - before; got != 0 {
+		t.Errorf("Names made %d fetches, want none", got)
+	}
+
+	if names, held, err := Names(clone, base, "elsewhere"); err != nil || held || names != nil {
+		t.Errorf("Names of a directory the base lacks: %q, held %t, err %v; want none, not held, no error", names, held, err)
+	}
+	missing := strings.Repeat("0", 40)
+	if _, held, err := Names(clone, missing, "migrations"); err == nil || held {
+		t.Errorf("Names at a commit the repository lacks: held %t, err %v; want an error", held, err)
+	}
+}
+
+// Names tells a directory a commit lacks from one it cannot read: a tree on the way to dir that
+// the repository lacks, as a partial clone whose fetch of it failed lacks it, is an error, never a
+// directory the commit does not hold, which would read as an empty set and pass every check of it.
+// The controls: the same directory reads while the tree is there, a name that dir only begins with
+// is no directory of it, and a file at dir is an error rather than a set.
+func TestNamesRefusesATreeOnTheWayItCannotRead(t *testing.T) {
+	src, _ := history(t)
+	if err := os.MkdirAll(filepath.Join(src, "store", "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "store", "migrations", "00.up.sql"), []byte("select 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "plain"), []byte("a file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, src, "add", "store", "plain")
+	commit(t, src, "nested")
+	head := gitIn(t, src, "rev-parse", "HEAD")
+
+	if names, held, err := Names(src, head, "store/migrations"); err != nil || !held || len(names) != 1 || names[0] != "00.up.sql" {
+		t.Fatalf("Names of store/migrations while every tree is there: %q, held %t, err %v; want 00.up.sql, held", names, held, err)
+	}
+	if names, held, err := Names(src, head, "store/migration"); err != nil || held || names != nil {
+		t.Errorf("Names of store/migration, which store/migrations only begins with: %q, held %t, err %v; want none, not held, no error", names, held, err)
+	}
+	if _, held, err := Names(src, head, "plain"); err == nil || held {
+		t.Errorf("Names of plain, a file: held %t, err %v; want an error", held, err)
+	}
+
+	store := gitIn(t, src, "rev-parse", head+":store")
+	if err := os.Remove(filepath.Join(src, ".git", "objects", store[:2], store[2:])); err != nil {
+		t.Fatalf("remove the loose tree of store: %v", err)
+	}
+	if names, held, err := Names(src, head, "store/migrations"); err == nil || held {
+		t.Errorf("Names of store/migrations without the tree of store: %q, held %t, err %v; want an error", names, held, err)
+	}
+}
+
 // history makes a repository that serves partial clones and whose base commit holds fileCount
 // files under migrations/, each rewritten by the commit after it, so a clone checked out at
 // neither holds none of the base's blobs. It answers the repository and the base.

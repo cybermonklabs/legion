@@ -375,13 +375,32 @@ validate_selection() {
   fi
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
+  local main_dispatch=false
+  if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+    main_dispatch=true
+  fi
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
   # merge bot's staging push on the group route, which merges members as a group does.
-  if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
+  if [ "$GITHUB_EVENT_NAME" = merge_group ] || [ "$main_dispatch" = true ] ||
      { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&
        [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
+  fi
+  # The migration order check (//packages/envoy:edited_migrations) judges each first-parent commit
+  # of base..HEAD against the commits below it wherever those commits land one by one, in that
+  # order: on the group route, which ci-route.sh gives a merge group, the merge bot's staging push
+  # and the train's dispatch of a force-march/ ref, and on a dispatch of main. Every other run is
+  # one change, the tree against its base. The train keeps the contract that makes its branch the
+  # landing order: its batch is a flat chain of one merge per pull request, each pull request's own
+  # head as the merge's second parent, and it lands each as its own squash on main, in that order.
+  # A batch built on an older main may merge the main it lands on once, and names that main as its
+  # migration-base, so main's migrations are landed at the base. An octopus merge, which breaks the
+  # contract, is refused where more than one of its members adds a migration, and the bypass check
+  # starts a run of main for a train member's or the merge bot's squash that adds one
+  # (main-bypass-check.sh, part 22).
+  export MIGRATIONS_LAND=whole
+  if [ "$(field route)" = group ] || [ "$main_dispatch" = true ]; then
+    export MIGRATIONS_LAND=entries
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"

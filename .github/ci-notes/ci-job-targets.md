@@ -58,6 +58,7 @@ A pull request that is not a draft runs `gate`, `targets` and `pr-title` on each
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
 The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
+It also dispatches main for either kind of squash when the squash adds a migration, since its landing order need not be the one its run tested; the run's migration check judges the order it landed in.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
@@ -293,7 +294,7 @@ The x86_64 legs ran this way before the one fetch: their history step made the c
 A test that compares files at the base can read them from a change-base repository (`bazel/change_base.bzl`) instead of the checkout's history.
 The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, a file's or each file below a directory's, read from the checkout's objects.
 The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
-`//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` the Dispatch store's migrations, with which its apply-order test pairs the head's.
+`//packages/dispatch:check_clones` reads the clone baseline that way.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -310,8 +311,9 @@ A cancelled run ends in about a minute: no job of it starts after the cancel, an
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
+A merge group keys on its commit, and a main dispatch on its commit and its `migration-base`, and neither is cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
+So the bypass check's dispatches, which all run at main's tip and name the commit main pointed at before each push, keep one group per push: their migration checks judge different ranges, and a replaced one would leave its push's migration order unjudged.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
 A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.

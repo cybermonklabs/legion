@@ -1,0 +1,5 @@
+kind: Removed
+body: The Dispatch store's apply-order test, its seed of every table and the change-base repository of the base's migrations it read. It paired each migration a change adds with the base's migrations above it, and the order rule now refuses every such change before it merges, so the test found no pair.
+time: 2026-12-20T02:51:11.694895380Z
+custom:
+    Issue: INFRA-9335

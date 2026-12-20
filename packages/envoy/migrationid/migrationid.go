@@ -169,10 +169,27 @@ func CheckClosedAt(versions map[int]string, closedAt int) error {
 // a 31st of February parses into neither, and anything shorter or longer is not a timestamp at
 // all.
 func isUTCTimestamp(version int) bool {
+	_, ok := Instant(version)
+	return ok
+}
+
+// Instant is the UTC instant a timestamp identifier names, and whether version is one, as
+// isUTCTimestamp reads it. A check that offers a fresh identifier reads the newest one here, so it
+// reads the rule's own layout rather than a copy of it.
+func Instant(version int) (time.Time, bool) {
 	digits := strconv.Itoa(version)
 	if len(digits) != len(timestampLayout) {
-		return false
+		return time.Time{}, false
 	}
 	stamp, err := time.ParseInLocation(timestampLayout, digits, time.UTC)
-	return err == nil && stamp.Format(timestampLayout) == digits
+	if err != nil || stamp.Format(timestampLayout) != digits {
+		return time.Time{}, false
+	}
+	return stamp, true
+}
+
+// Timestamp is the identifier of the UTC second t falls in, 14 digits YYYYMMDDHHMMSS, as an author
+// names a new migration (date -u +%Y%m%d%H%M%S).
+func Timestamp(t time.Time) string {
+	return t.UTC().Format(timestampLayout)
 }

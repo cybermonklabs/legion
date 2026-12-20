@@ -11,6 +11,7 @@ go_library(
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
+        "order.go",
         "parse_tree.go",
         "scan.go",
         "scanl.go",
@@ -21,6 +22,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/migrationid",
         "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -54,6 +56,7 @@ go_test(
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
         "operating_limits_test.go",
+        "order_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
