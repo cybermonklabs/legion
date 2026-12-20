@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -129,7 +130,18 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 // testcontainers reads a file's reader to its end as it creates the container, before Docker
 // refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func startRetrying[S any](what string, start func() (S, error)) (S, error) {
-	return start()
+	var started S
+	attempt := 0
+	err := testport.RetryAddressInUse(func() error {
+		attempt++
+		var err error
+		started, err = start()
+		if testport.AddressInUse(err) {
+			fmt.Fprintf(os.Stderr, "eventstoreimage: start %s, attempt %d: Docker refused a host port it picked as in use: %v\n", what, attempt, err)
+		}
+		return err
+	})
+	return started, err
 }
 
 // removedOnFailure answers a container start's container and error for startRetrying's start: on
