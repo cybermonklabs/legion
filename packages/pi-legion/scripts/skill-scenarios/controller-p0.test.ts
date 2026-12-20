@@ -4933,8 +4933,11 @@ test("controller-p0 T40: every human-visible request field in both APIs reaches 
       entry.fields.has("components")
     )
       entry.strings.add("components.reason");
+    // Each sample ends with a terminator no field name holds, so the sample of one field is never
+    // a prefix of another's, as "field repo" is of "field report" on the step routes, and the
+    // checks below, which match a sample anywhere in the judge input, find each sample alone.
     for (const field of entry.strings) {
-      const sample = `Sample prose for ${entry.route} field ${field}`;
+      const sample = `Sample prose for ${entry.route} field ${field}, end of sample`;
       (dispatchTextExclusion(route, "body", field) === undefined ? expected : excluded).push(
         sample
       );
@@ -4955,7 +4958,7 @@ test("controller-p0 T40: every human-visible request field in both APIs reaches 
       );
     }
     for (const field of entry.multipartStrings) {
-      const sample = `Sample prose for ${entry.route} multipart field ${field}`;
+      const sample = `Sample prose for ${entry.route} multipart field ${field}, end of sample`;
       (dispatchTextExclusion(route, "multipart", field) === undefined ? expected : excluded).push(
         sample
       );

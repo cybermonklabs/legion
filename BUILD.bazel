@@ -449,10 +449,12 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test: among them the image
 # targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
-# worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
+# worker image copies), the Claude Code release (.claude-code-pin, which the capabilities test
+# holds the worker image's pin to), and actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
+        ".claude-code-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
@@ -463,6 +465,7 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )
@@ -630,6 +633,8 @@ filegroup(
         "//packages/contracts:all_files",
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/docker/kubectl:all_files",
+        "//packages/daemon/docker/kubectl/image-check:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
@@ -717,6 +722,7 @@ filegroup(
         "//packages/daemon/internal/record:all_files",
         "//packages/daemon/internal/record/recordtest:all_files",
         "//packages/daemon/internal/redact:all_files",
+        "//packages/daemon/internal/redial:all_files",
         "//packages/daemon/internal/registry:all_files",
         "//packages/daemon/internal/registrywrite:all_files",
         "//packages/daemon/internal/reopenreport:all_files",
@@ -1039,6 +1045,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/runner:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -1099,6 +1106,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
+        "//packages/envoy/internal/dispatch/text/fencecases:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",
         "//packages/envoy/internal/dispatch/text/nuljson:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
@@ -1355,6 +1363,7 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/gosplit:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -1367,10 +1376,10 @@ filegroup(
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/jobstart:all_files",
         "//tools/quality/internal/plant:all_files",
         "//tools/quality/internal/process:all_files",
         "//tools/quality/internal/processtest:all_files",

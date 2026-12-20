@@ -931,9 +931,15 @@ const senderStampReadTimeout = 1 * time.Second
 // A stale cache, or a read that does not answer while a reconnect or a write holds nats.go's lock,
 // gives no 413: the route goes on to its usual answers. The size check before each send (bus
 // checkEnvelopePayload, answered through writeNATSError) still refuses such an envelope, and bytes
-// added later by the sender stamp and a keep's headers.
-func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
-	err := d.client.TooLargeToPublish(ctx, item)
+// added later by the sender stamp and a keep's headers. byKey is whether the route will publish the
+// envelope under the message id of its own dedupe key (a request that names its key), which the
+// check then measures (bus.Client.TooLargeToPublishByKey).
+func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+	check := d.client.TooLargeToPublish
+	if byKey {
+		check = d.client.TooLargeToPublishByKey
+	}
+	err := check(ctx, item)
 	if err == nil {
 		return false
 	}
@@ -1124,7 +1130,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
 			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
@@ -1300,7 +1306,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		// A send that names its idempotency_key is stored once under it whatever the key's form, so
+		// a caller answered 503 maybe_stored that sends again under that key is answered the copy
+		// the first send stored (listenerwire.CodeMaybeStored).
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if body.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
@@ -1670,10 +1682,10 @@ func publisherSourceRefusal(source string) string {
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
 //
-// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
-// dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
-// same idempotency_key the shared transport mints, which the route makes the minted dedupe key
-// publish.<key>, and so the same message id - stored nothing new, and is answered 200 with
+// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat under
+// the same idempotency_key, which the route makes the dedupe key publish.<key> and publishes under
+// that key's message id whatever its form (bus.PublishAckByKeyOn), or one whose dedupe key names
+// its event (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
 // duplicate and the copy the stream holds, read back at the sequence the verdict named
 // (publishHeld), as the send route answers its own repeat: never the envelope built for the
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
@@ -1891,7 +1903,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "") {
 			return
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads
@@ -1969,7 +1981,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
+		// A publish that names its idempotency_key is stored once under it whatever the key's form,
+		// as a send is. An explicit dedupe_key keeps the event id's message id (envelopeMsgID): the
+		// daemon's state message names its outbox row there, a sequence of its own store, which a
+		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
+		// store's new message as the old one's repeat.
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if request.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
+			}
 			return d.client.PublishAckOn(ctx, item, jetStream)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
@@ -4328,7 +4348,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
-			writeJSON(w, refusal.status, refusal)
+			writeJSON(w, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason})
 			return
 		}
 		// The registration writes the session's entry under the lock it holds, and a write the
