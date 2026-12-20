@@ -1,4 +1,5 @@
 -- 0071_agent_artifacts.up.sql
+-- replaces: 0071_agent_artifacts.up.sql sha256:b66ee152de62ea5585248a20ec5766ffbc6c16038ca2697b63aadd03ce5eb01a
 -- LEGION-541: an agent's conversation owns the files and images sent in it, a third artifact owner
 -- beside an issue and a project. Every artifact has exactly one owner (artifacts_one_owner):
 --   an issue    issue_key and project_key (the issue's project), session_id null;
@@ -16,10 +17,16 @@
 -- is 0009's; artifacts_ref_key_key keeps it unique.
 --
 -- session_id is null in every existing row and project_key is set in every one, so the check
--- refuses none (the census); adding it reads artifacts, metadata rows that hold no file's bytes,
+-- refuses none; adding it reads artifacts, metadata rows that hold no file's bytes,
 -- under the ACCESS EXCLUSIVE lock the new column takes for milliseconds anyway. The partial index
 -- serves the two lookups an upload to an agent's conversation makes by session_id - its artifact
 -- by name, and whether a slug is taken - and holds no existing row. It locks artifacts alone.
+-- replaces: 0071_agent_artifacts.up.sql sha256:6ef3a6bade826f66ff837965b9730e66f82d8451c54dae6d2f53044d13baf05d
+--
+-- This migration adds the nullable `artifacts.session_id` and drops `project_key`'s `NOT NULL` for
+-- session rows. The trigger is named `artifacts_ref_key`; the partial index on sessions is
+-- `artifacts_session_id`. `0009`'s `NOT NULL` ensures no pre-migration row has a null
+-- `project_key`, so the new ownership check refuses no existing row.
 alter table artifacts add column session_id text;
 alter table artifacts alter column project_key drop not null;
 alter table artifacts alter column ref_key drop expression;

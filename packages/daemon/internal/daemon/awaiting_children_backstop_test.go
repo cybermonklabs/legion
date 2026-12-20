@@ -63,7 +63,7 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 				t.Fatalf("arm the earlier release's backstop: %v", err)
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-				log: quietLogger(), backstop: time.Hour, now: time.Now}
+				log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			// The issue as the release's teardown reads it, with its running steps: the
 			// implementer's in implementing, none in awaiting_children.

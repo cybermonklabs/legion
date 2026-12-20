@@ -6,16 +6,19 @@
  *
  *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
- *    CI job that runs the suite on the runner rather than in the browser image - the `visual`,
- *    `multiprocess` and `embedder` jobs of `.github/workflows/dispatch-browser.yaml`, and the
- *    ask-card and cross-build targets of ci.yaml's test-x86_64 legs
- *    (//packages/dispatch:e2e_ask_card, :e2e_cross_build_previous and
+ *    CI job that runs the suite on the runner rather than in the browser image and declares no
+ *    Postgres of its own - the `visual`, `multiprocess` and `embedder` jobs of
+ *    `.github/workflows/dispatch-browser.yaml`, and the ask-card and cross-build targets of
+ *    ci.yaml's test-x86_64 legs (//packages/dispatch:e2e_ask_card, :e2e_cross_build_previous and
  *    :e2e_cross_build_first_rollout) - since the binaries of an image a job does not run in are no
  *    route for it.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory.
+ *    no Docker socket, and they name that installation's directory. It is also the path of the
+ *    host browser targets (//packages/dispatch:e2e_verified_github and :e2e_multiprocess_witness),
+ *    which name the bin/ of the PostgreSQL 18 tree they declare (//bazel/postgres, with pgvector
+ *    and pg_textsearch), so their stacks read no image and no Docker.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
@@ -119,17 +122,23 @@ function positiveWholeNumber(text: string): number | undefined {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 /** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here but the first gives up something only a database that
- *  outlives its run can use. What each costs if the database were real is on its own line.
+ *  one scenario's rows, so each setting here but the first two gives up something only a database
+ *  that outlives its run can use. What each costs if the database were real is on its own line.
  *  Measured in an issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves
  *  the reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
  *  this pod's two cores were not short of, and the runner's four are.
  *
- *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
- *  postgresql.conf.sample. A shared_preload_libraries override must include it.
- *  If an installation's postgresql.conf.sample lacks this preload, its server may start, but
- *  Dispatch's migrations fail. */
+ *  Dispatch's migrations need pg_textsearch preloaded: on a server that lacks it, the server may
+ *  start, but the migrations fail. The browser, worker and pinned pgvector-textsearch images preload
+ *  it through their postgresql.conf.sample, and the PostgreSQL 18 tree of //bazel/postgres, whose
+ *  sample is upstream's, does not, so the harness names the preload itself. Any other
+ *  shared_preload_libraries override must include it. */
 const settings = [
+  // pg_textsearch, for every installation: the same library the images' samples name, so on
+  // their servers it changes nothing, and on the Bazel tree's (the DISPATCH_E2E_PG_BIN of the host
+  // browser targets, packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS) it is the preload its
+  // sample lacks.
+  "shared_preload_libraries=pg_textsearch",
   // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it. The
   // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
   // a compressed posting block near a segment's end, and an index holding one refuses every
@@ -384,22 +393,20 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   /** The one `initdb` of the run, with the stack database and its pgvector extension, copied per
-   *  stack. Started once however many stacks ask for it. */
+   *  stack. Started once however many stacks ask for it. It runs with TZ=UTC, as
+   *  bazel/postgres/pg_server.sh runs it: with no TZ, initdb reads the machine's /etc/localtime to
+   *  choose the timezone it writes into postgresql.conf, a file no Bazel target declares, so two
+   *  machines could serve one target's key different settings. */
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    await execFileAsync(join(bin, "initdb"), [
-      "-D",
-      data,
-      "-U",
-      "postgres",
-      "--auth=trust",
-      "--no-sync",
-      "-E",
-      "UTF8",
-    ]);
+    await execFileAsync(
+      join(bin, "initdb"),
+      ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
+      { env: { ...process.env, TZ: "UTC" } }
+    );
     await stall?.built();
     await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
     try {
