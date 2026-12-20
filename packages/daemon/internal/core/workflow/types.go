@@ -142,6 +142,11 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
+	// CommentReviews is the project's `review_on_github: comment` (the engine's
+	// Config.CommentReviews), which the loader gives every pull request: no review of the review
+	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
+	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
+	CommentReviews bool
 }
 
 type Task struct {
@@ -187,6 +192,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -490,6 +499,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.

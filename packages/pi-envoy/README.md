@@ -157,13 +157,14 @@ follows, reading again on a later pass if the read fails. A resumed daemon-launc
 which unregisters every Slack topic an earlier session registered, keeps the role's by the same
 rule.
 
-A role name is read as the listener reads a claim's. Each topic must be one the notification
-stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
-with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
-listener's own; a value that is not such an object, two keys the listener reads as one role (the
-same key twice included) or a topic refused this way refuses the whole variable: no role follows
-any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
-it names: <why>`, and each session start says the same. Unset, no role follows anything.
+A role name is read as the listener reads a claim's. If both spellings of a role are configured,
+their topics are combined. Each topic must be one the notification stream stores and no subject
+private to one session, no longer than the listener's 4,032 bytes, with a wildcard only as a whole
+token and `>` only as the last one, a rule stricter than the listener's own. A value that is not
+such an object, a repeated role name after trimming whitespace, or a topic refused this way refuses
+the whole variable: no role follows any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is
+refused, so no role follows a topic it names: <why>`, and each session start says the same. Unset,
+no role follows anything.
 
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
@@ -651,8 +652,9 @@ LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_T
 `bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
 needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
 and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. The `omp` tool is built for
-x86_64 alone, so Bazel skips both lanes on another machine.
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
+for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
+lanes on another machine.
 
 ## Published package
 
@@ -670,11 +672,13 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
+approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:

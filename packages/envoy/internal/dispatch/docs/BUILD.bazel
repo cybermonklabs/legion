@@ -156,6 +156,7 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -170,9 +171,9 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
-# of the package runs each once.
+# The full-size memory, render-reuse, decisions rebuild, upload, placement and settlement tests that
+# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
+# plain run of the package runs each once.
 # keep
 _NORACE_TESTS = [
     "TestABlocksReadInstallsAndReusesTheResidentEntry",
@@ -180,8 +181,8 @@ _NORACE_TESTS = [
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -446,7 +447,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
@@ -500,7 +500,6 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
-        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -566,6 +565,11 @@ go_test(
     # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
+    # A run whose largest process passes 8 GiB fails, also when every test passed, and
+    # bazel/tools/race_memory.py names the peak and the tests running then, which a run the
+    # out-of-memory killer ends leaves no trace of. Each race target of this package sets it; a
+    # part takes none from docs_test.
+    race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
     # resources:memory, of each race target of this package, is its measured peak plus a tenth,
     # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
@@ -625,6 +629,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -675,6 +680,7 @@ go_test_part(
         anchored(GROUPS[0]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3600",
@@ -690,6 +696,7 @@ go_test_part(
         anchored(GROUPS[1]),
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = [
         "merge-group-placement",
         "resources:memory:3700",
@@ -716,6 +723,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
+    race_memory_limit_kb = 8388608,
     tags = ["resources:memory:2300"],
     tools = [
         "go",
@@ -791,7 +799,7 @@ go_test_part(
 # The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
 # target is their one run. They are serial, and each builds or reuses a history of a million items.
 # deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824), until CI's own time replaces it.
+# 20261218T052306Z-4d789c9ed5e6-3824).
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",

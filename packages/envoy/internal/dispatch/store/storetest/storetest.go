@@ -84,9 +84,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -431,10 +431,8 @@ func ready(t testing.TB) {
 	if !shared.main {
 		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
-	raw, set, err := serverFromEnv()
-	if !set {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
-	}
+	SkipWithoutDatabase(t)
+	raw, _, err := serverFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,6 +440,18 @@ func ready(t testing.TB) {
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
+	}
+}
+
+// SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
+// reason every Postgres-backed test here skips with, for a test that opens no database itself, such
+// as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
+// database is a misconfiguration and a skip would test nothing, so it fails there instead
+// (testdb.SkipOutsideCI).
+func SkipWithoutDatabase(t testing.TB) {
+	t.Helper()
+	if _, set, _ := serverFromEnv(); !set {
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 }
 
@@ -513,8 +523,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // Open's, take it (clone, makeTemplate).
 func createFrom(from string, again func() (string, error), create func(from string) error) (string, error) {
 	err := create(from)
-	var pgError *pgconn.PgError
-	if again == nil || !errors.As(err, &pgError) || pgError.Code != "3D000" {
+	if again == nil || !store.ReadSQLState(err).Is(pgerrcode.InvalidCatalogName) {
 		return from, err
 	}
 	resolved, againErr := again()
@@ -1171,11 +1180,12 @@ func SetDefaultParallel() {
 // as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
 // each other template is made by the first test that asks for it, which pays for it. MainEager
 // makes the filled templates before the tests too.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run does what Main does before and
-// after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
+// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
+// tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
@@ -1251,13 +1261,15 @@ func RunProcesses(most, fewest int, run func(processes int) int, filled ...Fille
 // (Filled), as RunEager says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEager(m, filled...)) }, where filled are the Filled its tests pass to
 // OpenFilled, or none.
-func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
+func MainEager(m *testing.M, filled ...Filled) int {
+	return RunEager(func() int { return testwait.Run(m) }, filled...)
+}
 
 // MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
 // template, as Main does, then makes each of filled's and each of from's beside them, as
 // RunEagerFrom says.
 func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
-	return RunEagerFrom(m.Run, from, filled...)
+	return RunEagerFrom(func() int { return testwait.Run(m) }, from, filled...)
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
@@ -1294,7 +1306,9 @@ func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 // RunEagerBuilt says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEagerBuilt(m, built...)) }, where built are the Built its tests pass to
 // OpenBuilt.
-func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.Run, built...) }
+func MainEagerBuilt(m *testing.M, built ...Built) int {
+	return RunEagerBuilt(func() int { return testwait.Run(m) }, built...)
+}
 
 // RunEagerBuilt is RunEager for Built templates: before run, once Open's template is resolved, it
 // makes each of built's templates, in order, each once, through the entries OpenBuilt reads
@@ -1555,8 +1569,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)

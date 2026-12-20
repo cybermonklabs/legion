@@ -317,7 +317,7 @@ Any blank `_` import but `embed`'s, and an import no code uses, stays in the ske
 Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
 A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
 A `//go:embed` directive in the doc comment of a declaration or spec uses the blank import of `embed`: a part that takes such a declaration imports it, and the skeleton keeps it only while it holds one too.
-A part, or the skeleton, may hold such a declaration where the shared file imports `embed` blank, or where that file selects from `embed` imported by name; otherwise `split.go` refuses it, naming the directive's line, since that file would need the blank import of `embed`, which would not join back into the shared file's own import line.
+A part, or the skeleton, may hold such a declaration where the shared file imports `embed` blank, or where the part's or the skeleton's own code selects from `embed` imported by name; otherwise `split.go` refuses it, naming the directive's line, since that part or the skeleton would need the blank import of `embed`, which would not join back into the shared file's own import line.
 
 A run of a part, and a run after one, must begin after a blank line: a `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
 `split.go` refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.
@@ -382,9 +382,15 @@ So in head mode the test checks the head the run names wherever the checkout sta
 With no mode, `bazel test //tools/moves/registry:registry_test` checks `HEAD` (jj's `@-` in a jj workspace) against `origin/main`, and Bazel reads the history again when git moves either; `REGISTRY_MODE=head REGISTRY_BASE_SHA=<commit> REGISTRY_HEAD_SHA=<commit> bazel test //tools/moves/registry:registry_test` names a range instead.
 In a colocated jj workspace where a git command moved `HEAD` after jj last ran, the test fails and says to run a jj command first, such as `jj status`, so that jj takes git's `HEAD` as `@-`; Bazel then reads the history again.
 A jj workspace with no git directory gives Bazel nothing to watch, so there `bazel fetch --force --repo=@registry_history` reads the history again.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
+On a merge group and on the merge bot's staging push of a group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
+A merge that integrates several pull requests at once (`jj new main A B C`) is checked one pull request at a time, as the merge train lands them.
+The parents beside the first that the base's history does not hold are taken in parent order, a pull request stacked on another of them after the one it holds.
+Each is merged as `git merge` merges, onto the merge's first parent with the ones before it merged in, and that merge is checked against the commit it was merged onto, as the pull request's own run checks its merge onto its base.
+A pull request that adds a map is refused where its merge, or the merge of a pull request it is stacked on, conflicts.
+The merge itself must hold what its pull requests merged in that order make, on every path the registry or one of their maps' writes selects, so an edit made in the merge commit is refused there.
+A merge whose other parents are all in the base's history, a merge of `main`, is checked against its first parent.
 A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
