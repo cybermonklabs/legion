@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session's mod link no longer waits without end when a process holding its socket path answers
+  the server's probe a byte at a time. The probe's one-second limit restarted with every byte, so
+  against such a holder the link never came up. The limit now covers the whole probe: after one
+  second the server gives up on the holder and takes the path, as it does from a holder that
+  never answers.
+time: 2026-12-19T10:44:09Z
+custom:
+  Issue: LINUX-2709

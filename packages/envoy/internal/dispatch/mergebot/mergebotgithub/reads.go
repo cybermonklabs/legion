@@ -31,13 +31,18 @@ const FailedTargetsLimit = 32 << 20
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client *githubapp.Client
-	// pusher is the App client whose Contents: write token pushes the staging commits, so GitHub
-	// names its App as those push runs' actor; nil is client.
-	pusher   *githubapp.Client
+	// writer is the App whose token makes the bot's pushes and check runs, so GitHub names it as
+	// their actor (WithWriterApp); nil is the client's own App.
+	writer   *writerApp
 	clock    clock.Clock
 	attempts *completedAttempts
 	staging  bool
 	log      *slog.Logger
+}
+
+type writerApp struct {
+	id   int64
+	slug string
 }
 
 var _ mergebot.GitHubReads = Reads{}
@@ -56,9 +61,21 @@ func (r Reads) ForStaging(log *slog.Logger) Reads {
 	return r
 }
 
-func (r Reads) WithStagingPusher(pusher *githubapp.Client) Reads {
-	r.pusher = pusher
+// WithWriterApp names the App the bot's writes are made as, where that is not the client's own:
+// only that App's push runs and merge-bot check runs are the bot's.
+func (r Reads) WithWriterApp(id int64, slug string) Reads {
+	r.writer = &writerApp{id: id, slug: slug}
 	return r
+}
+
+// writerSlug is the slug of the App the bot's writes are made as: the one WithWriterApp named,
+// else the client's own, which an App without a slug does not identify.
+func (r Reads) writerSlug(ctx context.Context) (string, error) {
+	if r.writer != nil {
+		return r.writer.slug, nil
+	}
+	_, slug, err := r.client.AppIdentity(ctx)
+	return slug, err
 }
 
 // listAttemptJobs is shared by both evidence views. Only staging asks whether
@@ -363,9 +380,11 @@ func ranToAFailure(job delivery.FetchedJob) bool {
 // (delivery.ListPullRequestFiles) where the pull request is still at head, by GitHub's status of
 // it: a removed file's path in Removed; an added or copied file's path in Files and Added; a
 // renamed file's new path in Files and Added, and its previous path in Removed; and every other
-// file's path in Files. Truncated is set when the listing is shorter than GitHub's count,
-// or the head or count differs before and after the file read. A moved head names no
-// historical change, and its files must not identify a cause.
+// file's path in Files. Truncated is set when the listing is shorter than GitHub's count, when a
+// page of it passes the bound a page is read within even 10 to a page
+// (*githubapp.PullRequestFilesPageTooLargeError), which the same head meets again, or when the
+// head or count differs before and after the file read. A moved head names no historical change,
+// and its files must not identify a cause.
 func (r Reads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -381,6 +400,11 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 		return change, nil
 	}
 	files, err := delivery.ListPullRequestFiles(ctx, r.clock, r.client, owner, name, number)
+	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
+	if errors.As(err, &tooLarge) {
+		change.Truncated = true
+		return change, nil
+	}
 	if err != nil {
 		return mergebot.MemberChange{}, err
 	}
@@ -444,13 +468,26 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
-// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
-// the reads' App posted, "" where it posted none: GitHub takes the check from that App alone. A
-// client that knows no App id cannot tell the App's runs from another's, so it answers an error.
-func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+// checkApp is the App that posts the bot's merge-bot check (WithWriterApp, else the reads' own
+// App): GitHub takes the check from that App alone. Reads of an App whose id is unknown cannot tell
+// its runs from another's, so they answer an error.
+func (r Reads) checkApp() (int64, error) {
 	app := r.client.AppID()
+	if r.writer != nil {
+		app = r.writer.id
+	}
 	if app <= 0 {
-		return "", errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+		return 0, errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+	}
+	return app, nil
+}
+
+// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
+// the App that posts the bot's check posted (checkApp), "" where it posted none.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app, err := r.checkApp()
+	if err != nil {
+		return "", err
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -473,21 +510,16 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 	return latest.Conclusion, nil
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App pushing the bot's
-// commits started (WithStagingPusher; the reads' own client where none is named), each as its first
-// attempt: a staging's push run (mergebot.StagingRunEvent). A run another account's push started at
-// the same commit is none of the bot's, whatever its branch. The caller picks the run of its own
-// branch.
+// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
+// started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
+// A run another account's push started at the same commit is none of the bot's, whatever its
+// branch. The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	pusher := r.pusher
-	if pusher == nil {
-		pusher = r.client
-	}
-	_, slug, err := pusher.AppIdentity(ctx)
+	slug, err := r.writerSlug(ctx)
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}

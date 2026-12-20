@@ -26,8 +26,8 @@ export interface SearchFilterChip {
 
 /** What one search sends: the parameters the chips narrow by, each absent when no chip set it,
  *  `number_project`, the project of the page the bar was opened on, which narrows nothing
- *  (`packages/envoy/cmd/dispatch/README.md`, "Search"), and `keywords_only`, which the bar sets
- *  behind a keystroke so the server runs the keyword leg alone and embeds nothing. */
+ *  (`docs/site/src/content/docs/dispatch/server/search.md`, "Search"), and `keywords_only`,
+ *  which the bar sets behind a keystroke so the server runs the keyword leg alone and embeds nothing. */
 export interface SearchRequest {
   readonly project?: string;
   readonly number_project?: string;
