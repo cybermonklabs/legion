@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Every microVM pod, an issue pod's and the controller's, carries the annotation `io.katacontainers.config.hypervisor.kernel_params: "virtio_net.gso=0"`, which turns off its guest NIC's TCP segmentation offload.
+  On GKE Sandbox nodes the host drops each segmentation-offload packet a guest sends to another node while single packets pass, so a microVM pod's TCP sends to another node stalled at retransmission timeouts, near 0.1 Mbit/s; with the offload off they run near 1.6 to 1.9 Gbit/s.
+  No gVisor pod, image probe pod or repository cache pod carries it.
+  It is not part of a pod's recorded shape, so a microVM pod built by an earlier release carries it only from its next build.
+time: 2026-12-19T00:40:45Z
+custom:
+  Issue: INFRA-898
