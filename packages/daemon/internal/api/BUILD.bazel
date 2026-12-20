@@ -358,6 +358,8 @@ go_test(
         "pause_placement_test.go",
         "pause_test.go",
         "phase_entries_test.go",
+        "place_zero_late_report_test.go",
+        "place_zero_step_role_test.go",
         "plan_agent_numbering_test.go",
         "plan_agent_refusal_test.go",
         "plan_give_test.go",
