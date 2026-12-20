@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // bloblessPush is a push from a blobless clone (bloblessClone) of one commit that adds heldLine to
@@ -44,7 +46,7 @@ func bloblessClone(t *testing.T, parent string) (fixture fixturegit.Runner, repo
 	fixture.Run(root, "git", "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+promisor, repo)
 	noAutoMaintenance(fixture, "git", repo)
 	parentFile = fixture.Run(repo, "git", "rev-parse", base+":notes.md")
-	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, "git", "cat-file", "-e", parentFile); err == nil {
+	if !lacks(fixture, repo, parentFile) {
 		t.Fatalf("the clone holds the parent's notes.md, %s, so a read of it would fetch nothing", short(parentFile))
 	}
 	return fixture, repo, promisor, base, parentFile
@@ -63,6 +65,13 @@ func commitOver(t *testing.T, fixture fixturegit.Runner, repo, base, name, text,
 	return fixture.Run(repo, "git", "commit-tree", tree, "-p", base, "-m", message)
 }
 
+// lacks is whether the repository in dir lacks object, read without the lazy fetch that would take
+// it from a promisor (fetchesNothing).
+func lacks(fixture fixturegit.Runner, dir, object string) bool {
+	_, err := fixture.With(fetchesNothing...).Try(dir, "git", "cat-file", "-e", object)
+	return err != nil
+}
+
 // promisorThrough points the clone in dir at bin/upload-pack as its promisor's upload-pack, a
 // script of body.
 func promisorThrough(t *testing.T, fixture fixturegit.Runner, dir, body string) {
@@ -70,6 +79,15 @@ func promisorThrough(t *testing.T, fixture fixturegit.Runner, dir, body string) 
 	bin := t.TempDir()
 	writeProgram(t, bin, "upload-pack", body)
 	fixture.Run(dir, "git", "config", "remote.origin.uploadpack", shQuote(filepath.Join(bin, "upload-pack")))
+}
+
+// recordingPromisor points the clone in dir at an upload-pack that adds a line to the file it
+// answers for each call, then runs the real one (uploadPack).
+func recordingPromisor(t *testing.T, fixture fixturegit.Runner, dir string) string {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "upload-pack.log")
+	promisorThrough(t, fixture, dir, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, dir))+" \"$@\"\n")
+	return log
 }
 
 // uploadPack is the real git-upload-pack beside the fixture's git, as git in dir finds it.
@@ -83,16 +101,14 @@ func uploadPack(fixture fixturegit.Runner, dir string) string {
 func TestAPushReadInABloblessCloneFetchesWhatItLacksFromItsPromisor(t *testing.T) {
 	t.Parallel()
 	fixture, req, parentFile := bloblessPush(t, "one\n")
-	log := filepath.Join(t.TempDir(), "upload-pack.log")
-	promisorThrough(t, fixture, req.Dir, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, req.Dir))+" \"$@\"\n")
+	log := recordingPromisor(t, fixture, req.Dir)
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	guard.stallBound = time.Minute
 	wantReport(t, guard.Push(bound(t), req), heldReport)
 	if countLines(t, log) == 0 {
 		t.Error("the read of the push never ran the promisor's upload-pack, so it fetched nothing")
 	}
-	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(req.Dir, "git", "cat-file", "-e", parentFile); err != nil {
-		t.Errorf("the clone still lacks the parent's notes.md, %s, after the read: %v", short(parentFile), err)
+	if lacks(fixture, req.Dir, parentFile) {
+		t.Errorf("the clone still lacks the parent's notes.md, %s, after the read", short(parentFile))
 	}
 }
 
@@ -108,10 +124,9 @@ func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
 		text.WriteString("line " + strconv.Itoa(line) + "\n")
 	}
 	fixture, repo, _, base, parentFile := bloblessClone(t, text.String())
-	moved := strings.Replace(text.String(), "line 7\n", "line seven\n", 1)
-	head := commitOver(t, fixture, repo, base, "moved.md", moved, "notes moved")
-	log := filepath.Join(t.TempDir(), "upload-pack.log")
-	promisorThrough(t, fixture, repo, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, repo))+" \"$@\"\n")
+	edited := strings.Replace(text.String(), "line 7\n", "line seven\n", 1)
+	head := commitOver(t, fixture, repo, base, "moved.md", edited, "notes moved")
+	log := recordingPromisor(t, fixture, repo)
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	fields, err := guard.commitFields(bound(t), repo, head)
 	if err != nil {
@@ -123,22 +138,24 @@ func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
 	if calls := countLines(t, log); calls != 0 {
 		t.Errorf("the read ran the promisor's upload-pack %d times, want none: it fetched a file", calls)
 	}
-	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, "git", "cat-file", "-e", parentFile); err == nil {
+	if !lacks(fixture, repo, parentFile) {
 		t.Errorf("the clone holds notes.md, %s, after the read, which fetched it", short(parentFile))
 	}
 }
 
-// A promisor that sends the file the clone lacks slowly, its one fetch taking longer in total than
-// the product's stall bound of 2 minutes, is still sending: the pack git receives grows the whole
-// time, though the git that asked for the file answers nothing until it is whole. The read takes
-// the file and reads the line the commit adds, and nothing stops it. The promisor sends at most
-// 4 KiB a second of a parent of about 770 KiB of text that hardly compresses, about 580 KiB in
-// the pack, and its upload-pack writes when its fetch started and ended, so the row reads that one
-// fetch outlasted the bound.
+// A promisor that sends the file the clone lacks slowly, its one fetch lasting more than three
+// times the stall bound, is still sending: the pack git receives grows the whole time
+// (objects/pack/tmp_pack_*), though the git that asked for the file answers nothing until it is
+// whole. The read takes the file and reads the line the commit adds, and nothing stops it. At a
+// bound of 30 s the promisor sends at most 4 KiB a second of a parent of about 560 KiB of text
+// that hardly compresses, about 420 KiB in the pack, and its upload-pack writes when its fetch
+// started and ended, so the row reads that the one fetch lasted more than 90 s. The watch's own
+// rule is the synctest rows' (progress_watch_test.go); this row shows that git writes a pack as a
+// lazy fetch receives it, and that the guard counts it.
 func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	t.Parallel()
-	stall := pushReadStallBound
-	noise := make([]byte, 576<<10)
+	const stall = 30 * time.Second
+	noise := make([]byte, 416<<10)
 	if _, err := rand.Read(noise); err != nil {
 		t.Fatal(err)
 	}
@@ -148,17 +165,19 @@ func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	}
 	fixture, req, _ := bloblessPush(t, parent.String())
 	times := filepath.Join(t.TempDir(), "times")
-	promisorThrough(t, fixture, req.Dir, "date +%s%N >> "+shQuote(times)+"\nexport LC_ALL=C\nexec 3>&1\n"+
-		shQuote(uploadPack(fixture, req.Dir))+" \"$@\" | while :; do\n"+
-		"\tsaid=$(dd bs=4096 count=1 2>&1 >&3)\n"+
-		"\tcase $said in \"0+0 records in\"*) break ;; esac\n"+
-		"\tsleep 1\n"+
-		"done\ndate +%s%N >> "+shQuote(times)+"\n")
+	promisorThrough(t, fixture, req.Dir, fmt.Sprintf(`date +%%s%%N >> %[1]s
+export LC_ALL=C
+exec 3>&1
+%[2]s "$@" | while :; do
+	said=$(dd bs=4096 count=1 2>&1 >&3)
+	case $said in "0+0 records in"*) break ;; esac
+	sleep 1
+done
+date +%%s%%N >> %[1]s
+`, shQuote(times), shQuote(uploadPack(fixture, req.Dir))))
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	guard.stallBound = stall
-	ctx, cancel := context.WithTimeout(context.Background(), 3*stall)
-	t.Cleanup(cancel)
-	wantReport(t, guard.Push(ctx, req), heldReport)
+	guard.pushReadStallBound = stall
+	wantReport(t, guard.Push(testwait.Context(t), req), heldReport)
 	text, err := os.ReadFile(times)
 	if err != nil {
 		t.Fatal(err)
@@ -172,28 +191,30 @@ func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	if errBegan != nil || errEnded != nil {
 		t.Fatalf("the promisor wrote the times %q, want nanoseconds", stamps)
 	}
-	if took := time.Duration(ended - began); took <= stall {
-		t.Fatalf("the promisor's one fetch took %s, no longer than the stall bound of %s, so the row proves nothing", took.Round(time.Millisecond), stall)
+	if took := time.Duration(ended - began); took <= 3*stall {
+		t.Fatalf("the promisor's one fetch took %s, no longer than three times the stall bound of %s, so the row proves nothing", took.Round(time.Millisecond), stall)
 	}
 }
 
 // A blobless clone whose promisor takes the fetch and never answers: git's fetch of the file the
 // clone lacks has no bound of its own, so without one of the guard's the push would wait until a
 // signal. The read is stopped once it has made no progress for the guard's stall bound, before the
-// caller's deadline, and refuses the push as a setup failure that names the promisor, the bound
-// and the read that waited. The push takes no less than the bound, and ends within the bound and a
-// margin for the stop after the promisor started: the last progress, the batch's answer for the
-// commit's own file, comes before git starts the fetch. The stop ends the promisor's process group.
+// caller's deadline, and refuses the push as a setup failure that names the promisor, the bound,
+// the command that shows whether the promisor answers, and the read that waited. The push takes no
+// less than the bound, and ends within the bound and a margin for the stop after the promisor
+// started: the last progress, the batch's answer for the commit's own file, comes before git
+// starts the fetch. The stop ends the promisor's process group.
 func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T) {
 	t.Parallel()
 	const stall, margin = 30 * time.Second, 15 * time.Second
 	fixture, req, _ := bloblessPush(t, "one\n")
-	// The stand-in takes git's request and never answers, as a promisor whose server hangs; its
-	// sleep is in the process group of the git the guard started, which a stop must end.
+	// The stand-in takes git's connection and answers nothing, reading none of git's request, as a
+	// promisor whose server hangs; its sleep is in the process group of the git the guard started,
+	// which a stop must end.
 	pids := filepath.Join(t.TempDir(), "sleep")
 	promisorThrough(t, fixture, req.Dir, "sleep 86400 &\necho $! >"+shQuote(pids)+"\nwait\n")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	guard.stallBound = stall
+	guard.pushReadStallBound = stall
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	began := time.Now()
@@ -207,7 +228,8 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 		t.Fatalf("the setup failure says %q, want that what the push adds could not be read, and why", failed.Error())
 	}
 	said := failed.Err.Error()
-	stalled := "this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for " + spoken(stall) + ": "
+	stalled := "this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for " + spoken(stall) +
+		"; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: "
 	read := "the parent of commit " + short(req.Updates[0].LocalSHA) + "'s file notes.md could not be read: git cat-file ran "
 	stop := " and was stopped after " + spoken(stall) + " with no answer"
 	if !strings.HasPrefix(said, stalled+read) || !strings.HasSuffix(said, stop) {
@@ -226,10 +248,13 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 	sleepEnded(t, pids)
 }
 
-// A stall names the remotes git fetches an object the clone lacks from, in the order git asks them:
-// the remote extensions.partialClone names, then each remote whose promisor setting git reads as
-// true, a name with a dot, a key with no value and a number among them, each once. A remote whose
-// promisor is false or empty is none, and a repository with no promisor remote names none.
+// A stall names the remotes git fetches an object the clone lacks from, in the order git 2.47.3
+// asks them: each remote whose promisor setting git reads as true, a name with a dot, a key with
+// no value and a number among them, or that has a partial clone filter, in the configuration's
+// order, then the remote extensions.partialClone names, which git asks last though its promisor
+// setting comes first; each once. A remote whose promisor is false or empty is none, and a
+// repository with no promisor remote names none. Several remotes are named without the command
+// that checks one.
 func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	t.Parallel()
 	fixture := fixturegit.Isolated(t, t.TempDir())
@@ -239,6 +264,7 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	}
 	for _, setting := range [][2]string{
 		{"core.repositoryformatversion", "1"},
+		{"remote.named.promisor", "true"},
 		{"remote.origin.promisor", "true"},
 		{"remote.off.promisor", "false"},
 		{"remote.with.dot.promisor", "yes"},
@@ -246,6 +272,7 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 		{"extensions.partialClone", "named"},
 		{"remote.empty.promisor", ""},
 		{"remote.two.promisor", "2"},
+		{"remote.filtered.partialclonefilter", "blob:none"},
 	} {
 		fixture.Run(partial, "git", "config", setting[0], setting[1])
 	}
@@ -265,11 +292,45 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	for _, row := range []struct {
 		repo, want string
 	}{
-		{partial, "this partial clone's promisor remotes, named, origin, with.dot, two, novalue, which git fetches each object the clone lacks from, sent nothing for 120 s"},
+		{partial, "this partial clone's promisor remotes, origin, with.dot, two, filtered, novalue, named, which git fetches each object the clone lacks from, sent nothing for 120 s; the push can be made again once they answer"},
 		{full, "no git of the read answered for 120 s"},
 	} {
 		if got := guard.stallWhy(bound(t), row.repo, stall); got != row.want {
 			t.Errorf("a stall in %s says %q, want %q", row.repo, got, row.want)
 		}
+	}
+}
+
+// A pack that has just arrived is progress, as one arriving is (packsArriving): once index-pack
+// has a whole pack it renames it to pack-<hash>.pack and writes its .idx and .promisor beside it,
+// and the git that asked for it can still be comparing what it fetched. A pack directory that
+// cannot be read, or holds no pack but other files, answers the zero time, and one that holds only
+// a pack-x.promisor written now answers that file's time.
+func TestAPackJustArrivedIsProgress(t *testing.T) {
+	t.Parallel()
+	packs := filepath.Join(t.TempDir(), "pack")
+	arriving := packsArriving(packs)
+	if at := arriving(); !at.IsZero() {
+		t.Fatalf("a pack directory that does not exist answered %s, want the zero time", at)
+	}
+	if err := os.Mkdir(packs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(packs, "multi-pack-index"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if at := arriving(); !at.IsZero() {
+		t.Fatalf("a pack directory that holds no pack answered %s, want the zero time", at)
+	}
+	promisor := filepath.Join(packs, "pack-x.promisor")
+	if err := os.WriteFile(promisor, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.Stat(promisor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := arriving(); !at.Equal(written.ModTime()) {
+		t.Errorf("a pack directory holding only pack-x.promisor, written at %s, answered %s, want that time", written.ModTime(), at)
 	}
 }

@@ -67,7 +67,7 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	<-waited
 	// Under a watch (watchProgress) the child's exit is progress, as each read of its output is
 	// (pipeReader.Read).
-	moved(ctx)
+	progressed(ctx)
 	if g.onWait != nil {
 		g.onWait(c.argv, waitErr)
 	}
@@ -98,7 +98,7 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 // end is. readOutput gets its reader only from here, so the reader and its context end are made
 // together. The stop is context.AfterFunc's.
 func newPipeReader(ctx context.Context, file *os.File) (*pipeReader, func() bool) {
-	return &pipeReader{ctx: ctx, file: file, watch: watchOf(ctx)}, context.AfterFunc(ctx, func() { _ = file.SetReadDeadline(time.Now()) })
+	return &pipeReader{ctx: ctx, file: file}, context.AfterFunc(ctx, func() { _ = file.SetReadDeadline(time.Now()) })
 }
 
 // readEndDelay is how long after Wait returns the read of a child's standard output ends, where
@@ -140,16 +140,14 @@ type pipeReader struct {
 	// reader's first read after the wait ran out, less what drain has read of them since.
 	counted bool
 	left    int
-	// watch is the watch over ctx (watchProgress), nil where there is none.
-	watch *progress
 }
 
 // Read is one read of the pipe (pipeReader.read), which under a watch (watchProgress) is progress
 // where it read any byte.
 func (r *pipeReader) Read(p []byte) (int, error) {
 	n, err := r.read(p)
-	if n > 0 && r.watch != nil {
-		r.watch.moved()
+	if n > 0 {
+		progressed(r.ctx)
 	}
 	return n, err
 }

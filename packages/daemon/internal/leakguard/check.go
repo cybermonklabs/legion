@@ -557,8 +557,8 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	}
 	// Under a watch (watchProgress) each write of the child's standard output is progress, and so
 	// is its exit. A standard output and error that share one writer still share it.
-	if p := watchOf(ctx); p != nil {
-		stdout := p.writer(cmd.Stdout)
+	if w := watchOf(ctx); w != nil {
+		stdout := w.writer(cmd.Stdout)
 		if c.stderr == nil && c.stdout == nil {
 			cmd.Stderr = stdout
 		}
@@ -566,7 +566,7 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	}
 	started := time.Now()
 	err := procgroup.Err(cmd.Run())
-	moved(ctx)
+	progressed(ctx)
 	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
