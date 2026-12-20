@@ -497,10 +497,12 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
 // nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
-// since the acceptance writes no completion. A worker's report always carries its completion.
+// since the acceptance writes no completion; or no report at all, the sign-off of an acceptance that
+// is the task's first step, which accepts no step's report (the core's acceptedReport). A worker's
+// report always carries its completion.
 func acceptanceHandoff(h workflow.Handoff) bool {
-	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
-		h.Verdict == "" && h.Summary == ""
+	return (h.Role == string(claim.RoleArchitect) || h.Role == "") && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" &&
+		h.Head == "" && h.Verdict == "" && h.Summary == ""
 }
 
 // carries says whether row, a phases row, holds h, the report a move carries: its role, record
