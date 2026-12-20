@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The operator's grant outside a hold names no subject that writes. It reads every info the hold's
+// The operator's grant outside a hold names no subject that writes but the notification stream's
+// purge, which envoy-dispatch ci-purge sends (cmd/dispatch's ci_purge_operator_test.go runs it as
+// this operator through this service). It reads every info the hold's
 // first step reads, backs up KV_envoy_session_consumers as a records-only copy read message by
 // message and signed with the hold key (kvrecords.Write), each walked message with its sequence,
 // headers and time, and reads what consumer-names status reads. Of the writes it once held, a

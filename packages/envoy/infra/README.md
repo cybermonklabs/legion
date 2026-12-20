@@ -6801,13 +6801,16 @@ phase holds the one before it, and every phase subscribes `_INBOX_envoy._operato
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
 
-- `released`, no hold, and the grant whenever the auth service cannot read the row, which names no
-  subject that writes: `$JS.API.INFO`; the infos of `ENVOY_NOTIFICATIONS`,
-  `KV_envoy_session_consumers` and each copied bucket (`envoy_interests`, `envoy_roles`,
-  `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the stored-message get of
-  `KV_envoy_session_consumers`, the consumer names and infos of `ENVOY_NOTIFICATIONS`, and the info
-  of `ENVOY_MEASURE`. Its one backup is a records-only copy of `KV_envoy_session_consumers`, its
-  messages read one by one with that get (`internal/bus/kvrecords`, format `envoy-kv-records-v1`),
+- `released`, no hold, and the grant whenever the auth service cannot read the row, which names one
+  subject that writes, the purge of `ENVOY_NOTIFICATIONS`: `$JS.API.INFO`; the infos of
+  `ENVOY_NOTIFICATIONS`, `KV_envoy_session_consumers` and each copied bucket (`envoy_interests`,
+  `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the stored-message get
+  of `KV_envoy_session_consumers`, the consumer names and infos of `ENVOY_NOTIFICATIONS`, the info of
+  `ENVOY_MEASURE`, and the stored-message get and the purge of `ENVOY_NOTIFICATIONS`, which
+  `envoy-dispatch ci-purge` sends after it records each range `dispatch-ci` may still need as a gap
+  ([Purging the notification stream](docs/nats-hub.md#purging-the-notification-stream)). Its one
+  backup is a records-only copy of `KV_envoy_session_consumers`, its messages read one by one with
+  that bucket's stored-message get (`internal/bus/kvrecords`, format `envoy-kv-records-v1`),
   each with its sequence, subject, headers, time and data, signed with the operator's hold key. A
   restore from it writes each message again, so it cannot reproduce the stream's `last_seq`. No
   snapshot and no stream create is in `released`: nats-server checks a snapshot's deliver subject
@@ -6819,8 +6822,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
   it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
   stream creates and updates from every callout answer but the held operator's and narrows every
-  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
-  no write subject does not keep a grant from writing:
+  static user on a callout hub, so after the cutover the held operator is their only holder. The
+  subjects a grant names do not bound what it writes:
   the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design

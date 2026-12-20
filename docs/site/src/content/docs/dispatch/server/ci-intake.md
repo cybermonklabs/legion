@@ -24,7 +24,7 @@ The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
-Purge `ENVOY_NOTIFICATIONS` only with `envoy-dispatch ci-purge`, using the operator's NATS credentials.
+Purge `ENVOY_NOTIFICATIONS` only with `envoy-dispatch ci-purge --token-file <file>`, which connects as the deployment's operator: it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant.
 That command records ranges that may still be pending before it sends the purge request; they can include messages acknowledged out of order.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.

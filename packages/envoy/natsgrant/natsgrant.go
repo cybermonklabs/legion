@@ -1357,16 +1357,21 @@ func otherDeclaredStreams() []string {
 // operatorReleased is the operator's publish list outside a hold: JetStream's account info; the
 // infos of the notification stream, the session consumers' records and each copied bucket;
 // consumer-names status's reads, the records read message by message with STREAM.MSG.GET and the
-// notification stream's consumer names and infos; and the info of ENVOY_MEASURE. It names no
-// subject that writes. Its one backup is that walk of the session consumers' records
-// (internal/bus/kvrecords): a records-only copy, each message's sequence, subject, headers, time
-// and data, which a restore writes again, so it cannot reproduce the stream's last_seq. A snapshot
-// (STREAM.SNAPSHOT) and a stream create are held's: nats-server checks a snapshot's deliver subject
-// for its syntax alone (jetstream_api.go, jsStreamSnapshotRequest) and sends every chunk to it from
-// the stream's own sender, and a create carries a republish or a source of the caller's choosing,
-// so either writes any subject, a protected bucket's key among them.
+// notification stream's consumer names and infos; the info of ENVOY_MEASURE; and the two calls
+// `envoy-dispatch ci-purge` adds to those reads (bus.CIPurgeOperator), the notification stream's
+// stored-message get, by which it finds the messages dispatch-ci has not acknowledged, and its
+// purge. The purge is the one subject it names that writes: it removes the notification stream's
+// messages below a sequence and stores nothing, and the command records each range dispatch-ci
+// may still need as a gap in Dispatch's database before it sends it. Its one backup is that walk
+// of the session consumers' records (internal/bus/kvrecords): a records-only copy, each message's
+// sequence, subject, headers, time and data, which a restore writes again, so it cannot reproduce
+// the stream's last_seq. A snapshot (STREAM.SNAPSHOT) and a stream create are held's: nats-server
+// checks a snapshot's deliver subject for its syntax alone (jetstream_api.go,
+// jsStreamSnapshotRequest) and sends every chunk to it from the stream's own sender, and a create
+// carries a republish or a source of the caller's choosing, so either writes any subject, a
+// protected bucket's key among them.
 //
-// Naming no write subject does not keep the grant from writing. The boundary is one bus, a grant
+// The subjects it names do not bound what it writes. The boundary is one bus, a grant
 // per connection, and every client in $G: any grant that holds a JetStream API request can have the
 // server store a JetStream answer on any subject a stream in $G captures, the subject it names as
 // the request's reply. The principals that can choose the stored bytes, by writing a KV key and
@@ -1404,6 +1409,8 @@ func operatorReleased() []string {
 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+measureStream,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"STREAM.PURGE."+bus.Stream,
 	)
 }
 

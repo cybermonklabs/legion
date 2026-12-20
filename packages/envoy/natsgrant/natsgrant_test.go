@@ -1415,8 +1415,10 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 // streams it snapshots, makes, changes, removes and restores only inside one.
 var copiedBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
 
-// operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads only, no snapshot and
-// no stream create, each of which writes a subject its requester chooses.
+// operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads, and the notification
+// stream's purge that envoy-dispatch ci-purge sends after the stored-message get it reads the
+// pending messages with; no snapshot and no stream create, each of which writes a subject its
+// requester chooses.
 func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
@@ -1431,6 +1433,8 @@ func operatorReleased() []string {
 		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 		"$JS.API.STREAM.INFO.ENVOY_MEASURE",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
 	)
 }
 

@@ -10,12 +10,18 @@ document, says how it differs in running, updating and watching it.
 
 ## Purging the notification stream
 
-Use `envoy-dispatch ci-purge --nats-creds <operator-creds> --seq <n>` or `--all` to purge
-`ENVOY_NOTIFICATIONS`. The command records possible pending `dispatch-ci` ranges in Dispatch's
-database before purging. It needs `DATABASE_URL` and the hub's NATS URLs. It may record a gap
-for a message acknowledged out of order, since NATS does not report those message identities.
-Do not replace the stream or change the `dispatch-ci` consumer while the command runs: its
-identity recheck and purge are not atomic.
+Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
+`ENVOY_NOTIFICATIONS`. The command connects as the deployment's operator, the
+`BROKER_NATS_SERVICES` entry of kind `operator`: it presents the operator's platform identity token,
+read once from `<file>`, as the password of the user `service`, and takes its replies under the
+operator's inbox prefix, `_INBOX_envoy._operator`. The auth service answers with
+`natsgrant.Operator`, whose `released` phase holds the stream's stored-message get and its purge;
+Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`. A hub without the auth
+service admits no such token. The command records possible pending `dispatch-ci` ranges in
+Dispatch's database before purging. It needs `DATABASE_URL` and the hub's NATS URLs. It may record
+a gap for a message acknowledged out of order, since NATS does not report those message
+identities. Do not replace the stream or change the `dispatch-ci` consumer while the command runs:
+its identity recheck and purge are not atomic.
 
 ## What `gcp:NatsHub` deploys
 
