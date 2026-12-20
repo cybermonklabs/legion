@@ -1,5 +1,5 @@
 {
- "base_commit": "8e79a10179f1c7ecc5bdb72e02010c3f33810ec3",
+ "base_commit": "4d7cdac1635581ec0367dd458ab26dcf4eaaebee",
  "sites": [
   {
    "table": "artifacts",
@@ -396,19 +396,19 @@
    ]
   },
   {
-   "table": "user_sessions",
-   "pos": "internal/dispatch/store/peoplestore/sessions.go:60",
-   "rule": "keyed",
-   "keys": [
-    "login"
-   ]
-  },
-  {
    "table": "people",
    "pos": "internal/dispatch/store/peoplestore/people.go:51",
    "rule": "keyed",
    "keys": [
     "email"
+   ]
+  },
+  {
+   "table": "user_sessions",
+   "pos": "internal/dispatch/store/peoplestore/sessions.go:60",
+   "rule": "keyed",
+   "keys": [
+    "login"
    ]
   },
   {
@@ -654,7 +654,7 @@
   },
   {
    "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:247",
+   "pos": "internal/dispatch/store/peoplestore/people.go:260",
    "rule": "keyed",
    "keys": [
     "email"
@@ -662,7 +662,7 @@
   },
   {
    "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:260",
+   "pos": "internal/dispatch/store/peoplestore/people.go:247",
    "rule": "keyed",
    "keys": [
     "email"
@@ -767,22 +767,6 @@
    ]
   },
   {
-   "table": "user_sessions",
-   "pos": "internal/dispatch/store/peoplestore/sessions.go:84",
-   "rule": "keyed",
-   "keys": [
-    "login"
-   ]
-  },
-  {
-   "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:268",
-   "rule": "keyed",
-   "keys": [
-    "email"
-   ]
-  },
-  {
    "table": "people",
    "pos": "internal/dispatch/store/peoplestore/people.go:345",
    "rule": "keyed",
@@ -801,6 +785,22 @@
   {
    "table": "people",
    "pos": "internal/dispatch/store/peoplestore/people.go:358",
+   "rule": "keyed",
+   "keys": [
+    "email"
+   ]
+  },
+  {
+   "table": "user_sessions",
+   "pos": "internal/dispatch/store/peoplestore/sessions.go:84",
+   "rule": "keyed",
+   "keys": [
+    "login"
+   ]
+  },
+  {
+   "table": "people",
+   "pos": "internal/dispatch/store/peoplestore/people.go:268",
    "rule": "keyed",
    "keys": [
     "email"
@@ -8439,19 +8439,6 @@
    "rule": "whole"
   },
   {
-   "table": "going_events",
-   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
-   "rule": "keyed",
-   "keys": [
-    "name"
-   ]
-  },
-  {
-   "table": "going_events",
-   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
-   "rule": "whole"
-  },
-  {
    "table": "going_request_posts",
    "pos": "internal/dispatch/refs/interaction_nodes.go:121",
    "rule": "whole"
@@ -8471,6 +8458,19 @@
    "keys": [
     "id"
    ]
+  },
+  {
+   "table": "going_events",
+   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
+   "rule": "keyed",
+   "keys": [
+    "name"
+   ]
+  },
+  {
+   "table": "going_events",
+   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
+   "rule": "whole"
   },
   {
    "table": "graph_tuples",
@@ -11585,14 +11585,6 @@
    ]
   },
   {
-   "table": "document_blocks",
-   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
-   "rule": "keyed",
-   "keys": [
-    "node_id"
-   ]
-  },
-  {
    "table": "artifact_retirements",
    "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
    "rule": "keyed",
@@ -11606,6 +11598,14 @@
    "rule": "keyed",
    "keys": [
     "artifact_id"
+   ]
+  },
+  {
+   "table": "document_blocks",
+   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
+   "rule": "keyed",
+   "keys": [
+    "node_id"
    ]
   },
   {
@@ -13493,7 +13493,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1101",
+   "pos": "internal/dispatch/delivery/window_facts.go:1102",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -13506,7 +13506,7 @@
   },
   {
    "table": "pull_request_window_facts",
-   "pos": "internal/dispatch/delivery/window_facts.go:1101",
+   "pos": "internal/dispatch/delivery/window_facts.go:1102",
    "rule": "keyed",
    "keys": [
     "number",
@@ -13515,7 +13515,7 @@
   },
   {
    "table": "merge_window_repositories",
-   "pos": "internal/dispatch/delivery/window_facts.go:1101",
+   "pos": "internal/dispatch/delivery/window_facts.go:1102",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -13523,7 +13523,7 @@
   },
   {
    "table": "pull_request_window_checks",
-   "pos": "internal/dispatch/delivery/window_facts.go:1101",
+   "pos": "internal/dispatch/delivery/window_facts.go:1102",
    "rule": "keyed",
    "keys": [
     "head_sha",
@@ -13533,7 +13533,7 @@
   },
   {
    "table": "pull_request_link_reads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1101",
+   "pos": "internal/dispatch/delivery/window_facts.go:1102",
    "rule": "keyed",
    "keys": [
     "number"
@@ -13541,7 +13541,7 @@
   },
   {
    "table": "pull_request_reviews",
-   "pos": "internal/dispatch/delivery/window_facts.go:1057",
+   "pos": "internal/dispatch/delivery/window_facts.go:1058",
    "rule": "keyed",
    "keys": [
     "number",
@@ -13550,7 +13550,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_facts.go:1057",
+   "pos": "internal/dispatch/delivery/window_facts.go:1058",
    "rule": "keyed",
    "keys": [
     "number",
@@ -13564,7 +13564,7 @@
   },
   {
    "table": "merge_window_code_owners",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:406",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:427",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -13572,7 +13572,7 @@
   },
   {
    "table": "pull_request_window_files",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:417",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:438",
    "rule": "keyed",
    "keys": [
     "base_ref",
@@ -13583,7 +13583,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:417",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:438",
    "rule": "keyed",
    "keys": [
     "base_ref",
