@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A phase worker's completion of a task whose plan gives its role no step (t-g1-p0) is read on that
+  task's own run: the run its claim names, where it is a run of that task and role. A plan version
+  that took a task's merge off its line left that task's merger run without a place, and the late
+  completion of that run was read on the merger's newest run of the issue, another task's: it
+  completed that task's merge row and recorded that task's merge step, so the other task stood at
+  its merge with its merger's report taken. Such a completion now completes its own task's row, or
+  is refused HANDOFF_NOT_CURRENT_PHASE where its claim names a run of another task.
+time: 2026-12-20T11:58:46Z
+custom:
+    Issue: INFRA-6532

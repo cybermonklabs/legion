@@ -1933,9 +1933,9 @@
       "test": "TestLean_Witnesses_late_review_reports_step"
     },
     {
-      "name": "Workflow.Witnesses.row_falls_back_to_latest_run",
+      "name": "Workflow.Witnesses.row_reads_own_task",
       "module": "Cores.Workflow.Witnesses.Restated",
-      "test": "TestLean_Witnesses_row_falls_back_to_latest_run"
+      "test": "TestLean_Witnesses_row_reads_own_task"
     },
     {
       "name": "Workflow.Witnesses.busy_retro_start_empties_told_record",
