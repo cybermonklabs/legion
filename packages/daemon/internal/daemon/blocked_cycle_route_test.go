@@ -3,11 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"maps"
-	"net/http"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -20,31 +17,13 @@ import (
 )
 
 // servedBlockedRows is each row of `admission.blocked` that GET /legion/v1/state serves the
-// operator, stating contract in Legion-Plugin-Contract where it is positive, by issue: each key of
-// the row as the wire carries it, so a key the route leaves off is absent and one it adds is seen.
-// The children's order within a parent's blockedBy is the order Dispatch lists them in, so that
-// list is sorted for parent.
+// operator, stating contract in Legion-Plugin-Contract where it is positive (getStateStating), by
+// issue: each key of the row as the wire carries it, so a key the route leaves off is absent and
+// one it adds is seen. The children's order within a parent's blockedBy is the order Dispatch lists
+// them in, so that list is sorted for parent.
 func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string) map[string]map[string]string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.stateURL+"/legion/v1/state", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	if contract > 0 {
-		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
-	}
-	response, err := rig.stateClient.Do(request)
-	if err != nil {
-		t.Fatalf("GET the state: %v", err)
-	}
-	body, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("GET the state = %d %s (%v)", response.StatusCode, body, err)
-	}
+	body := rig.getStateStating(t, contract)
 	var served struct {
 		Admission struct {
 			Blocked []map[string]json.RawMessage `json:"blocked"`
@@ -88,8 +67,7 @@ func servedBlockedRows(t *testing.T, rig *stateRig, contract int, parent string)
 // LEGION-300 as what it waits on and as the cycle. The parent's own row names its open children
 // and no cycle. A caller below the contract entry that added the key is served the same rows with
 // no `cycle` (withoutBlockedCycles). The projection's and admission's cycle tests hold a child that
-// is its own root, whose cycle row is never merged; this one holds the merge (dispatch://INFRA-6532,
-// t-queued-root).
+// is its own root, whose cycle row is never merged; this one holds the merge.
 func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 	t.Parallel()
 	rig := newStateRig(t)
@@ -139,7 +117,15 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 		t.Errorf("the current caller's admission.blocked = %v, want %v: the merged row of LEGION-301 keeps its cycle", current, want)
 	}
 
-	below := api.DaemonAPIVersion() - 1
+	below := 0
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == "blocked-cycle-and-merge-read" {
+			below = entry.Number - 1
+		}
+	}
+	if below <= 0 {
+		t.Fatalf("this build registers no contract entry blocked-cycle-and-merge-read; it registers %+v", api.NumberedEntries())
+	}
 	delete(want["LEGION-301"], "cycle")
 	if old := servedBlockedRows(t, rig, below, "LEGION-300"); !maps.EqualFunc(old, want, maps.Equal) {
 		t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the same rows with no cycle", below, old, want)

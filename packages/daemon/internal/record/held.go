@@ -23,11 +23,12 @@ const (
 	// daemon's read of its earlier merge (Issue.MergeReadWaits, with the root's status todo, which
 	// the read's apply keys on): the root stands at done, under the linger its close armed, and no
 	// queued root (QueuedRoot), so nothing of its tree opens and none of its members a
-	// re-admission owed their return is started before the read's answer places the root
-	// (dispatch://INFRA-6532, case 4). It stands first, above tree_closed and design_gate, either
-	// of which such an issue read before (the first while the root's linger still runs, the second
-	// once it has run out, since the re-admission cleared the gate): neither names the read, which
-	// is the one thing that ends the hold.
+	// re-admission owed their return is started before the read places the root, or, where the
+	// read ended unread or stopped, before a person ends the wait: a link of the merged pull
+	// request on the root, or its backlog and then todo (the merge-unread notice names both). It
+	// stands first, above tree_closed and design_gate, which are also true of such an issue (the
+	// first while the root's linger still runs, the second once it has run out, since the
+	// re-admission cleared the gate) and name neither the read nor the person's act.
 	HeldRootMergeRead HeldReason = "root_merge_read"
 	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
 	// member of a tree whose re-admitted root waits in the line, its design gate open, for the

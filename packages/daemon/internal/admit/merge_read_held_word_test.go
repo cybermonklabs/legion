@@ -1,51 +1,25 @@
 package admit
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRowsOf is the row admission.held gives each issue of the project, by issue, read through the
-// projection the state's own body is built from, as heldReasons reads the words alone.
-func heldRowsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldIssue {
-	t.Helper()
-	rows := map[string]record.HeldIssue{}
-	inTx(t, pool, func(tx pgx.Tx) {
-		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
-		})
-		if err != nil {
-			t.Fatalf("project the state: %v", err)
-		}
-		for _, row := range state.Admission.Held {
-			rows[row.Issue] = row
-		}
-	})
-	return rows
-}
-
-// INFRA-6532, case 4's merge-read branch (t-queued-root; the setup is G1PR9's
-// TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead): a
+// The merge-read branch of a re-admitted root (the setup is readmittedTree and readmittedAdmission,
+// readmitted_members_test.go:78 and :201, with cleaned false and true): a
 // re-admitted root a person closes before its promotion, and then asks new work of, waits for the
 // read of its earlier merge, under the linger its close armed (workflow.RouteRequest, RequestWaits;
 // record.Issue.MergeReadWaits). Nothing of its tree opens before the read's answer places the root,
 // so each member its re-admission owed a return is held by that read, and its row of
-// admission.held names it: the word root_merge_read, held by the root. Before that word the
-// members read design_gate, which names neither the linger nor the read. The control is the same
+// admission.held names it: the word root_merge_read, held by the root. The control is the same
 // members once the read's answer has placed the root at admitted in the line, its design gate
-// still shut: they are held at that gate, and read design_gate as before. Both rows of G1PR9's
-// test are walked: a re-admission inside the root's earlier linger, and one after its tree's
+// still shut: they are held at that gate, and read design_gate. Both rows are walked: a
+// re-admission inside the root's earlier linger, and one after its tree's
 // cleanup. The members read are the three the record holds in the workflow mid-phase
 // (heldMembers); the one a person reopened stands at done, which no held row names either way.
 func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testing.T) {

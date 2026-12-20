@@ -855,7 +855,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
 // issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
 // it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
-// cycle, only a person's removal of the child's own link.
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"

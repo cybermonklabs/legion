@@ -228,11 +228,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 // parked in backlog or icebox, its tree is closed, or its root's request for new work waits for
 // the daemon's read of its earlier merge (record.HeldTreeParked, record.HeldTreeClosed,
 // record.HeldRootMergeRead). `why` reads such a word in place of a verifying issue's close, since
-// the close waits on what the tree will not reach and the word is what says so. root_merge_read
-// stands above tree_closed in the ladder and took over the members of a lingering root whose
-// request waits for its read, which read tree_closed before it (dispatch://INFRA-6532,
-// t-queued-root): left out here, such a member in verifying would read its close in place of the
-// tree's word it read before.
+// the close waits on what the tree will not reach and the word is what says so.
 func treeStopped(reason record.HeldReason) bool {
 	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
 }
@@ -436,7 +432,7 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
-			"and the daemon starts no issue of that tree before that read's answer places the root."
+			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
 	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +

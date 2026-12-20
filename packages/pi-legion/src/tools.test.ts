@@ -5202,8 +5202,8 @@ test("read_state's summary prints the slots line", async () => {
 });
 
 // A blocked_by cycle reaches the controller in `read_state` with no field: the daemon's `cycle` on
-// a blocked row is printed after the blockers, and a row without one prints as before. The legend
-// says what the word means.
+// a blocked row is printed after the blockers, and a row without one prints its blockers alone.
+// The legend says what the word means.
 test("read_state's summary names a blocked_by cycle on its blocked line", async () => {
   const state = legionState({
     admission: {

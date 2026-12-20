@@ -80,7 +80,8 @@ const (
 	PassedHeldKey SlotPassedReason = "held_key"
 	// PassedTreeCleanup is a queued root whose tree's cleanup is reserved and has still to confirm
 	// before the tree can open its next epoch (treelifecycle.ErrCleanupReserved): a workflow tree's,
-	// or that of a tree the operator opened whose close has reserved it (PassedOperatorTree).
+	// or that of a tree the operator opened, once its close has reserved the cleanup; before that
+	// close the pass records PassedOperatorTree.
 	PassedTreeCleanup SlotPassedReason = "tree_cleanup"
 	// PassedOperatorTree is a queued root whose tree the operator holds: an operator spawn opened
 	// that tree under the root's key, and no close has reserved its cleanup yet

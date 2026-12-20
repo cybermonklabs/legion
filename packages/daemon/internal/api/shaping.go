@@ -1661,11 +1661,11 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // `tree_closed`, held by the same root: the owed members of a re-admitted root whose request for
 // new work waits for its merge read read `tree_closed` before blockedCycleAndMergeReadContract
 // gave the wait its own while the root's linger deadline was still ahead, and `design_gate` once
-// it had passed (dispatch://INFRA-6532, t-queued-root). The strip stands one word in for each
-// word, whatever state the row's issue is in, and of those two only `tree_closed` is true in both
-// windows: the root is closed and lingers. `design_gate`, a person's approval owed, is the
-// mislabel the new word replaces, so a reader below the entry reads `tree_closed` after the
-// deadline too. `children_first`, `at_work` and `tree_closed` arrived with the field at
+// it had passed. The strip stands one word in for each word, whatever state the row's issue is
+// in, and of those two only `tree_closed` is true in both windows: the root is closed and
+// lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
+// below the entry reads `tree_closed` after the deadline too. `children_first`, `at_work` and
+// `tree_closed` arrived with the field at
 // heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).

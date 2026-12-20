@@ -13,12 +13,11 @@ import (
 
 // A blocked_by cycle stands in `admission.blocked` named as a cycle (record.BlockedIssue.Cycle):
 // LEGION-101, a Dispatch child of LEGION-100, is blocked_by LEGION-100, which waits for its open
-// children, so neither can start until a person takes that link off (record.OpenChild.Cycle). Its
-// row names LEGION-100 as the issue it waits on, as before, and as the cycle, which no row said
-// before (dispatch://INFRA-6532, t-queued-root). The parent's own row, which names its open child,
-// is no cycle row and carries no `cycle`; neither does the control, LEGION-120, a plain root of the
-// line an unfinished Dispatch link holds, whose row is the row it was. The rows are read as the
-// served state writes them, so a key that never reaches the wire fails here.
+// children, so no wait ends by itself: a person's act does (record.OpenChild.Cycle). Its row names
+// LEGION-100 as the issue it waits on and as the cycle. The parent's own row, which names its open
+// child, is no cycle row and carries no `cycle`; neither does the control, LEGION-120, a plain root
+// of the line an unfinished Dispatch link holds. The rows are read as the served state writes them,
+// so a key that never reaches the wire fails here.
 func TestABlockedByCycleIsNamedAsACycleInAdmissionBlocked(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),

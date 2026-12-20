@@ -365,7 +365,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 		{
 			// root_merge_read before tree_closed: the root's linger still runs, which tree_closed
 			// reads, and its request for new work waits for the read of its earlier merge, which
-			// is the one thing that ends the hold.
+			// is what ends the hold, not the linger.
 			name: "a root whose request waits for its merge read while its linger runs",
 			store: projectionStore{issues: []record.Issue{func() record.Issue {
 				root := treeRoot("LEGION-1", "todo", phase.Done)

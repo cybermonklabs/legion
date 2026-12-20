@@ -212,11 +212,10 @@ func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
 }
 
 // A verifying issue of a tree whose root's request for new work waits for the read of its earlier
-// merge reads that tree's held word too, root_merge_read, as it read tree_closed while its root's
-// linger ran before that word stood above tree_closed (why.go's treeStopped): nothing of the tree
-// moves before the read's answer places the root. The control is the same member under a root a
-// person closed whose linger runs and that nobody asked new work of, which reads tree_closed, the
-// word the first member read before.
+// merge reads that tree's held word, root_merge_read, in place of what its close waits for (why.go's
+// treeStopped): nothing of the tree moves while the read stands. The control is the same member
+// under a root a person closed whose linger runs and that nobody asked new work of, which reads
+// tree_closed.
 func TestAVerifyingIssueOfATreeWhoseRootWaitsForItsMergeReadReadsItsHeldWord(t *testing.T) {
 	lingering := projectedAt.Add(time.Hour)
 	for _, tc := range []struct {
@@ -227,7 +226,7 @@ func TestAVerifyingIssueOfATreeWhoseRootWaitsForItsMergeReadReadsItsHeldWord(t *
 	}{
 		{name: "a root whose request waits for its merge read", status: "todo", mergeRead: true,
 			want: "Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, " +
-				"and the daemon starts no issue of that tree before that read's answer places the root."},
+				"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
 		{name: "a closed root whose linger runs", status: "done",
 			want: "Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, " +
 				"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +

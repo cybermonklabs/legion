@@ -187,7 +187,7 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 // link as a cycle (record.OpenChild.Cycle, record.ChildWaitRows). Blocked keeps one row for the
 // child, with the parent named once in blockedBy and named as the cycle, whichever row comes
 // first. The parent's own row names its open child and no cycle, and a child of the same parent
-// held by a link to an issue outside the chain is the control: a plain blocked row, as before.
+// held by a link to an issue outside the chain is the control: a plain blocked row.
 func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 	parent := "LEGION-10"
 	rows := Rows([]record.DispatchIssueRow{

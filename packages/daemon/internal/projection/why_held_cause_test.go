@@ -183,10 +183,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	fixtures := map[heldEntry]heldFixture{
 		{record.HeldRootMergeRead, api.WhyBlocked}: {linked(mergeRead),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
-			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree before that read's answer places the root."},
+			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
 		{record.HeldRootMergeRead, api.WhyUnlisted}: {mergeRead,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
-			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree before that read's answer places the root."},
+			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
 		{record.HeldTreeClosed, api.WhyBlocked}: {linked(closedTree),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTreeClosed, HeldBy: byRoot},
 			"Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; in the last case that root's promotion ends this hold."},

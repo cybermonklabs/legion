@@ -1635,7 +1635,8 @@ const legionContract = z.object({
  * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as
  * unfinished, so `blockedBy` can name a key the state's `issues` does not. `cycle` names the issue
  * above it on its own Dispatch parent chain that one of its own blocked_by links names while that
- * issue waits for it: a cycle, which only a person ends by taking that link off. It came with entry
+ * issue waits for it: a cycle, which no wait ends by itself. A person's act ends it: removing that
+ * link, or closing, icing or moving the child, or finishing the issue above. It came with entry
  * 20261220050804 (blocked-cycle-and-merge-read), and is absent from every other row and below that
  * entry. */
 const legionBlockedIssue = z.object({
@@ -4179,6 +4180,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission",
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",
+    // The summary's `blocked` line names a blocked_by cycle after the blockers.
+    "admission.blocked[].cycle",
     // The summary's `held` lines name each held issue, its reason and the issues that hold it.
     // Its `trees` line reads `admission.trees` off the summary's own `admission`, as it reads
     // `cap`, `active` and `waiting`, which the census pairs with no parent. The census reads

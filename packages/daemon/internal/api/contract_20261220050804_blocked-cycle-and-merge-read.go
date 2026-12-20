@@ -6,14 +6,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261220050804 blocked-cycle-and-merge-read: dispatch://INFRA-6532, t-queued-root -- the state
-// names two waits it served under the words of other waits. Two surfaces of `GET
+// 20261220050804 blocked-cycle-and-merge-read: the state names two waits it served under the words
+// of other waits. Two surfaces of `GET
 // /legion/v1/state` move, and no request shape moves.
 // `admission.blocked` gains `cycle` on a row whose issue a Dispatch blocked_by link of its own holds
 // under an issue above it on its own parent chain that waits for it, a parent's children-first wait
 // or a started parent's wait on its open children (record.BlockedIssue.Cycle, from
 // record.OpenChild.Cycle through record.ChildWaitRows): the key names that ancestor, and so names
-// the row as a cycle, which neither wait ends and only a person's removal of the link moves. The
+// the row as a cycle, which neither wait ends by itself: only a person's act does. The
 // row's `blockedBy` names the ancestor as before. Every other row carries no `cycle`. A caller
 // below this entry is served `admission.blocked` without the key (withoutBlockedCycles, this
 // entry's band), the shape its contract's record describes.

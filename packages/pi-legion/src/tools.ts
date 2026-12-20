@@ -387,7 +387,8 @@ const SUMMARY_LEGEND =
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree, blocked <issue> on <issue>... [cycle <issue>] one per issue a Dispatch link " +
   "or an open child holds, cycle naming the issue above it that its own blocked_by link " +
-  "names while that issue waits for it, which only a person's removal of that link ends, " +
+  "names while that issue waits for it, which no wait ends by itself: a person ends it by " +
+  "removing that link, by closing, icing or moving the child, or by finishing the issue above, " +
   "and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
   "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
@@ -455,8 +456,8 @@ function stateSummary(state: LegionState): string {
       lines.push(`trees ${admission.trees.join(" ") || "(none)"}`);
     }
     for (const blocked of admission.blocked ?? []) {
-      // A cycle is named after the blockers: no wait of the two ends it, only a person's removal of
-      // the child's own link (the daemon's `cycle`, which a body below its contract leaves out).
+      // A cycle is named after the blockers: no wait of the two ends it by itself, only a person's
+      // act (the daemon's `cycle`, which a body below its contract leaves out).
       const cycle = blocked.cycle === undefined ? "" : ` cycle ${blocked.cycle}`;
       lines.push(`blocked ${blocked.issue} on ${blocked.blockedBy?.join(" ") ?? "(none)"}${cycle}`);
     }

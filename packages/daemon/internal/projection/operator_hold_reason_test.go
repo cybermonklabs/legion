@@ -20,14 +20,14 @@ const operatorHoldClause = " The operator holds its tree: an operator spawn open
 // tree architect, api's spawn) is passed over by every admission pass until the operator's close
 // of that tree confirms its cleanup (treelifecycle.ErrAuthorityHeld, record.PassedOperatorTree),
 // so its served `waitingLine.reason`, the daemon's reason on the record of a waiting issue that
-// the controller reads, names that hold after the sentence of its place (dispatch://INFRA-6532,
-// t-queued-root). The same holds while the operator's close has reserved that tree's cleanup and it
+// the controller reads, names that hold after the sentence of its place. The same holds while the
+// operator's close has reserved that tree's cleanup and it
 // has not confirmed: the operator holds the tree still (treelifecycle.Lifecycle.HeldByOperator),
 // though admission then records the reservation (record.PassedTreeCleanup). The three controls
 // stand in the same line, each read word for word: a root whose workflow tree's cleanup is
 // reserved, which the promotion passes over for that cleanup, a root whose operator tree's cleanup
-// confirmed, which nothing holds, and a plain root waiting for room, each of which reads the
-// sentence it read before the clause existed. Each root keeps its place and its kind in the line.
+// confirmed, which nothing holds, and a plain root waiting for room, each of which reads its place
+// sentence alone. Each root keeps its place and its kind in the line.
 // The reason is read off the served state under each of the renderers its fill picks (Project): a
 // line Dispatch's decision ranks (waitingLineReason) and a line whose Dispatch serves no
 // delivery-rank route (fallbackLineReason).
@@ -91,7 +91,7 @@ func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing
 					t.Fatalf("%s stands in %v and carries no waitingLine", key, got.Admission.Waiting)
 				}
 				if view.Kind != record.LineQueuedRoot.String() {
-					t.Errorf("%s stands in the line as %q, want a queued root, as before", key, view.Kind)
+					t.Errorf("%s stands in the line as %q, want a queued root", key, view.Kind)
 				}
 				if view.Reason != tc.want[key] {
 					t.Errorf("the reason of %s = %q, want %q", key, view.Reason, tc.want[key])

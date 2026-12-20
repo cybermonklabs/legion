@@ -4175,7 +4175,7 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 // however many there are; with none the line says
 // so. Nothing here is the daemon's to clear, so the line names them and stops. An issue in a
 // blocked_by cycle is named with ` cycle <issue>` after what it waits on, and the row beside it
-// that names no cycle prints as before.
+// that names no cycle prints its blockers alone.
 func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// Each case serves a state the daemon serves: every issue its admission block names has its
