@@ -41,6 +41,7 @@ go_test(
         "draft_linked_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",
+        "join_wait_report_table_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
         "main_9982_table_test.go",

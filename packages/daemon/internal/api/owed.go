@@ -202,9 +202,11 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // (HANDOFF_NO_RUN), of a run the issue has left (HANDOFF_STALE_GENERATION), of an entry the phase
 // has moved past (HANDOFF_STALE_ENTRY), of a phase the role does not work
 // (HANDOFF_NOT_CURRENT_PHASE), of a run a refused start the core owes supersedes
-// (HANDOFF_RUN_SUPERSEDED: the workflow core's rule 7a) or of a run that is not its task's own
-// current run at the step the task stands at (HANDOFF_NOT_CURRENT_STEP: rule 9a). The route reads
-// rules 7a and 9a through the core's own test, coreworkflow.StepStands (completionPosition.stands).
+// (HANDOFF_RUN_SUPERSEDED: the workflow core's rule 7a), of a run that is not its task's own
+// current run at the step the task stands at (HANDOFF_NOT_CURRENT_STEP: rule 9a), or of a task
+// whose step waits for its join (HANDOFF_JOIN_WAITING: rule 9b), since such a step is no running
+// step (record.RunningOf). The route reads rules 7a and 9a through the core's own test,
+// coreworkflow.StepStands (completionPosition.stands).
 // The other way does not hold, and it is not wanted: the route also records a completion that
 // arrives after the daemon moved the issue out of the role's phase (the workflow core's left-phase
 // rule), and a phase the daemon ended is not reminded (R8).
