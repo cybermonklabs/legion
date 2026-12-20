@@ -846,9 +846,9 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 // architect (record.OwnerClaim), where the release left its claim released: the owner's
 // acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
 // reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
-// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
-// claim with an open resume gets none, as a worker's does not.
+// silent by the rule the periodic pass reads, and arms it again where that silence's bound ends
+// otherwise (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
+// does not.
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -931,16 +931,8 @@ const (
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
 	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
 	generation := issue.Generation
-	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
-	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
-		return pods.IdleClaim{}, backstopNotStepsWorker, err
-	}
-	at, known := run.Phase()
-	if !known {
-		return pods.IdleClaim{}, backstopNotStepsWorker, nil
-	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, generation, c.Token, at)
-	if err != nil || !stands {
+	run, at, works, err := openStepRun(ctx, records, tx, issue.Key, generation, c.Token)
+	if err != nil || !works {
 		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
 	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
@@ -956,6 +948,31 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 		return f, backstopArmed, nil
 	}
 	return f, backstopNotOwed, nil
+}
+
+// openStepRun is the run token's claim works at an open step of issue's run generation, and that
+// step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
+// that run, its kind and role name a phase, and its step still stands at that phase
+// (record.Store.StepStands). works is false for a claim that works no such step: one whose step
+// has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
+// the one statement of that rule for the two readers that ask whether a claim works its issue now:
+// a released or pause-stopped claim's backstop (getsBackstop) and the background hold of another
+// claim's adoption of the issue's working copy (workflowRuntime.worksCurrentRun).
+func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
+	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
+		return record.Run{}, "", false, err
+	}
+	at, known := run.Phase()
+	if !known {
+		return record.Run{}, "", false, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands {
+		return record.Run{}, "", false, err
+	}
+	return run, at, true, nil
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their

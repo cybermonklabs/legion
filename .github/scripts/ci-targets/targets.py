@@ -32,7 +32,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
      reaches only the targets that declare it. So does a change that adds, removes or edits a line
      of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing.
+     holds the file; a change to a comment or a blank line alone widens nothing. So does a change
+     to the program .bazelrc's --run_under runs every test under, or to the BUILD file that builds
+     it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
+     query graph bazel-diff hashes holds no test's edge to it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -182,6 +185,10 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
+# A test whose server no CI configuration starts (a corpus copy, a seeded measurement database, a
+# server built without an extension): it runs only by hand, so no route selects it, and no CI run
+# reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
+CI_EXCLUDED_TAG = "ci-excluded"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
@@ -388,7 +395,7 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
             return tag
     if route == "pull_request":
@@ -478,6 +485,11 @@ def changed_files(base):
         raise Refusal(f"git diff {base} HEAD failed, so whether the change touches what the run executes is "
                       f"unknown: {one_line(result.stderr)}")
     return set(result.stdout.split())
+
+
+# The program .bazelrc's --run_under runs every test under (//bazel/sh:test_path), and the BUILD
+# file that builds it: every test runs it, and no test's edge to it is in the query graph.
+RUN_UNDER_FILES = frozenset({"bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"})
 
 
 def bazelrc_options_changed(base):
@@ -781,6 +793,11 @@ def select(args):
         if universe is not None and options_changed:
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
+            universe = None
+        run_under = sorted(changed & RUN_UNDER_FILES)
+        if universe is not None and run_under:
+            print(f"select: the change touches the program every test runs under ({', '.join(run_under)}), "
+                  "so every test is selected", file=sys.stderr)
             universe = None
     else:
         # group (a merge group, the train or the merge bot's push) requests every required
