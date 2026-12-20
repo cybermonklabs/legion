@@ -347,7 +347,25 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 						t.Run(operation.name, func(t *testing.T) {
 							settlePendingDocuments(t, rig.database, rig.served)
 							before := delegationEffectSnapshot(t, rig)
-							requireDelegationRefusal(t, "foreign "+operation.name, rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key"))
+							refused := rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key")
+							if foreign.key == private.key && operation.name == "message delivery reply" {
+								// The subject's person does not read VAULT, and a delivery's reply is the
+								// session's own write (scopeSession), which no project check judges
+								// first: the sight gate answers the message as one nobody holds, so the
+								// token cannot tell a delivery of a project it may not read from an id
+								// nobody holds (sightPath).
+								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
+								missing := rig.send(t, operation.method, strings.Replace(operation.path, foreignScene.delivered, nobodysMessage, 1),
+									operation.body, "foreign-project-key")
+								if refusal := gateRefusalOf(refused); refused.Code != http.StatusNotFound || refusal.Code != "MESSAGE_NOT_FOUND" {
+									t.Fatalf("foreign %s = %d %s; want the gate's 404 MESSAGE_NOT_FOUND", operation.name, refused.Code, refused.Body.String())
+								}
+								if differences := answerDifferences(refused, missing, strings.NewReplacer(nobodysMessage, foreignScene.delivered)); len(differences) > 0 {
+									t.Fatalf("foreign %s and a reply to a message nobody holds: %s", operation.name, strings.Join(differences, "; "))
+								}
+							} else {
+								requireDelegationRefusal(t, "foreign "+operation.name, refused)
+							}
 							delegationUnchanged(t, rig, before, "foreign "+operation.name)
 							control := allowed[index]
 							rig.requireRecordedOperation(t, control, rig.send(t, control.method, control.path, control.body, ""))

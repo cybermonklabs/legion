@@ -48,8 +48,8 @@ type writePathCount struct {
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
+		"create-title":   {44, 67},
+		"create-spec":    {48, 83},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},
@@ -60,7 +60,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"dismiss":        {15, 17},
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
-		"document-read":  {6, 8},
+		"document-read":  {5, 7},
 		"close-asks-0":   {59, 67},
 		"close-asks-5":   {73, 107},
 		"close-asks-20":  {88, 197},
