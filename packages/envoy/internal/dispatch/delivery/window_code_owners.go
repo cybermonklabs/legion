@@ -76,15 +76,22 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 }
 
 // pruneWindowFiles forgets the files, and the failed file reads, of each pull request of repo that
-// is no longer open, whatever the rules.
+// is no longer open, whatever the rules. The two deletes name their tables as literals, not one
+// delete over a table named at run time: the code-rule analyzers projectionwrites and itemwriters
+// read a statement's table only when it is a literal, and neither table is a projection or an item
+// row.
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
-	for _, table := range []string{"pull_request_window_files", "merge_window_file_failures"} {
-		if _, err := r.pool.Exec(ctx, `
-			delete from `+table+` f where f.repo = $1
-				and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-			repo.full); err != nil {
-			return err
-		}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_files f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full); err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from merge_window_file_failures f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full); err != nil {
+		return err
 	}
 	return nil
 }
