@@ -10,6 +10,7 @@ import (
 )
 
 func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
+	t.Parallel()
 	want := []string{
 		"notifications.github.*.*.ci.workflow_job.>",
 		"notifications.github.*.*.ci.workflow_run.>",
