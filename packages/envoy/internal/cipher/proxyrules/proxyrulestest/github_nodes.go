@@ -175,6 +175,28 @@ func (g *GitHubStand) PlaceObject(prefix string, object, repository int64) {
 	g.objects[objectKey(prefix, object)] = repository
 }
 
+// PlaceHead puts the head branch of pull request number object in the repository whose id is
+// repository: a fork's pull request, whose head GitHub reads (nodes' headRepository) and a branch
+// update writes. A pull request no row placed has its head in its own repository.
+func (g *GitHubStand) PlaceHead(object, repository int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.heads == nil {
+		g.heads = map[int64]int64{}
+	}
+	g.heads[object] = repository
+}
+
+// viewerLogin is the login GitHub answers viewer { login } with for a token of scope: the account
+// it was minted for, or a personal token's owner, the owner of the first repository it reads.
+func viewerLogin(scope githubScope) string {
+	if scope.personal != nil && len(scope.personal) > 0 {
+		owner, _, _ := strings.Cut(scope.personal[0], "/")
+		return owner
+	}
+	return scope.owner
+}
+
 // nodeRepository is the repository a node id reaches, read as GitHub reads one: a repository's
 // own id (R_, or the older form) that repository, and any other id its object's repository, where
 // a row placed the object (PlaceObject). An object no row placed is in the repository its id is
@@ -264,8 +286,9 @@ func graphQLTexts(document string, variables any) []string {
 // nodesData is GitHub's answer to nodes(ids:) for the node ids of a request, in its order: each
 // node a token of scope sees, by the repository its object is in (nodeRepository), as its
 // __typename (githubNodeTypes) and its repository's nameWithOwner - a repository's own, or its
-// repository { nameWithOwner } - and null for a node the token does not see or no repository
-// holds, as GitHub answers one it does not resolve.
+// repository { nameWithOwner } - and, for a pull request, its headRepository { nameWithOwner }
+// (PlaceHead), null where the token does not see the head; and null for a node the token does not
+// see or no repository holds, as GitHub answers one it does not resolve.
 func (g *GitHubStand) nodesData(scope githubScope, document string, variables any) []any {
 	var ids []string
 	if vars, ok := variables.(map[string]any); ok {
@@ -299,7 +322,20 @@ func (g *GitHubStand) nodesData(scope githubScope, document string, variables an
 			nodes[i] = map[string]any{"__typename": typename, "id": id, "nameWithOwner": full}
 			continue
 		}
-		nodes[i] = map[string]any{"__typename": typename, "id": id, "repository": map[string]string{"nameWithOwner": full}}
+		node := map[string]any{"__typename": typename, "id": id, "repository": map[string]string{"nameWithOwner": full}}
+		if typename == "PullRequest" {
+			node["headRepository"] = nil
+			head := repository
+			g.mu.Lock()
+			if placed, held := g.heads[nodeObject(id)]; held {
+				head = placed
+			}
+			g.mu.Unlock()
+			if headFull, known := g.repositoryOf(head); known && g.shows(scope, headFull) {
+				node["headRepository"] = map[string]string{"nameWithOwner": headFull}
+			}
+		}
+		nodes[i] = node
 	}
 	return nodes
 }
@@ -339,7 +375,7 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *G
 		return
 	}
 	if field == "nodes" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"nodes": g.nodesData(scope, document, variables)}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]string{"login": viewerLogin(scope)}, "nodes": g.nodesData(scope, document, variables)}})
 		return
 	}
 	id, repository, named := g.graphQLNode(document, variables)

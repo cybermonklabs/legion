@@ -254,6 +254,8 @@ type GitHubStand struct {
 	// objects is the repository of each object a row placed (PlaceObject), by its type and
 	// number (objectKey).
 	objects map[string]int64
+	// heads is the repository of each pull request's head a row placed (PlaceHead), by its number.
+	heads map[int64]int64
 }
 
 // NewGitHubStand makes a stand-in for the given App and installations.
