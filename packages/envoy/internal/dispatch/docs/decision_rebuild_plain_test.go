@@ -233,6 +233,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	leave := silentMember(t, service)
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
 		service.roomQueries.wait = roomQueryWait
+		// A process whose room-sync listener is not connected sends no query, so the witness
+		// would read none.
+		runRoomSync(t, newRoomSync(service))
 		asked := watchRoomQueries(t, service, issue.spec)
 		step := NewDecisionStep(issue.database, "", nil)
 		step.UseDocuments(service)
