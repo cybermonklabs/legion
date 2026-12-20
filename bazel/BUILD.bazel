@@ -62,6 +62,7 @@ harness_test(
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
+        "//.github/scripts:ci-targets/targets.py",
         "//.github/scripts:test-lib.sh",
     ],
 )
@@ -92,9 +93,10 @@ harness_test(
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
-# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, a path held
-# as no file refused, a commit a shallow clone lacks fetched from its origin with nothing of the
-# clone's written, and a commit no one holds refused.
+# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
+# below a directory's path, a path held as no file or no directory refused, a commit a shallow
+# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
+# holds refused.
 harness_test(
     name = "change_base_test",
     src = "change-base.test.sh",

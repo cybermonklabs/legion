@@ -16,7 +16,12 @@
 // service decides again.
 
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
-import { SIGNIN_COMMAND } from "@legion/cipher-client/signins";
+import { SettingsFileError } from "@legion/cipher-client/settings-file";
+import {
+  NoSignInClientError,
+  SIGNIN_COMMAND,
+  SignInClientError,
+} from "@legion/cipher-client/signins";
 import { DEFAULT_RENEW_BEFORE_MS, renewalAt } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
@@ -192,10 +197,14 @@ function tradeUnanswered(source: string, deadlineMs: number): string {
  * its own words (`TokenClientClosedError`); an ended sign-in is its remedy; a device login the
  * broker ended, or one another `dispatch login --device` replaced in its file, is cipher-client's
  * own words with its cure (`DeviceLoginEndedError`, `DeviceLoginReplacedError`), which name the
- * login and its file as fixed text and a command, and nothing the file holds; and any other failure
- * goes by `natsFailureReason`'s allowlist, which prints this package's own reasons
- * (`LoggableError`) whole, since any other text is the runtime's or the transport's, which quotes
- * what it was handed.
+ * login and its file as fixed text and a command, and nothing the file holds; a person signed in
+ * with no sign-in client to renew the sign-in with, a sign-in client that cannot be used, or a
+ * settings file that could not be read or that its rules refuse, is cipher-client's own fixed
+ * words, which name the settings file as `~/.config/agent-secrets/config` and the settings to
+ * set, and no person, HOME, value or line of the file (`NoSignInClientError`, `SignInClientError`,
+ * `SettingsFileError`); and any other failure goes by `natsFailureReason`'s allowlist, which
+ * prints this package's own reasons (`LoggableError`) whole, since any other text is the
+ * runtime's or the transport's, which quotes what it was handed.
  */
 export function tradeFailureReason(error: unknown): string {
   if (error instanceof BrokerRefusedError) {
@@ -213,6 +222,9 @@ export function tradeFailureReason(error: unknown): string {
     return `the issuer no longer honours the sign-in on this machine; run: ${SIGNIN_COMMAND}`;
   if (error instanceof DeviceLoginEndedError) return scrub(error.message);
   if (error instanceof DeviceLoginReplacedError) return scrub(error.message);
+  if (error instanceof NoSignInClientError) return scrub(error.message);
+  if (error instanceof SignInClientError) return scrub(error.message);
+  if (error instanceof SettingsFileError) return scrub(error.message);
   return natsFailureReason(error);
 }
 

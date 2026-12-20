@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -29,9 +30,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// rankExchange is one answer of the rank route that passed the proxy: its status and body, the
+// Dispatch process that answered it (upstream, the base URL the proxy forwarded to) and when the
+// proxy took it.
 type rankExchange struct {
-	status int
-	body   []byte
+	status   int
+	body     []byte
+	upstream string
+	at       time.Time
 }
 
 type rankGate struct {
@@ -46,24 +52,35 @@ type rankGate struct {
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
 
-// rankProxy forwards Dispatch calls unchanged, except for a one-shot answer hold or an explicit
-// refusal of the rank route. A held answer already contains the server's snapshot.
+// rankProxy forwards Dispatch calls unchanged to its upstream, which route moves from one Dispatch
+// process to another, except for a one-shot answer hold or an explicit refusal of the rank route.
+// A held answer already contains the server's snapshot.
 type rankProxy struct {
-	url    string
-	mu     sync.Mutex
-	next   *rankGate
-	refuse bool
-	rank   []rankExchange
+	url      string
+	mu       sync.Mutex
+	upstream *url.URL
+	next     *rankGate
+	refuse   bool
+	rank     []rankExchange
 }
 
+// dispatchProxy is newRankProxy in front of the board's Dispatch, which then takes the DPoP proofs
+// a daemon on dispatch_token_broker behind it signs for the proxy's URL
+// (scratchDispatch.acceptProofsAt).
+func (b *rankBoardRig) dispatchProxy(decorate func(*http.Request)) *rankProxy {
+	proxy := newRankProxy(b.t, b.server.base, decorate)
+	b.server.acceptProofsAt(proxy.url)
+	return proxy
+}
+
+// rankUpstream is the context key of the upstream the proxy chose for one request.
+type rankUpstream struct{}
+
 func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rankProxy {
-	upstream, err := url.Parse(base)
-	if err != nil {
-		t.Fatal(err)
-	}
 	p := &rankProxy{}
+	p.route(t, base)
 	proxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) {
-		req.SetURL(upstream)
+		req.SetURL(req.In.Context().Value(rankUpstream{}).(*url.URL))
 		if decorate != nil {
 			decorate(req.Out)
 		}
@@ -77,7 +94,8 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		if err != nil {
 			return err
 		}
-		answer := rankExchange{resp.StatusCode, body}
+		upstream := resp.Request.Context().Value(rankUpstream{}).(*url.URL)
+		answer := rankExchange{status: resp.StatusCode, body: body, upstream: upstream.String(), at: time.Now()}
 		p.mu.Lock()
 		gate := p.next
 		if gate != nil && gate.skip > 0 {
@@ -112,8 +130,9 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		p.mu.Lock()
 		refused := p.refuse && rankRequest(r)
 		if refused {
-			p.rank = append(p.rank, rankExchange{http.StatusServiceUnavailable, []byte(rankFixtureRefusal)})
+			p.rank = append(p.rank, rankExchange{status: http.StatusServiceUnavailable, body: []byte(rankFixtureRefusal), upstream: "the proof", at: time.Now()})
 		}
+		upstream := p.upstream
 		p.mu.Unlock()
 		if refused {
 			w.Header().Set("Content-Type", "application/json")
@@ -121,11 +140,23 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 			_, _ = io.WriteString(w, rankFixtureRefusal)
 			return
 		}
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), rankUpstream{}, upstream)))
 	}))
 	p.url = server.URL
 	t.Cleanup(server.Close)
 	return p
+}
+
+// route forwards every request the proxy takes from now on to the Dispatch process at base.
+func (p *rankProxy) route(t *testing.T, base string) {
+	t.Helper()
+	upstream, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.upstream = upstream
 }
 
 const rankFixtureRefusal = `{"code":"RANK_FIXTURE","error":"proof refuses this decision"}`
@@ -208,142 +239,10 @@ func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchan
 	return answer
 }
 
-func (r *rankProject) putGates(steps ...string) {
-	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": append([]string{}, steps...)}, nil, asPerson)
-	r.board.note("PUT gated-steps for %s: %v", r.cfg.Project, steps)
-}
-
-func (p *deliveryRankProof) ownEvent() {
-	board := p.board()
-	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
-	a.boot()
-	b.boot()
-	ha, hb := a.putHolder("Alpha occupant"), b.putHolder("Beta occupant")
-	n1, n2 := a.file("First Alpha place", 2, nil), a.file("First Alpha priority", 1, nil)
-	m1, m2 := b.file("First Beta place", 2, nil), b.file("First Beta priority", 1, nil)
-	a.todo(n1, n2)
-	b.todo(m1, m2)
-	before := a.line(rankPriority, n2, n1)
-	reason := before.Issues[n2.Key].WaitingLine.Reason
-	if !strings.Contains(reason, "at P1") {
-		p.t.Fatalf("priority_first reason %q does not name a priority band", reason)
-	}
-	p.note("%s's reason before the event: %q", n2.Key, reason)
-	b.line(rankPriority, m2, m1)
-	a.setOrder(rankBoard)
-	a.putGates("criteria")
-	after := a.line(rankBoard, n1, n2)
-	if !slices.Equal(holders(after), []string{ha.Key}) {
-		p.t.Fatalf("A freed a slot before reading the new line: %v", holders(after))
-	}
-	for _, issue := range []scratchIssue{n1, n2} {
-		line := after.Issues[issue.Key].WaitingLine
-		if line == nil || line.Priority != nil || slices.ContainsFunc([]string{"at P0", "at P1", "at P2", "at P3", "with no priority", "has no priority"}, func(band string) bool {
-			return strings.Contains(line.Reason, band)
-		}) {
-			p.t.Fatalf("board rank alone reason for %s has a priority band: %+v", issue.Key, line)
-		}
-		p.note("%s's reason after the event (no restart): %q", issue.Key, line.Reason)
-	}
-	a.free(ha, "backlog")
-	a.newWinner(n1)
-	b.free(hb, "backlog")
-	b.newWinner(m2)
-	b.line(rankPriority, m1)
-}
-
-func (p *deliveryRankProof) lenderEvent() {
-	board := p.board()
-	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
-	a.boot()
-	q.boot()
-	a.putHolder("Occupied capacity")
-	// E is P2: equal P1 ranks from different projects are incomparable and the
-	// own-rank tiebreak would then put E first even before the setting changes.
-	e, d := a.file("Independent earlier place", 2, nil), a.file("Borrowing later place", 2, nil)
-	lender := q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
-	q.todo(lender)
-	a.todo(d, e)
-	before := a.line(rankPriority, d, e)
-	if band := before.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P1 {
-		p.t.Fatalf("%s did not borrow P1 from %s", d.Key, lender.Key)
-	}
-	p.waitProjectSubject(workflowJetStream(p.t, p.broker), a, q.cfg.Project)
-	q.setOrder(rankBoard)
-	q.putGates("criteria")
-	after := a.line(rankPriority, e, d)
-	for _, candidate := range []scratchIssue{e, d} {
-		if band := after.Issues[candidate.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
-			p.t.Fatalf("%s did not stand in P2 after Q stopped lending priority", candidate.Key)
-		}
-	}
-}
-
-// lenderDuringRead is c-event's lender step with Q's setting changed while the first read that
-// names Q's setting is out. The answer is held while Q's project.updated goes onto the stream and
-// an unrelated issue event moves A's durable past it. A takes the held answer only then,
-// so A must read again and put E first, as the lender step does.
-func (p *deliveryRankProof) lenderDuringRead() {
-	board := p.board()
-	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
-	a.cfg.DispatchURL = proxy.url
-	a.boot()
-	q.boot()
-	a.putHolder("Occupied capacity")
-	e, d := a.file("Independent earlier place", 2, nil), a.file("Borrowing later place", 2, nil)
-	a.todo(d, e)
-	a.line(rankPriority, e, d)
-	held := proxy.hold(p.t)
-	// The new link makes A read again, and that read is the first that names Q's setting.
-	q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
-	p.snapshot(held, d.Key, e.Key)
-	q.setOrder(rankBoard)
-	q.putGates("criteria")
-	q.file("Cursor filler", 3, nil)
-	js := workflowJetStream(p.t, p.broker)
-	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	subject := "notifications.dispatch.project." + q.cfg.Project + ".project.updated"
-	event, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
-	if err != nil {
-		p.t.Fatalf("%s is not on the stream: %v", subject, err)
-	}
-	info, err := stream.Info(p.t.Context())
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	last := info.State.LastSeq
-	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+a.cfg.Project+"-dispatch")
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "A's durable to acknowledge the stream's last sequence", func() bool {
-		ci, err := consumer.Info(p.t.Context())
-		return err == nil && ci.AckFloor.Stream >= last
-	})
-	p.note("Q's project.updated is stream sequence %d; A's durable acknowledged through %d before the held answer went", event.Sequence, last)
-	released := time.Now()
-	held.open()
-	after := a.line(rankPriority, e, d)
-	elapsed := time.Since(released)
-	if elapsed > 10*time.Second {
-		p.t.Fatalf("rank line took %v after release, want at most 10s: %s", elapsed, rankStateText(after))
-	}
-	p.note("%s first %v after release, %s", e.Key, elapsed, rankStateText(after))
-	for _, candidate := range []scratchIssue{e, d} {
-		if band := after.Issues[candidate.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
-			p.t.Fatalf("%s did not stand in P2 after Q stopped lending priority", candidate.Key)
-		}
-	}
-}
-
 func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *rankProxy) {
 	board := p.board()
-	a, b := board.project("A", rankBoard, cap), board.project("B", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a, b := board.project("A", cap), board.project("B", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	return a, b, proxy
 }
@@ -373,8 +272,8 @@ func (p *deliveryRankProof) refusal() {
 	m := b.file("Only Beta candidate", 2, nil)
 	a.todo(n1, n2)
 	b.todo(m)
-	a.line(rankBoard, n1, n2)
-	b.line(rankBoard, m)
+	a.line(n1, n2)
+	b.line(m)
 	proxy.refusing(true)
 	a.before(n1.Key, other.Key)
 	a.wait("rank read refused with HTTP 503", func(s api.State) bool {
@@ -443,8 +342,8 @@ const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
 	board := p.board()
-	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a := board.project("A", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
@@ -498,25 +397,56 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	a.newWinner(first)
 }
 
-// The priority source and the intermediate ancestor of a foreign lender are part of the read, so
-// the grandparent's priority fences the answer: the daemon keeps it with that change as its
-// unread reason, starts the issue it ranks first, and reads again for the new order.
+// ancestorDuringRead is c-event's ancestor step on the one board order: the priority of a foreign
+// lender's grandparent changes while A's answer is held. The lender, of Q, waits on A's second
+// issue, so the answer reads it and its project; an ancestor's priority is no rank input of the
+// one board order, so the answer reads neither the lender's parent nor its grandparent and carries
+// no revision of either. Dispatch still advances the grandparent's revision, for the release
+// before the one board order, and A's durable acknowledges the grandparent's event before the
+// answer goes. The daemon takes the answer as current, with no unread reason, and starts the issue
+// it ranks first. A second hold keeps the next read back, so a reread cannot stand in for the held
+// answer.
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
-	a, foreign := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a, foreign := board.project("A", 1), board.project("Q", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
 	first, second := a.file("Earlier waiting issue", 2, nil), a.file("Later waiting issue", 2, nil)
 	grand := foreign.file("Priority grandparent", 3, nil)
 	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
-	foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
+	lender := foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
+	board.order(first, second, lender)
 	// The line's first answered read names Q, which the reader does not hear yet, so the reader
 	// drops it and reads again once it hears Q (fetchWatchedDeliveryRank); the hold takes that read.
 	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first, second) }, 1, first.Key, second.Key)
 	retry := proxy.hold(p.t)
+	answer := p.rankDecision(held.snapshot)
+	if _, read := answer.Revisions.Issues[lender.Key]; !read {
+		p.t.Fatalf("the held answer carries no revision of the lender %s: read set %+v, revisions %+v", lender.Key, answer.ReadSet, *answer.Revisions)
+	}
+	for _, ancestor := range []scratchIssue{parent, grand} {
+		_, read := answer.ReadSet.Issues[ancestor.Key]
+		_, revised := answer.Revisions.Issues[ancestor.Key]
+		if read || revised {
+			p.t.Fatalf("the held answer reads the lender's ancestor %s: read set %+v, revisions %+v", ancestor.Key, answer.ReadSet, *answer.Revisions)
+		}
+	}
+	p.note("the held answer read at %s carries the revisions %v: the lender %s, neither its parent %s nor its grandparent %s",
+		answer.ReadAt.Format(time.RFC3339Nano), answer.Revisions.Issues, lender.Key, parent.Key, grand.Key)
+	revision := func() int64 {
+		var at int64
+		if err := board.pool.QueryRow(p.t.Context(), `select coalesce((select revision from delivery_rank_issue_revisions where issue_key = $1), 0)`, grand.Key).Scan(&at); err != nil {
+			p.t.Fatalf("read the rank revision of %s: %v", grand.Key, err)
+		}
+		return at
+	}
+	before := revision()
 	changed := foreign.patch(grand.Key, asPerson, map[string]any{"priority": 0})
+	if after := revision(); after <= before {
+		p.t.Fatalf("the rank revision of %s is %d after its priority change, was %d: want it advanced, for the release before the one board order", grand.Key, after, before)
+	}
 	var eventID string
 	if err := board.pool.QueryRow(p.t.Context(), `select id::text from events where issue_key = $1 and seq = $2`, grand.Key, changed.LastSeq).Scan(&eventID); err != nil {
 		p.t.Fatalf("read the grandparent event at sequence %d: %v", changed.LastSeq, err)
@@ -554,25 +484,21 @@ func (p *deliveryRankProof) ancestorDuringRead() {
 		return err == nil && info.AckFloor.Stream >= streamSequence
 	})
 	held.openLive(p.t)
-	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to reach the rank state", func() bool {
+	if !testwait.Holds(5*time.Second, 25*time.Millisecond, func() bool {
 		state := a.d.state()
-		return state.Admission.Rank != nil && state.Admission.Rank.Unread != nil &&
-			strings.Contains(state.Admission.Rank.Unread.Reason, grand.Key)
-	})
-	fenced := a.wait("the fenced answer kept and its first issue started", func(s api.State) bool {
-		return slices.Equal(holders(s), []string{first.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
-	})
-	p.note("the answer read before %s changed priority is kept, unread %q, and started %s",
-		grand.Key, fenced.Admission.Rank.Unread.Reason, first.Key)
-	select {
-	case <-retry.arrived:
-	case <-time.After(testwait.Bounded(p.t, 5*time.Second, time.Second)):
-		p.t.Fatal("grandparent invalidation assertion: the fenced answer asked for no further read")
+		return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+			state.Admission.Rank.ReadAt != nil && state.Admission.Rank.ReadAt.Equal(answer.ReadAt) &&
+			slices.Contains(holders(state), first.Key)
+	}) {
+		p.t.Fatalf("ancestor assertion: the answer read before %s changed priority did not stand as current and start %s: %s",
+			grand.Key, first.Key, rankStateText(a.d.state()))
 	}
+	p.note("the answer read before %s changed priority stands as current, with no unread reason, and started %s", grand.Key, first.Key)
 	retry.open()
-	// The reread ranks what still waits by the grandparent's new priority, and the slot the first
-	// issue holds goes to it next.
-	a.line(rankPriority, second)
+	a.newWinner(first)
+	// The read the start asks for ranks what still waits by the one board order, and the slot the
+	// first issue holds goes to it next.
+	a.line(second)
 	a.free(first, "backlog")
 	a.newWinner(second)
 }
@@ -588,7 +514,7 @@ func (p *deliveryRankProof) moveDuringRead() {
 	n1, n2 := a.file("Earlier board place", 2, nil), a.file("Later board place", 2, nil)
 	m := b.file("Beta line member", 2, nil)
 	b.todo(m)
-	b.line(rankBoard, m)
+	b.line(m)
 	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, 0, n1.Key, n2.Key)
 	retry := proxy.hold(p.t)
 	moved := a.before(n2.Key, n1.Key)
@@ -605,7 +531,7 @@ func (p *deliveryRankProof) moveDuringRead() {
 		p.t.Fatal("move assertion: the fenced answer asked for no further read")
 	}
 	retry.open()
-	a.line(rankBoard, n2)
+	a.line(n2)
 	a.free(n1, "backlog")
 	a.newWinner(n2)
 }
@@ -644,7 +570,7 @@ func (p *deliveryRankProof) returnDuringRead() {
 	a.before(n2.Key, returned.Key)
 	a.before(n1.Key, n2.Key)
 	b.todo(m)
-	b.line(rankBoard, m)
+	b.line(m)
 	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(n1, n2) }, 0, n1.Key, n2.Key)
 	retry := proxy.hold(p.t)
 	a.sendBack(returned)
@@ -718,7 +644,7 @@ func (p *deliveryRankProof) holdForNewLine(a *rankProject, proxy *rankProxy, hol
 // release (record.RankReasonNoRoute), so it starts the one root waiting for the one slot.
 func (p *deliveryRankProof) oldDispatch() {
 	board := p.oldBoard()
-	a := board.project("A", rankPriority, 1)
+	a := board.project("A", 1)
 	a.boot()
 	newRoot := a.file("Old server cannot rank", 2, nil)
 	a.todo(newRoot)
@@ -736,36 +662,34 @@ func rankRequestBody(issues ...string) map[string][]string {
 	return map[string][]string{"returned": {}, "starting": append([]string{}, issues...)}
 }
 
+// projectWrite is c-compat's write step: a project PATCH that names rank_order beside gated_steps
+// writes the steps and changes nothing by rank_order. It answers no rank_order member, and the
+// project's row of project_rank_orders does not take the value the PATCH named.
 func (p *deliveryRankProof) projectWrite() {
-	r := p.board().project("A", rankPriority, 1)
-	var answer struct {
-		RankOrder string `json:"rank_order"`
+	board := p.board()
+	r := board.project("A", 1)
+	var answer map[string]json.RawMessage
+	written := string(record.BoardRankAlone)
+	dispatchCallAs(p.t, r.baseURL, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"gated_steps": []string{"criteria"}, "rank_order": written}, &answer, asPerson)
+	var steps []string
+	if err := json.Unmarshal(answer["gated_steps"], &steps); err != nil || !slices.Equal(steps, []string{"criteria"}) {
+		p.t.Fatalf("project write answered gated_steps %s (%v), want [criteria]", answer["gated_steps"], err)
 	}
-	dispatchCallAs(p.t, r.baseURL, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"gated_steps": []string{"criteria"}, "rank_order": rankBoard}, &answer, asPerson)
-	if answer.RankOrder != rankPriority {
-		p.t.Fatalf("project write changed rank_order to %q", answer.RankOrder)
+	if got, carried := answer["rank_order"]; carried {
+		p.t.Fatalf("project write answered rank_order %s, want no such member", got)
 	}
-	r.projectMode(rankPriority)
-	p.note("PATCH requested %s and changed gated_steps; project still reads %s", rankBoard, answer.RankOrder)
-}
-
-func (r *rankProject) projectMode(want string) {
-	var projects []struct {
-		Key   string `json:"key"`
-		Order string `json:"rank_order"`
+	var stored *string
+	if err := board.pool.QueryRow(p.t.Context(), `select rank_order from project_rank_orders where project_key = $1`, r.cfg.Project).Scan(&stored); err != nil {
+		p.t.Fatal(err)
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/projects", nil, &projects)
-	for _, project := range projects {
-		if project.Key != r.cfg.Project {
-			continue
-		}
-		if project.Order != want {
-			r.t.Fatalf("project %s rank_order=%q, want %q", project.Key, project.Order, want)
-		}
-		r.board.note("Dispatch project %s rank_order=%s", project.Key, project.Order)
-		return
+	if stored != nil && *stored == written {
+		p.t.Fatalf("project write stored rank_order %q", *stored)
 	}
-	r.t.Fatalf("missing project %s in Dispatch", r.cfg.Project)
+	shown := "null"
+	if stored != nil {
+		shown = *stored
+	}
+	p.note("PATCH named rank_order %s and changed gated_steps; it answered no rank_order, and the project's row of project_rank_orders holds %s", written, shown)
 }
 
 func (p *deliveryRankProof) requireUnreadBoot(r *rankProject) api.State {

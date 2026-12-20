@@ -246,7 +246,7 @@ judge() { # <what the property is> <condition...>
 holds() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 is() { [ "$1" = "$2" ]; }
 counted() { [ "${1:-0}" -gt 0 ]; }
-printed_ran() { printf '%s\n' "$1" | grep -qx ran; }
+printed_ran() { grep -qx ran <<<"$1"; }
 ran() { is "$1" "$2" && printed_ran "$3"; }
 failed_without_running() { ! is 0 "$1" && ! printed_ran "$2"; }
 both() { "$1" "$2" "$3" && "$4" "$5" "$6"; }
