@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "@legion/cipher-client/wire";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins";
 import { frontDoor } from "./front-door-fixture";
 
@@ -22,17 +23,20 @@ type ImportFile = {
 
 type Manifest = { url: string; files: ImportFile[] };
 
-/** Run the real entry with its manifest on stdin, while the broker and front door serve this process. */
+/**
+ * Run the real entry with `input` (a manifest, or raw text) on stdin, while the broker and front
+ * door serve this process. Without `brokerUrl` the child has no broker identity to trade.
+ */
 async function runImport(
-  manifest: Manifest,
-  brokerUrl: string,
+  input: Manifest | string,
+  brokerUrl: string | undefined,
   overrides: Readonly<Record<string, string>> = {}
 ) {
   const command = process.env.LEGION_TEST_OMP_SESSION_IMPORT;
   const child = Bun.spawn(command ? [command] : [process.execPath, entry], {
     env: {
       PATH: process.env.PATH ?? "",
-      ...podEnvironment(brokerUrl),
+      ...(brokerUrl === undefined ? {} : podEnvironment(brokerUrl)),
       ...bunCacheOff,
       AGENT_SECRETS_SESSION: "ses-import-test",
       ...overrides,
@@ -41,9 +45,9 @@ async function runImport(
     stdout: "pipe",
     stderr: "pipe",
     // A real child must be stopped if it hangs; a fake clock cannot stop an OS process.
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(timeLeft()),
   });
-  child.stdin.write(JSON.stringify(manifest));
+  child.stdin.write(typeof input === "string" ? input : JSON.stringify(input));
   child.stdin.end();
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -53,15 +57,14 @@ async function runImport(
   return { stdout, stderr, code };
 }
 
-/** A fake clock cannot unblock an OS process or a network request. */
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
+/** The import said it sent nothing: exit non-zero, `NOT_SENT` on stdout, no request at the door. */
+function expectNotSent(result: { stdout: string; code: number }, requests: number) {
+  expect(requests).toBe(0);
+  expect(result.code).not.toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({
+    code: "NOT_SENT",
+    message: expect.stringMatching(/\S/),
+  });
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -143,168 +146,160 @@ describe("omp-session-import", () => {
     });
     // The first file does not end in a newline: an inserted separator or final byte is observable.
     expect(request.body.subarray(newline + 1)).toEqual(Buffer.from("雪 A\nβ🙂end", "utf8"));
-  }, 60_000);
+  });
 
   test.each([
     { name: "an empty FIFO", content: "" },
     { name: "a FIFO with extra bytes", content: "late 雪 bytes\n" },
-  ])(
-    "starts uploading $name before the source reaches EOF",
-    async ({ content }) => {
-      const broker = stubBroker(600);
-      const file = join(tempDir(), "delayed.fifo");
-      expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
-      const answer = {
-        files: [{ path: "/sessions/delayed.jsonl", storedBytes: 0, sha256: sha256("") }],
-      };
-      const manifestSeen = Promise.withResolvers<Buffer>();
-      const chunkSeen = Promise.withResolvers<Buffer>();
-      const expectedBytes = Buffer.from(content, "utf8");
-      let uploaded: Buffer | undefined;
-      const door = frontDoor(broker, servers, async (request) => {
-        try {
-          if (!request.body) throw new Error("import request has no body");
-          const reader = request.body.getReader();
-          let prefix = Buffer.alloc(0);
-          while (true) {
-            const part = await reader.read();
-            if (part.done) throw new Error("import ended before its manifest newline");
-            prefix = Buffer.concat([prefix, part.value]);
-            const newline = prefix.indexOf(0x0a);
-            if (newline < 0) continue;
-            manifestSeen.resolve(prefix.subarray(0, newline));
-            const chunks = [prefix.subarray(newline + 1)];
-            while (true) {
-              const data = await reader.read();
-              if (data.done) break;
-              chunks.push(Buffer.from(data.value));
-              const received = Buffer.concat(chunks);
-              if (expectedBytes.length > 0 && received.length >= expectedBytes.length) {
-                chunkSeen.resolve(received);
-              }
-            }
-            uploaded = Buffer.concat(chunks);
-            // stat reports zero for a FIFO; bytes beyond that declared size are invalid.
-            if (uploaded.length > 0) {
-              return Response.json(
-                { code: "BAD_REQUEST", message: "bytes beyond the manifest size" },
-                { status: 400 }
-              );
-            }
-            return Response.json(answer);
-          }
-        } catch (error) {
-          manifestSeen.reject(error);
-          return Response.json({ code: "TEST_ERROR", message: String(error) }, { status: 500 });
-        }
-      });
-      const doorServer = servers[servers.length - 1];
-      const command = process.env.LEGION_TEST_OMP_SESSION_IMPORT;
-      const child = Bun.spawn(command ? [command] : [process.execPath, entry], {
-        env: {
-          PATH: process.env.PATH ?? "",
-          ...podEnvironment(broker.url),
-          ...bunCacheOff,
-          AGENT_SECRETS_SESSION: "ses-import-test",
-        },
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-        signal: AbortSignal.timeout(70_000),
-      });
-      let writer: Pick<Bun.Subprocess, "exitCode" | "exited" | "kill"> | undefined;
-      const result = Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
+  ])("starts uploading $name before the source reaches EOF", async ({ content }) => {
+    const broker = stubBroker(600);
+    const file = join(tempDir(), "delayed.fifo");
+    expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+    const answer = {
+      files: [{ path: "/sessions/delayed.jsonl", storedBytes: 0, sha256: sha256("") }],
+    };
+    const manifestSeen = Promise.withResolvers<Buffer>();
+    const chunkSeen = Promise.withResolvers<Buffer>();
+    const expectedBytes = Buffer.from(content, "utf8");
+    let uploaded: Buffer | undefined;
+    const door = frontDoor(broker, servers, async (request) => {
       try {
-        child.stdin.write(
-          JSON.stringify({
-            url: door.url,
-            files: [{ path: "/sessions/delayed.jsonl", file, mtimeMs: 42 }],
-          })
-        );
-        child.stdin.end();
-        const line = await within(
-          Promise.race([
-            manifestSeen.promise,
-            result.then(({ code, stderr }) => {
-              throw new Error(`import exited before the manifest arrived (${code}): ${stderr}`);
-            }),
-          ]),
-          20_000,
-          "the front door to receive the manifest before the FIFO writer starts"
-        );
-        expect(JSON.parse(line.toString("utf8"))).toEqual({
-          files: [{ path: "/sessions/delayed.jsonl", size: 0, mtimeMs: 42 }],
-        });
-
-        // Keep the FIFO open until the stand-in observes the chunk, not just until it is written.
-        const source = Bun.spawn(
-          [
-            "sh",
-            "-c",
-            'set -e; exec 3>"$1"; printf %s "$2" >&3; IFS= read -r release; exec 3>&-',
-            "sh",
-            file,
-            content,
-          ],
-          {
-            stdin: "pipe",
-            stdout: "ignore",
-            stderr: "pipe",
-            signal: AbortSignal.timeout(50_000),
+        if (!request.body) throw new Error("import request has no body");
+        const reader = request.body.getReader();
+        let prefix = Buffer.alloc(0);
+        while (true) {
+          const part = await reader.read();
+          if (part.done) throw new Error("import ended before its manifest newline");
+          prefix = Buffer.concat([prefix, part.value]);
+          const newline = prefix.indexOf(0x0a);
+          if (newline < 0) continue;
+          manifestSeen.resolve(prefix.subarray(0, newline));
+          const chunks = [prefix.subarray(newline + 1)];
+          while (true) {
+            const data = await reader.read();
+            if (data.done) break;
+            chunks.push(Buffer.from(data.value));
+            const received = Buffer.concat(chunks);
+            if (expectedBytes.length > 0 && received.length >= expectedBytes.length) {
+              chunkSeen.resolve(received);
+            }
           }
-        );
-        writer = source;
-        if (expectedBytes.length > 0) {
-          const received = await within(
-            Promise.race([
-              chunkSeen.promise,
-              result.then(({ code, stderr }) => {
-                throw new Error(`import exited before the chunk arrived (${code}): ${stderr}`);
-              }),
-            ]),
-            20_000,
-            "the front door to receive the FIFO bytes before its writer closes"
-          );
-          expect(received).toEqual(expectedBytes);
-          expect(source.exitCode).toBeNull();
+          uploaded = Buffer.concat(chunks);
+          // stat reports zero for a FIFO; bytes beyond that declared size are invalid.
+          if (uploaded.length > 0) {
+            return Response.json(
+              { code: "BAD_REQUEST", message: "bytes beyond the manifest size" },
+              { status: 400 }
+            );
+          }
+          return Response.json(answer);
         }
-        source.stdin.write("\n");
-        source.stdin.end();
-        const [sourceResult, importResult] = await within(
-          Promise.all([Promise.all([new Response(source.stderr).text(), source.exited]), result]),
-          20_000,
-          "the FIFO writer and import to finish"
-        );
-        expect(sourceResult).toEqual(["", 0]);
-        expect(uploaded).toEqual(expectedBytes);
-        if (expectedBytes.length > 0) {
-          expect(importResult.code).not.toBe(0);
-          expect(importResult.stderr).toContain("BAD_REQUEST");
-          expect(importResult.stdout).toBe("");
-        } else {
-          expect(importResult.code).toBe(0);
-          expect(importResult.stderr).toBe("");
-          expect(JSON.parse(importResult.stdout)).toEqual(answer);
-        }
-      } finally {
-        if (writer?.exitCode === null) writer.kill("SIGKILL");
-        if (child.exitCode === null) child.kill("SIGKILL");
-        doorServer.stop(true);
-        const doorIndex = servers.indexOf(doorServer);
-        if (doorIndex >= 0) servers.splice(doorIndex, 1);
-        await within(
-          Promise.all([child.exited, ...(writer ? [writer.exited] : [])]),
-          5_000,
-          "the import and FIFO writer to stop"
-        );
+      } catch (error) {
+        manifestSeen.reject(error);
+        return Response.json({ code: "TEST_ERROR", message: String(error) }, { status: 500 });
       }
-    },
-    85_000
-  );
+    });
+    const doorServer = servers[servers.length - 1];
+    const command = process.env.LEGION_TEST_OMP_SESSION_IMPORT;
+    const child = Bun.spawn(command ? [command] : [process.execPath, entry], {
+      env: {
+        PATH: process.env.PATH ?? "",
+        ...podEnvironment(broker.url),
+        ...bunCacheOff,
+        AGENT_SECRETS_SESSION: "ses-import-test",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      signal: AbortSignal.timeout(timeLeft()),
+    });
+    let writer: Pick<Bun.Subprocess, "exitCode" | "exited" | "kill"> | undefined;
+    const result = Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
+    try {
+      child.stdin.write(
+        JSON.stringify({
+          url: door.url,
+          files: [{ path: "/sessions/delayed.jsonl", file, mtimeMs: 42 }],
+        })
+      );
+      child.stdin.end();
+      const line = await settled(
+        "the front door to receive the manifest before the FIFO writer starts",
+        Promise.race([
+          manifestSeen.promise,
+          result.then(({ code, stderr }) => {
+            throw new Error(`import exited before the manifest arrived (${code}): ${stderr}`);
+          }),
+        ])
+      );
+      expect(JSON.parse(line.toString("utf8"))).toEqual({
+        files: [{ path: "/sessions/delayed.jsonl", size: 0, mtimeMs: 42 }],
+      });
+
+      // Keep the FIFO open until the stand-in observes the chunk, not just until it is written.
+      const source = Bun.spawn(
+        [
+          "sh",
+          "-c",
+          'set -e; exec 3>"$1"; printf %s "$2" >&3; IFS= read -r release; exec 3>&-',
+          "sh",
+          file,
+          content,
+        ],
+        {
+          stdin: "pipe",
+          stdout: "ignore",
+          stderr: "pipe",
+          signal: AbortSignal.timeout(timeLeft()),
+        }
+      );
+      writer = source;
+      if (expectedBytes.length > 0) {
+        const received = await settled(
+          "the front door to receive the FIFO bytes before its writer closes",
+          Promise.race([
+            chunkSeen.promise,
+            result.then(({ code, stderr }) => {
+              throw new Error(`import exited before the chunk arrived (${code}): ${stderr}`);
+            }),
+          ])
+        );
+        expect(received).toEqual(expectedBytes);
+        expect(source.exitCode).toBeNull();
+      }
+      source.stdin.write("\n");
+      source.stdin.end();
+      const [sourceResult, importResult] = await settled(
+        "the FIFO writer and import to finish",
+        Promise.all([Promise.all([new Response(source.stderr).text(), source.exited]), result])
+      );
+      expect(sourceResult).toEqual(["", 0]);
+      expect(uploaded).toEqual(expectedBytes);
+      if (expectedBytes.length > 0) {
+        expect(importResult.code).not.toBe(0);
+        expect(importResult.stderr).toContain("BAD_REQUEST");
+        expect(importResult.stdout).toBe("");
+      } else {
+        expect(importResult.code).toBe(0);
+        expect(importResult.stderr).toBe("");
+        expect(JSON.parse(importResult.stdout)).toEqual(answer);
+      }
+    } finally {
+      if (writer?.exitCode === null) writer.kill("SIGKILL");
+      if (child.exitCode === null) child.kill("SIGKILL");
+      doorServer.stop(true);
+      const doorIndex = servers.indexOf(doorServer);
+      if (doorIndex >= 0) servers.splice(doorIndex, 1);
+      await settled(
+        "the import and FIFO writer to stop",
+        Promise.all([child.exited, ...(writer ? [writer.exited] : [])])
+      );
+    }
+  });
 
   test("reports the front door's EEXIST refusal and exits nonzero", async () => {
     const broker = stubBroker(600);
@@ -326,7 +321,116 @@ describe("omp-session-import", () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("EEXIST");
     expect(result.stdout).toBe("");
-  }, 60_000);
+  });
+
+  test("prints NOT_SENT and sends nothing for a manifest it cannot read", async () => {
+    const broker = stubBroker(600);
+    let requests = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      requests++;
+      await request.arrayBuffer();
+      return Response.json({ files: [] });
+    });
+    const file = join(tempDir(), "kept.jsonl");
+    writeFileSync(file, "kept", "utf8");
+    const files = [{ path: "/sessions/kept.jsonl", file, mtimeMs: 42 }];
+    for (const input of [
+      "not a manifest",
+      JSON.stringify({ files }),
+      JSON.stringify({ url: "not a url", files }),
+      JSON.stringify({ url: door.url, files: [{ path: "/sessions/kept.jsonl", file }] }),
+    ]) {
+      expectNotSent(await runImport(input, broker.url), requests);
+    }
+    expect(broker.state.trades).toBe(0);
+  });
+
+  test("prints NOT_SENT and sends nothing for a file it cannot open", async () => {
+    const broker = stubBroker(600);
+    let requests = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      requests++;
+      await request.arrayBuffer();
+      return Response.json({ files: [] });
+    });
+    const directory = tempDir();
+    const kept = join(directory, "kept.jsonl");
+    writeFileSync(kept, "kept", "utf8");
+    const absent = join(directory, "absent.jsonl");
+    const closed = join(directory, "closed.jsonl");
+    writeFileSync(closed, "closed", "utf8");
+    chmodSync(closed, 0o000);
+    const planted = [absent];
+    // A process with CAP_DAC_OVERRIDE (root) reads a file of mode 000, so that plant cannot fail there.
+    if (process.getuid?.() !== 0) planted.push(closed);
+    for (const file of planted) {
+      const manifest = {
+        url: door.url,
+        files: [
+          { path: "/sessions/kept.jsonl", file: kept, mtimeMs: 42 },
+          { path: "/sessions/planted.jsonl", file, mtimeMs: 43 },
+        ],
+      };
+      const result = await runImport(manifest, broker.url);
+      expectNotSent(result, requests);
+      expect(JSON.parse(result.stdout).message).toContain(file);
+    }
+  });
+
+  test("prints NOT_SENT and sends nothing without a broker identity to trade", async () => {
+    const broker = stubBroker(600);
+    let requests = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      requests++;
+      await request.arrayBuffer();
+      return Response.json({ files: [] });
+    });
+    const file = join(tempDir(), "kept.jsonl");
+    writeFileSync(file, "kept", "utf8");
+    const result = await runImport(
+      { url: door.url, files: [{ path: "/sessions/kept.jsonl", file, mtimeMs: 42 }] },
+      undefined
+    );
+    expectNotSent(result, requests);
+    expect(broker.state.trades).toBe(0);
+  });
+
+  test("prints NOT_SENT and sends nothing when the broker refuses the trade for good", async () => {
+    const broker = stubBroker(600);
+    let requests = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      requests++;
+      await request.arrayBuffer();
+      return Response.json({ files: [] });
+    });
+    // A refusal the client never trades again on, unlike a pod's registration still pending.
+    let trades = 0;
+    const refusing = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        await request.arrayBuffer();
+        trades++;
+        return Response.json(
+          {
+            error: "invalid_grant",
+            error_description: "no entry lists the account this token names",
+          },
+          { status: 400 }
+        );
+      },
+    });
+    servers.push(refusing);
+    const file = join(tempDir(), "kept.jsonl");
+    writeFileSync(file, "kept", "utf8");
+    const result = await runImport(
+      { url: door.url, files: [{ path: "/sessions/kept.jsonl", file, mtimeMs: 42 }] },
+      `http://127.0.0.1:${refusing.port}`
+    );
+    expectNotSent(result, requests);
+    expect(trades).toBeGreaterThan(0);
+    expect(JSON.parse(result.stdout).message).toContain("no entry lists the account");
+  });
 
   test("reports an unknown outcome when the connection drops after the upload", async () => {
     const broker = stubBroker(600);
@@ -357,7 +461,7 @@ describe("omp-session-import", () => {
     expect(result.stderr).toContain("TRANSPORT_ERROR");
     expect(result.stderr).toMatch(/outcome.*unknown|unknown.*outcome/is);
     expect(result.stdout).toBe("");
-  }, 60_000);
+  });
 
   test("trades the signed-in person's identity and uses their box key", async () => {
     const broker = stubBroker(600);
@@ -420,5 +524,5 @@ describe("omp-session-import", () => {
     expect(trades[0].get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
     expect(trades[0].get("subject_token")).toBe(issuer.idTokens[0]);
     expect(broker.state.minted.map((token) => token.jkt)).toEqual([signIn.thumbprint]);
-  }, 60_000);
+  });
 });

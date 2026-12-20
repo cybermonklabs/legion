@@ -29,8 +29,11 @@ session moves to a new one, and a process whose lease another took over has its 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
 Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,
 `titleSource`, and `titleUpdatedAt`. It streams the files to the HTTP store and prints the
-store's JSON answer on standard output. A refusal exits non-zero and names its code on standard
-error; a transport failure reports that the import outcome is unknown.
+store's JSON answer on standard output. Every failure exits non-zero. A failure before any byte
+of the request is sent (a manifest it cannot read, a file it cannot open, no broker identity, a
+trade the broker refused) prints `{"code": "NOT_SENT", "message": ...}` on standard output: the
+store holds nothing of it. A refusal from the store names its code on standard error, and a
+transport failure after the request started reports that the import outcome is unknown.
 
 ## Envoy messaging
 
