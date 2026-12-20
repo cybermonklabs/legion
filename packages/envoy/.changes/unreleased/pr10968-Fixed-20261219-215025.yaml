@@ -1,9 +1,14 @@
 kind: Fixed
 body: |-
-  A Dispatch delivery intake whose run ends while its take of a durable's hold is still in the
-  database no longer leaves that hold held for 15 s after it stops. The take commits only while the
-  intake waits for it, and a take whose commit answer never arrived is lapsed when the intake
-  stops, so a standby takes the durable over at its next try.
+  A Dispatch delivery intake whose run ends while its take of a durable's hold is in flight no
+  longer leaves an abandoned take live for 15 s when the database answers its cleanup. A take
+  whose commit answer was lost is lapsed after any in-flight commit settles; a failed lapse is
+  retried before the intake's next try and when it stops.
+
+  The outbox, keyword fill and CI record watch also lapse a take whose commit answer was lost.
+  Each take's transaction has a server-side idle bound, so a stalled standby cannot keep a live
+  holder's row locked indefinitely. If PostgreSQL ends a take at that bound, the next try can
+  proceed; the timeout is logged as a warning.
 time: 2026-12-19T21:50:25Z
 custom:
     Issue: pr10968
