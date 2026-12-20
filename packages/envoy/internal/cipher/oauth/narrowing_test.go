@@ -17,6 +17,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -295,7 +296,33 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 
 	var problems []string
 	kindOf := map[string]string{}
+	nonNarrowing := map[string]func(*testing.T){
+		oauthwire.SubjectTokenTypeRegisteredSession: func(t *testing.T) {
+			f := ciphertest.NewDelegationRig(t)
+			if f.Response.Status != http.StatusOK || f.Response.AccessToken == "" {
+				t.Fatalf("registered-session control = %d %s, want a delegated token", f.Response.Status, f.Response.Body)
+			}
+			form := ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken)
+			form.Set("scope", oauthwire.ScopeRead)
+			refused := ciphertest.TokenForm(t, f.Broker.URL, f.Daemon.Key, form)
+			var body struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+			}
+			if err := json.Unmarshal(refused.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			if refused.Status != http.StatusBadRequest || body.Error != "invalid_request" || body.Code != oauthwire.DelegationRequestInvalid ||
+				refused.AccessToken != "" || refused.RefreshToken != "" {
+				t.Fatalf("registered-session trade asking for read = %d %s, want DELEGATION_REQUEST_INVALID and no token", refused.Status, refused.Body)
+			}
+		},
+	}
 	for _, tokenType := range accepted {
+		if refuseRead, listed := nonNarrowing[tokenType]; listed {
+			t.Run(tokenType, refuseRead)
+			continue
+		}
 		kinds, listed := tradeKinds[tokenType]
 		if !listed {
 			problems = append(problems, "the subject token type "+tokenType+": the exchange client accepts it, and tradeKinds lists no kind of trade under it")
@@ -307,6 +334,14 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	for tokenType := range tradeKinds {
 		if !slices.Contains(accepted, tokenType) {
 			problems = append(problems, "the subject token type "+tokenType+": tradeKinds lists it, and the exchange client does not accept it")
+		}
+	}
+	for tokenType := range nonNarrowing {
+		if !slices.Contains(accepted, tokenType) {
+			problems = append(problems, "the non-narrowing subject token type "+tokenType+": its refusal is listed, and the exchange client does not accept it")
+		}
+		if _, duplicate := tradeKinds[tokenType]; duplicate {
+			problems = append(problems, "the subject token type "+tokenType+": listed as both narrowing and non-narrowing")
 		}
 	}
 	for kind := range kindOf {

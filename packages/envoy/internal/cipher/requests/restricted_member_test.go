@@ -568,7 +568,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 	m, _, req := judgeHeldTeamRequest(t)
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetDown(true)
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	var uncheckable *projectaccess.MemberKindUncheckable
 	if !errors.As(err, &uncheckable) || uncheckable.Person != fixtureOperator {
 		t.Fatalf("ApplyJudgeDecision(approve) while Dispatch is down = %+v, %v; want *projectaccess.MemberKindUncheckable naming %s", dec, err, fixtureOperator)
@@ -578,7 +578,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 		t.Fatalf("the judge's refused approval left %d grants, %v; want none", grants, err)
 	}
 	dispatch.SetDown(false)
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision(approve) once Dispatch answers = %+v, %v; want granted: the judge asks afresh", dec, err)
 	}
 }
