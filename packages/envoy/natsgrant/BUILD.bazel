@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "kinds.go",
         "lanes.go",
         "natsgrant.go",
         "privatehub.go",
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/natscred",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

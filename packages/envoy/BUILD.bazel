@@ -2314,6 +2314,7 @@ go_srcs(
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natsurl",
         "//packages/envoy/natsversion",
         "//packages/envoy/natsversion/cmd/natsfloor",
