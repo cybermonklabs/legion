@@ -1002,7 +1002,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
-// start back that never ran (the copy's FirstStartRejoin).
+// start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
+// attestation with no joined head waits before its first join: a request for changes there sent an
+// input back before its step ever ran, so its work never stands, and once its join is ready it reads
+// its inputs again (LEGION 2026-12-19 11:30:16Z; the copy's RejoinsUnjoined).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1032,6 +1035,9 @@ func (st *stepping) settleAttestations() {
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+			if !implements(t) && t.JoinedHead == "" {
+				st.rejoinAttester(ti)
+			}
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
