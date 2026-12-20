@@ -336,10 +336,12 @@ def mismatches(document, case):
     # merge bot's staging push, and the scheduled run.
     if (case.event in ("merge_group", "push") and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
-    # The daily comparison and the Lean comparisons over fresh seeds run on the daily run alone: the
-    # schedule, or a dispatch that asks for the daily comparison.
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
-        want.update({"daily-report", "lean-compare"})
+        want.add("daily-report")
+    # The Lean comparisons over fresh seeds run on the scheduled run alone, never on a group or
+    # train run, a dispatch with daily-comparison among them.
+    if case.event == "schedule":
+        want.add("lean-compare")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -1046,7 +1048,7 @@ class Shape(unittest.TestCase):
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
         "draft pull request labeled another label": 0,
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 40,
-        "train with daily-comparison": 38, "named test-arm64 with daily-comparison": 15,
+        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,

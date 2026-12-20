@@ -974,13 +974,14 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
-  # The daemon cores' Lean comparisons over fresh seeds and the fuzz target, on the daily run alone:
-  # each a run target, not a test, since its seeds are new each run and no cached result stands for
-  # it. It fails on a difference, naming the core, and keeps the failing seeds as its artifact.
+  # The daemon cores' Lean comparisons over fresh seeds and the fuzz target, on the scheduled run of
+  # main alone, never a group or train run, a dispatch with daily-comparison among them: each a run
+  # target, not a test, since its seeds are new each run and no cached result stands for it. It
+  # fails on a difference, naming the core, and keeps the failing seeds as its artifact.
   # why: .github/ci-notes/ci-job-targets.md#the-lean-comparisons-over-fresh-seeds
   lean-compare:
     needs: [targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04-arm
     # Each core's two targets run at once, the cores one after another: 35 minutes a core (the fuzz
     # target's 2,100 s limit) for the two cores, setup, and the cores' build.
