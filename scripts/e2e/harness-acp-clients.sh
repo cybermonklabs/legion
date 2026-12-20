@@ -245,11 +245,12 @@ EOF
     # the step.
     timed_out() {
       local what=$1
-      client_exited && what="$what (the client exited)"
+      # A wait that ended because the client exited did not run its full time.
+      client_exited && what="$what: it ended early because the client exited"
       echo "harness-acp-clients: $client-$agent $step: $what" >&2
       notes=$(jq -c --arg w "$what" '.timeouts = ((.timeouts // []) + [$w])' <<<"$notes")
     }
-    wait_idle() { wait_pane "$(client_idle_pattern)" "$1" "$busy" || { timed_out "idle pattern not seen within $1 s"; return 1; }; }
+    wait_idle() { wait_pane "$(client_idle_pattern)" "$1" "$busy" || { timed_out "idle pattern not seen (wait of $1 s)"; return 1; }; }
 
     # The tap records since the step began, each with its file and line: slice moves the step's
     # marks on, peek leaves them.
@@ -289,7 +290,7 @@ EOF
     }
     launch_ready() {
       launch "$@"
-      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen within 120 s"; fi
+      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen (wait of 120 s)"; fi
     }
     # Waits until the agent has answered a session/new, session/load or session/resume, so that no
     # prompt is typed into a client whose screen is up while its agent still starts.
@@ -303,7 +304,7 @@ EOF
           note session true && wait_idle 20 || true
           return 0
         fi
-        if client_exited || [ $SECONDS -ge $deadline ]; then note session false && timed_out "no session answered within $1 s" && return 1; fi
+        if client_exited || [ $SECONDS -ge $deadline ]; then note session false && timed_out "no session answered (wait of $1 s)" && return 1; fi
         sleep 1
       done
     }
@@ -519,7 +520,7 @@ EOF
       launch s6 '' "$cmd"
       wait_pane "$ready" 120 || timed_out "picker ready pattern not seen within 120 s"
       send_keys "$picker"
-      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen within 120 s after the picker"; fi
+      if wait_pane "$(client_ready_pattern)" 120; then note ready true; else note ready false && timed_out "ready pattern not seen after the picker (wait of 120 s)"; fi
     else
       note path '"none"'
     fi
@@ -574,7 +575,8 @@ failed=()
 for c in "${clients[@]}"; do
   for a in "${agents[@]}"; do
     echo "harness-acp-clients: $c with $a into $out/$c-$a" >&2
-    run_pair "$c" "$a" || failed+=("$c-$a")
+    # A pair stopped by Ctrl-C exits 130 from its INT trap; that stops the kit, not just the pair.
+    run_pair "$c" "$a" || { rc=$?; [ "$rc" -ne 130 ] || exit 130; failed+=("$c-$a"); }
   done
 done
 if [ -n "$rescore" ]; then
