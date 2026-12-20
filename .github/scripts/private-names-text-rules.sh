@@ -8,8 +8,8 @@
 # check-private-names.sh and gh-read.sh in the pull request's merge commit. So the list alone is
 # enough only where the edit changes no base, those copies are main's and that job runs for the edit:
 #   * the edit changes the title or the body and not the base: an edit that also changes the base
-#     into main runs every rule, since a stacked pull request meets main's rules first when it is
-#     retargeted to main;
+#     runs every rule, since a stacked pull request that the edit retargets to main can merge with
+#     no push after it;
 #   * the pull request changes none of the four against its merge base with main: each path's git
 #     tree entry, its mode and its blob, is the same at the head as at the merge base. A head
 #     behind main that changes none of them passes, since its merge commit takes main's copy of
