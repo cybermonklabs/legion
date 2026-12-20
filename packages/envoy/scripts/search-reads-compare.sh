@@ -22,27 +22,38 @@ readonly probe=internal/dispatch/api/search_reads_corpus_test.go
 command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
-copied=""
+base_probe="${base_envoy}/${probe}"
+restore=""
 cleanup() {
-  [[ -n "$copied" ]] && rm -f "$copied"
+  # The base's own copy of the probe, if it had one, goes back; otherwise the copy is removed.
+  if [[ -n "$restore" && -e "${workdir}/base-own-probe" ]]; then
+    cp "${workdir}/base-own-probe" "$base_probe"
+  elif [[ -n "$restore" ]]; then
+    rm -f "$base_probe"
+  fi
   rm -rf "$workdir"
 }
 trap cleanup EXIT
 
-# The base predates the probe; a base that already holds it keeps its own copy.
-if [[ ! -e "${base_envoy}/${probe}" ]]; then
-  cp "${head_envoy}/${probe}" "${base_envoy}/${probe}"
-  copied="${base_envoy}/${probe}"
-fi
+# Both builds are measured by this checkout's probe, so a base that holds an older or newer copy
+# is measured by the same code as this one; the base's own file is restored afterwards.
+[[ -e "$base_probe" ]] && cp "$base_probe" "${workdir}/base-own-probe"
+restore=yes
+cp "${head_envoy}/${probe}" "$base_probe"
 (cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+
+# One salt for both builds' query hashes, so the two runs can be matched query by query while a
+# hash cannot be checked against a guessed word without it.
+DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+export DISPATCH_READS_QUERY_SALT
 
 measure() {
   local name="$1" envoy="$2"
   if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.v) \
     >"${workdir}/${name}.log" 2>&1; then
     printf '%s did not finish its measurement; its last lines:\n' "$name" >&2
-    grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|Fatal|panic' | head -20 >&2
+    grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|search_reads_corpus_test.go:|panic' | head -20 >&2
     exit 1
   fi
   grep -o 'reads: .*' "${workdir}/${name}.log" >"${workdir}/${name}.reads" || true

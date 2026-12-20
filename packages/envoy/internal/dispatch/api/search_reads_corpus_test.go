@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -39,13 +40,23 @@ import (
 // It names no statement builder, so it compiles on a base whose builders differ: it records the
 // SQL and arguments of every statement the server runs (storetest.TracedStore), takes the search
 // statement each request ran by a marker both builds share (`fused_lists as (`), and runs it again
-// under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) on a connection of its own, once to warm and once to
-// read. The query embedder answers every query with one vector stored in the corpus, under the
-// identity most stored vectors carry, so the meaning half reads the stored vectors as a production
-// search does.
+// under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE), once to warm and once to read. Each replay runs in a
+// transaction of the kind the server opens (repeatable read, read only) with the settings the
+// server sent on that statement's connection after it began its transaction (searchScanSettings
+// of searchMeaningScan or searchKeywordScan, and what readScan adds), recorded as sent, less the
+// statement timeout, which bounds the time and reads no block. Before each fused replay the test
+// reads back every setting of this build's own searchMeaningScan, and of searchKeywordScan before
+// each keyword replay, and stops on one that does not hold, so a replay at Postgres's or
+// pgvector's defaults cannot be measured.
 //
-// It prints only numbers and each query's class and SHA-256, never a query's words, an item's
-// text, a statement or a plan, so its output is safe to carry out of a copy of production.
+// The query embedder answers every query with one vector stored in the corpus, under the identity
+// most stored vectors carry, so the meaning half reads the stored vectors; all five queries read
+// the same nearest vectors, which serves a comparison of two builds, not a measure of meaning
+// search itself.
+//
+// It prints only numbers and each query's class and salted SHA-256 (DISPATCH_READS_QUERY_SALT,
+// which the script gives both builds), never a query's words, an item's text, a statement or a
+// plan, so its output is safe to carry out of a copy of production.
 func TestSearchReadsOnCorpus(t *testing.T) {
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
@@ -63,19 +74,27 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes on the corpus database: %v", err)
 	}
+
+	recorder := &searchStatementRecorder{settings: map[*pgx.Conn][]string{}}
+	traced := storetest.TracedStore(t, database, recorder)
+	handler := newCorpusReadsHandler(t, traced, corpusQueryEmbedder(t, database))
+	// A search first drains search_items_queue, so one search before the queries are chosen lets
+	// the base and the head choose them from the same search_items.
+	if response := searchRequest(t, handler, url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
+		t.Fatalf("the search that drains the queue: status=%d", response.Code)
+	}
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the corpus database: %v", err)
 	}
-
-	recorder := &searchStatementRecorder{}
-	traced := storetest.TracedStore(t, database, recorder)
-	handler := newCorpusReadsHandler(t, traced, corpusQueryEmbedder(t, database))
 
 	for _, query := range corpusReadsQueries(t, database) {
 		// The fused statement answers a full search. The keyword statement is the one
 		// runHedgedMeaningSearch starts only when the meaning half is slow, so a full search need
 		// not run it; a keywords_only search runs that same statement (runKeywordSearch) every time.
-		for _, form := range []struct{ statement, keywordsOnly string }{{"fused", "false"}, {"keyword", "true"}} {
+		for _, form := range []struct {
+			statement, keywordsOnly string
+			scan                    []string
+		}{{"fused", "false", searchMeaningScan}, {"keyword", "true", searchKeywordScan}} {
 			recorder.reset()
 			response := searchRequest(t, handler, url.Values{
 				"q": {query.text}, "limit": {"20"}, "keywords_only": {form.keywordsOnly},
@@ -106,7 +125,7 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 				t.Fatalf("the %s search of the %s query ran no %s statement; it ran %d search statements",
 					form.statement, query.class, form.statement, len(statements))
 			}
-			blocks := explainedBlocks(t, database, captured)
+			blocks := explainedBlocks(t, database, captured, form.statement, form.scan)
 			t.Logf("reads: statement=%s query=%s class=%s shared_hit=%d shared_read=%d total=%d rows=%d",
 				form.statement, query.hash, query.class, blocks.hit, blocks.read, blocks.hit+blocks.read, blocks.rows)
 		}
@@ -115,22 +134,36 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 
 // searchStatementRecorder keeps the SQL and arguments of every statement that holds
 // `fused_lists as (`, which both the fused statement and the keyword statement of every build of
-// the BM25 read hold.
+// the BM25 read hold, with the settings its connection was sent since that connection's last
+// `begin`: the server opens each search statement's transaction and sends its scan's settings in
+// it before the statement (beginSearchScan).
 type searchStatementRecorder struct {
 	mu       sync.Mutex
+	settings map[*pgx.Conn][]string
 	captured []corpusReadStatement
 }
 
 type corpusReadStatement struct {
-	sql  string
-	args []any
+	sql      string
+	args     []any
+	settings []string
 }
 
-func (r *searchStatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "fused_lists as (") {
-		r.mu.Lock()
-		r.captured = append(r.captured, corpusReadStatement{sql: data.SQL, args: append([]any(nil), data.Args...)})
-		r.mu.Unlock()
+func (r *searchStatementRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case strings.HasPrefix(sql, "begin"):
+		r.settings[conn] = nil
+	case strings.HasPrefix(sql, "set ") || strings.HasPrefix(sql, "reset "):
+		r.settings[conn] = append(r.settings[conn], data.SQL)
+	case strings.Contains(data.SQL, "fused_lists as ("):
+		r.captured = append(r.captured, corpusReadStatement{
+			sql:      data.SQL,
+			args:     append([]any(nil), data.Args...),
+			settings: append([]string(nil), r.settings[conn]...),
+		})
 	}
 	return ctx
 }
@@ -165,43 +198,116 @@ func (r *searchStatementRecorder) searchStatements() (map[string]corpusReadState
 
 type readBlocks struct{ hit, read, rows int64 }
 
-// explainedBlocks runs statement under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON) twice on
-// an untraced connection and answers the second reading: the shared blocks its top node hit and
-// read, which count every node below it, plus those that sending its rows read, and its rows.
-func explainedBlocks(t *testing.T, database *store.Store, statement corpusReadStatement) readBlocks {
+// explainedBlocks runs statement under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON) twice,
+// each time in a transaction of the kind the server opens with the settings it recorded, and
+// answers the second reading: the shared blocks its top node hit and read, which count every node
+// below it, plus those that sending its rows read, and its rows. Before each reading it holds the
+// transaction to every setting of scan, this build's own list for that statement.
+func explainedBlocks(t *testing.T, database *store.Store, statement corpusReadStatement, name string, scan []string) readBlocks {
 	t.Helper()
 	var blocks readBlocks
 	for range 2 {
-		var raw []byte
-		if err := database.Pool.QueryRow(context.Background(),
-			"explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-			t.Fatalf("explain a search statement: %v", err)
+		reading, err := explainOnce(database, statement, scan)
+		// err is returned, never raised while a transaction is open, so a failure here never
+		// leaves a connection checked out: that would hang the pool's Close and the test would
+		// end only at its deadline, not at the fault.
+		if err != nil {
+			t.Fatalf("the %s statement's replay: %v", name, err)
 		}
-		var plans []struct {
-			Plan struct {
-				Rows float64 `json:"Actual Rows"`
-				Hit  float64 `json:"Shared Hit Blocks"`
-				Read float64 `json:"Shared Read Blocks"`
-			} `json:"Plan"`
-			Serialization struct {
-				Hit  float64 `json:"Shared Hit Blocks"`
-				Read float64 `json:"Shared Read Blocks"`
-			} `json:"Serialization"`
-		}
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("read a search statement's plan: %v (%d plans)", err, len(plans))
-		}
-		top := plans[0]
-		blocks = readBlocks{
-			hit:  int64(top.Plan.Hit + top.Serialization.Hit),
-			read: int64(top.Plan.Read + top.Serialization.Read),
-			rows: int64(top.Plan.Rows),
-		}
+		blocks = reading
 	}
 	if blocks.hit+blocks.read == 0 {
-		t.Fatal("a search statement's plan read no shared block, so it was not read")
+		t.Fatalf("the %s statement's plan read no shared block, so it was not read", name)
 	}
 	return blocks
+}
+
+// explainOnce runs statement once under EXPLAIN in a transaction of the kind the server opens, with
+// the settings it recorded, and rolls that transaction back before it returns, whether it read a
+// plan or met an error: it never returns while the transaction is open.
+func explainOnce(database *store.Store, statement corpusReadStatement, scan []string) (readBlocks, error) {
+	ctx := context.Background()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return readBlocks{}, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range replayedSettings(statement.settings) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return readBlocks{}, fmt.Errorf("send the recorded settings: %w", err)
+		}
+	}
+	if err := requireScanSettings(ctx, tx, scan); err != nil {
+		return readBlocks{}, err
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
+		return readBlocks{}, fmt.Errorf("explain: %w", err)
+	}
+	var plans []struct {
+		Plan struct {
+			Rows float64 `json:"Actual Rows"`
+			Hit  float64 `json:"Shared Hit Blocks"`
+			Read float64 `json:"Shared Read Blocks"`
+		} `json:"Plan"`
+		Serialization struct {
+			Hit  float64 `json:"Shared Hit Blocks"`
+			Read float64 `json:"Shared Read Blocks"`
+		} `json:"Serialization"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		return readBlocks{}, fmt.Errorf("read the plan: %v (%d plans)", err, len(plans))
+	}
+	top := plans[0]
+	return readBlocks{
+		hit:  int64(top.Plan.Hit + top.Serialization.Hit),
+		read: int64(top.Plan.Read + top.Serialization.Read),
+		rows: int64(top.Plan.Rows),
+	}, nil
+}
+
+// replayedSettings is recorded with each statement of statement_timeout left out: the server
+// sends its scan's settings as one string of statements joined by "; " (beginSearchScan), led by
+// its bound, which ends a slow replay on a loaded machine and changes no block it reads.
+func replayedSettings(recorded []string) []string {
+	var replayed []string
+	for _, sent := range recorded {
+		var kept []string
+		for _, part := range strings.Split(sent, ";") {
+			if part = strings.TrimSpace(part); part != "" && !strings.Contains(strings.ToLower(part), "statement_timeout") {
+				kept = append(kept, part)
+			}
+		}
+		if len(kept) > 0 {
+			replayed = append(replayed, strings.Join(kept, "; "))
+		}
+	}
+	return replayed
+}
+
+// requireScanSettings answers an error unless tx holds every `set local <name> = <value>` of scan,
+// read back with current_setting, so a statement is never measured without the settings the server
+// runs it with. It only reads, so its caller rolls the transaction back after it either way.
+func requireScanSettings(ctx context.Context, tx pgx.Tx, scan []string) error {
+	for _, setting := range scan {
+		assignment, ok := strings.CutPrefix(strings.TrimSpace(setting), "set local ")
+		if !ok {
+			continue
+		}
+		key, want, ok := strings.Cut(assignment, "=")
+		if !ok {
+			continue
+		}
+		key, want = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(want), "'")
+		var got string
+		if err := tx.QueryRow(ctx, "select current_setting($1)", key).Scan(&got); err != nil {
+			return fmt.Errorf("read %s: %w", key, err)
+		}
+		if got != want {
+			return fmt.Errorf("runs with %s = %s, not the %s its scan sets, so it would not measure what the server runs", key, got, want)
+		}
+	}
+	return nil
 }
 
 func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.Embedder) http.Handler {
@@ -276,15 +382,19 @@ type corpusReadsQuery struct{ class, text, hash string }
 
 // corpusReadsQueries answers the five queries of ce-reads, chosen from the corpus's own words so
 // each has hits: a common, a medium and a rare word, a five-word question that holds the common
-// word, and a sentence of 30 words. The words come from a repeatable 1% sample of search_items,
-// so two builds reading one copy choose the same queries; each query prints only its SHA-256.
+// word, and a sentence of 30 words. The words are the English lexemes of a repeatable 1% sample of
+// search_items that are no stop word (plainto_tsquery keeps them), so two builds reading one copy
+// choose the same queries and none is a word search drops. The common word is the most frequent,
+// the medium one the middle of those in two or more sampled items, and the rare one a word of one
+// sampled item. Each query prints only its class and salted SHA-256.
 func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select word, ndoc from ts_stat($$
-		  select to_tsvector('simple', left(text, 2000)) from search_items tablesample system (1) repeatable (42)
+		  select to_tsvector('english', left(text, 2000)) from search_items tablesample system (1) repeatable (42)
 		$$)
 		 where length(word) between 4 and 20 and word ~ '^[a-z]+$'
+		   and numnode(plainto_tsquery('english', word)) > 0
 		 order by ndoc desc, word`)
 	if err != nil {
 		t.Fatalf("read the corpus's words: %v", err)
@@ -303,16 +413,15 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 	if len(words) < 40 {
 		t.Fatalf("the sample holds %d words, too few to choose five queries", len(words))
 	}
-	common, medium := words[0].word, words[len(words)/2].word
-	rare := ""
-	for index := len(words) - 1; index >= 0 && rare == ""; index-- {
-		if words[index].ndoc >= 2 {
-			rare = words[index].word
-		}
+	shared := 0
+	for shared < len(words) && words[shared].ndoc >= 2 {
+		shared++
 	}
-	if rare == "" {
-		rare = words[len(words)-1].word
+	if shared < 3 || shared == len(words) {
+		t.Fatalf("the sample holds %d words in two or more items and %d in one, too few to choose a medium and a rare word",
+			shared, len(words)-shared)
 	}
+	common, medium, rare := words[0].word, words[shared/2].word, words[shared].word
 	sentence := make([]string, 0, 30)
 	for index := 0; len(sentence) < 30; index++ {
 		sentence = append(sentence, words[(len(words)/4+index*7)%len(words)].word)
@@ -321,11 +430,19 @@ func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery 
 		{class: "common", text: common},
 		{class: "medium", text: medium},
 		{class: "rare", text: rare},
-		{class: "question", text: fmt.Sprintf("how does %s %s work", common, words[len(words)/3].word)},
+		{class: "question", text: fmt.Sprintf("how does %s %s work", common, words[shared/3].word)},
 		{class: "sentence", text: strings.Join(sentence, " ")},
 	}
+	salt := os.Getenv("DISPATCH_READS_QUERY_SALT")
+	if salt == "" {
+		random := make([]byte, 16)
+		if _, err := rand.Read(random); err != nil {
+			t.Fatalf("draw a salt for the query hashes: %v", err)
+		}
+		salt = hex.EncodeToString(random)
+	}
 	for index := range chosen {
-		sum := sha256.Sum256([]byte(chosen[index].text))
+		sum := sha256.Sum256([]byte(salt + "\x00" + chosen[index].text))
 		chosen[index].hash = hex.EncodeToString(sum[:])[:12]
 	}
 	return chosen
