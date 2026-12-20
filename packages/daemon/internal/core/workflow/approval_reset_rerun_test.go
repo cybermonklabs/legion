@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -293,45 +294,63 @@ func TestAResetJoinsNoRerunsToATaskWaitingForItsJoin(t *testing.T) {
 // The last rerun passes while the task's own pull request is already merged to main: the merge is
 // taken then (CHECK's S3OnMain stall of 2026-12-20 22:09Z, Main's ruling). A task idle at its merge
 // whose pull request a person merged by hand while its stale step ran again takes that merge where
-// the entry would have (takesMergeNow), since the entry ran before the merge: the pass ends the run,
-// drops the rerun and emits take_merge, with the task in verifying and the merger told nothing more
-// (the pull request is no longer open).
+// the move into the merge would have (takesMergeNow), since that move ran before the merge: the
+// pass ends the run, drops the rerun and emits take_merge, with the task in verifying. Before the
+// fix nothing moved it: the pass dropped the rerun, oweRerun owed nothing on empty reruns, and
+// tellMerger tells nothing of a pull request no longer open.
 //
-// Its controls: with the pull request still open the same pass tells the merger instead and takes
-// nothing, and with another rerun still owed it takes nothing and owes that rerun's start.
+// Its controls: with the pull request still open the same pass tells the merger it may merge and
+// takes nothing, and with the reviewer's step still stale it owes that rerun's start and takes
+// nothing.
 func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
 	t.Parallel()
-	merged := func(change func(*State)) State {
-		s := with(abRerunOwed(), func(s *State) {
-			s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h2"
-			s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
-			s.PullRequest.State, s.PullRequest.Head = PullRequestMerged, "h2"
+	// tmAtMerge is task a idle at its merge (place 6) with the tester's step at place 3 stale and
+	// its run in flight on entry 2, the approval reset by a new commit, the merger told to hold.
+	tmAtMerge := func(change func(*State)) State {
+		return with(abAtMerge(abYes("h2")), func(s *State) {
+			s.PullRequest.Approval.Yes = false
+			s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyNewWork, "hold@h2"
+			s.Tasks[0].Reruns = []int64{3}
+			s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
+			s.LastEffect = 3
+			change(s)
 		})
-		if change != nil {
-			change(&s)
-		}
-		return s
 	}
-	report := reviewerReport()
-	report.Key, report.Entry = "reviewer-rerun", 2
+	byHand := func(s *State) {
+		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "o/r", 7
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = PullRequestMerged, "o/r", 7
+	}
+	report := testerPass()
+	report.Key, report.Entry = "tester-rerun", 2
 	for _, c := range []struct {
-		name  string
-		start State
-		takes bool
-		owes  int64
+		name       string
+		start      State
+		takes      bool
+		toldMerger bool
+		owes       int64
 	}{
-		{name: "the pull request merged by hand while the rerun ran", start: merged(nil), takes: true},
-		{name: "control: the pull request still open", start: abRerunOwed()},
-		{name: "control: another rerun still owed", start: merged(func(s *State) { s.Tasks[0].Reruns = []int64{4, 5} }), owes: 5},
+		{name: "the pull request merged by hand while the rerun ran", start: tmAtMerge(byHand), takes: true},
+		{name: "control: the pull request still open", start: tmAtMerge(func(s *State) { s.PullRequest.Approval.Yes = true }), toldMerger: true},
+		{name: "control: the reviewer's step still stale", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].Reruns = []int64{3, 4}
+		}), owes: 4},
 	} {
 		got, effects := rrStep(t, c.start, NewReport(400, report))
 		takes := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
-		told := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRoleMessage && f.Message.Role == Merger })
+		told := slices.ContainsFunc(effects, func(f Effect) bool {
+			return f.Kind == EffectRoleMessage && f.Message.Role == Merger && strings.HasPrefix(f.Message.Body, abMergeWords)
+		})
+		owed := c.owes != 0 && rrOwed(effects, Reviewer, c.owes) != 0
+		want := TaskRunning
+		if c.takes {
+			want = TaskVerifying
+		}
 		a := got.Tasks[0]
-		if takes != c.takes || (c.takes && a.State != TaskVerifying) || told == c.takes ||
-			(c.owes != 0) != (rrOwed(effects, Reviewer, c.owes) != 0 || rrOwed(effects, Tester, c.owes) != 0) {
-			t.Errorf("%s: the pass took the merge %v (task %s), told the merger %v, owed place %d %v; want taken %v, told %v, a start owed %v: %v",
-				c.name, takes, a.State, told, c.owes, c.owes != 0, c.takes, !c.takes, c.owes != 0, effectKinds(effects))
+		if takes != c.takes || told != c.toldMerger || owed != (c.owes != 0) || !rrEndsAt(effects, 3) || a.State != want {
+			t.Errorf("%s: took the merge %v, told the merger it may merge %v, owed place %d %v, ended the rerun %v, task %s; want taken %v, told %v, owed %v, ended, task %s: %v",
+				c.name, takes, told, c.owes, owed, rrEndsAt(effects, 3), a.State, c.takes, c.toldMerger, c.owes != 0, want,
+				effectKinds(effects))
 		}
 	}
 }
