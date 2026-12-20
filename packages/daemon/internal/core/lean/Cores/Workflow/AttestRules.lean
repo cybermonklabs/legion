@@ -117,14 +117,18 @@ A failure that names work already on main is no refusal (INFRA-3570's spec v129,
 records a defect of each such task (`recordMergedDefects`). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18
 09:36Z and 15:40Z on its progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull
 request can change no more and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in
-implementing; one with no pull request known yet is held, as on main, and not refused. FAILED_TASKS_NEED_REJECTION
-refuses an approval whose report fails an input only where GitHub decides the step for the inputs it fails
-(`GitHubDecides`, INFRA-3570 spec v135, "A review round"). Each records nothing. -/
+implementing; one with no pull request known yet is held, as on main, and not refused. A pass that names failed tasks of
+a step that attests inputs is refused FAILED_TASKS_NEED_FAILURE before its failure is read, so a request for changes on
+GitHub cannot turn the report's own pass into a fail. FAILED_TASKS_NEED_REJECTION refuses an approval whose report fails
+an input only where GitHub decides the step for the inputs it fails (`GitHubDecides`, INFRA-3570 spec v135, "A review
+round"). Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
+  else if r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ [] then
+    "FAILED_TASKS_NEED_FAILURE"
   else if namedCode s t (attestedInputs s t t.«at») row r ≠ "" then namedCode s t (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r) then
@@ -471,6 +475,13 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   have hc : ¬ ((!current || !s.attests || !isStepPlace t t.«at») = true) := by simp [h0.1, h0.2.1, h0.2.2]
   rw [ite_f hc,
     ite_f (show ¬¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) from fun h => h h0)]
+  have hpn : (r.verdict == VerdictPass && decide (r.failedTasks.length > 0) &&
+        decide ((attestedInputs s t t.«at»).length > 0)) = true ↔
+      (r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ []) := by
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff, and_assoc]
+  by_cases hPN : r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ []
+  · rw [ite_t (hpn.mpr hPN), ite_t hPN]
+  rw [ite_f (fun h => hPN (hpn.mp h)), ite_f hPN]
   rcases heq : attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
     (reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision)
     with ⟨failed, code, words⟩

@@ -1700,7 +1700,8 @@ theorem settled_guard {s : State} {T : Task} (h : WaitsSettled s T) :
 
 theorem stands_r1 {s : State} {T : Task} (h : WorkStandsDoc s T) :
     ((stepRow s T).completed == 0 &&
-      (onMain T || (stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false := by
+      (!githubDecides s T (attestedInputs s T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
+        (stepRow s T).decision.person)) = false := by
   rcases h with h | ⟨h0, h1, h2⟩
   · simp [h]
   · simp [h0, h1, h2]
@@ -1773,12 +1774,13 @@ theorem guard_parts {s : State} {T : Task}
 
 theorem stands_of_r1 {s : State} {T : Task}
     (h : ((stepRow s T).completed == 0 &&
-      (onMain T || (stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false) :
+      (!githubDecides s T (attestedInputs s T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
+        (stepRow s T).decision.person)) = false) :
     WorkStandsDoc s T := by
   by_cases hc : (stepRow s T).completed = 0
   · right
     simp only [hc, beq_self_eq_true, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq,
-      Bool.not_eq_true'] at h
+      Bool.not_eq_false'] at h
     exact ⟨h.1.1, h.1.2, by simpa using h.2⟩
   · exact Or.inl hc
 
