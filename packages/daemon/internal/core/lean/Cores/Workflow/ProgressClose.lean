@@ -92,10 +92,12 @@ def OpenAttesting (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t 
 settle's pass). -/
 def rowHere (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
-/-- The work of the step the task waits at does not stand: its row is not completed and holds no reviewer's own
-approval (the settle's pass, `Step.lean`). -/
+/-- The work of the step the task waits at does not stand: its row is not completed, and it holds no reviewer's own
+approval, or its task's own work is on main (where only a completed report stands the step). The negation of the
+settle's `WorkStandsDoc` (the settle's pass, `Step.lean`, INFRA-3570 spec v135 "A review round"). -/
 def WorkUnstood (s : State) (t : Task) : Prop :=
-  (rowHere s t).completed = 0 ∧ ((rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
+  (rowHere s t).completed = 0 ∧
+    (onMain t = true ∨ (rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
 
 /-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
 id needs only its head (`attesterCovered`, `Attest.lean`). -/
@@ -216,6 +218,15 @@ def ApprovalNotAtHead (s : State) : Prop :=
     (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
     ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
+
+/-- Off main a reviewer's row gives its step the same verdict whatever it reports, a fail or none: `verdictOf` answers
+"" for the reviewer of a task whose own work is not on main, since there its report alone decides no round (INFRA-3570
+spec v135, "A review round"). So the rejection `ApprovalNotAtHead` reads through `rowRejects` (hence `verdictOf`) holds
+of a reviewer's fail off main exactly as of a reviewer's silence: the newly-reachable fail state falls into the same
+exclusion by the predicate, not by any widening of the clause. -/
+theorem verdictOf_reviewer_offMain {t : Task} (h : onMain t = false) (v w : String) :
+    verdictOf t Reviewer v = verdictOf t Reviewer w := by
+  simp [verdictOf, h]
 
 /-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
 joined head does not hold the head an input was attested at by an attester that does not read it
