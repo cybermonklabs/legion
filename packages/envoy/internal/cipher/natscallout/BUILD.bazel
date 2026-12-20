@@ -2,6 +2,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:build_tags natslive
+
+# gazelle:build_tags natslive
+
 _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 
 # The tests that read config's and natsgrant's declared values with go list -deps -export, the
