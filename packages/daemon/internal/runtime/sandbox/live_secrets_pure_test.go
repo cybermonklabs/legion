@@ -1,7 +1,8 @@
+//go:build e2e
+
 // The Stage 4a agent-secrets checks' pure logic: whether this run's broker inputs are
 // set at all, the audience the deployment's daemons enroll their pods for, and the shell-quoting
-// `agent-secrets <args>` runs through kubectl exec with. None of it touches a cluster, so — unlike
-// live_test.go and live_secrets_test.go, both `//go:build e2e` — this file carries no build tag.
+// `agent-secrets <args>` runs through kubectl exec with. None of it touches a cluster.
 // live_secrets_test.go's secretsBlocked is a thin e2e-tagged wrapper over agentSecretsBlockReason
 // below, reading the fields off *liveRig it needs.
 package sandbox

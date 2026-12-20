@@ -12,10 +12,9 @@ import (
 // under a pane user (tmux.Runtime.PaneDataDirs): the pane user's home, the XDG_DATA_HOME its
 // panes are given, and, for a Claude Code claim, that claim's own Claude Code directory.
 const (
-	paneHome      = "/home/legion-pane"
-	paneData      = "/home/legion-pane-data/.local/share"
-	claimsClaude  = "/legion/state/claude/legion-legion-legion-209-implementer"
-	anothersClaud = "/legion/state/claude/legion-legion-legion-209-tester"
+	paneHome     = "/home/legion-pane"
+	paneData     = "/home/legion-pane-data/.local/share"
+	claimsClaude = "/legion/state/claude/legion-legion-legion-209-implementer"
 )
 
 // Under a deployment that runs its panes as a Unix user of their own, a registration names only

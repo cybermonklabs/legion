@@ -420,20 +420,18 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 // recorded as one the daemon has no report of — and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 	t.Parallel()
-	t.Run("a read the store does not answer", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		h.store.fail("ClaimActivity", errBoom)
-		died, at := h.generation(), h.clock.Now()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.reportActivity("subagent")
+	h.store.fail("ClaimActivity", errBoom)
+	died, at := h.generation(), h.clock.Now()
 
-		h.observe(runtime.Gone)
+	h.observe(runtime.Gone)
 
-		h.wantCalls("Resume", 1)
-		h.wantState(StateLaunching)
-		h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
-			Turn: true, TaskTurn: true})
-	})
+	h.wantCalls("Resume", 1)
+	h.wantState(StateLaunching)
+	h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: died,
+		Turn: true, TaskTurn: true})
 }
 
 // A report of an earlier launch is no report of this one. The process of the first launch dies

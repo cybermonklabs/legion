@@ -252,38 +252,36 @@ func TestAClaimWithNoRecordCountsByItsReadyTime(t *testing.T) {
 	const (
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		newKey = "new-key-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		pod    = "pod-uid-unrecorded-10m"
 	)
-	t.Run("ready 10 minutes before", func(t *testing.T) {
-		const pod = "pod-uid-unrecorded-10m"
-		r := newSeamRig(t, pod)
-		r.h.clock.Advance(time.Hour)
-		r.broker.seedRow(session, oldKey, 1)
-		inc := runtime.SandboxIncarnation(pod, 2)
-		c := r.h.store.load(r.h.token)
-		c.State = StateReady
-		c.Generation = 2
-		c.Session, c.SessionFile = session, sessionFile
-		loc := r.inPod(2).Locator
-		c.Locator = &loc
-		c.Enrollment = &Enrollment{ID: "enr-2", Incarnation: inc}
-		c.LastReady = r.h.clock.Now().Add(-10 * time.Minute)
-		c.PodSessionRegistered = ""
-		r.restore(c)
+	r := newSeamRig(t, pod)
+	r.h.clock.Advance(time.Hour)
+	r.broker.seedRow(session, oldKey, 1)
+	inc := runtime.SandboxIncarnation(pod, 2)
+	c := r.h.store.load(r.h.token)
+	c.State = StateReady
+	c.Generation = 2
+	c.Session, c.SessionFile = session, sessionFile
+	loc := r.inPod(2).Locator
+	c.Locator = &loc
+	c.Enrollment = &Enrollment{ID: "enr-2", Incarnation: inc}
+	c.LastReady = r.h.clock.Now().Add(-10 * time.Minute)
+	c.PodSessionRegistered = ""
+	r.restore(c)
 
-		r.fillQueue(100)
-		if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusForbidden || !strings.Contains(body, "bound to another key") {
-			t.Fatalf("control trade with new key before hello = %d (%s), want 403 bound to another key", status, body)
-		}
-		if err := r.hello(newKey); err != nil {
-			t.Fatal(err)
-		}
-		if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusOK {
-			t.Fatalf("trade with new key after hello behind full queue = %d (%s), want 200", status, body)
-		}
-		if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
-			t.Fatalf("stored PodSessionRegistered = %q, want %q", got, inc)
-		}
-	})
+	r.fillQueue(100)
+	if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusForbidden || !strings.Contains(body, "bound to another key") {
+		t.Fatalf("control trade with new key before hello = %d (%s), want 403 bound to another key", status, body)
+	}
+	if err := r.hello(newKey); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusOK {
+		t.Fatalf("trade with new key after hello behind full queue = %d (%s), want 200", status, body)
+	}
+	if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
+		t.Fatalf("stored PodSessionRegistered = %q, want %q", got, inc)
+	}
 }
 
 func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnRestart(t *testing.T) {

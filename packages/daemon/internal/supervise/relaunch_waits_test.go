@@ -546,24 +546,22 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 				held, c.DeathCharged)
 		}
 	}
-	t.Run("the end of a start by Oh My Pi's own lookup that never registered, which is charged nothing", func(t *testing.T) {
-		c := byIDQueued(1)
-		c.PendingCause = CauseDied
-		r := newByIDRig(t, c, func(h *harness) {
-			olderLauncher(h)
-			h.pace = pacedDeps(wakeRate)
-			h.pace(&h.deps)
-		})
-		r.startByAgentLookup()
-		queueAhead(r.harness, 1)
-		r.observe(runtime.Gone)
-		if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
-			t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
-		}
-		pending(t, r.harness, "after the end", 1, CauseDied)
-		running(t, r.harness)
-		pending(t, r.harness, "after the report", 1, CauseDied)
+	c := byIDQueued(1)
+	c.PendingCause = CauseDied
+	r := newByIDRig(t, c, func(h *harness) {
+		olderLauncher(h)
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
 	})
+	r.startByAgentLookup()
+	queueAhead(r.harness, 1)
+	r.observe(runtime.Gone)
+	if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
+		t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
+	}
+	pending(t, r.harness, "after the end", 1, CauseDied)
+	running(t, r.harness)
+	pending(t, r.harness, "after the report", 1, CauseDied)
 }
 
 // A report that finds an agent already up running while the relaunch of the death it ends waits

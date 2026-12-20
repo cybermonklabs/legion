@@ -154,28 +154,22 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 
 func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-	}{{"new phase assignment"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.reach(StateIdle)
-			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
-			if completion.Session == "" {
-				t.Fatal("the fixture has no registered session")
-			}
-			seedCompletedWork(h, completion)
-			h.reportActivity("subagent")
-			queueAhead(h, 1)
-			h.observe(runtime.Gone)
-			h.wantWaitingWake(WakeLaunch)
-			h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
-				Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
-			h.observe(runtime.Alive)
-			if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
-				t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
-			}
-		})
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+	if completion.Session == "" {
+		t.Fatal("the fixture has no registered session")
+	}
+	seedCompletedWork(h, completion)
+	h.reportActivity("subagent")
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
+		Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
+	h.observe(runtime.Alive)
+	if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
+		t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
 	}
 }
 
