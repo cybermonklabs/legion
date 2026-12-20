@@ -24,8 +24,9 @@ import (
 // plan-daemon-polls-md): GitHub's five event types with source github, whose payload is GitHub's
 // CloudEvent, and cipher's own `read` and `unwatched` with source envoy.
 
-// streamTypeSources is the source cipher publishes each stream type under.
-var streamTypeSources = map[string]string{
+// cipherStreamSources is the source cipher publishes each stream type under, written out here
+// rather than read from the decoder's table, so a change of that table fails the test.
+var cipherStreamSources = map[string]string{
 	"merge_conflict": "github", "head_changed": "github", "state_changed": "github", "review_submitted": "github",
 	"check_suite_status_changed": "github", "read": "envoy", "unwatched": "envoy",
 }
@@ -213,7 +214,7 @@ func TestStreamSourcesAreCheckedByType(t *testing.T) {
 	t.Parallel()
 	facts := map[string]string{"merge_conflict": "intake.PullRequestConflictSeen", "read": "intake.PullRequestStreamRead",
 		"unwatched": "intake.PullRequestUnwatched"}
-	for streamType, owner := range streamTypeSources {
+	for streamType, owner := range cipherStreamSources {
 		for _, source := range []string{"github", "envoy", "dispatch"} {
 			subject := "notifications.github.sjawhar.legion.stream.7." + streamType
 			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, streamEnvelope(t, "stream-"+streamType+"-"+source, source, streamAnyFields()), nil)

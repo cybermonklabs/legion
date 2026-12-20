@@ -70,8 +70,8 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 		{"unwatched", "envoy", map[string]any{"reason": "subscription_ended", "at": readAt.Add(12 * time.Minute).Format(time.RFC3339)}},
 	} {
 		id := publish("notifications.github.sjawhar.legion.stream.42."+message.streamType, message.source, message.payload)
-		if !processedEvent(t, pool, message.source, id) {
-			t.Fatalf("the %s message was not applied as a fact: processed_events holds no (%s, %s)", message.streamType, message.source, id)
+		if !processedEvent(t, pool, id) {
+			t.Fatalf("the %s message was not applied as a fact: processed_events holds no %s", message.streamType, id)
 		}
 		if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the %s message changed the record: pull request %s before, %s after; %d outbox rows before, %d after",
@@ -140,14 +140,4 @@ func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subj
 		})
 		return id
 	}
-}
-
-// processedEvent says whether ApplyFact marked source's event id applied.
-func processedEvent(t *testing.T, pool *pgxpool.Pool, source, id string) bool {
-	t.Helper()
-	var marked bool
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = $1 and event_id = $2)`, source, id).Scan(&marked); err != nil {
-		t.Fatalf("read the mark of %s: %v", id, err)
-	}
-	return marked
 }
