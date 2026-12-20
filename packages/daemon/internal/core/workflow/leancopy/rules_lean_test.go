@@ -1858,7 +1858,9 @@ func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 
 var mergedRejectionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedRejectionRules",
 	"Workflow.MergedRejectionRules.rejectedAttestation_rule",
-	"Workflow.MergedRejectionRules.tellRejection_rule")
+	"Workflow.MergedRejectionRules.tellRejection_rule",
+	"Workflow.MergedRejectionRules.settleRound_onMain_outside_stays",
+	"Workflow.MergedRejectionRules.tellRejection_completion_asks_no_clarification")
 
 func TestLean_MergedRejectionRules_rejectedAttestation_rule(t *testing.T) {
 	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.rejectedAttestation_rule")
@@ -1866,6 +1868,14 @@ func TestLean_MergedRejectionRules_rejectedAttestation_rule(t *testing.T) {
 
 func TestLean_MergedRejectionRules_tellRejection_rule(t *testing.T) {
 	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.tellRejection_rule")
+}
+
+func TestLean_MergedRejectionRules_settleRound_onMain_outside_stays(t *testing.T) {
+	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.settleRound_onMain_outside_stays")
+}
+
+func TestLean_MergedRejectionRules_tellRejection_completion_asks_no_clarification(t *testing.T) {
+	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.tellRejection_completion_asks_no_clarification")
 }
 
 var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedReturns",
@@ -1968,6 +1978,7 @@ var clarifyFailure = leanlink.NewTheorems("../../lean", "Cores.Workflow.ClarifyF
 	"Workflow.ClarifyFailure.clarify_words",
 	"Workflow.ClarifyFailure.clarify_asked",
 	"Workflow.ClarifyFailure.clarify_at_completion",
+	"Workflow.ClarifyFailure.clarify_at_review",
 	"Workflow.ClarifyFailure.clarify_again_silent",
 	"Workflow.ClarifyFailure.named_failure_asks_nothing")
 
@@ -1997,6 +2008,10 @@ func TestLean_ClarifyFailure_clarify_asked(t *testing.T) {
 
 func TestLean_ClarifyFailure_clarify_at_completion(t *testing.T) {
 	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_at_completion")
+}
+
+func TestLean_ClarifyFailure_clarify_at_review(t *testing.T) {
+	clarifyFailure.Check(t, "Workflow.ClarifyFailure.clarify_at_review")
 }
 
 func TestLean_ClarifyFailure_clarify_again_silent(t *testing.T) {
@@ -2032,6 +2047,51 @@ func TestLean_Faults_ClarifySilent_control(t *testing.T) {
 
 func TestLean_Faults_ClarifySilent_control_here(t *testing.T) {
 	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.control_here")
+}
+
+// 8594292a: the old settle and tell before it, a rejection of work on main that moves the task on at any fact and a
+// clarification asked at the reviewer's completion, each refuted by its rule, with the copy's controls.
+
+var faultsOnMainOutsideMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainOutsideMoves",
+	"Workflow.Faults.OnMainOutsideMoves.fires_moves",
+	"Workflow.Faults.OnMainOutsideMoves.refutes_moves",
+	"Workflow.Faults.OnMainOutsideMoves.control_moves",
+	"Workflow.Faults.OnMainOutsideMoves.control_moves_here",
+	"Workflow.Faults.OnMainOutsideMoves.fires_clarify",
+	"Workflow.Faults.OnMainOutsideMoves.refutes_clarify",
+	"Workflow.Faults.OnMainOutsideMoves.control_clarify",
+	"Workflow.Faults.OnMainOutsideMoves.control_clarify_here")
+
+func TestLean_Faults_OnMainOutsideMoves_fires_moves(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.fires_moves")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_refutes_moves(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.refutes_moves")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_control_moves(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.control_moves")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_control_moves_here(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.control_moves_here")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_fires_clarify(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.fires_clarify")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_refutes_clarify(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.refutes_clarify")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_control_clarify(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.control_clarify")
+}
+
+func TestLean_Faults_OnMainOutsideMoves_control_clarify_here(t *testing.T) {
+	faultsOnMainOutsideMoves.Check(t, "Workflow.Faults.OnMainOutsideMoves.control_clarify_here")
 }
 
 // W2: a review decides the members of the round alone, and only members wait on GitHub (CoreDeletions' gap 8); the

@@ -1356,7 +1356,7 @@ var roundFaultTakeThrough = leanlink.NewTheorems("../../lean", "Cores.Workflow.F
 	"Workflow.Faults.RoundTakeThrough.control",
 	"Workflow.Faults.RoundTakeThrough.control_here",
 	"Workflow.Faults.RoundTakeThrough.takes_once_passed",
-	"Workflow.Faults.RoundTakeThrough.main_rerun_passes")
+	"Workflow.Faults.RoundTakeThrough.main_rerun_review_tells")
 
 func TestLean_Faults_RoundTakeThrough_fires(t *testing.T) {
 	roundFaultTakeThrough.Check(t, "Workflow.Faults.RoundTakeThrough.fires")
@@ -1378,8 +1378,8 @@ func TestLean_Faults_RoundTakeThrough_takes_once_passed(t *testing.T) {
 	roundFaultTakeThrough.Check(t, "Workflow.Faults.RoundTakeThrough.takes_once_passed")
 }
 
-func TestLean_Faults_RoundTakeThrough_main_rerun_passes(t *testing.T) {
-	roundFaultTakeThrough.Check(t, "Workflow.Faults.RoundTakeThrough.main_rerun_passes")
+func TestLean_Faults_RoundTakeThrough_main_rerun_review_tells(t *testing.T) {
+	roundFaultTakeThrough.Check(t, "Workflow.Faults.RoundTakeThrough.main_rerun_review_tells")
 }
 
 var roundFaultRejoinKeeps = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundRejoinKeeps",

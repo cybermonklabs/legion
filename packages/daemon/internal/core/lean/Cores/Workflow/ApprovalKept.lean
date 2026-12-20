@@ -432,10 +432,11 @@ theorem Ak.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' ak_step
 
-theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Ak A st) : Ak A (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' ak_step
+theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Ak A st) : Ak A (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ak_step
 
 theorem Ak.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ak A st) :
     Ak A (tellClarification st t row inputs) := by
@@ -451,12 +452,14 @@ theorem Ak.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' ak_step
 
-theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ak A st) :
-    Ak A (tellRejection st t row other) := by
+theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ak A st) :
+    Ak A (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Ak.tellClarification h
+    · split
+      · exact Ak.tellClarification h
+      · exact h
     · exact Ak.tellReviewerOnce h
   · exact h
 

@@ -1606,18 +1606,19 @@ theorem NR.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : NR K I x) : NR K I (tellReviewerOnce x t row other kind words) := by
-  ro_unfold [Workflow.tellReviewerOnce]
-  repeat' ro_step
+theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : NR K I x) : NR K I (tellReviewerOnce x t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ro_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ro_step
 
 theorem NR.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NR K I x) :
     NR K I (tellClarification x t row inputs) := by
   ro_unfold [Workflow.tellClarification]
   repeat' ro_step
 
-theorem NR.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NR K I x) :
-    NR K I (tellRejection x t row other) := by
+theorem NR.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : NR K I x) :
+    NR K I (tellRejection x t row other by_) := by
   ro_unfold [Workflow.tellRejection]
   repeat' ro_step
 
@@ -1893,19 +1894,20 @@ theorem NoRead.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRe
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
     {words : String → String → String} (h : NoRead K I x) :
-    NoRead K I (tellReviewerOnce x t row other kind words) := by
-  ro_unfold [Workflow.tellReviewerOnce]
-  repeat' ro_step
+    NoRead K I (tellReviewerOnce x t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ro_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ro_step
 
 theorem NoRead.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NoRead K I x) :
     NoRead K I (tellClarification x t row inputs) := by
   ro_unfold [Workflow.tellClarification]
   repeat' ro_step
 
-theorem NoRead.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NoRead K I x) :
-    NoRead K I (tellRejection x t row other) := by
+theorem NoRead.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : NoRead K I x) :
+    NoRead K I (tellRejection x t row other by_) := by
   ro_unfold [Workflow.tellRejection]
   repeat' ro_step
 
@@ -2206,8 +2208,8 @@ theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
-theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind words) := by
+theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind prompt words) := by
   ro_unfold [Workflow.tellReviewerOnce]
   repeat' ro_step
 
@@ -2216,8 +2218,8 @@ theorem KK.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : Lis
   ro_unfold [Workflow.tellClarification]
   repeat' ro_step
 
-theorem KK.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KK A x) :
-    KK A (tellRejection x t row other) := by
+theorem KK.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : KK A x) :
+    KK A (tellRejection x t row other by_) := by
   ro_unfold [Workflow.tellRejection]
   repeat' ro_step
 

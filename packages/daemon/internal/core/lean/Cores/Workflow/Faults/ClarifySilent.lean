@@ -8,7 +8,8 @@ import Cores.Workflow.ClarifyFailure
 `if decided && inputs.length != 1 then return some (ToldFailureClarification, inputs)`), which is S3's copy at
 c7c0416bd312, before the engine's `clarifyAttestationFailure` (3e5132c7, `workflow/attestation.go:649-667`) was
 ported; `tellSilent` is the copy's `tellRejection` through it. On integration task `c` reading `a` and `b`, a request
-for changes that names no failed input, the planted tell tells no one and writes no told record.
+for changes that names no failed input, settled at a review (where the copy asks the clarification), the planted tell
+tells no one and writes no told record.
 
 - `refutes`: `MergedRejectionRules.TellRule` refuses it: the copy's `rejectionTell` names the clarification there
   (`ClarifyFailure.clarify_asked`), and no told record of its kind stands after the planted tell.
@@ -42,12 +43,13 @@ def rejectionTellSilent (s : State) (t : Task) (row : Row) (other : Nat) : Optio
   return none
 
 /-- The copy's `tellRejection`, through the planted `rejectionTellSilent`. -/
-def tellSilent (st : Stepping) (t : Task) (row : Row) (other : Nat) : Stepping :=
+def tellSilent (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) : Stepping :=
   match rejectionTellSilent st.s t row other with
   | some (kind, failed) =>
-    if kind == ToldFailureClarification then tellClarification st t row failed
+    if kind == ToldFailureClarification then
+      if by_ != byCompletion then tellClarification st t row failed else st
     else
-      tellReviewerOnce st t row other kind fun pull head =>
+      tellReviewerOnce st t row other kind (kind == ToldFailureOnMain && by_ != byCompletion) fun pull head =>
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
@@ -58,27 +60,28 @@ theorem silent :
       unnamed.s.told = [] := by
   decide +kernel
 
-/-- The fault fires: on the rejection that names no failed input the planted tell changes nothing. -/
-theorem fires : tellSilent unnamed cTask rejected 0 = unnamed := by
+/-- The fault fires: on the rejection that names no failed input, at a review, the planted tell changes nothing. -/
+theorem fires : tellSilent unnamed cTask rejected 0 byOtherReview = unnamed := by
   unfold tellSilent
   rw [silent.1]
 
-/-- CLOSED: `TellRule` refuses the planted tell: the copy's `rejectionTell` names the clarification, and no told record
-stands after the planted tell. -/
+/-- CLOSED: `TellRule` refuses the planted tell: the copy's `rejectionTell` names the clarification, which a review
+tells, and no told record stands after the planted tell. -/
 theorem refutes : ¬ TellRule tellSilent := fun h => by
-  obtain ⟨m, hm, -⟩ := h unnamed cTask rejected 0 _ clarify_asked.2.1
+  obtain ⟨m, hm, -⟩ := h unnamed cTask rejected 0 byOtherReview _ clarify_asked.2.1 (fun _ => by decide)
   rw [fires, silent.2.2] at hm
   exact absurd hm List.not_mem_nil
 
 /-- The control: the copy's tell meets `TellRule` over every stepping. -/
 theorem control : TellRule tellRejection := tellRejection_rule
 
-/-- The control on the same rejection: the copy writes the told record of the clarification; on the rejection that
-names `a` failed both tells change nothing. -/
+/-- The control on the same rejection: at a review the copy writes the told record of the clarification; on the
+rejection that names `a` failed both tells change nothing. -/
 theorem control_here :
-    (tellRejection unnamed cTask rejected 0).s.told.map (·.kind) = [ToldFailureClarification] ∧
-      tellSilent named cTask rejected 0 = named ∧ tellRejection named cTask rejected 0 = named := by
-  refine ⟨?_, ?_, named_failure_asks_nothing.2.2.2.2⟩
+    (tellRejection unnamed cTask rejected 0 byOtherReview).s.told.map (·.kind) = [ToldFailureClarification] ∧
+      tellSilent named cTask rejected 0 byOtherReview = named ∧
+      tellRejection named cTask rejected 0 byOtherReview = named := by
+  refine ⟨?_, ?_, named_failure_asks_nothing.2.2.2.2 _⟩
   · rw [clarify_asked.2.2.2]
     rfl
   · unfold tellSilent

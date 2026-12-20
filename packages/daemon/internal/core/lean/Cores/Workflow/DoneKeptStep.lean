@@ -85,9 +85,9 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (settleRound x ti row by_ at' c n w) := by
-  have hT : ∀ (y : Stepping) (o : Nat), KeepsPast a y →
-      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o) := fun y o hy => by
-    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape y (x.s.tasks.getD ti default) row o
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), KeepsPast a y →
+      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o b) := fun y o b hy => by
+    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
     exact KeepsPast.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
@@ -114,9 +114,10 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     rw [clearReruns_state]; exact hstR
   repeat' split
   all_goals first
-    | exact KeepsPast.rerunPassed (hT x _ h)
-    | exact KeepsPast.moveOn (hT x _ h)
-    | exact KeepsPast.roundOpens (hT R2 _ hR)
+    | exact hT x _ _ h
+    | exact KeepsPast.rerunPassed (hT x _ _ h)
+    | exact KeepsPast.moveOn (hT x _ _ h)
+    | exact KeepsPast.roundOpens (hT R2 _ _ hR)
     | exact KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC
     | exact KeepsPast.returnWork hR hti' hstR
     | exact KeepsPast.rerunPassed h

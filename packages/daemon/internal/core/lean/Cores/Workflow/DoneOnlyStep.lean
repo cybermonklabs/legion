@@ -186,9 +186,10 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
     Reached s (settleRound x ti row by_ at' c n w) := by
   have hx : KeepsDone x x := NoNew.toKeeps h
-  have hT : ∀ (y : Stepping) (o : Nat), NoNew s y → NoNew s (tellRejection y (x.s.tasks.getD ti default) row o) :=
-    fun y o hy => by
-      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape y (x.s.tasks.getD ti default) row o
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), NoNew s y →
+      NoNew s (tellRejection y (x.s.tasks.getD ti default) row o b) :=
+    fun y o b hy => by
+      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
       exact NoNew.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
@@ -209,9 +210,10 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     simp only [Workflow.clearReruns, putTask, List.length_set]; exact hti'
   repeat' split
   all_goals first
-    | exact ⟨_, hT x _ h, KeepsDone.rerunPassed (hT x _ h).toKeeps⟩
-    | exact ⟨_, hT x _ h, KeepsDone.moveOn (hT x _ h).toKeeps (DoneBefore.self _ _)⟩
-    | exact ⟨_, hT R2 _ hR, KeepsDone.roundOpens (hT R2 _ hR).toKeeps⟩
+    | exact (hT x _ _ h).reached
+    | exact ⟨_, hT x _ _ h, KeepsDone.rerunPassed (hT x _ _ h).toKeeps⟩
+    | exact ⟨_, hT x _ _ h, KeepsDone.moveOn (hT x _ _ h).toKeeps (DoneBefore.self _ _)⟩
+    | exact ⟨_, hT R2 _ _ hR, KeepsDone.roundOpens (hT R2 _ _ hR).toKeeps⟩
     | exact ⟨_, hR, KeepsDone.returnWork (KeepsDone.clearReruns hR.toKeeps) hti''⟩
     | exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
     | exact ⟨_, h, KeepsDone.rerunPassed hx⟩

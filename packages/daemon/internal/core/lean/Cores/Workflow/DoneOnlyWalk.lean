@@ -1224,10 +1224,10 @@ theorem KeepsDone.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h
   ok_unfold [Workflow.changeOn]
   repeat' kd_step
 
-/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_shape`). -/
-theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsDone a x) :
-    KeepsDone a (tellRejection x t row other) := by
-  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape x t row other
+/-- The tell of a rejection on work on main writes no task, no evidence and not the plan (`tellRejection_prompts`). -/
+theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsDone a x) : KeepsDone a (tellRejection x t row other by_) := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts x t row other by_
   exact ⟨h.1, by rw [hs]; exact h.2.1, by rw [hs]; exact h.2.2.1, by rw [hs]; exact h.2.2.2.1,
     fun i => by rw [hs]; exact h.task i⟩
 

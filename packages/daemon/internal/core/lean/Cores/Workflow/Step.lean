@@ -644,14 +644,16 @@ caused it, which a notice carries (INFRA-3570 spec v109, R27). Each exit that mo
 reviewer's completion (`roundOpens`, LEGION 2026-12-17 23:07Z). S3 changes three things: a round stuck on any cause is
 told once for each head and cause (`stuckRound`, N2); a request for changes on work that is on main (`onMain`, LEGION
 2026-12-18 00:51Z and 03:00Z) returns nothing, the reviewer is told once that the failure is main's (`tellRejection`,
-22:48Z and 22:52Z), and the step passes (N4, 23:05Z; R7: "its step passes"); and the round of a review step that runs
-again at the merge ends there with no move of the task (point 2 of 23:31Z). At such a rerun "its step passes" means
-that run passes, so the rerun is read before the work on main (LEGION 2026-12-18 15:32Z): the rejected rerun on work
-already on main is `rerunPassed`, the reviewer is still told once that the failure is main's, the next stale step runs,
-and the merger is told only once every stale step passed again (R24's order; A8). A rejection that returns no work
-(`rejectedAttestation`) tells the reviewer what `rejectionTell` says (`tellRejection`), the clarification of a decided
-rejection that names no failed input included: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where
-that returned no work (`workflow/attestation.go:449-455`). -/
+22:48Z and 22:52Z), and at the reviewer's completion the step passes (N4, 23:05Z; R7: "its step passes"), while at any
+other fact nothing moves, as main's engine applied no such rejection (Go `review.go:411-420` at ee7c1f79, 8594292a);
+and the round of a review step that runs again at the merge ends there with no move of the task (point 2 of 23:31Z).
+At such a rerun "its step passes" means that run passes, so the rerun is read before the work on main (LEGION
+2026-12-18 15:32Z): the rejected rerun on work already on main is `rerunPassed`, the reviewer is still told once that
+the failure is main's, the next stale step runs, and the merger is told only once every stale step passed again (R24's
+order; A8). A rejection that returns no work (`rejectedAttestation`) tells the reviewer what `rejectionTell` says
+(`tellRejection`), the clarification of a decided rejection that names no failed input included outside the reviewer's
+completion: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where that returned no work
+(`workflow/attestation.go:449-455`). -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -659,16 +661,20 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      -- The failure is main's, so the run passes. At a rerun that is `rerunPassed`: the next stale step runs, and the
-      -- merger is told once they all passed (LEGION 2026-12-18 15:32Z). Elsewhere the task moves on (N4).
-      let told := tellRejection st t row r.other
+      -- The failure is main's. Outside the reviewer's completion nothing moves, as main's engine applied no such
+      -- rejection (2b8147d7 `workflow/attestation.go:541-575`): the reviewer is told once, approves, then passes the
+      -- step. At the completion the run passes: at a rerun that is `rerunPassed`, the next stale step runs, and the
+      -- merger is told once they all passed (LEGION 2026-12-18 15:32Z); elsewhere the task moves on (N4).
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       -- Q2: the return leaves the merge, and the stale steps run again in order on the way back; the request for
       -- changes already ended the approval (`reviewOn`, A5(d)).
@@ -1160,7 +1166,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       if standing t != Merging then
         return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti

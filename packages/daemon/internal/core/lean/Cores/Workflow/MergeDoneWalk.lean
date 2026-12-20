@@ -1398,9 +1398,9 @@ theorem reviewing_of_round {s : State} {t : Task} {row : Row} {at' : Core.Time} 
 end DoneKept
 
 /-- The tell of a rejection on work on main writes no task (`tellRejection_tasks`). -/
-theorem KeepsMain.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsMain a x) :
-    KeepsMain a (tellRejection x t row other) :=
-  KeepsMain.same h (tellRejection_tasks x t row other)
+theorem KeepsMain.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsMain a x) : KeepsMain a (tellRejection x t row other by_) :=
+  KeepsMain.same h (tellRejection_tasks x t row other by_)
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of the task at `ti`, which stands in the list. It moves the task on only where the round rejects
@@ -1439,8 +1439,9 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
   repeat' split
   all_goals (try dsimp only [Id.run_pure])
   all_goals first
+    | with_reducible exact KeepsMain.tellRejection h
     | with_reducible exact KeepsMain.rerunPassed (KeepsMain.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _
+    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _
     | with_reducible exact KeepsMain.roundOpens (KeepsMain.tellRejection hR)
     | with_reducible exact KeepsMain.returnWork (KeepsMain.clearReruns hR) hti''
     | with_reducible exact KeepsMain.returnWork hR hti'

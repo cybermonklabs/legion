@@ -297,10 +297,11 @@ theorem rejoinAttester_keeps_merge : RejoinKeepsMerge rejoinAttester := by
 
 set_option maxHeartbeats 4000000 in
 set_option backward.split false in
-/-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or a request for changes on work
-already on main, passes the rerun (`rerunPassed`, which keeps the task's place); a request for changes that returns the
-task drops its reruns first (`clearReruns`); every other round writes at most the task's round (`roundOpens`, INFRA-6532
-spec R7 revised 2026-12-19), which keeps where it stands. -/
+/-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or at the reviewer's completion a
+request for changes on work already on main, passes the rerun (`rerunPassed`, which keeps the task's place), and at
+another fact such a request only tells (`tellRejection`); a request for changes that returns the task drops its reruns
+first (`clearReruns`); every other round writes at most the task's round (`roundOpens`, INFRA-6532 spec R7 revised
+2026-12-19), which keeps where it stands. -/
 theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   intro st ti row by_ at_ c n w hN hti hrr
   have hstand : standing (st.s.tasks.getD ti default) = Merging := by
@@ -334,7 +335,8 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _)
+    | with_reducible exact keep _ (tellRejection_tasks _ _ _ _ _)
+    | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _ _)
     | with_reducible exact keepP _ _ rfl
     | with_reducible exact back _ _ _ hrt
     | (with_reducible refine keepO _ _ ?_; rw [tellRejection_tasks, hrt]; done)

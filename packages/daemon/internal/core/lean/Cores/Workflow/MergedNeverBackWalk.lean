@@ -1416,9 +1416,9 @@ theorem KeepsMerged.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
 theorem KeepsMerged.of_tasks {a x y : Stepping} (h : KeepsMerged a x) (ht : y.s.tasks = x.s.tasks) : KeepsMerged a y :=
   ⟨h.1, by rw [ht]; exact h.2.1, fun i => by rw [ht]; exact h.task i⟩
 
-theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (tellRejection x t row other) :=
-  KeepsMerged.of_tasks h (tellRejection_tasks x t row other)
+theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsMerged a x) : KeepsMerged a (tellRejection x t row other by_) :=
+  KeepsMerged.of_tasks h (tellRejection_tasks x t row other by_)
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of task `ti`, which stands at a step of its line and which the reference does not hold merged
@@ -1455,8 +1455,9 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : S
   repeat' split
   all_goals (try dsimp only [Id.run_pure])
   all_goals first
+    | with_reducible exact KeepsMerged.tellRejection h
     | with_reducible exact KeepsMerged.rerunPassed (KeepsMerged.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
+    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.tellRejection hR)
     | with_reducible exact (hret _ (KeepsMerged.clearReruns hR) (KeepsMerged.clearReruns hRx)
                               (Bool.eq_false_iff.mpr ‹_›) _ _ _ _ _)
