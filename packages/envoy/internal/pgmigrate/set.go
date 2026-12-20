@@ -27,6 +27,11 @@ type Migration struct {
 	// one an earlier text or name of this version had: a database that records one of them is
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
+	// AppliedAs, where not empty, is the checksum a runner records as the text it applied
+	// (Recorded.Applied) in place of the file's own (AppliedChecksum): that of an earlier text of the
+	// version, which a replaces line names and whose statements the file's are. Load leaves it empty;
+	// a store's runner sets it on its embedded set (RecordEarlierTexts).
+	AppliedAs string
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load checks that the statement is a single idempotent
 	// concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP
