@@ -60,7 +60,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A redraw of a result the ring no longer holds reads that one result from the history source when that result is among the newest 4,096 results a transcript page served or the ring dropped, since a viewer can hold it from that page, a ring page or a live frame.
   It sends the result as a page draws it, under a new `seq`.
 
-- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame.
+- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent, the end of a process and the host's list of the work it runs when it takes the session up, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, the order of the children, both counts of the children left out, and the fit of the `subagents` frame.
+  One work holds every child of the session, a subagent's own subagents included: each event a subagent's own records give carries that subagent's scope, so the end of its process, a take-up list that leaves it out and a move of its records to another branch reach the work below it and no other.
+  A subagent's recorded end is no end of its process, so work of its own that runs on keeps running until a record or a process end ends it.
   A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
 

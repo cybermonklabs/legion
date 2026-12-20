@@ -882,6 +882,142 @@ describe("the state of a session's work, from its lifecycle events", () => {
       { facts: { title: "second" }, id: "c2", state: "running", toolCallId: "B" },
     ]);
   });
+
+  test("a scoped process end reaches late descendants but no unrelated work", () => {
+    const work = new AgentWork<Facts>();
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.child("other", "O", () => ({ title: "other" }), { at: 2 });
+    work.processGone(20, "parent");
+    work.child("nested", "N", () => ({ title: "nested" }), { at: 3, scope: ["parent"] });
+    work.child("deep", "D", () => ({ title: "deep" }), { at: 4, scope: ["parent", "nested"] });
+    work.running("nested", 10);
+    expect(["P", "O", "N", "D"].map((id) => work.callStatus(id))).toEqual([
+      "in_progress",
+      "in_progress",
+      "incomplete",
+      "incomplete",
+    ]);
+    work.child("new", "F", () => ({ title: "new" }), { at: 30, scope: ["parent"] });
+    expect(work.callStatus("F")).toBe("in_progress");
+  });
+
+  test("a take-up listing ends missing direct work and late descendants, not descendants of a present child", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
+    work.child("lost", "L", () => ({ title: "lost" }), { at: 2 });
+    work.child("known", "A", () => ({ title: "known" }), { at: 3, scope: ["lost"] });
+    work.reconcile(["kept"], 20);
+    work.child("late", "N", () => ({ title: "late" }), { at: 3, scope: ["lost"] });
+    work.child("safe", "S", () => ({ title: "safe" }), { at: 4, scope: ["kept"] });
+    work.running("late", 10);
+    expect(["K", "L", "N", "A", "S"].map((id) => work.callStatus(id))).toEqual([
+      "in_progress",
+      "incomplete",
+      "incomplete",
+      "incomplete",
+      "in_progress",
+    ]);
+    work.child("later", "F", () => ({ title: "later" }), { at: 5 });
+    expect(work.callStatus("F")).toBe("incomplete");
+    work.running("late", 30);
+    expect(work.callStatus("N")).toBe("in_progress");
+    work.clear();
+    work.child("late", "N", () => ({ title: "late" }), { at: 3 });
+    expect(work.callStatus("N")).toBe("in_progress");
+  });
+
+  test("a child's recorded completion is no process end for its background child", () => {
+    const work = new AgentWork<Facts>();
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.child("nested", "N", () => ({ title: "nested" }), { at: 2, scope: ["parent"] });
+    work.ended("parent", { at: 3, state: "completed" });
+    expect(work.callStatus("N")).toBe("in_progress");
+    work.processGone(4, "parent");
+    expect(work.callStatus("N")).toBe("incomplete");
+  });
+
+  test("a scoped branch clear removes its old job and omitted children, leaving a sibling and the process boundary", () => {
+    const work = new AgentWork<Facts>({ limit: 2 });
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
+    work.jobStarted("old", "J", { at: 3, scope: ["parent"] });
+    work.child("nested", "N", () => ({ title: "nested" }), { at: 4, scope: ["parent"] });
+    work.processGone(10, "parent");
+    work.clear("parent");
+    expect([work.callStatus("J"), work.callStatus("N"), work.state("sibling")?.state]).toEqual([
+      undefined,
+      undefined,
+      "running",
+    ]);
+    expect([work.omitted, work.runningOmitted]).toEqual([1, 1]);
+    work.jobStarted("new", "F", { at: 5, scope: ["parent"] });
+    expect(work.callStatus("F")).toBe("incomplete");
+  });
+
+  test("scoped replacement removes omitted counts after child ids and ended calls pass memory, preserving a sibling scope", () => {
+    const work = new AgentWork<Facts>({ limit: 2 });
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
+    for (let index = 0; index < 4_100; index += 1) {
+      const id = `old${index}`;
+      work.child(id, `C${index}`, () => ({ title: id }), { at: 3, scope: ["parent"] });
+      work.ended(id, { at: 4, state: "completed" });
+    }
+    work.child("safe", "Safe", () => ({ title: "safe" }), { at: 5, scope: ["sibling"] });
+    work.child("running", "Run", () => ({ title: "running" }), { at: 6, scope: ["parent"] });
+    work.child("more", "More", () => ({ title: "more" }), { at: 7, scope: ["sibling"] });
+    work.clear("parent");
+    expect([work.omitted, work.runningOmitted]).toEqual([3, 3]);
+    expect(work.callStatus("Safe")).toBe("in_progress");
+    expect(work.callStatus("Run")).toBeUndefined();
+  });
+
+  test("past the bound of scopes a forgotten child's count moves to its parent scope, so a move of that parent's file still takes it out, and a kept sibling's count stays its own", () => {
+    const work = new AgentWork<Facts>({ limit: 3 });
+    work.child("A", "PA", () => ({ title: "A" }), { at: 1 });
+    work.child("S", "PS", () => ({ title: "S" }), { at: 2 });
+    work.child("y", "Y", () => ({ title: "y" }), { at: 3, scope: ["S"] });
+    work.ended("y", { at: 4, state: "completed" });
+    for (let index = 0; index < 4_100; index += 1) {
+      const id = `a${index}`;
+      work.child(id, `CA${index}`, () => ({ title: id }), { at: 5, scope: ["A"] });
+      work.ended(id, { at: 6, state: "completed" });
+      work.child(`x${index}`, `CX${index}`, () => ({ title: "x" }), { at: 7, scope: ["A", id] });
+      work.ended(`x${index}`, { at: 8, state: "completed" });
+    }
+    expect([work.omitted, work.runningOmitted]).toEqual([8_200, 0]);
+    work.clear("A");
+    expect([work.omitted, work.runningOmitted]).toEqual([1, 0]);
+    work.clear("S");
+    expect(work.omitted).toBe(0);
+  });
+
+  test("a child's process end ends its running children whose ids passed memory and counts them out of the running left out, leaving a sibling's", () => {
+    const work = new AgentWork<Facts>({ limit: 1 });
+    work.child("parent", "P", () => ({ title: "parent" }), { at: 1 });
+    work.child("sibling", "S", () => ({ title: "sibling" }), { at: 2 });
+    for (let index = 0; index < 4_100; index += 1) {
+      work.child(`run${index}`, "N", () => ({ title: "run" }), { at: 3, scope: ["parent"] });
+    }
+    work.child("safe", "Safe", () => ({ title: "safe" }), { at: 4, scope: ["sibling"] });
+    expect([work.omitted, work.runningOmitted]).toEqual([4_102, 4_102]);
+    work.processGone(10, "parent");
+    expect([work.omitted, work.runningOmitted]).toEqual([4_102, 2]);
+    expect(["N", "Safe", "P"].map((call) => work.callStatus(call))).toEqual([
+      "incomplete",
+      "in_progress",
+      "in_progress",
+    ]);
+  });
+
+  test("past the bound of process ends a kept child's end stays, so a late read of its file runs nothing that process ran", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
+    work.processGone(10, "kept");
+    for (let index = 0; index < 4_100; index += 1) work.processGone(10, `gone${index}`);
+    work.child("late", "L", () => ({ title: "late" }), { at: 5, scope: ["kept"] });
+    expect(work.state("late")?.state).toBe("incomplete");
+  });
 });
 
 describe("the status and end of a call's result", () => {
