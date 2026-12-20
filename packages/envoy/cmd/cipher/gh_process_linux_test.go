@@ -1,8 +1,8 @@
 //go:build linux
 
-// packages/envoy/cmd/cipher/gh_child_linux_test.go
+// packages/envoy/cmd/cipher/gh_process_linux_test.go
 //
-// The parent-death signal agent-secrets gh gives the gh it starts (gh.go, runGhOnce, through
+// The parent-death signal agent-secrets gh gives the gh it starts (gh_process.go, runGhOnce, through
 // procgroup.EndWithParent). Linux-only: no other platform has the signal.
 package main
 

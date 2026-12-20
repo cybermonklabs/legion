@@ -2,7 +2,7 @@
 
 // packages/envoy/cmd/cipher/gh_lock_unix.go
 //
-// The lock agent-secrets gh holds over one held release (gh.go) while it releases, reads or
+// The lock agent-secrets gh holds over one held release (gh_held.go) while it releases, reads or
 // renews the session's grant, so calls that start together release it once. The lock is released
 // by the process ending too, so a call killed while it holds one leaves none.
 package main
