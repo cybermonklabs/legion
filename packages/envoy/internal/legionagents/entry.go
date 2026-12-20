@@ -146,44 +146,32 @@ func ValidateIssue(issue string) error {
 	return nil
 }
 
-// ValidateRoleToken refuses a token that is neither the claim token of an agent of an issue
-// (legionclaim.CutClaimToken) nor a project controller's, legion-<legion_project>-controller
-// (legionclaim.CutControllerToken) of a project token ValidateProject takes.
+// ValidateRoleToken refuses a token that is not the claim token of an agent of an issue
+// (legionclaim.CutClaimToken).
 func ValidateRoleToken(token string) error {
 	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
-	if project, ok := legionclaim.CutControllerToken(token); ok {
-		return ValidateProject(project)
-	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or legion-<legion_project>-controller", token)
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
 	}
 	return nil
 }
 
-// controllerRole is the role of a project's controller, an agent of its project and of no issue.
-const controllerRole = "controller"
-
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
 // legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
 // (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment or the
-// issue's plan defines. A project controller's token reads as its project and no issue. A token
-// ValidateRoleToken refuses reads as neither.
+// issue's plan defines. A token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
-	}
-	if project, ok := legionclaim.CutControllerToken(token); ok {
-		return project, ""
 	}
 	project, issue, _, _ = legionclaim.CutClaimToken(token)
 	return project, issue
 }
 
 // Validate refuses an entry the registry does not store. Both writes, one entry and a batch, refuse
-// through it, so they refuse the same entries. A project's controller is the one agent of no issue:
-// its entry names no issue, the role controller and its project's controller token.
+// through it, so they refuse the same entries.
 func Validate(entry Entry) error {
 	if err := ValidateSessionID(entry.SessionID); err != nil {
 		return err
@@ -191,29 +179,15 @@ func Validate(entry Entry) error {
 	if err := ValidateProject(entry.LegionProject); err != nil {
 		return err
 	}
-	if entry.Role == controllerRole {
-		if entry.Issue != "" {
-			return invalid("issue %q is named by a controller's entry, which is of no issue", entry.Issue)
-		}
-		if project, ok := legionclaim.CutControllerToken(entry.RoleToken); !ok || project != entry.LegionProject {
-			return invalid("role_token %q is not legion-<legion_project>-controller of legion_project %q", entry.RoleToken, entry.LegionProject)
-		}
-		return validateDescription(entry)
-	}
 	if err := ValidateIssue(entry.Issue); err != nil {
 		return err
 	}
 	if !legionclaim.IsRole(entry.Role) {
-		return invalid("role %q is not one of %s, a role of the grammar %s, or controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
+		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
 	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
 	}
-	return validateDescription(entry)
-}
-
-// validateDescription refuses an entry whose title, harness or start the registry does not store.
-func validateDescription(entry Entry) error {
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
 	}

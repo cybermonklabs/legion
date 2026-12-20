@@ -25,7 +25,7 @@ func TestGithubPayloadPushCarriesGitHubsPushTime(t *testing.T) {
 			if tc.pushedAt != nil {
 				repository["pushed_at"] = tc.pushedAt
 			}
-			payload := decodePayload(t, githubTestEnvelope(githubTestInput{Event: "push", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{Event: "push", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 				"ref": "refs/heads/main", "after": "after", "before": "before", "repository": repository,
 			}}).Payload)
 			got, present := payload["pushed_at"]

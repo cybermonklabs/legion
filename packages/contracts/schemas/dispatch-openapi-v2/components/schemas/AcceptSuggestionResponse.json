@@ -159,9 +159,6 @@
         }
       ]
     },
-    "tokens": {
-      "$ref": "#/components/schemas/WriteTokens"
-    },
     "turn": {
       "type": [
         "null",

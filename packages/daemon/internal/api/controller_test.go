@@ -45,7 +45,7 @@ func (h *harness) serve(controllerLaunched bool) {
 }
 
 // restartAPI is a daemon restart as the routes see it: boot tokens that know only what the store
-// holds, including the archived hashes of replaced launches.
+// holds, so a token of a launch its claim has since replaced is unknown.
 func (h *harness) restartAPI(controllerLaunched bool) {
 	h.t.Helper()
 	h.tokens = NewBootTokens(h.store)
@@ -398,8 +398,11 @@ func TestAnOperatorsDaemonRefusesTheRegistrationOfALaunchedController(t *testing
 	}
 }
 
-// A replaced controller launch's token remains known after a daemon restart. Its old generation
-// is refused by the claim's machine, before the controller record's registration changes.
+// A daemon that launches its own controller (`controller: daemon`) registers no controller through
+// the capability path, which is the operator's: a token no launch resolves is refused there before
+// the controller record is read. A daemon restart forgets the tokens of launches since replaced, so
+// the token of a controller pod the daemon replaced is such a token, and the record's registration
+// is left as it was.
 func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
 	h := newControllerHarness(t, true)
 	token, first := h.launchController()
@@ -411,7 +414,7 @@ func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
 	h.relaunch(token)
 	h.restartAPI(true)
 
-	wantRefusal(t, h.register(first, "ses_stale"), http.StatusConflict, "Stale generation")
+	wantRefusal(t, h.register(first, "ses_stale"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 
 	after, _, err := h.store.Controller(context.Background(), testProject)
 	if err != nil {
@@ -422,25 +425,19 @@ func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
 	}
 }
 
-// A launched controller's capability is not its boot token, so that token cannot authenticate
-// through the operator's capability path. After a restart under `controller: operator`, the
-// archived token still resolves as a launch and is refused before that path is reached.
+// The capability a launched controller's registration records is no launch's boot token but the
+// hash of a secret nobody holds. The operator's capability path compares a token with it, and a
+// daemon restarted under `controller: operator` forgets the tokens of launches since replaced, so a
+// boot token recorded there would register through that path, outside its claim's generation
+// fence, whatever state the restart found the claim in: here one nothing has stopped.
 func TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability(t *testing.T) {
 	h := newControllerHarness(t, true)
 	token, first := h.launchController()
 	h.registeredController(first, "ses_first")
-	record, found, err := h.store.Controller(context.Background(), testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !found || slices.Equal(record.CapabilityHash, capabilityHash(first)) {
-		t.Fatal("the launched controller's capability must not be its boot token")
-	}
 	h.relaunch(token)
 	h.restartAPI(false)
 
-	wantRefusal(t, h.register(first, "ses_stale"), http.StatusConflict, fmt.Sprintf(
-		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", token))
+	wantRefusal(t, h.register(first, "ses_stale"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
 // Every credential and workflow route refuses a missing field in the one shape its other

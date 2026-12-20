@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,9 +17,9 @@ import (
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
 	t.Helper()
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "repository", Delivery: delivery,
-		EventID: "event-" + delivery, TraceID: "trace-" + delivery, Body: contractstest.Github(t, "repository", map[string]any{
+		EventID: "event-" + delivery, TraceID: "trace-" + delivery, Body: map[string]any{
 			"action": action, "repository": map[string]any{"id": int64(3130), "full_name": "acme/widgets"},
-		})}, "@legion")
+		}}, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("normalizer published %d authority envelopes", len(items))
 	}
@@ -246,7 +245,7 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		items := []contracts.Envelope{{Source: "github", SourceEventID: row.name, Payload: row.payload}}
 		if row.payload == "" {
 			items = contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
-				EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: contractstest.Github(t, row.event, row.body)}, "@legion")
+				EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
 		}
 		if len(items) != 1 {
 			t.Fatalf("%s: normalizer published %d authority envelopes", row.name, len(items))

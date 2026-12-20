@@ -219,8 +219,7 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const oldRoot, root = "LEGION-700", "LEGION-301"
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
-	until := fixedNow.Add(-time.Hour)
+	until := fixedNow.Add(time.Hour)
 	parent := oldRoot
 	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,

@@ -4676,7 +4676,10 @@ type HandoffRecordedEventPayload struct {
 // write them). StartCommit and EndCommit are the commits the task's head was at when the run
 // started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
 // fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them).
+// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
+// worked on, its repository as owner/name and its number, both null where the record holds none:
+// a run of a Legion daemon before the field, or one that named no pull request (PUT
+// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4705,6 +4708,8 @@ type StepRecord struct {
 	StartCommit  *string      `json:"start_commit"`
 	EndCommit    *string      `json:"end_commit"`
 	FixCheck     *string      `json:"fix_check"`
+	Repo         *string      `json:"repo"`
+	PullRequest  *int         `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -5165,28 +5170,6 @@ type EditPrecondition struct {
 type EditBlockPrecondition struct {
 	ID    string `json:"id"`
 	Token string `json:"token"`
-}
-
-// WriteTokens is what one write of a document did to its tokens: the document's token on the tree
-// the write was judged on and on the tree it left, and each top-level block whose token it
-// changed, in the order of the tree it left. A client that holds a later write to tokens it read
-// before this one swaps each token equal to a `before` here for its `after`, and keeps every other.
-type WriteTokens struct {
-	Document TokenChange        `json:"document"`
-	Blocks   []BlockTokenChange `json:"blocks"`
-}
-
-// TokenChange is a token before a write and after it.
-type TokenChange struct {
-	Before string `json:"before"`
-	After  string `json:"after"`
-}
-
-// BlockTokenChange is one top-level block's token before a write and after it.
-type BlockTokenChange struct {
-	ID     string `json:"id"`
-	Before string `json:"before"`
-	After  string `json:"after"`
 }
 
 // EditPreconditionMismatch names a stale document or block and its current token.

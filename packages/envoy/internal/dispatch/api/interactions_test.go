@@ -192,7 +192,7 @@ type firstReplaceGate struct {
 	second        sync.Once
 }
 
-func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) (*model.WriteTokens, error) {
+func (g *firstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) error {
 	first := false
 	g.first.Do(func() {
 		first = true

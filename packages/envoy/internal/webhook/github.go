@@ -22,22 +22,36 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
+// githubEvent returns true for event types where sender logging and bot filtering apply.
+func githubEvent(event string) bool {
+	switch event {
+	case "issue_comment", "pull_request_review_comment", "pull_request_review":
+		return true
+	}
+	return false
+}
+
+// githubSenderField extracts a string field from the sender map.
+func githubSenderField(payload map[string]any, field string) string {
+	sender, ok := payload["sender"].(map[string]any)
+	if !ok {
+		return fmt.Sprintf("<no sender map: %T>", payload["sender"])
+	}
+	v, ok := sender[field]
+	if !ok {
+		return fmt.Sprintf("<missing %s>", field)
+	}
+	s, ok := v.(string)
+	if !ok {
+		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
+	}
+	return s
+}
+
 // CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
-}
-
-// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
-// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
-// read that a push owed again.
-type MergeStateObserver interface {
-	Observe(ctx context.Context, event string, body map[string]any) error
-}
-
-// WithMergeState tells observer of each delivery the route published; a nil observer is none.
-func WithMergeState(observer MergeStateObserver) GitHubOption {
-	return func(o *githubOptions) { o.mergeState = observer }
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -133,8 +147,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		payload, err := contracts.DecodeGithubEvent(event, body)
-		if err != nil {
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -142,11 +156,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
-		identity := decodeGithubIdentity(body)
-		objectID, changeKey, digest, members := githubDeliveryIdentity(event, identity, body)
-		repository := string(identity.Repository.FullName)
-		action := contracts.GithubAction(payload)
-		headSHA, parent := githubDeliveryContext(event, identity)
+		objectID, changeKey, digest, members := githubDeliveryIdentity(event, payload, body)
+		repository, _ := githubIdentityValue(payload, "repository", "full_name")
+		action, _ := payload["action"].(string)
+		headSHA, parent := githubDeliveryContext(event, payload)
 		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
 			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
 			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest, members,
@@ -157,10 +170,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published line target_id, delivery and the key built from the delivery, the github ci
 		// lane line delivery and target_id, and the github mention detected line delivery. A value
 		// holding a space or an `=` adds no field.
-		if contracts.GithubCommentEvent(event) {
+		if githubEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
-				contracts.GithubSender(payload).Login,
-				contracts.GithubSender(payload).Type,
+				githubSenderField(payload, "login"),
+				githubSenderField(payload, "type"),
 				targetType, targetID,
 				delivery, event)
 		}
@@ -267,14 +280,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
-		if len(items) > 1 && contracts.GithubCommentEvent(event) {
+		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
-		}
-		if options.mergeState != nil {
-			if err := options.mergeState.Observe(answer, event, payload); err != nil {
-				failures.deliveryFailed(w, delivery, "github merge state record", err)
-				return
-			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -352,113 +359,47 @@ func githubLogBodyField(value string) string {
 	return value
 }
 
-// githubIdentityValue is one field the delivery identity line reads: a non-empty JSON string as it
-// is, a JSON number that is a whole number from 0 to 2^53-1 in decimal digits, and "" for any
-// other value, which names nothing.
-type githubIdentityValue string
-
-// UnmarshalJSON reads one JSON value of any type, and refuses none.
-func (v *githubIdentityValue) UnmarshalJSON(raw []byte) error {
-	*v = ""
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		*v = githubIdentityValue(text)
-		return nil
+func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
+	var value any = body
+	for _, key := range path {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		value = m[key]
 	}
-	var number float64
-	if json.Unmarshal(raw, &number) == nil && number >= 0 && number <= 1<<53-1 && number == math.Trunc(number) {
-		*v = githubIdentityValue(strconv.FormatFloat(number, 'f', -1, 64))
+	switch value := value.(type) {
+	case string:
+		return value, value != ""
+	case float64:
+		if value < 0 || value > 1<<53-1 || value != math.Trunc(value) {
+			return "", false
+		}
+		return strconv.FormatFloat(value, 'f', -1, 64), true
 	}
-	return nil
+	return "", false
 }
 
-// githubIdentityObject is the fields the identity line reads of one object of a delivery: a pull
-// request, an issue, a comment, a review, a check run or suite, a merge group, a workflow run or
-// job, a workflow job's deployment, a repository or an installation.
-type githubIdentityObject struct {
-	ID          githubIdentityValue `json:"id"`
-	Number      githubIdentityValue `json:"number"`
-	UpdatedAt   githubIdentityValue `json:"updated_at"`
-	HeadSHA     githubIdentityValue `json:"head_sha"`
-	Status      githubIdentityValue `json:"status"`
-	Conclusion  githubIdentityValue `json:"conclusion"`
-	State       githubIdentityValue `json:"state"`
-	SubmittedAt githubIdentityValue `json:"submitted_at"`
-	CommitID    githubIdentityValue `json:"commit_id"`
-	FullName    githubIdentityValue `json:"full_name"`
-	Head        struct {
-		SHA githubIdentityValue `json:"sha"`
-	} `json:"head"`
-}
-
-// githubIdentity is the fields of a delivery that its identity line reads (githubDeliveryIdentity,
-// githubDeliveryContext), of every event it names. A field of another JSON type than its own names
-// nothing, as an object left out does.
-type githubIdentity struct {
-	ID            githubIdentityValue  `json:"id"`
-	SHA           githubIdentityValue  `json:"sha"`
-	Context       githubIdentityValue  `json:"context"`
-	State         githubIdentityValue  `json:"state"`
-	Ref           githubIdentityValue  `json:"ref"`
-	After         githubIdentityValue  `json:"after"`
-	ParentIssueID githubIdentityValue  `json:"parent_issue_id"`
-	SubIssueID    githubIdentityValue  `json:"sub_issue_id"`
-	PullRequest   githubIdentityObject `json:"pull_request"`
-	Issue         githubIdentityObject `json:"issue"`
-	Comment       githubIdentityObject `json:"comment"`
-	Review        githubIdentityObject `json:"review"`
-	CheckRun      githubIdentityObject `json:"check_run"`
-	CheckSuite    githubIdentityObject `json:"check_suite"`
-	MergeGroup    githubIdentityObject `json:"merge_group"`
-	WorkflowRun   githubIdentityObject `json:"workflow_run"`
-	WorkflowJob   githubIdentityObject `json:"workflow_job"`
-	Deployment    githubIdentityObject `json:"deployment"`
-	Repository    githubIdentityObject `json:"repository"`
-	Installation  githubIdentityObject `json:"installation"`
-}
-
-// decodeGithubIdentity is the identity fields of raw, a body the route already decoded as JSON.
-// A field of the wrong type is left empty and the rest decoded, so the error is not read.
-func decodeGithubIdentity(raw []byte) *githubIdentity {
-	identity := &githubIdentity{}
-	_ = json.Unmarshal(raw, identity)
-	return identity
-}
-
-// object is the identity object of event, for the events whose body names one under the event's
-// own key.
-func (i *githubIdentity) object(event string) githubIdentityObject {
-	switch event {
-	case "check_run":
-		return i.CheckRun
-	case "check_suite":
-		return i.CheckSuite
-	case "merge_group":
-		return i.MergeGroup
-	case "workflow_run":
-		return i.WorkflowRun
-	case "workflow_job":
-		return i.WorkflowJob
+func githubDeliveryContext(event string, body map[string]any) (head, parent string) {
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
 	}
-	return githubIdentityObject{}
-}
-
-func githubDeliveryContext(event string, body *githubIdentity) (head, parent string) {
 	switch event {
 	case "pull_request":
-		head = string(body.PullRequest.Head.SHA)
+		head = get("pull_request", "head", "sha")
 	case "pull_request_review":
-		head, parent = string(body.Review.CommitID), string(body.PullRequest.Number)
+		head, parent = get("review", "commit_id"), get("pull_request", "number")
 	case "pull_request_review_comment":
-		head, parent = string(body.Comment.CommitID), string(body.PullRequest.Number)
+		head, parent = get("comment", "commit_id"), get("pull_request", "number")
 	case "issue_comment":
-		parent = string(body.Issue.Number)
+		parent = get("issue", "number")
 	case "check_run", "check_suite", "merge_group", "workflow_run", "workflow_job":
-		head = string(body.object(event).HeadSHA)
+		head = get(event, "head_sha")
 	case "status":
-		head = string(body.SHA)
+		head = get("sha")
 	case "push":
-		head = string(body.After)
+		head = get("after")
 		if head == "0000000000000000000000000000000000000000" {
 			head = ""
 		}
@@ -466,59 +407,60 @@ func githubDeliveryContext(event string, body *githubIdentity) (head, parent str
 	return head, parent
 }
 
-func githubDeliveryIdentity(event string, body *githubIdentity, raw []byte) (object, change, digest, members string) {
-	join := func(parts ...githubIdentityValue) string {
-		joined := make([]string, len(parts))
-		for i, part := range parts {
+func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest, members string) {
+	get := func(path ...string) string {
+		value, _ := githubIdentityValue(body, path...)
+		return value
+	}
+	join := func(parts ...string) string {
+		for _, part := range parts {
 			if part == "" {
 				return ""
 			}
-			joined[i] = string(part)
 		}
-		return strings.Join(joined, ":")
+		return strings.Join(parts, ":")
 	}
 	switch event {
 	case "pull_request":
-		object, change = string(body.PullRequest.Number), string(body.PullRequest.UpdatedAt)
+		object, change = get("pull_request", "number"), get("pull_request", "updated_at")
 	case "issues":
-		object, change = string(body.Issue.Number), string(body.Issue.UpdatedAt)
+		object, change = get("issue", "number"), get("issue", "updated_at")
 	case "issue_comment", "pull_request_review_comment":
-		object, change = string(body.Comment.ID), string(body.Comment.UpdatedAt)
+		object, change = get("comment", "id"), get("comment", "updated_at")
 	case "pull_request_review":
-		object = string(body.Review.ID)
-		change = join(body.Review.State, body.Review.SubmittedAt)
+		object = get("review", "id")
+		change = join(get("review", "state"), get("review", "submitted_at"))
 	case "check_run", "check_suite":
-		checked := body.object(event)
-		object = string(checked.ID)
-		if checked.Status != "" {
-			change = string(checked.Status) + ":" + string(checked.Conclusion)
+		object = get(event, "id")
+		if status := get(event, "status"); status != "" {
+			change = status + ":" + get(event, "conclusion")
 		}
 	case "workflow_job":
 		// GitHub can deliver a job that targets an environment queued twice, before and after its
 		// waiting delivery, with bodies that differ only in the deployment's updated_at.
-		object = string(body.WorkflowJob.ID)
-		if body.WorkflowJob.Status != "" {
-			change = string(body.WorkflowJob.Status) + ":" + string(body.WorkflowJob.Conclusion)
-			if body.Deployment.UpdatedAt != "" {
-				change += ":" + string(body.Deployment.UpdatedAt)
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
 			}
 		}
 	case "merge_group":
-		object = string(body.MergeGroup.HeadSHA)
+		object = get("merge_group", "head_sha")
 		change = object
 	case "push":
-		object, change = string(body.Ref), string(body.After)
+		object, change = get("ref"), get("after")
 	case "workflow_run":
-		object, change = string(body.WorkflowRun.ID), string(body.WorkflowRun.UpdatedAt)
+		object, change = get("workflow_run", "id"), get("workflow_run", "updated_at")
 	case "sub_issues":
-		object, change = string(body.ParentIssueID), string(body.SubIssueID)
+		object, change = get("parent_issue_id"), get("sub_issue_id")
 	case "status":
-		object = string(body.ID)
-		change = join(body.SHA, body.Context, body.State)
+		object = get("id")
+		change = join(get("sha"), get("context"), get("state"))
 	case "repository":
-		object, change = string(body.Repository.ID), string(body.Repository.UpdatedAt)
+		object, change = get("repository", "id"), get("repository", "updated_at")
 	case "installation":
-		object, change = string(body.Installation.ID), string(body.Installation.UpdatedAt)
+		object, change = get("installation", "id"), get("installation", "updated_at")
 	}
 	digest, members = githubPayloadDigest(raw)
 	return object, change, digest, members

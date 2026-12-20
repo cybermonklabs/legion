@@ -13,7 +13,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -28,7 +27,7 @@ func decodePayload(t *testing.T, raw string) map[string]string {
 
 func TestGithubEnvelope(t *testing.T) {
 	t.Parallel()
-	item := githubTestEnvelope(githubTestInput{
+	item := GithubEnvelope(GithubEnvelopeInput{
 		Event:    "pull_request",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -64,7 +63,7 @@ func TestGithubEnvelope(t *testing.T) {
 
 func TestSlackEnvelope(t *testing.T) {
 	t.Parallel()
-	item := slackTestEnvelope(slackTestInput{
+	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
 		Body: map[string]any{
@@ -120,7 +119,7 @@ func TestContainsMention(t *testing.T) {
 
 func TestGithubEnvelopesNoMention(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -151,7 +150,7 @@ func TestGithubEnvelopesNoMention(t *testing.T) {
 
 func TestGithubEnvelopesWithMention(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -191,7 +190,7 @@ func TestGithubEnvelopesWithMention(t *testing.T) {
 
 func TestGithubEnvelopesReview(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -223,7 +222,7 @@ func TestGithubEnvelopesReview(t *testing.T) {
 
 func TestGithubEnvelopesEmptyReview(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -252,7 +251,7 @@ func TestGithubEnvelopesEmptyReview(t *testing.T) {
 
 func TestGithubEnvelopesIssueCommentEditedDoesNotCreateMentionEnvelope(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -287,7 +286,7 @@ func TestGithubEnvelopesIssueCommentEditedDoesNotCreateMentionEnvelope(t *testin
 
 func TestGithubEnvelopesReviewRequiresSubmittedActionForMentionFanout(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -321,9 +320,22 @@ func TestGithubEnvelopesReviewRequiresSubmittedActionForMentionFanout(t *testing
 	}
 }
 
+func TestGithubIsBotSender(t *testing.T) {
+	t.Parallel()
+	if !GithubIsBotSender(map[string]any{"sender": map[string]any{"type": "Bot"}}) {
+		t.Fatal("expected bot sender to be true")
+	}
+	if GithubIsBotSender(map[string]any{"sender": map[string]any{"type": "User"}}) {
+		t.Fatal("expected user sender to be false")
+	}
+	if GithubIsBotSender(map[string]any{}) {
+		t.Fatal("expected missing sender to be false")
+	}
+}
+
 func TestGithubEnvelopesPRNumber(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -356,7 +368,7 @@ func TestGithubEnvelopesPRNumber(t *testing.T) {
 
 func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -390,9 +402,120 @@ func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
 	}
 }
 
+// GitHub delivers a sub_issues event to each issue's repository: a sub_issue_* action to the
+// parent's, naming the child's repository in sub_issue_repo, and a parent_issue_* action to the
+// child's, naming the parent's in parent_issue_repo. Each delivery is published on the topic of the
+// issue in the webhook's own repository, the parent for a sub_issue_* action and the child for a
+// parent_issue_* one, so a number on a topic is always that repository's issue. The payload names
+// both issues and the repository each is in: the webhook's own when GitHub names no other.
+func TestASubIssuesDeliveryIsPublishedOnItsOwnRepositorysIssue(t *testing.T) {
+	t.Parallel()
+	repository := map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}}
+	other := map[string]any{"name": "other-repo", "full_name": "example-org/other-repo", "owner": map[string]any{"login": "example-org"}}
+	issues := map[string]any{"parent_issue": map[string]any{"number": float64(41)}, "sub_issue": map[string]any{"number": float64(7)}}
+	body := func(fields map[string]any) map[string]any {
+		out := map[string]any{"repository": repository}
+		maps.Copy(out, issues)
+		maps.Copy(out, fields)
+		return out
+	}
+	for _, tc := range []struct {
+		name                  string
+		body                  map[string]any
+		wantNumber            string
+		wantParent, wantChild string
+	}{
+		{
+			name:       "a sub-issue in another repository added to this repository's issue",
+			body:       body(map[string]any{"action": "sub_issue_added", "sub_issue_repo": other}),
+			wantNumber: "41", wantParent: "example-org/example-repo", wantChild: "example-org/other-repo",
+		},
+		{
+			name:       "this repository's issue given a parent in another repository",
+			body:       body(map[string]any{"action": "parent_issue_added", "parent_issue_repo": other}),
+			wantNumber: "7", wantParent: "example-org/other-repo", wantChild: "example-org/example-repo",
+		},
+		{
+			name:       "a sub-issue of this repository added to an issue of this repository",
+			body:       body(map[string]any{"action": "sub_issue_added"}),
+			wantNumber: "41", wantParent: "example-org/example-repo", wantChild: "example-org/example-repo",
+		},
+		{
+			name:       "this repository's issue taken from its parent in this repository",
+			body:       body(map[string]any{"action": "parent_issue_removed"}),
+			wantNumber: "7", wantParent: "example-org/example-repo", wantChild: "example-org/example-repo",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := GithubEnvelopes(GithubEnvelopeInput{Event: "sub_issues", Delivery: "d", EventID: "e", TraceID: "t", Body: tc.body}, "@legion")
+			if len(items) != 1 {
+				t.Fatalf("published %d envelopes, want 1", len(items))
+			}
+			if want := "notifications.github.example-org.example-repo.issue." + tc.wantNumber + ".sub_issue"; items[0].Topic != want {
+				t.Fatalf("topic = %q, want %q", items[0].Topic, want)
+			}
+			payload := decodePayload(t, items[0].Payload)
+			want := map[string]string{
+				"number": tc.wantNumber, "parent_number": "41", "sub_issue_number": "7",
+				"parent_repo": tc.wantParent, "sub_issue_repo": tc.wantChild,
+			}
+			for key, value := range want {
+				if payload[key] != value {
+					t.Errorf("payload %s = %q, want %q", key, payload[key], value)
+				}
+			}
+		})
+	}
+}
+
+func TestGithubEnvelopesSubIssuesTopic(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		action     string
+		senderType string
+	}{
+		{name: "sub_issue_added from user", action: "sub_issue_added", senderType: "User"},
+		{name: "sub_issue_removed from user", action: "sub_issue_removed", senderType: "User"},
+		{name: "sub_issue_added from bot", action: "sub_issue_added", senderType: "Bot"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := GithubEnvelopes(GithubEnvelopeInput{
+				Event:    "sub_issues",
+				Delivery: "d1",
+				EventID:  "e1",
+				TraceID:  "t1",
+				Body: map[string]any{
+					"action":       tt.action,
+					"parent_issue": map[string]any{"number": 42},
+					"sub_issue":    map[string]any{"number": 99},
+					"repository": map[string]any{
+						"name": "example-repo",
+						"owner": map[string]any{
+							"login": "example-org",
+						},
+					},
+					"sender": map[string]any{"login": "someone", "type": tt.senderType},
+				},
+			}, "@legion")
+			if len(items) != 1 {
+				t.Fatalf("expected 1 envelope, got %d", len(items))
+			}
+			if items[0].Topic != "notifications.github.example-org.example-repo.issue.42.sub_issue" {
+				t.Fatalf("unexpected topic: %s", items[0].Topic)
+			}
+			wantSummary := "sub issue " + tt.action + ": example-org/example-repo#42"
+			if items[0].PayloadSummary != wantSummary {
+				t.Fatalf("summary = %q, want %q", items[0].PayloadSummary, wantSummary)
+			}
+		})
+	}
+}
+
 func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -439,7 +562,7 @@ func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 
 func TestSlackEnvelopesThread(t *testing.T) {
 	t.Parallel()
-	items := slackTestEnvelopes(slackTestInput{
+	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
 		Body: map[string]any{
@@ -475,7 +598,7 @@ func TestSlackEnvelopesThread(t *testing.T) {
 
 func TestSlackEnvelopesThreadMention(t *testing.T) {
 	t.Parallel()
-	items := slackTestEnvelopes(slackTestInput{
+	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
 		Body: map[string]any{
@@ -506,7 +629,7 @@ func TestSlackEnvelopesThreadMention(t *testing.T) {
 
 func TestSlackEnvelopesNoThread(t *testing.T) {
 	t.Parallel()
-	items := slackTestEnvelopes(slackTestInput{
+	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
 		Body: map[string]any{
@@ -532,7 +655,7 @@ func TestSlackEnvelopesNoThread(t *testing.T) {
 
 func TestSlackEnvelopeDefaultsUnknownTeamAndChannel(t *testing.T) {
 	t.Parallel()
-	item := slackTestEnvelope(slackTestInput{
+	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
 		Body: map[string]any{
@@ -645,9 +768,19 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
 	}
-	for _, declaration := range mapperRegistry {
-		for _, kind := range declaration.Kinds {
-			topics = append(topics, prefix+kind)
+	var events []string
+	for event := range githubEventKinds {
+		events = append(events, event)
+	}
+	for event := range githubEventParents {
+		events = append(events, event)
+	}
+	for _, event := range events {
+		topics = append(topics, prefix+githubEventKinds[event])
+		for _, body := range []map[string]any{{}, {"issue": map[string]any{"pull_request": map[string]any{}}}} {
+			if parent := githubParentKind(event, body); parent != "" {
+				topics = append(topics, prefix+parent)
+			}
 		}
 	}
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -680,7 +813,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 // CI is complete.
 func TestGithubEnvelopesCheckRunNotPublished(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "check_run",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -711,7 +844,7 @@ func TestGithubEnvelopesCheckRunNotPublished(t *testing.T) {
 
 func TestGithubEnvelopesCheckSuiteNotPublished(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "check_suite",
 		Delivery: "d2",
 		EventID:  "e2",
@@ -769,7 +902,7 @@ func actionsJob(change func(body, checkRun map[string]any)) map[string]any {
 }
 
 func checkRunEnvelopes(body map[string]any) []Envelope {
-	return githubTestEnvelopes(githubTestInput{Event: "check_run", Delivery: "d-job", EventID: "e-job", TraceID: "t-job", Body: body}, "@legion")
+	return GithubEnvelopes(GithubEnvelopeInput{Event: "check_run", Delivery: "d-job", EventID: "e-job", TraceID: "t-job", Body: body}, "@legion")
 }
 
 // A finished Actions job of a run on the default branch with no pull request is published as
@@ -978,7 +1111,7 @@ func TestGithubCIObservations(t *testing.T) {
 	}
 
 	t.Run("check_run one PR", func(t *testing.T) {
-		obs := githubTestObservations("check_run", checkRunBody([]any{map[string]any{"number": 42}}), "")
+		obs := GithubCIObservations("check_run", checkRunBody([]any{map[string]any{"number": 42}}), "")
 		if len(obs) != 1 {
 			t.Fatalf("expected 1 observation, got %d", len(obs))
 		}
@@ -992,7 +1125,7 @@ func TestGithubCIObservations(t *testing.T) {
 	})
 
 	t.Run("check_run multiple PRs fan out", func(t *testing.T) {
-		obs := githubTestObservations("check_run", checkRunBody([]any{
+		obs := GithubCIObservations("check_run", checkRunBody([]any{
 			map[string]any{"number": 42},
 			map[string]any{"number": 43},
 		}), "")
@@ -1006,7 +1139,7 @@ func TestGithubCIObservations(t *testing.T) {
 	})
 
 	t.Run("check_run no PR yields nothing", func(t *testing.T) {
-		if obs := githubTestObservations("check_run", checkRunBody([]any{}), ""); len(obs) != 0 {
+		if obs := GithubCIObservations("check_run", checkRunBody([]any{}), ""); len(obs) != 0 {
 			t.Fatalf("expected no observations for un-PR'd check_run, got %d", len(obs))
 		}
 	})
@@ -1023,7 +1156,7 @@ func TestGithubCIObservations(t *testing.T) {
 	}
 
 	t.Run("check_run with no PR on a pull head ref is attributed by it", func(t *testing.T) {
-		obs := githubTestObservations("check_run", suiteBody(map[string]any{
+		obs := GithubCIObservations("check_run", suiteBody(map[string]any{
 			"id":          float64(900),
 			"head_branch": "refs/pull/42/head",
 		}), "")
@@ -1052,14 +1185,14 @@ func TestGithubCIObservations(t *testing.T) {
 	} {
 		t.Run("check_run with no PR on "+head.name+" yields nothing", func(t *testing.T) {
 			body := suiteBody(map[string]any{"id": float64(900), "head_branch": head.branch})
-			if obs := githubTestObservations("check_run", body, ""); len(obs) != 0 {
+			if obs := GithubCIObservations("check_run", body, ""); len(obs) != 0 {
 				t.Fatalf("head branch %q yielded %+v", head.branch, obs)
 			}
 		})
 	}
 
 	t.Run("check_run with no PR and no check_suite yields nothing", func(t *testing.T) {
-		if obs := githubTestObservations("check_run", suiteBody(nil), ""); len(obs) != 0 {
+		if obs := GithubCIObservations("check_run", suiteBody(nil), ""); len(obs) != 0 {
 			t.Fatalf("a run carrying no check suite yielded %+v", obs)
 		}
 	})
@@ -1083,7 +1216,7 @@ func TestGithubCIObservations(t *testing.T) {
 				"pull_requests": []any{},
 			},
 		}
-		obs := githubTestObservations("check_suite", body, "")
+		obs := GithubCIObservations("check_suite", body, "")
 		if len(obs) != 1 {
 			t.Fatalf("expected 1 observation, got %d", len(obs))
 		}
@@ -1133,7 +1266,7 @@ func TestGithubCIObservations(t *testing.T) {
 	}
 	for _, app := range []float64{900, 901} {
 		t.Run(fmt.Sprintf("a completed suite of App %.0f maps to nothing", app), func(t *testing.T) {
-			if obs := githubTestObservations("check_suite", suite(map[string]any{"id": app}), ""); len(obs) != 0 {
+			if obs := GithubCIObservations("check_suite", suite(map[string]any{"id": app}), ""); len(obs) != 0 {
 				t.Fatalf("App %.0f's completed suite mapped to %+v, want nothing", app, obs)
 			}
 		})
@@ -1151,7 +1284,7 @@ func TestGithubCIObservations(t *testing.T) {
 				Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef", AppID: tc.appID,
 				SuiteID: "901", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z",
 			}
-			if obs := githubTestObservations("check_suite", suite(tc.app), ""); len(obs) != 1 || obs[0] != want {
+			if obs := GithubCIObservations("check_suite", suite(tc.app), ""); len(obs) != 1 || obs[0] != want {
 				t.Fatalf("observations = %+v, want only %+v", obs, want)
 			}
 		})
@@ -1161,7 +1294,7 @@ func TestGithubCIObservations(t *testing.T) {
 		run := body["check_run"].(map[string]any)
 		run["name"] = "merge-window"
 		run["app"] = map[string]any{"id": float64(900)}
-		obs := githubTestObservations("check_run", body, "")
+		obs := GithubCIObservations("check_run", body, "")
 		if len(obs) != 1 || obs[0].CheckName != "merge-window" || obs[0].AppID != "900" || obs[0].CheckRunID != 987654321 {
 			t.Fatalf("observations = %+v, want the merge-window run of App 900", obs)
 		}
@@ -1170,7 +1303,7 @@ func TestGithubCIObservations(t *testing.T) {
 	t.Run("check_run missing head_sha yields nothing", func(t *testing.T) {
 		body := checkRunBody([]any{map[string]any{"number": 42}})
 		delete(body["check_run"].(map[string]any), "head_sha")
-		if obs := githubTestObservations("check_run", body, ""); len(obs) != 0 {
+		if obs := GithubCIObservations("check_run", body, ""); len(obs) != 0 {
 			t.Fatalf("expected no observations without head_sha, got %d", len(obs))
 		}
 	})
@@ -1192,7 +1325,7 @@ func TestGithubCIObservationsSkipMalformedPRNumbers(t *testing.T) {
 				"pull_requests": []any{map[string]any{"number": number}},
 			},
 		}
-		if observations := githubTestObservations("check_run", body, ""); len(observations) != 0 {
+		if observations := GithubCIObservations("check_run", body, ""); len(observations) != 0 {
 			t.Fatalf("PR number %v yielded observations: %+v", number, observations)
 		}
 	}
@@ -1212,7 +1345,7 @@ func TestGithubCIObservationsSkipMalformedCheckRunIDs(t *testing.T) {
 				"pull_requests": []any{map[string]any{"number": 42}},
 			},
 		}
-		if observations := githubTestObservations("check_run", body, ""); len(observations) != 0 {
+		if observations := GithubCIObservations("check_run", body, ""); len(observations) != 0 {
 			t.Fatalf("check run ID %v yielded observations: %+v", checkRunID, observations)
 		}
 	}
@@ -1235,7 +1368,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		"app":          map[string]any{"id": float64(12345)},
 		"check_suite":  map[string]any{"id": float64(900)},
 	}
-	obs, ok := githubTestObservation("check_run", object, "sjawhar", "legion", "42")
+	obs, ok := GithubCIObservation("check_run", object, "sjawhar", "legion", "42")
 	if !ok {
 		t.Fatalf("a listed check run mapped to nothing")
 	}
@@ -1282,7 +1415,7 @@ func TestGithubCIObservationSaysWhetherASuiteListsNoPullRequest(t *testing.T) {
 		{"a same-repository suite listing its pull request", suite([]any{map[string]any{"number": float64(4209)}}, true), false},
 		{"a suite object with no pull_requests list", suite(nil, false), false},
 	} {
-		obs, ok := githubTestObservation("check_suite", c.object, "cybermonklabs", "legion", "4209")
+		obs, ok := GithubCIObservation("check_suite", c.object, "cybermonklabs", "legion", "4209")
 		if !ok || obs.SuiteListsNoPullRequest != c.want {
 			t.Errorf("%s: observation %+v (mapped %t), want SuiteListsNoPullRequest %t", c.name, obs, ok, c.want)
 		}
@@ -1314,11 +1447,11 @@ func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 		},
 		"check_run": run,
 	}
-	fanned := githubTestObservations("check_run", body, "")
+	fanned := GithubCIObservations("check_run", body, "")
 	if len(fanned) != 1 {
 		t.Fatalf("expected 1 observation, got %d", len(fanned))
 	}
-	mapped, ok := githubTestObservation("check_run", run, "sjawhar", "legion", "42")
+	mapped, ok := GithubCIObservation("check_run", run, "sjawhar", "legion", "42")
 	if !ok || mapped != fanned[0] {
 		t.Fatalf("mapped = %+v (ok=%v), webhook fan-out = %+v", mapped, ok, fanned[0])
 	}
@@ -1410,7 +1543,7 @@ func TestWhatsappSourceValidation(t *testing.T) {
 
 func TestSlackEnvelopeHandlesNonObjectEvent(t *testing.T) {
 	t.Parallel()
-	item := slackTestEnvelope(slackTestInput{
+	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e-malformed",
 		TraceID: "t-malformed",
 		Body: map[string]any{
@@ -1429,7 +1562,7 @@ func TestSlackEnvelopeHandlesNonObjectEvent(t *testing.T) {
 
 func TestGithubEnvelopesPushToBranch(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-1",
 		EventID:  "e1",
@@ -1453,7 +1586,7 @@ func TestGithubEnvelopesPushToBranch(t *testing.T) {
 
 func TestGithubEnvelopesPushToTag(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-2",
 		EventID:  "e1",
@@ -1477,7 +1610,7 @@ func TestGithubEnvelopesPushToTag(t *testing.T) {
 
 func TestGithubEnvelopesPushToDottedBranch(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-3",
 		EventID:  "e1",
@@ -1501,7 +1634,7 @@ func TestGithubEnvelopesPushToDottedBranch(t *testing.T) {
 
 func TestGithubEnvelopesPushToSlashedBranch(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-4",
 		EventID:  "e1",
@@ -1525,7 +1658,7 @@ func TestGithubEnvelopesPushToSlashedBranch(t *testing.T) {
 
 func TestGithubEnvelopesPushToNonHeadsTagsRefDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-5",
 		EventID:  "e1",
@@ -1546,7 +1679,7 @@ func TestGithubEnvelopesPushToNonHeadsTagsRefDropsEnvelope(t *testing.T) {
 
 func TestGithubEnvelopesWorkflowRunInProgress(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-1",
 		EventID:  "e1",
@@ -1581,7 +1714,7 @@ func TestGithubEnvelopesWorkflowRunInProgress(t *testing.T) {
 
 func TestGithubEnvelopesWorkflowRunCompleted(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-2",
 		EventID:  "e1",
@@ -1628,7 +1761,7 @@ func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 	// float64, and fmt.Sprintf("%v", ...) renders those in scientific notation
 	// (e.g. "2.5964358269e+10"). The payload must carry the integer form so
 	// downstream consumers can parse it as an ID.
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-bigid",
 		EventID:  "e1",
@@ -1665,7 +1798,7 @@ func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 
 func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	items := githubTestEnvelopes(githubTestInput{
+	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-3",
 		EventID:  "e1",
@@ -1688,11 +1821,16 @@ func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
 	}
 }
 
-// githubFixture is a deterministic consumer scenario built from a recorded payload. Each call
-// reads its capture afresh, so the test may mutate its own body.
+// githubFixture is a GitHub webhook body captured from GitHub (scripts/fixtures/github/<name>.json:
+// the run of `gh api repos/<owner>/<repo>/actions/runs/<id>` and the repository of
+// `gh api repos/<owner>/<repo>`, cut to the fields the normalizer reads), decoded as the listener
+// decodes a delivery. Each call reads the file again, so a test may change the body it is given.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
-	raw := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), name)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
 	body := map[string]any{}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture %s: %v", name, err)
@@ -1703,7 +1841,7 @@ func githubFixture(t *testing.T, name string) map[string]any {
 // workflowRunEnvelopes is what the listener publishes for a workflow_run webhook body, in the order
 // it publishes them.
 func workflowRunEnvelopes(body map[string]any) []Envelope {
-	return githubTestEnvelopes(githubTestInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
+	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 }
 
 func envelopeTopics(items []Envelope) []string {
@@ -1980,7 +2118,7 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 func TestGithubPayloadCapsBodyRunes(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("🔥", 3000)
-	payload := decodePayload(t, githubTestEnvelope(githubTestInput{
+	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
 		EventID:  "e1",
@@ -2079,7 +2217,7 @@ func TestGithubPayloadAllEventTypes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := githubTestEnvelope(githubTestInput{
+			env := GithubEnvelope(GithubEnvelopeInput{
 				Event:    tt.event,
 				Delivery: "d1",
 				EventID:  "e1",
@@ -2119,8 +2257,8 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 	t.Parallel()
 	for _, event := range githubEventsNotNormalized {
 		t.Run(event, func(t *testing.T) {
-			if len(githubMappers[event]) > 0 {
-				t.Fatalf("%s is declared as a normalized event and does not belong in this list", event)
+			if _, named := githubEventKinds[event]; named {
+				t.Fatalf("%s is named in githubEventKinds, so it is normalized and does not belong in this list", event)
 			}
 			body := map[string]any{
 				"action":       "created",
@@ -2134,30 +2272,39 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 					"owner": map[string]any{"login": "example-org"},
 				},
 			}
-			items := githubTestEnvelopes(githubTestInput{Event: event, Delivery: "d", EventID: "e", TraceID: "t", Body: body}, "@legion")
+			items := GithubEnvelopes(GithubEnvelopeInput{Event: event, Delivery: "d", EventID: "e", TraceID: "t", Body: body}, "@legion")
 			if len(items) != 0 {
 				t.Fatalf("%s published %d envelopes, the first on %s with payload %q; want none", event, len(items), items[0].Topic, items[0].Payload)
 			}
 			// No topic either: no event is a comment, or any other kind, by default.
-			if topic := githubTestEnvelope(githubTestInput{Event: event, Body: body}).Topic; topic != "" {
+			if topic := githubTopic("example-org", "example-repo", event, body); topic != "" {
 				t.Fatalf("%s has topic %s, want none", event, topic)
 			}
 		})
 	}
 }
 
-// Even a declared mapper cannot publish an empty payload: the dispatcher refuses it.
+// GithubEnvelopes publishes no envelope with an empty payload, even for an event the topic table
+// names: an event given a kind and no case in githubPayload is published nowhere, rather than on
+// its topic with no payload, which every Legion daemon that hears the repository would terminate
+// as poison.
 func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
-	// Not parallel: this plants a mapper in the dispatch registry.
+	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
 	const event = "example_unnormalized_event"
-	githubMappers[event] = []mapperDecl{{Event: event, Actions: everyAction(),
-		Map: envelopeMapper(func(d githubDelivery) ([]Envelope, error) {
-			return []Envelope{{Topic: "notifications.github.example-org.example-repo.example"}}, nil
-		})}}
-	t.Cleanup(func() { delete(githubMappers, event) })
-	body := &GithubEventFields{}
-	if items := GithubEnvelopes(GithubEnvelopeInput{Event: event, Body: body}, "@legion"); len(items) != 0 {
-		t.Fatalf("published %d envelopes, want none with an empty payload", len(items))
+	githubEventKinds[event] = "example"
+	t.Cleanup(func() { delete(githubEventKinds, event) })
+	body := map[string]any{
+		"action": "created",
+		"repository": map[string]any{
+			"name": "example-repo", "full_name": "example-org/example-repo",
+			"owner": map[string]any{"login": "example-org"},
+		},
+	}
+	if topic := githubTopic("example-org", "example-repo", event, body); topic == "" {
+		t.Fatal("the named event has no topic, so this test would not reach the payload check")
+	}
+	if items := GithubEnvelopes(GithubEnvelopeInput{Event: event, Delivery: "d", EventID: "e", TraceID: "t", Body: body}, "@legion"); len(items) != 0 {
+		t.Fatalf("published %d envelopes, the first on %s with payload %q; want none", len(items), items[0].Topic, items[0].Payload)
 	}
 }
 
@@ -2169,7 +2316,18 @@ func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
 // published again with a body past every cap, with bytes that are not UTF-8, edited and deleted.
 func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 	t.Parallel()
-	fixture := func(name string) map[string]any { t.Helper(); return githubFixture(t, name) }
+	fixture := func(name string) map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
+		if err != nil {
+			t.Fatalf("read fixture: %v", err)
+		}
+		body := map[string]any{}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("decode fixture %s: %v", name, err)
+		}
+		return body
+	}
 	withBody := func(name, object, text string) map[string]any {
 		body := fixture(name)
 		mapValue(body[object])["body"] = text
@@ -2208,6 +2366,7 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 	}{
 		{name: "pull_request", event: "pull_request", body: fixture("pull-request-opened")},
 		{name: "issues", event: "issues", body: issue},
+		{name: "sub_issues", event: "sub_issues", body: fixture("sub-issues-added")},
 		{name: "push", event: "push", body: fixture("push")},
 		{name: "check_run of a finished Actions job", event: "check_run", body: fixture("check-run-actions-job-without-pr")},
 		{name: "check_suite", event: "check_suite", body: fixture("check-suite-first"), none: true},
@@ -2251,7 +2410,7 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 	for _, tc := range cases {
 		published[tc.event] = true
 		t.Run(tc.name, func(t *testing.T) {
-			items := githubTestEnvelopes(githubTestInput{Event: tc.event, Delivery: "d", EventID: "e", TraceID: "t", Body: tc.body}, "@legion")
+			items := GithubEnvelopes(GithubEnvelopeInput{Event: tc.event, Delivery: "d", EventID: "e", TraceID: "t", Body: tc.body}, "@legion")
 			if tc.none {
 				if len(items) != 0 {
 					t.Fatalf("published %d envelopes, want none", len(items))
@@ -2285,9 +2444,9 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			}
 		})
 	}
-	for event := range githubMappers {
+	for event := range githubEventKinds {
 		if !published[event] {
-			t.Errorf("no case publishes %s, which the mapper registry names", event)
+			t.Errorf("no case publishes %s, which githubEventKinds names", event)
 		}
 	}
 }
@@ -2620,7 +2779,6 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 		},
 		{
-			// GitHub writes changes.body, the body before the edit, only when the edit changed it.
 			name:  "edited comment signals body change without resending it",
 			event: "issue_comment",
 			body: map[string]any{
@@ -2628,49 +2786,8 @@ func TestGithubPayloadFields(t *testing.T) {
 				"repository": map[string]any{"full_name": "example-org/example-repo"},
 				"issue":      map[string]any{"number": 26},
 				"comment":    map[string]any{"body": "Do not resend this", "user": map[string]any{"login": "commenter"}},
-				"changes":    map[string]any{"body": map[string]any{"from": "The body before the edit"}},
 			},
 			want:    map[string]string{"body_changed": "true"},
-			omitted: []string{"body"},
-		},
-		{
-			name:  "edited comment whose body did not change says so",
-			event: "issue_comment",
-			body: map[string]any{
-				"action":     "edited",
-				"repository": map[string]any{"full_name": "example-org/example-repo"},
-				"issue":      map[string]any{"number": 26},
-				"comment":    map[string]any{"body": "Do not resend this", "user": map[string]any{"login": "commenter"}},
-				"changes":    map[string]any{},
-			},
-			want:    map[string]string{"body_changed": "false"},
-			omitted: []string{"body"},
-		},
-		{
-			// A changes.body whose from is empty is still a body the edit changed: an empty body
-			// that the edit filled.
-			name:  "edited review comment signals body change without resending it",
-			event: "pull_request_review_comment",
-			body: map[string]any{
-				"action":       "edited",
-				"repository":   map[string]any{"full_name": "example-org/example-repo"},
-				"pull_request": map[string]any{"number": 27, "head": map[string]any{"sha": "comment-head-sha"}},
-				"comment":      map[string]any{"body": "Use the helper", "path": "internal/contracts/normalize.go"},
-				"changes":      map[string]any{"body": map[string]any{"from": ""}},
-			},
-			want:    map[string]string{"body_changed": "true"},
-			omitted: []string{"body"},
-		},
-		{
-			name:  "edited review comment whose body did not change says so",
-			event: "pull_request_review_comment",
-			body: map[string]any{
-				"action":       "edited",
-				"repository":   map[string]any{"full_name": "example-org/example-repo"},
-				"pull_request": map[string]any{"number": 27, "head": map[string]any{"sha": "comment-head-sha"}},
-				"comment":      map[string]any{"body": "Use the helper", "path": "internal/contracts/normalize.go"},
-			},
-			want:    map[string]string{"body_changed": "false"},
 			omitted: []string{"body"},
 		},
 		{
@@ -2746,7 +2863,7 @@ func TestGithubPayloadFields(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload := decodePayload(t, githubTestEnvelope(githubTestInput{
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 				Event: tt.event, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: tt.body,
 			}).Payload)
 			for key, want := range tt.want {
@@ -2786,7 +2903,7 @@ func TestTheEnvelopeCarriesTheMergeTime(t *testing.T) {
 		}
 	}
 	envelope := func(body map[string]any) map[string]string {
-		return decodePayload(t, githubTestEnvelope(githubTestInput{
+		return decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 			Event: "pull_request", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
 		}).Payload)
 	}
@@ -2839,7 +2956,7 @@ func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
 			{"a title's own whitespace is kept", "  Fix the  listener\t", "  Fix the  listener\t"},
 		} {
 			t.Run(event+"/"+tc.name, func(t *testing.T) {
-				payload := decodePayload(t, githubTestEnvelope(githubTestInput{
+				payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 					Event: event, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body(tc.title),
 				}).Payload)
 				if got := payload["title"]; got != tc.want {
@@ -2891,12 +3008,15 @@ func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing
 		{"workflow-run-without-pr", "workflow_run"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			raw := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), fixture.name)
+			raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", fixture.name+".json"))
+			if err != nil {
+				t.Fatalf("read fixture: %v", err)
+			}
 			var body map[string]any
 			if err := json.Unmarshal(raw, &body); err != nil {
 				t.Fatalf("decode fixture: %v", err)
 			}
-			items := githubTestEnvelopes(githubTestInput{
+			items := GithubEnvelopes(GithubEnvelopeInput{
 				Event: fixture.event, Delivery: "delivery", EventID: "event", TraceID: "trace",
 				Body: inflate(body).(map[string]any),
 			}, "@legion")
@@ -2933,7 +3053,7 @@ func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		for key, value := range checkRun {
 			fields[key] = value
 		}
-		observations := githubTestObservations("check_run", map[string]any{
+		observations := GithubCIObservations("check_run", map[string]any{
 			"repository": map[string]any{"name": "widgets", "owner": map[string]any{"login": "acme"}},
 			"check_run":  fields,
 		}, "")
@@ -2993,7 +3113,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
 	} {
-		item := githubTestEnvelope(githubTestInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
+		item := GithubEnvelope(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 			"action":     "completed",
 			"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
 			"workflow_run": map[string]any{
@@ -3021,7 +3141,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	envelope := githubTestEnvelope(githubTestInput{
+	envelope := GithubEnvelope(GithubEnvelopeInput{
 		Event: "push", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
 	})
 	if want := "notifications.github.sjawhar.legion.push.branch.legion/LEGION-23"; envelope.Topic != want {
@@ -3056,7 +3176,7 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 		".github/workflows/CI-Results.yaml",
 		"tools/.github/workflows/ci-results-push.yaml",
 	} {
-		items := githubTestEnvelopes(githubTestInput{
+		items := GithubEnvelopes(GithubEnvelopeInput{
 			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
 			Body: map[string]any{
 				"action":     "completed",
@@ -3155,7 +3275,7 @@ func TestSlackSummary(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := slackTestEnvelope(slackTestInput{Body: tt.body, EventID: "event", TraceID: "trace"}).PayloadSummary
+			got := SlackEnvelope(SlackEnvelopeInput{Body: tt.body, EventID: "event", TraceID: "trace"}).PayloadSummary
 			if got != tt.want {
 				t.Fatalf("summary = %q, want %q", got, tt.want)
 			}
@@ -3252,7 +3372,7 @@ func TestSlackPayload(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload := decodePayload(t, slackTestEnvelope(slackTestInput{Body: tt.body, EventID: "event", TraceID: "trace"}).Payload)
+			payload := decodePayload(t, SlackEnvelope(SlackEnvelopeInput{Body: tt.body, EventID: "event", TraceID: "trace"}).Payload)
 			for key, want := range tt.want {
 				if got := payload[key]; got != want {
 					t.Fatalf("payload[%q] = %q, want %q", key, got, want)
@@ -3952,7 +4072,7 @@ func TestSlackDeliveredText(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			envelope := slackTestEnvelope(slackTestInput{Body: tt.body, EventID: "event", TraceID: "trace"})
+			envelope := SlackEnvelope(SlackEnvelopeInput{Body: tt.body, EventID: "event", TraceID: "trace"})
 			if envelope.PayloadSummary != tt.wantSummary {
 				t.Fatalf("summary = %q, want %q", envelope.PayloadSummary, tt.wantSummary)
 			}
@@ -4004,7 +4124,7 @@ func TestPayloadJSONOmitsEmptyFields(t *testing.T) {
 
 func TestGithubPayloadUsesRepositoryPartsFallback(t *testing.T) {
 	t.Parallel()
-	payload := decodePayload(t, githubTestEnvelope(githubTestInput{
+	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 		Event: "issues",
 		Body: map[string]any{
 			"action":     "opened",
@@ -4066,7 +4186,7 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 		if tc.reason != "" {
 			body["reason"] = tc.reason
 		}
-		envelopes := githubTestEnvelopes(githubTestInput{Event: "merge_group", Body: body}, "@legion")
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: body}, "@legion")
 		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.acme.widgets.merge_group" {
 			t.Fatalf("a merge group %s published %+v, want one envelope on notifications.github.acme.widgets.merge_group", action, envelopes)
 		}
@@ -4082,7 +4202,7 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 			t.Errorf("a merge group %s's reason = %q, want %q", action, reason, tc.reason)
 		}
 	}
-	if envelopes := githubTestEnvelopes(githubTestInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
+	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
 		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
 	}
 }
@@ -4098,7 +4218,7 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 	t.Parallel()
 	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
 		t.Helper()
-		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: testGithubEvent("pull_request", body)}, "@legion")
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: body}, "@legion")
 		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.example-org.example-repo.pr.42" {
 			t.Fatalf("a %v pull request published %+v, want one envelope on notifications.github.example-org.example-repo.pr.42", body["action"], envelopes)
 		}

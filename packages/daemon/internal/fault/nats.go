@@ -7,7 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/tlsalert"
 )
 
@@ -36,11 +35,6 @@ var natsPolicy = [...]ruleRow[error]{
 		busError("authorization_violation", Permanent, nats.ErrAuthorization),
 		{input: "tls_alert", class: Permanent, matches: tlsalert.In},
 		busError("no_servers", Transient, nats.ErrNoServers),
-		// Every daemon connection keeps no reconnect buffer (natsauth.Connect), so a request made
-		// while it is cut fails at once with ErrReconnectBufExceeded, and a read of the server's
-		// version made while it is cut answers ErrNotConnected at its deadline: both wait out.
-		busError("reconnect_buffer_exceeded", Transient, nats.ErrReconnectBufExceeded),
-		busError("server_version_not_connected", Transient, natsversion.ErrNotConnected),
 		{input: "network_operation", class: Transient, matches: func(err error) bool {
 			var opErr *net.OpError
 			return errors.As(err, &opErr)

@@ -2204,7 +2204,7 @@ test("an edit's body is refused before its precondition is checked, as Dispatch 
 });
 
 // Catches: a malformed precondition checked as a well-formed one, or taken. Dispatch's answer:
-// docs/edits.go ValidateEditPrecondition, which checkEditPrecondition runs first, refuses 400
+// docs/edits.go validateEditPrecondition, which checkEditPrecondition runs first, refuses 400
 // INVALID_PRECONDITION a precondition naming both or neither of document and blocks, a block with
 // no id or no token, and a block named twice.
 test("a malformed precondition is refused as Dispatch refuses it", async () => {

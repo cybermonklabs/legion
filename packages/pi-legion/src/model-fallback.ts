@@ -9,6 +9,7 @@ import {
   classifyProviderTurn,
   classifyTurnEnd,
   lastAssistantMessage,
+  type ProviderTurnOutcome,
 } from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
@@ -32,6 +33,12 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * already has, and its router chooses the route of the session's next run. The runner keeps no
  * clock and no deadline, writes nothing into the transcript, sets no model and makes no return (R4
  * of dispatch://LINUX-2309/spec).
+ *
+ * It records no OpenAI `cyber_policy` refusal (`recordable`). That refusal is about the content
+ * of the one request OpenAI refused, not about the route: Oh My Pi cools no route for it and keeps
+ * nothing of it past that request (`RefusalWalk`, `packages/ai/src/refusal-walk.ts` at the pinned
+ * tag), and a record would cool the route for every call of the process, the role's task
+ * subagents included.
  *
  * Every collaborator is a field of `ModelFallbackDeps`, the shape
  * `packages/pi-shared/src/phase-reminder.ts` has: this module imports nothing of Oh My Pi, so a
@@ -84,6 +91,13 @@ const KEPT_REFUSED_ROUTES = 16;
 const replyKey = (reply: AgentEndMessage): string =>
   `${reply.provider}/${reply.model}@${reply.timestamp}`;
 
+/** Whether this runner records a turn that ended so: a content filter, but OpenAI's
+ * `cyber_policy` refusal. A type guard, so a caller reads the filter's `category` after it. */
+const recordable = (
+  outcome: ProviderTurnOutcome
+): outcome is Extract<ProviderTurnOutcome, { kind: "content-filter" }> =>
+  outcome.kind === "content-filter" && outcome.category !== "cyber_policy";
+
 export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
   const runEnds = createRunEnds();
@@ -106,7 +120,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    */
   const settled = (event: AgentEndEvent, ctx: ModelFallbackContext): void => {
     const outcome = classifyTurnEnd(event);
-    if (outcome.kind !== "content-filter") return;
+    if (!recordable(outcome)) return;
     const reply = lastAssistantMessage(event);
     const key = reply === undefined ? undefined : replyKey(reply);
     const route = key === undefined ? undefined : refusedRoutes.get(key);
@@ -132,7 +146,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     runStarted: runEnds.started,
     replyFinalized: (reply, ctx) => {
       if (ctx.models?.recordFailure === undefined) return;
-      if (classifyProviderTurn(reply).kind !== "content-filter") return;
+      if (!recordable(classifyProviderTurn(reply))) return;
       const route = ctx.models.current();
       if (route === undefined) return;
       refusedRoutes.set(replyKey(reply), route);

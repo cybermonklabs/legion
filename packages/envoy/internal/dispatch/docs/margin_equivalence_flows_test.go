@@ -261,8 +261,7 @@ func (r *flowRun) accept() error {
 		return err
 	}
 	if err := r.operation("AcceptSuggestion", func() (any, error) {
-		_, err := r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, target.id, suggestedWording, flowActor)
-		return nil, err
+		return nil, r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, target.id, suggestedWording, flowActor)
 	}); err != nil {
 		return err
 	}
