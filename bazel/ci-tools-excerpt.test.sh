@@ -238,13 +238,15 @@ check "the control: the base manifest without an inserted line excerpts b" "$(is
 
 echo "case: row: what a named row may not hold, refused with its line"
 # refused_in_row <label> <offending line> <line>...: the lines inserted into row a, which names the
-# offending one; a refused, b excerpted.
+# offending one; a refused, b excerpted. The refusal's stderr stays in $refused_err, since the run of
+# b replaces $err.
 refused_in_row() {
   local label=$1 offending=$2 line
   shift 2
   base "$@" > "$work/$label.manifest"
   line=$(line_of "$work/$label.manifest" "$offending")
   run "$label" "$work/$label.manifest" a
+  refused_err=$err
   check "$label: exits 1" "$(is "$status" 1)"
   check "$label: names the row and the line ($line)" "$(contains "$err" "ci-tools-excerpt: $work/$label.manifest:$line: the row a holds")"
   run "$label-other" "$work/$label.manifest" b
@@ -253,9 +255,9 @@ refused_in_row() {
     version: 2.0.0")"
 }
 refused_in_row nested '      - x' '    list:' '      - x'
-check "nested: says it is a nested value" "$(contains "$err" "a nested value")"
+check "nested: says it is a nested value" "$(contains "$refused_err" "a nested value")"
 refused_in_row anchor '    digest: &d abc' '    digest: &d abc'
-check "anchor: says YAML reads it as more than its text" "$(contains "$err" "more than its text")"
+check "anchor: says YAML reads it as more than its text" "$(contains "$refused_err" "more than its text")"
 refused_in_row alias '    digest: *v' '    digest: *v'
 refused_in_row tag '    digest: !!str abc' '    digest: !!str abc'
 refused_in_row literal '    notes: |' '    notes: |' '      text'
@@ -263,7 +265,7 @@ refused_in_row folded '    notes: >' '    notes: >' '      text'
 refused_in_row sequence '    list: [x, y]' '    list: [x, y]'
 refused_in_row mapping '    map: {k: v}' '    map: {k: v}'
 refused_in_row merge '    <<: *v' '    <<: *v'
-check "merge: says it is no key: value" "$(contains "$err" 'no `key: value`')"
+check "merge: says it is no key: value" "$(contains "$refused_err" 'no `key: value`')"
 refused_in_row text '    just text' '    just text'
 
 echo "case: placement: a line that hides where a row starts, refused whichever row is named"
