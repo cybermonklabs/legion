@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The short answer of `POST /api/v1/going/requests` and `POST /api/v2/going-requests` runs on
+  `agentloop`. Its stream gains the `replace` frame, which voids what streamed of an answer the
+  server refused before the answer it accepts, and the `wait` frame, while a model call waits out a
+  429 the model service answered; and the error `SERVER_BUSY`, where the run's window ends with no
+  model call waiting on its reply, beside `ANSWER_DID_NOT_ARRIVE`, where one does. A `text` frame
+  can now carry one link, a time, such as `[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`, its
+  words escaped. The window stays 30 seconds. A run makes at most four model calls, a structured
+  request the service refused with a 400 among them. The fault logs name the model service's
+  status alone, where they named its status and its error code. Each model call of a run now
+  settles its reservation of the deployment's quota to the tokens the provider reported it used,
+  as Rewrite and Define do, so it no longer keeps its whole estimate. Each run of the short answer
+  logs one run record, `dispatch: model aid run` with `aid=bar-card`, beside Rewrite's and
+  Define's: the run's id, the build, `answered` or `failed`, when its first words and its end were
+  stored, and its model calls' tokens.
+time: 2026-12-18T07:28:50Z
+custom:
+    Issue: pr10240

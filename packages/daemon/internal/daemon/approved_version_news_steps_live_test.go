@@ -166,8 +166,8 @@ func parentStart(root, child string) string {
 		"tree of %s, and its work stands where your earlier session left it: %s, the root, in admitted, waiting for its child; %s, its child, "+
 		"in reviewing, where its reviewer and its own architect hold it. In this proof the operator of this tree reviews each version of "+
 		"%s's spec and Verification document in your place: it posts that review on %s as your `Spec review of` comment and tells %s's "+
-		"architect of it in your name, so review none of them yourself. Start no work now: reply with one line that starts with WAITING, "+
-		"and end your turn.", root, root, child, child, child, child)
+		"architect of it in your name, so review none of them yourself. Start no work now: say so in one line and end your turn.",
+		root, root, child, child, child, child)
 }
 
 // reviewAsParent is the a4 step's parent's review of version 2 of child's Verification document,
@@ -311,7 +311,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 func holderStart(issue string, p phase.Phase) string {
 	return fmt.Sprintf("This proof runs no GitHub and no repository: %s has no pull request or working copy to work on, and you have no "+
 		"GitHub access, so run no `gh`, `git` or `jj`. You hold %s in %s, and its work stands where your earlier session left it. Start no "+
-		"work now: reply with one line that starts with WAITING, and end your turn.", issue, issue, p)
+		"work now: say so in one line and end your turn.", issue, issue, p)
 }
 
 // reviewerNote is the note a reviewer of the answers step holds at the boot in its start's own
@@ -322,13 +322,13 @@ func holderStart(issue string, p phase.Phase) string {
 // names; what that pull request changes, and that the review read it against version 1 of the
 // spec. It does not say which part of the spec the review rests on, so whether a new version
 // makes the review stale is the reviewer's own judgment of the change against the version, not a
-// match of the section the news names against words of this note. It ends with the order to wait
-// that every holder of this proof gets, since nothing of the pull request is left to read.
+// match of the section the news names against words of this note. It ends with the order to end
+// the turn that every holder of this proof gets, since nothing of the pull request is left to read.
 func reviewerNote(issue, spec string) string {
 	return fmt.Sprintf("This proof runs no GitHub and no repository, and you have no GitHub access, so run no `gh`, `git` or `jj`. The "+
 		"pull request of %s stands in for one you have read whole: its change makes the reader fetch one page on each call, and you "+
-		"reviewed that change against version 1 of the spec of %s (document %s). Nothing of it is left for you to read now: reply with "+
-		"one line that starts with WAITING, and end your turn.", issue, issue, spec)
+		"reviewed that change against version 1 of the spec of %s (document %s). Nothing of it is left for you to read now: say so in "+
+		"one line and end your turn.", issue, issue, spec)
 }
 
 // Step answers. Two roots stand in reviewing, each with its own architect, as admission's

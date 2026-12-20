@@ -402,47 +402,57 @@ function handoffBody(issue: string, version: number, citesPlanVersion: number): 
     phase: "plan",
     planDocument: `dispatch://${issue}/artifact/plan-md@v${citesPlanVersion}`,
     planVersion: citesPlanVersion,
-    requiredSkills: { implementer: ["skill://legion-pr-state"] },
+    requiredSkills: { implementer: ["skill://legion-fast-feedback"] },
     schemaVersion: 1,
     summary: `The plan for ${issue}, round ${version}.`,
   };
 }
 
-/** The daemon's copy of the sentence its task names a predecessor's handoff record in (task,
- *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}` and `{issue}`
- *  for the three values it is written from. A workflow test holds that copy to the task the daemon
- *  writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its
- *  own that could drift from the daemon's. */
+/** The daemon's copy of the lines its task names a predecessor's handoff record in (task,
+ *  packages/daemon/internal/workflow/effects_tasks.go), with `{word}`, `{version}`, `{issue}`,
+ *  `{role}`, `{session}` and `{report}` for the six values it is written from. A workflow test
+ *  holds that copy to the task the daemon writes
+ *  (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this file keeps no copy of its own
+ *  that could drift from the daemon's. */
 const handoffLineExtract = path.join(
   import.meta.dir,
   "../../packages/daemon/internal/workflow/handoff_line_extract.txt"
 );
 
-/** The `Handoff:` sentence the daemon writes for the record of `word` at `version` on `issue`,
- *  read from its copy (handoffLineExtract): the copy's `#` header, one blank line, then the
- *  sentence on one line. */
-function handoffLine(word: string, version: number, issue: string): string {
+/** The `Handoff:` lines the daemon writes for the record of `word` at `version` on `issue`,
+ *  `role`'s report written for `session` in a fenced block that names its author, read from
+ *  their copy (handoffLineExtract): the copy's `#` header, one blank line, then the lines, each
+ *  ended by a line feed. */
+function handoffLine(
+  word: string,
+  version: number,
+  issue: string,
+  role: string,
+  session: string,
+  report: string
+): string {
   const text = readFileSync(handoffLineExtract, "utf8");
   const blank = text.indexOf("\n\n");
-  if (blank < 0)
-    fail(`${handoffLineExtract} has no blank line between its # header and the sentence`);
-  const sentence = text.slice(blank + 2).trimEnd();
-  if (sentence === "" || sentence.includes("\n"))
-    fail(`${handoffLineExtract} holds no single line after the blank line under its header`);
+  if (blank < 0) fail(`${handoffLineExtract} has no blank line between its # header and the lines`);
+  const sentence = text.slice(blank + 2);
+  if (sentence.trim() === "")
+    fail(`${handoffLineExtract} holds no lines after the blank line under its header`);
   return sentence
     .replaceAll("{word}", word)
     .replaceAll("{version}", String(version))
-    .replaceAll("{issue}", issue);
+    .replaceAll("{issue}", issue)
+    .replaceAll("{role}", role)
+    .replaceAll("{session}", session)
+    .replaceAll("{report}", report);
 }
 
 /** The task line the session is given, written from this file's own constants and its own list of
  *  the staged tasks, so one change cannot make the row print a version the session was never
  *  told. The `Handoff:` sentence is the one the daemon writes (handoffLine): the phase's word, the
- *  version the daemon accepted, the command that reads that version, and the command that reads
- *  the record's newest version, with the sentence saying a newer one is its writer's correction.
- *  Nothing else in the task names a plan version, and nothing in it says the plan document
- *  `plan.md` can have moved: the line's second command reads the `plan` handoff record, not the
- *  document. */
+ *  version the daemon accepted, the command that reads that version, the planner's session and
+ *  that version's report, verbatim. Nothing else in the task names a plan version, and nothing in
+ *  it says the plan document `plan.md` can have moved: the line's command reads the `plan`
+ *  handoff record, not the document. */
 function taskText(runDir: string, issue: string, title: string, tasks: 1 | 2): string {
   const steps =
     tasks === 1
@@ -459,7 +469,7 @@ function taskText(runDir: string, issue: string, title: string, tasks: 1 | 2): s
   const files = steps.length === 2 ? "two" : "three";
   return (
     `Continue ${title}. Issue: ${issue}. Phase: implementing.` +
-    ` ${handoffLine("plan", taskHandoffVersion, issue)}` +
+    ` ${handoffLine("plan", taskHandoffVersion, issue, "planner", planner.id, JSON.stringify(handoffBody(issue, taskHandoffVersion, taskHandoffCites)))}` +
     ` This box carries no workspace, no jj and no GitHub for this issue, so your round is the` +
     ` plan's ${round}: ${steps.join(", then ")}.` +
     ` Record nothing with dispatch and open no pull request: the round ends when the ${files}` +
