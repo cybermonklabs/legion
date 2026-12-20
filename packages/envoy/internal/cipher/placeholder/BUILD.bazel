@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "placeholder",
@@ -6,4 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/placeholder",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/cipheraddr"],
+)
+
+go_test(
+    name = "placeholder_test",
+    srcs = ["placeholder_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deps = [":placeholder"],
 )

@@ -307,6 +307,10 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the

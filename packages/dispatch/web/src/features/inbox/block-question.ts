@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { CitedBlock } from "./citation-label";
@@ -14,9 +15,17 @@ export function blockQuestionMarkdown(
 ): string | undefined {
   const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
   if (block === undefined) return undefined;
-  const lines = markdown.slice(block.from, block.to).split("\n");
-  const body = lines.slice(1);
-  const end = body.findIndex((line) => line.startsWith("- ") || line.startsWith(":::"));
+  // ArtifactBlock ranges index UTF-8 bytes, not JavaScript's UTF-16 string units.
+  const bytes = new TextEncoder().encode(markdown);
+  const lines = new TextDecoder().decode(bytes.subarray(block.from, block.to)).split("\n");
+  // The opener's range starts after its container prefix; the closing line still carries it.
+  const prefix = lines.at(-1)?.match(/^([ \t>]*):{3,}[ \t]*$/)?.[1];
+  if (prefix === undefined) return undefined;
+  const body = lines.slice(1, -1).map((line) => {
+    if (line.startsWith(prefix)) return line.slice(prefix.length);
+    return line === prefix.trimEnd() ? "" : line;
+  });
+  const end = body.findIndex((line) => /^(?:[-*+] |:{3,})/.test(line));
   const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
   return question === "" ? undefined : question;
 }
@@ -36,6 +45,8 @@ export function useBlockQuestion(ask: {
     queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
     queryKey: ["artifact", artifactId, "text-with-blocks"],
   }).data;
-  if (text === undefined || blockId === undefined) return undefined;
-  return blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+  return useMemo(() => {
+    if (text === undefined || blockId === undefined) return undefined;
+    return blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+  }, [text, blockId]);
 }

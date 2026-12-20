@@ -1262,7 +1262,7 @@ bind: 10.0.0.5
 daemon_url: http://legion-daemon-widgets.legion.svc:13370
 operator_token_file: ./operator-token
 dispatch_url: https://dispatch.example.com
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
@@ -1283,6 +1283,7 @@ runtime:
     storage_class: standard
     session_store: postgres
     session_dsn_secret: SESSION_DSN
+    agent_secrets: {url: https://secrets.example.com, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
 YAML
     case $2 in
       both) printf '    repository_cache:\n      bucket: %s\n      service_account: %s\n' "$fixture_bucket" "$fixture_account" ;;
