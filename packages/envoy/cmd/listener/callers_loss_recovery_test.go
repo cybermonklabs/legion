@@ -523,7 +523,7 @@ func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testi
 	uri := testnats.URL(t)
 	direct := testnats.Connect(t, uri)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -597,7 +597,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 	t.Cleanup(setup.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	hold := testnats.StartReplyHold(t, uri)
@@ -613,7 +613,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 // record is the durable's selection record as the bucket holds it.
 func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 	t.Helper()
-	record, _, err := r.setup.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.setup.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -623,7 +623,7 @@ func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 // seed writes record as the durable's first record, as an operator's tool leaves one.
 func (r *freshLossRig) seed(t *testing.T, record consumernames.Record) {
 	t.Helper()
-	if _, err := r.setup.SelectionStore().Write(context.Background(), consumernames.DurableKey(r.durable), record, 0); err != nil {
+	if _, err := r.setup.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), record, 0); err != nil {
 		t.Fatalf("seed the record of %s: %v", r.durable, err)
 	}
 }
