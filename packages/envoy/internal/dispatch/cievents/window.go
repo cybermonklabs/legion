@@ -41,12 +41,15 @@ type WindowChecks struct {
 }
 
 // RunRef is one check run as the window keeps it: its id, name, status and conclusion ("" while
-// it has not concluded).
+// it has not concluded), and whether the record holds it unresolved (GapUnresolved: two completed
+// states of it differ and no read has settled them), so its stored conclusion may be the one that
+// changed.
 type RunRef struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
 // WindowStatus is one commit status as the window keeps it: its context, state, creator and time.
@@ -72,7 +75,7 @@ const windowPending = "pending"
 func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
-		Runs: newestRuns(h.Runs, verdictAppID), Statuses: []WindowStatus{}, Generation: h.Generation, Source: WindowSourceLane,
+		Runs: newestRuns(h.Runs, h.Missing, verdictAppID), Statuses: []WindowStatus{}, Generation: h.Generation, Source: WindowSourceLane,
 	}
 	for _, run := range view.Runs {
 		conclusion := run.Conclusion
@@ -117,8 +120,8 @@ func verdictRefused(name string, appID int64, verdictAppID string) bool {
 }
 
 // newestRuns is the newest run, the highest id, of each name of runs that the verdict rule keeps,
-// by name.
-func newestRuns(runs []cievidence.CheckRun, verdictAppID string) []RunRef {
+// by name, each marked unresolved where a gap of missing says so.
+func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string) []RunRef {
 	newest := map[string]cievidence.CheckRun{}
 	for _, run := range runs {
 		if verdictRefused(run.Name, run.AppID, verdictAppID) {
@@ -131,7 +134,10 @@ func newestRuns(runs []cievidence.CheckRun, verdictAppID string) []RunRef {
 	refs := make([]RunRef, 0, len(newest))
 	for _, name := range slices.Sorted(maps.Keys(newest)) {
 		run := newest[name]
-		refs = append(refs, RunRef{ID: run.ID, Name: run.Name, Status: string(run.Status), Conclusion: string(run.Conclusion)})
+		unresolved := slices.ContainsFunc(missing, func(g Gap) bool {
+			return g.Reason == GapUnresolved && g.Name == run.Name && (g.SuiteID == 0 || g.SuiteID == run.CheckSuiteID)
+		})
+		refs = append(refs, RunRef{ID: run.ID, Name: run.Name, Status: string(run.Status), Conclusion: string(run.Conclusion), Unresolved: unresolved})
 	}
 	return refs
 }

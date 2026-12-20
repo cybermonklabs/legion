@@ -825,9 +825,10 @@ func windowCheckEvidence(p WindowPullRequest, repository *WindowRepository, chec
 //     the pull request says whether the trusted App's run is there;
 //   - where the last read found a run at another head, or of another name, as an approval at an
 //     older commit keeps a pull request a subject in review mode, until a read at the head;
-//   - where a gap of the record touches the check's name at the head (NotPassedChecks reads it
-//     unread), such as a run whose App changed its conclusion and which no read has settled yet:
-//     the stored read may hold the conclusion that changed.
+//   - where the record holds the newest run of the check's name at the head unresolved (its App
+//     changed its conclusion and no read has settled it, cievents.RunRef.Unresolved): the stored
+//     read may hold the conclusion that changed. Another gap of the record, such as a suite not yet
+//     complete, leaves the read as it is, since the read is GitHub's own answer of the run.
 //
 // A pull request with none of those, no read of the check at its head and no run of its name in its
 // head's checks, has no evidence that a run is there, as one with no approving review has none in
@@ -844,7 +845,7 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 		return nil, true
 	case read != nil && read.head == p.Head.HeadSHA && read.name == check.Name:
 		if windowApprovalCheckOvertaken(f, p.Head.HeadSHA, check.Name, read.run) ||
-			f.ChecksHead == p.Head.HeadSHA && strings.HasPrefix(f.NotPassedChecks[check.Name], "unread: ") {
+			f.ChecksHead == p.Head.HeadSHA && slices.ContainsFunc(f.checkRuns, func(c cievents.RunRef) bool { return c.Name == check.Name && c.Unresolved }) {
 			return nil, true
 		}
 		return read.run, false
