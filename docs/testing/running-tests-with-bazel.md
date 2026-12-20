@@ -157,6 +157,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
 
+- `go_sdk` declares the same `//bazel/tools:go` and `//:go_work`, with no module source of its own: the test's `GOPROXY`, `GOMODCACHE` and `GOCACHE` stand.
+  It is for a `requires-network` test whose go reads modules the `go` tool's tree lacks: `go_release_notices`, which builds go-licenses from `tools/pinned/go-licenses`, and `check_go_work_sum`, whose `go mod download all` in a copy of the workspace reads modules the tree does not hold (`github.com/godbus/dbus/v5@v5.0.4` among them). Any other test that runs go names `go`.
+
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
@@ -175,6 +178,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH`; tmux publishes no binary of its own.
 
 - `ip` declares Ubuntu 24.04's iproute2 `ip`, the build the runner images install, with the libbpf, libelf, libmnl and libcap it links, locked and unpacked the same way; `packages/dispatch/e2e/own-network.sh` makes its veth pair and addresses with it, so the targets that run that script name it.
+
+- `strace` declares Ubuntu 24.04's strace, the build the runner images install, with the libunwind it links, locked and unpacked as `tmux` is; the negative control of `.github/scripts/dispatch-browser-run-reads.test.sh` traces its drive with it.
 
 - `weed` declares SeaweedFS 3.97's `weed`, the release archive `MODULE.bazel` pins for each CPU type (`//bazel/seaweedfs:weed`); the Dispatch browser groups that start their own file store (`.github/scripts/dispatch-browser-shard-suite.sh`) name it.
 

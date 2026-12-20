@@ -160,11 +160,12 @@ def release_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
-    # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
-    # the declared PyYAML, and release-push.sh legion-targets reads the target list with the
-    # declared jq.
+    # Job test-arm64: the legion release path check and the legion build it asks. It runs the
+    # declared go's go list and go build over scratch modules of its own, with the go tool's build
+    # cache and module cache under its own TEST_TMPDIR and its modules from the declared tree. It
+    # stays no-sandbox: on a 16-CPU build pod (2026-12-20) it passed in 140.6 s without the sandbox
+    # and ran past its 300 s limit in processwrapper-sandbox. The check reads release.yaml with the
+    # declared PyYAML, and release-push.sh legion-targets reads the target list with the declared jq.
     tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
@@ -178,16 +179,17 @@ def release_targets():
         ],
         tags = ["no-sandbox"],
         tools = [
+            "go",
             "jq",
             "pyyaml",
         ],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above. release-push.sh
-    # legion-targets reads the target list with the declared jq.
+    # harness. Its build cases run the declared go's go build for linux/amd64 and darwin/arm64 over a
+    # scratch module of its own, with the go tool's caches under its own TEST_TMPDIR, so it runs in
+    # the sandbox (51.0 s on a 16-CPU build pod, 47.9 s without it). release-push.sh legion-targets
+    # reads the target list with the declared jq.
     tool_harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
@@ -196,8 +198,10 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
         ],
-        tags = ["no-sandbox"],
-        tools = ["jq"],
+        tools = [
+            "go",
+            "jq",
+        ],
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
@@ -273,11 +277,12 @@ def release_targets():
     # Job test-arm64: "Check every Go release archive's third-party notices can be written and the
     # cross-built commands compile", into the run's own directory. Bazel builds the cross-built
     # commands above before the test starts; the test checks that they are the ones the target lists
-    # and release-build-legion.sh name, then writes the notices. The host go builds go-licenses and
-    # loads every release binary's packages, fetching the modules the job's module cache lacks:
-    # no-sandbox, requires-network. Its data are the files the notices read, so a change to a Go
-    # package a release command links, a module file, a target list or the scripts reaches it. It
-    # reads the target lists with the declared jq.
+    # and release-build-legion.sh name, then writes the notices. The declared go_sdk (the SDK go.work
+    # selects, with no module source of its own) builds go-licenses from tools/pinned/go-licenses,
+    # whose modules the go tool's declared tree lacks, and loads every release binary's packages,
+    # fetching the modules the job's module cache lacks: no-sandbox, requires-network. Its data are
+    # the files the notices read, so a change to a Go package a release command links, a module
+    # file, a target list or the scripts reaches it. It reads the target lists with the declared jq.
     tool_harness_test(
         name = "go_release_notices",
         timeout = "long",
@@ -308,15 +313,18 @@ def release_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = ["jq"],
+        tools = [
+            "go_sdk",
+            "jq",
+        ],
     )
 
     # Job test-arm64: "Check the legion release's version paths cover every package the binary
-    # links". The host go lists legion's packages for each release target, fetching the modules the
-    # job's module cache lacks, and git lists the files release.yaml's version paths cover:
-    # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
-    # It reads release.yaml with the declared PyYAML, and release-push.sh legion-targets reads the
-    # target list with the declared jq.
+    # links". The declared go lists legion's packages for each release target, its modules from the
+    # declared tree, and git lists the files release.yaml's version paths cover in the checkout:
+    # no-sandbox. Its data are the files the step reads, legion's Go among them. It reads
+    # release.yaml with the declared PyYAML, and release-push.sh legion-targets reads the target
+    # list with the declared jq.
     tool_harness_test(
         name = "check_legion_release_paths",
         timeout = "long",
@@ -327,11 +335,9 @@ def release_targets():
             "//:go_work",
             "//packages/daemon:legion_go_srcs",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
-        ],
+        tags = ["no-sandbox"],
         tools = [
+            "go",
             "jq",
             "pyyaml",
         ],

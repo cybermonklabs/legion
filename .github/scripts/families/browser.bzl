@@ -8,10 +8,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def browser_targets():
     """Declares the targets."""
-    # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
-    # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-    # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-    # alone. The reads and the stand-in read JSON with the declared jq.
+    # Job test-arm64: the browser lane's run reads. Its negative control traces the read with the
+    # declared strace (ptrace), its stand-in gh kills the script's wrapper, its own grandparent,
+    # through /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel
+    # runs it alone. The reads and the stand-in read JSON with the declared jq.
     tool_harness_test(
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
@@ -26,7 +26,10 @@ def browser_targets():
             "exclusive",
             "no-sandbox",
         ],
-        tools = ["jq"],
+        tools = [
+            "jq",
+            "strace",
+        ],
     )
 
     # Run metadata reaches an executed browser target without changing its action key.

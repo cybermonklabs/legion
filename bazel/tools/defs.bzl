@@ -61,6 +61,14 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    # The same go and SDK with no module source of their own: the test's GOPROXY, GOMODCACHE and
+    # GOCACHE stand, for a requires-network test whose go reads modules the declared tree lacks
+    # (go-licenses, built from tools/pinned/go-licenses, or check-go-work-sum.sh's go mod download
+    # all of a workspace copy). //:go_work holds go.work, whose go line selects the SDK.
+    "go_sdk": struct(
+        path = ["//bazel/tools:go"],
+        data = ["//:go_work"],
+    ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
@@ -125,6 +133,10 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Ubuntu 24.04's strace with the libunwind it links (bazel/deb, the strace package): its
+    # wrapper's directory first on PATH, so `strace` answers with the pinned build, whose host
+    # libraries the repository's host-runtime.json keys.
+    "strace": struct(path = ["@strace//:strace"]),
     # Ubuntu 24.04's tmux with the libevent, libutempter and libtinfo it links (bazel/deb, the tmux
     # package): its wrapper's directory first on PATH, so `tmux` answers with the pinned build,
     # whose host libraries the repository's host-runtime.json keys.

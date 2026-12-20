@@ -715,3 +715,12 @@ deb_package(
     executables = {"wget": "usr/bin/wget"},
     package = "wget",
 )
+
+# strace, Ubuntu 24.04's build that the runner images install, with the libunwind it links, without
+# a host apt install (bazel/tools/defs.bzl's strace tool): the negative control of
+# .github/scripts/dispatch-browser-run-reads.test.sh traces its drive with it.
+deb_package(
+    name = "strace",
+    executables = {"strace": "usr/bin/strace"},
+    package = "strace",
+)

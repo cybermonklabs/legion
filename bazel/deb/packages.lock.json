@@ -1,5 +1,5 @@
 {
-  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent, libutempter and libtinfo it links (Ubuntu's libtinfo carries the NCURSES6_TINFO_6.4.current symbol version tmux asks for, which another distribution's need not); iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links; wget, Ubuntu's wget with the libpsl, libidn2, libunistring, libpcre2 and OpenSSL it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent, libutempter and libtinfo it links (Ubuntu's libtinfo carries the NCURSES6_TINFO_6.4.current symbol version tmux asks for, which another distribution's need not); iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links; wget, Ubuntu's wget with the libpsl, libidn2, libunistring, libpcre2 and OpenSSL it links; strace, Ubuntu's strace with the libunwind it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -328,6 +328,48 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb"
           ],
           "sha256": "c32cf1b23fd72bce119ddd73f742cbc988fab9cb72d183b6838f53e022eb0e61"
+        }
+      ]
+    },
+    "strace": {
+      "amd64": [
+        {
+          "name": "strace",
+          "version": "6.8-0ubuntu2",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/s/strace/strace_6.8-0ubuntu2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/strace_6.8-0ubuntu2_amd64.deb"
+          ],
+          "sha256": "d588810ae26b06fee6678dc81e5b54f6efcde8e718e4589adb4d11d254b9820b"
+        },
+        {
+          "name": "libunwind8",
+          "version": "1.6.2-3build1.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/libu/libunwind/libunwind8_1.6.2-3build1.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libunwind8_1.6.2-3build1.1_amd64.deb"
+          ],
+          "sha256": "825cb8724bb6b3389587e30c03ab3381f56a2422cafe3b1945f37e055c65e942"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "strace",
+          "version": "6.8-0ubuntu2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/s/strace/strace_6.8-0ubuntu2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/strace_6.8-0ubuntu2_arm64.deb"
+          ],
+          "sha256": "41a1f7409e46251b6e66db834456cbda1e4f0bf58c52d015a0130630f6ef0a24"
+        },
+        {
+          "name": "libunwind8",
+          "version": "1.6.2-3build1.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libu/libunwind/libunwind8_1.6.2-3build1.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libunwind8_1.6.2-3build1.1_arm64.deb"
+          ],
+          "sha256": "26f2bf9c0d9b42d8230aa2c070076054b0ed06519bb9141c05a9c3164732fef1"
         }
       ]
     }

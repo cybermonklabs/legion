@@ -128,10 +128,10 @@ real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
     exit 1; }
 
-# The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
-# that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
-# newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
+# The control's tracer, refused by name where there is none, in the shape of the guards above. Its
+# target declares the strace tool (bazel/tools/defs.bzl): Ubuntu 24.04's strace 6.8-0ubuntu2, the
+# build GitHub's ubuntu-24.04-arm image installs, first on PATH, so the trace does not depend on
+# what the runner holds.
 real_strace=$(type -P strace) ||
   { echo "dispatch-browser-run-reads.test.sh needs strace on PATH for its negative control" >&2
     exit 1; }

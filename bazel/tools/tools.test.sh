@@ -21,6 +21,8 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
+# - for go_sdk: go is the release go.work's go line names, no module tree is declared, and go env
+#   GOROOT is the declared SDK;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
@@ -28,6 +30,8 @@
 #   loopback, so the declared ip and the libraries it was unpacked with answer netlink;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
+# - for strace: `strace -V` names a release, and `strace -f` of a shell records the write of its
+#   child, so the declared strace and the libunwind it was unpacked with trace;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given;
 # - for weed: `weed version` names a SeaweedFS release;
@@ -180,6 +184,18 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  strace)
+    declared strace >/dev/null
+    out=$(strace -V 2>&1) || fail "strace -V failed: $out"
+    [[ ${out%%$'\n'*} =~ ^strace\ --\ version\ [0-9]+\.[0-9]+ ]] || fail "strace -V printed '${out%%$'\n'*}', which names no strace release"
+    echo "tools.test.sh $tool: strace -V printed: ${out%%$'\n'*}"
+    # It traces: a child's write is in the trace, so ptrace and the libunwind it was unpacked with
+    # work here, not only its version line.
+    trace=$TEST_TMPDIR/strace.log
+    strace -f -qq -e trace=write -o "$trace" sh -c 'echo tools-strace-control >/dev/null' || fail "strace -f of sh failed: $(cat "$trace" 2>/dev/null)"
+    grep -q 'write(1, "tools-strace-control\\n"' "$trace" || fail "the trace holds no write of the child's line: $(cat "$trace")"
+    echo "tools.test.sh $tool: strace -f traced the child's write: $(grep -m1 'tools-strace-control' "$trace")"
+    ;;
   tmux)
     declared tmux >/dev/null
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
@@ -288,6 +304,14 @@ case $tool in
       *"$LEGION_GO_PROXY"*) echo "tools.test.sh $tool: a module the tree lacks is refused: $out" ;;
       *) fail "a module the tree lacks failed without naming the tree: $out" ;;
     esac
+    ;;
+  go_sdk)
+    declared go >/dev/null
+    pinned=$(sed -n 's/^go //p' go.work)
+    prints "go$pinned" go version
+    [ -z "${LEGION_GO_PROXY:-}" ] || fail "LEGION_GO_PROXY is $LEGION_GO_PROXY: go_sdk declares no module tree"
+    [ "$(go env GOROOT)/bin/go" -ef "$(command -v go)" ] || fail "go env GOROOT is $(go env GOROOT), not the declared SDK of $(command -v go)"
+    echo "tools.test.sh $tool: go env GOROOT is the declared SDK: $(go env GOROOT)"
     ;;
   gofmt)
     declared gofmt >/dev/null

@@ -1189,9 +1189,11 @@ tools:
   # CPython 3.12, the interpreter the pyyaml tool runs (bazel/tools/defs.bzl), as a declared input
   # in place of the runner's python3, whose release the runner image sets (3.12 on the ubuntu-24.04
   # runners, 3.13 in the trixie-based worker image) and no test key holds: python-build-standalone's
-  # install_only build of the release, which loads no library outside glibc. ci_tools_archive
-  # reads this row and the -aarch64 row below for the repositories cpython_linux_amd64 and
-  # cpython_linux_arm64. Its own pin. The digest is the one the release's asset page gives.
+  # install_only build of the release. The interpreter loads no library outside glibc; the
+  # extension modules _crypt, _curses, _curses_panel, readline and _tkinter load libcrypt,
+  # libncursesw or Tcl/Tk, and no test imports them. ci_tools_archive reads this row and the
+  # -aarch64 row below for the repositories cpython_linux_amd64 and cpython_linux_arm64. Its own
+  # pin. The digest is the one the release's asset page gives.
   - name: cpython
     version: 3.12.16
     digest: bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093

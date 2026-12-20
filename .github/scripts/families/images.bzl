@@ -371,9 +371,11 @@ def images_targets():
     # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
     # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
     # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-    # runner copies those trees. The host go downloads every module, and the go.mod of each version
-    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
-    # requires-network. It reads go.work's JSON with the declared jq.
+    # runner copies those trees. The declared go_sdk (the SDK go.work selects, with no module source
+    # of its own: the go tool's declared tree lacks modules its go mod download all reads) downloads
+    # every module, and the go.mod of each version a module's own graph names, from the proxy into
+    # the job's module cache: no-sandbox, requires-network. It reads go.work's JSON with the
+    # declared jq.
     tool_harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",
@@ -391,7 +393,10 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = _PYYAML + ["jq"],
+        tools = _PYYAML + [
+            "go_sdk",
+            "jq",
+        ],
     )
 
     # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of
@@ -436,8 +441,9 @@ def images_targets():
 
     # The cold and warm frozen installs, with only the community skill packages seeded, behind the
     # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
-    # are part of this test; its workspace and cache are private. The script writes the seed
-    # install's package.json with the declared jq.
+    # are part of this test; its workspace and cache are private. The installs run the declared bun
+    # (the release .bun-version pins), and the script writes the seed install's package.json with
+    # the declared jq.
     tool_step_test(
         name = "proof_sdk_offline",
         timeout = "long",
@@ -454,5 +460,8 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = ["jq"],
+        tools = [
+            "bun",
+            "jq",
+        ],
     )
