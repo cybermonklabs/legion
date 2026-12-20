@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { type ManifestChunk, routeChunkRule } from "../../web/scripts/today-chunks";
-import type { RouteEntry } from "../../web/src/route-data";
+import { routeChunkRule } from "../../web/scripts/today-chunks";
+import { ANSWERS, ANSWERS_SRC, chunk, INBOX, ISSUE, lookup } from "./route-chunk-fixtures";
 
 // Rule (5) of web/scripts/today-chunks.ts, which scripts/build-checks.sh, in
 // //packages/dispatch:build, runs on the build: each route of ROUTES loads as its entry says,
@@ -14,30 +14,10 @@ import type { RouteEntry } from "../../web/src/route-data";
 // the manifest, the modules of its chunk below the repository's root, as `readChunk` lists them,
 // written by hand, so each break is held without a build.
 
-/** A chunk of the parsed manifest: no import, and no entry, unless `fields` gives one. */
-function chunk(file: string, fields: Partial<ManifestChunk> = {}): ManifestChunk {
-  return {
-    dynamicImports: [],
-    file,
-    imports: [],
-    isDynamicEntry: false,
-    isEntry: false,
-    src: null,
-    ...fields,
-  };
-}
-
 /** The reader of each chunk's modules by its manifest key, from a list given for every key of the
- *  manifest: a key the row gives no list for fails the row. */
-function modulesFrom(modules: Readonly<Record<string, readonly string[]>>) {
-  return (key: string): readonly string[] => {
-    const listed = modules[key];
-    if (listed === undefined) {
-      throw new Error(`the rule read the modules of ${key}, which the row gives no list for`);
-    }
-    return listed;
-  };
-}
+ *  manifest. */
+const modulesFrom = (modules: Readonly<Record<string, readonly string[]>>) =>
+  lookup(modules, "modules");
 
 /** Holds that the rule broke, and that each break names the route `id`, as a word of its own
  *  rather than inside a module's path, and so names no other route. */
@@ -50,29 +30,6 @@ function expectBreaksOf(result: { readonly breaks: readonly string[] }, id: stri
   ).toEqual([]);
 }
 
-const ANSWERS: RouteEntry = {
-  id: "answers",
-  paths: ["/answers"],
-  module: "features/answers/AnswersPage.tsx",
-  component: "AnswersPage",
-  load: "lazy",
-};
-const INBOX: RouteEntry = {
-  id: "inbox",
-  paths: ["/", "/credentials/*"],
-  module: "inbox-page.tsx",
-  component: "InboxPage",
-  load: "eager",
-};
-const ISSUE: RouteEntry = {
-  id: "issue",
-  paths: ["/issues/:key/*"],
-  module: "features/issue-page/IssuePage.tsx",
-  component: "IssuePage",
-  load: "lazy",
-};
-
-const ANSWERS_SRC = "src/features/answers/AnswersPage.tsx";
 const INBOX_SRC = "src/inbox-page.tsx";
 const ISSUE_SRC = "src/features/issue-page/IssuePage.tsx";
 const MAIN_SOURCE = "packages/dispatch/web/src/main.tsx";
@@ -275,4 +232,25 @@ test("C7: a second entry chunk, such as the RUM SDK's, counts for no route: an e
   );
   expectBreaksOf(result, "inbox");
   expect(result.lines).toEqual([ANSWERS_LINE]);
+});
+
+test("C8: a lazy route whose module is in a chunk of the entry's static closure breaks, naming the route, though a chunk the entry imports dynamically lists the module too", () => {
+  const manifest = new Map([
+    ["index.html", entryChunk(["_vendor-b2.js"])],
+    ["_vendor-b2.js", chunk("assets/vendor-b2.js")],
+    [ANSWERS_SRC, answersChunk()],
+  ]);
+  const result = routeChunkRule(
+    manifest,
+    [ANSWERS, INBOX],
+    modulesFrom({
+      [ANSWERS_SRC]: [ANSWERS_SOURCE],
+      "_vendor-b2.js": [ANSWERS_SOURCE],
+      "index.html": [MAIN_SOURCE, INBOX_SOURCE],
+    })
+  );
+  expectBreaksOf(result, "answers");
+  expect(result.breaks).toEqual([
+    "rule (5): route answers is lazy, but src/features/answers/AnswersPage.tsx is in assets/vendor-b2.js, which the HTML entry chunk imports statically, so the first load downloads its page",
+  ]);
 });

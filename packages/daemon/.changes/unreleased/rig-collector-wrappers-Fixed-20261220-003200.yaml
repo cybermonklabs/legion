@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Reject tool and service wrappers when collecting the rig's Go test executables,
+  so the rig passes test flags only to an unwrapped test binary.
+time: 2026-12-20T00:32:00Z
+custom:
+    Issue: rig-collector-wrappers

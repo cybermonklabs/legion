@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A registration whose known-session record write gets no answer that settles it, as one that runs out of its 1 s or loses its connection through a reconnect, now sends the write again within what is left of the registration's window: the 3.5 s budget and the write's own 1 s after it, so the answer still comes within 4.5 s. The first attempt keeps its full 1 s. Each retry waits 100 ms, then twice the pause before, up to 400 ms, logs `listener known-session record write sent again: no answer settled the attempt before` at WARN, and leaves 250 ms at the end of the window for the read of the bucket's leader after it. A retry is the same compare-and-swap at the admission's revision, so a record written since is never written over. When the first attempt landed and only its answer was lost, the retry finds the leader's record naming the registration's principal and answers 200 with the existing WARN, where before the registration was refused 503.
+time: 2026-12-18T06:00:00Z
+custom:
+    Issue: known-record-retry
