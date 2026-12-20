@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -23,7 +24,7 @@ func TestARunTheVerdictRuleDropsIsNotedOnItsSuite(t *testing.T) {
 	t.Run("a run that names its pull request", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("tester", "15368", "feature/x", pulls))
 		if response.Code != http.StatusOK || len(recorder.calls) != 0 || len(recorder.droppedCalls) != 1 {
 			t.Fatalf("status=%d records=%+v dropped=%+v, want 200, no record and one dropped note", response.Code, recorder.calls, recorder.droppedCalls)
@@ -35,7 +36,7 @@ func TestARunTheVerdictRuleDropsIsNotedOnItsSuite(t *testing.T) {
 	t.Run("a run that names no pull request", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("tester", "15368", "feature/x", []any{}))
 		if response.Code != http.StatusOK || len(recorder.heldCalls) != 0 || len(recorder.droppedCalls) != 1 {
 			t.Fatalf("status=%d held=%+v dropped=%+v, want 200, no held record and one dropped note", response.Code, recorder.heldCalls, recorder.droppedCalls)
@@ -47,7 +48,7 @@ func TestARunTheVerdictRuleDropsIsNotedOnItsSuite(t *testing.T) {
 	t.Run("a run the rule keeps", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		if response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", pulls)); response.Code != http.StatusOK || len(recorder.calls) != 1 || len(recorder.droppedCalls) != 0 {
 			t.Fatalf("status=%d records=%+v dropped=%+v, want 200, one record and no dropped note", response.Code, recorder.calls, recorder.droppedCalls)
 		}
@@ -55,7 +56,7 @@ func TestARunTheVerdictRuleDropsIsNotedOnItsSuite(t *testing.T) {
 	t.Run("a note that fails", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{droppedErr: errors.New("the CI bucket did not answer")}
-		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictApp, &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		if response, _ := postHeld(t, handler, logged, "check_run", heldRunBody("tester", "15368", "feature/x", pulls)); response.Code < 500 {
 			t.Fatalf("a failed note answered %d, want a 5xx GitHub sends again", response.Code)
 		}
@@ -98,7 +99,7 @@ func postJob(t *testing.T, handler http.HandlerFunc, body map[string]any) *httpt
 // is answered with a 5xx, so GitHub sends the delivery again and the note is not lost.
 func TestAWorkflowJobDeliveryNotesItsAttemptBeforeItsPublish(t *testing.T) {
 	handler := func(recorder *mockRecorder, lane *recordingLane) http.HandlerFunc {
-		return GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil),
+		return GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 			WithCILane(lane, metrics.New().NewCounter("envoy_webhook_ci_lane_total", "test")))
 	}
 	for _, action := range []string{"queued", "in_progress", "completed"} {
