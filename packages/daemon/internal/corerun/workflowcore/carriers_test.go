@@ -235,16 +235,16 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`,
+	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"findings":2}`,
 		Record: "rec-review"}
 	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4})
 	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h4", ReviewBody: "fix the empty list"}})
+		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h5", ReviewBody: "fix the empty list"}})
 	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
 	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer {
 		t.Fatalf("the issue's kept prompts = %+v, want one, to the implementer", got)
 	}
-	for _, mark := range []string{`{"head":"h4"}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
+	for _, mark := range []string{`{"findings":2}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
 		if !strings.Contains(got[0].Body, mark) {
 			t.Errorf("the implementer is told %q, want %q in it unchanged", got[0].Body, mark)
 		}

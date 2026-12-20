@@ -57,10 +57,15 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 				t.Fatalf("the prompts queued = %+v, want one, to a's implementer", told)
 			}
 			// "fix a" is the review's request for changes: its presence shows the late review sent it.
-			for _, mark := range []string{req.Report, "fix a", reviewer.session, "joined-head", "A failed; B passed"} {
+			for _, mark := range []string{req.Report, "fix a", "joined-head", "A failed; B passed"} {
 				if !strings.Contains(told[0].Body, mark) {
 					t.Errorf("a's implementer is told %q, want %q in it unchanged", told[0].Body, mark)
 				}
+			}
+			// The session is told twice: in the reviewer's report body and as the session the report
+			// was written for.
+			if strings.Count(told[0].Body, reviewer.session) < 2 {
+				t.Errorf("a's implementer is told %q, want the reviewer's session %q in it twice", told[0].Body, reviewer.session)
 			}
 
 			c, row := lateReviewedTask(t, h, key)
