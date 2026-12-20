@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -185,27 +184,22 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		issue = s.issue
 	}
-	// Two counters move here, and they count different things. Every move back to an earlier phase
-	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
-	// backward move. The pass tells each pass through a phase from the last
-	// (api/handoff.go): a move that counted none would give a completion reporting the last pass's
-	// carrying commit that pass's key, answered as already received instead of refused as a handoff
-	// not written anew. The move's two phases go with the pass, because the move is counted under
-	// its own pair and a hook of the deployment stands on that pair (recordPass,
-	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
-	// The round is the review's — it counts the review rounds review_round_cap bounds, so only a
-	// review that requested changes moves it, or the fail of a step of the type review whose agent
-	// is not the owner (Walk.reviewFails), and a send-back for anything else leaves it
-	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
-	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
-	// counters live on the walk's plan task, or on the implementer's phase row without a plan
-	// (record.Store.ReturnCounts).
+	// Every move back to an earlier phase counts the task a pass: the tester's fail, a review's
+	// request for changes and a worker's backward move. The pass tells each pass through a phase
+	// from the last (api/handoff.go): a move that counted none would give a completion reporting
+	// the last pass's carrying commit that pass's key, answered as already received instead of
+	// refused as a handoff not written anew. The move's two phases go with the pass, because the
+	// move is counted under its own pair and a hook of the deployment stands on that pair
+	// (recordPass, fireWorkBackHooks), so a hook sees every way the work goes back. An open,
+	// unwithdrawn merge request at the current head excuses the pair's move, but not the task's
+	// pass. The counters live on the walk's plan task, or on the implementer's phase row without a
+	// plan (record.Store.ReturnCounts).
 	//
 	// The same reading goes onto the entry the start below raises, in this transaction, because
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
 	// move back asks for its work to be done again, and the completion of the entry before it
-	// does not answer for that however its commit reads (record.RunEntry.MovedBack,
-	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
+	// does not answer for that however its commit reads (record.RunEntry.MovedBack, which the
+	// workflow core reads when it takes a completion). It is
 	// read above (movedBack), where a move back out of merging also ends the retro beside the
 	// merge, and not below, because the task is moved onto row.To a few lines down, which would
 	// leave the start comparing a phase with itself; the start is handed it with the phase the
@@ -220,9 +214,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// its place (holdForChildren), whatever its tree's design gate reads. It is read before the
 	// counts because the counts run as they run today and say that the parent waits (R10): a move
 	// back still counts its pass and its pair, but no hook of the deployment fires while no role
-	// of the parent has a phase (recordPass), and a request for changes still counts its round,
-	// whose cap message says the parent waits on its children rather than that its worker
-	// started (recordRound).
+	// of the parent has a phase (recordPass).
 	open, err := e.childrenHolding(ctx, tx, issue, s.plan, at, row.To, pr)
 	if err != nil {
 		return err
@@ -240,19 +232,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if carried, err = e.carryReturn(ctx, tx, issue, w.Task); err != nil {
 				return err
 			}
-		}
-	}
-	reviewFailed := false
-	if trigger == TriggerStepFailed && s.run != (record.StepRef{}) {
-		run, found, err := e.store.Run(ctx, tx, s.run)
-		if err != nil {
-			return err
-		}
-		reviewFailed = found && w.reviewFails(run)
-	}
-	if trigger == TriggerReviewRejected || reviewFailed {
-		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
-			return err
 		}
 	}
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
@@ -329,13 +308,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
-	// task, the step waits for it (waitForAgent) and keeps this start whole: the report of the step
-	// that ended (only the commit of a deployment step whose verdict and summary the standing names,
-	// which the start after the wait reads again: deploymentReportInStanding) and the pull request,
-	// the move's reason, and its mark of a move back with the phase it left, which the start after
-	// the wait tells and raises in its turn. The gate's opening of a next change starts its first
-	// phase, whose task names each reason the change carries, whatever its kind (carriedByChange,
-	// D7), and a move back out of the retro or the merge names the defects it carries (withCarried).
+	// task, the core holds the step on its wait for it (CoreEvents.Start) and keeps this start whole: the
+	// report of the step that ended (only the commit of a deployment step whose verdict and summary
+	// the standing names, which the start after the wait reads again: deploymentReportInStanding) and
+	// the pull request, the move's reason, and its mark of a move back with the phase it left, which
+	// the start after the wait tells and raises in its turn. The gate's opening of a next change
+	// starts its first phase, whose task names each reason the change carries, whatever its kind
+	// (carriedByChange, D7), and a move back out of the retro or the merge names the defects it
+	// carries (withCarried).
 	starting := w.endingRole(row.To)
 	// The notice that hands the architect its acceptance names each open pull request of the
 	// issue's set (acceptancePart); the release of a held parent enters no acceptance.

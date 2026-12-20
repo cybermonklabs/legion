@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A launch of a claim whose last run is of a task that a later version of the plan removed no
+  longer sends the issue's architect two `checks-red` notices, and that claim's `worker-died`
+  notice no longer adds a sentence about the removed task. The version that removed the task also
+  closed its pull request and deleted its row, so nobody owes that task's merge forward. The ask,
+  the hold and the failure's notice each write one warning through the daemon's own logger, naming
+  the issue, the task and the claim.
+time: 2026-12-19T16:21:43Z
+custom:
+    Issue: task-left-plan-log-only

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // scratchStatusWalkFile is the scratch Dispatch issue's event log that intake's decoder test reads
@@ -235,7 +236,7 @@ func (w *setBackWorld) tick(id string) (string, []record.StatusWrite) {
 	w.t.Helper()
 	var logged bytes.Buffer
 	engine := workflow.New(w.rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewTextHandler(&logged, nil)))
+		slog.New(slog.NewTextHandler(&logged, nil)), workflowtest.Core)
 	if _, err := intake.ApplyFact(context.Background(), w.rig.pool, "controller", id, intake.ControllerTick{}, engine); err != nil {
 		w.t.Fatalf("apply the controller tick %s: %v", id, err)
 	}
