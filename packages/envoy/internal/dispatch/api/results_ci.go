@@ -322,7 +322,7 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		return atHeads, nil
 	}
 	var counts accesslog.CIHeads
-	defer func() { accesslog.NoteCIHeads(ctx, counts) }()
+	defer func() { _ = counts }()
 	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
 	if err != nil {
 		for index := range atHeads {
