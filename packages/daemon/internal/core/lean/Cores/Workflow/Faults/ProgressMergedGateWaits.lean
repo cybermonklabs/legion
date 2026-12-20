@@ -15,12 +15,13 @@ The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attes
 (`:740`, `:745`, `:750`) call; `returnWork` calls `goesOnFailed` for a task whose work is on main (R7), `report` calls
 `goesOnFailed`, `returnWork` and `settleRound`, `settleRound` calls `returnWork`, `pullRequestEvent` calls `applyOnMain`
 (`:575`), `report`'s `settleStep` (`:766`) and `settle` (`:1015`) call `settleAttestations`, and `step` calls `report`,
-`pullRequestEvent` and `settle` (`Step.lean:1024-1035`). #10082's engine review handler is the write `reviewWrite`, which
-admits any state (`Fact.lean:329-333`), so no copy of it reads the gate. So this module copies each of these functions
-over a gate `gate` (`passAttestedGate`, `moveOnGate`, `goesOnFailedGate`, `returnWorkGate`, `settleRoundGate`,
-`settleAttestationsGate`, `applyOnMainGate`, `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the
-copy's gate they are the copy's step (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step
-with `mergeAttested` replaced by `todayGate` and nothing else.
+`pullRequestEvent` and `settle` (`Step.lean:1024-1035`). The engine's review handler (`EngineWrite.reviewHandler`,
+`ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the core's, so no copy of it reads this
+gate. So this module copies each of these functions over a gate `gate` (`passAttestedGate`, `moveOnGate`,
+`goesOnFailedGate`, `returnWorkGate`, `settleRoundGate`, `settleAttestationsGate`, `applyOnMainGate`,
+`pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step
+(`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested` replaced by
+`todayGate` and nothing else.
 
 The fact, on `Witnesses/MergedGate.lean`'s `mergedLacking` before the read's answer (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,

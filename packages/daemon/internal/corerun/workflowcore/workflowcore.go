@@ -97,6 +97,9 @@ type Engine interface {
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
+	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
+	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
+	CommentReviews() bool
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
