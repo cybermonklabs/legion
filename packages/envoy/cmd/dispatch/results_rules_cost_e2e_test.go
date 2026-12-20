@@ -85,6 +85,9 @@ var (
 	costFifth        = costHead{705, "success"}
 	costSixth        = costHead{706, "success"}
 	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
+	// costReadAt is the head of the first issue that its marked read at a commit names: not the
+	// newest, which the read that names no commit answers about.
+	costReadAt = costProvedHeads[0]
 )
 
 func (h costHead) commit() string { return costCommit(h.number) }
@@ -165,6 +168,8 @@ const (
 	costStepSettle         = "the listener's webhooks and the settles they cause"
 	costStepProved         = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone           = "the marked read of the issue whose check CI proves nothing"
+	costStepProvedAt       = "the marked read at one of its heads of the issue whose checks CI proves"
+	costStepNoneAt         = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
 	costStepSetting        = "the marked read of the issue of the two setting heads"
 	costStepFifthFirst     = "the first marked read of the fifth head's issue"
 	costStepSixthFirst     = "the first marked read of the sixth head's issue"
@@ -175,9 +180,10 @@ const (
 	costStepMoved          = "the dispatch architecture-sync of the moved head"
 )
 
-// costHeadReads are the steps of the marked reads this build runs: the base's runs the first three.
+// costHeadReads are the steps of the marked reads this build runs: the base's runs the first five.
 var costHeadReads = []string{
-	costStepProved, costStepNone, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond,
+	costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting,
+	costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond,
 }
 
 // costRequest is one request a loopback GitHub answered (rulesGitHub.served) and the step the test
@@ -356,16 +362,18 @@ func (b *costBuild) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
-	b.read(t, costStepProved, b.proved)
-	b.read(t, costStepNone, b.none)
-	b.read(t, costStepSetting, b.setting)
+	b.read(t, costStepProved, b.proved, "")
+	b.read(t, costStepNone, b.none, "")
+	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
+	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
+	b.read(t, costStepSetting, b.setting, "")
 	if !b.base {
-		b.read(t, costStepFifthFirst, b.fifth)
-		b.read(t, costStepSixthFirst, b.sixth)
+		b.read(t, costStepFifthFirst, b.fifth, "")
+		b.read(t, costStepSixthFirst, b.sixth, "")
 		b.steps.during(costStepFifthDelivered, func() { b.deliverFifth(t) })
 		b.steps.during(costStepSixthDelivered, func() { b.deliverSixth(t) })
-		b.read(t, costStepFifthSecond, b.fifth)
-		b.read(t, costStepSixthSecond, b.sixth)
+		b.read(t, costStepFifthSecond, b.fifth, "")
+		b.read(t, costStepSixthSecond, b.sixth, "")
 	}
 	b.server.github.setMain(costCommitMoved, costChecksFile)
 	b.steps.during(costStepMoved, func() { b.server.sync(t, costProject, costCommitMoved) })
@@ -536,16 +544,21 @@ func (b *costBuild) requireStored(t *testing.T, issue string, head costHead, che
 }
 
 // read sends the build's marked results request of issue as step: GET
-// /api/v1/issues/{issue}/results under a user agent no other request of the process carries, and
-// reads the db_calls of its request line, which the process writes once the handler has returned.
-func (b *costBuild) read(t *testing.T, step, issue string) {
+// /api/v1/issues/{issue}/results, at the commit at where at is not empty (?at=), under a user agent
+// no other request of the process carries, and reads the db_calls of its request line, which the
+// process writes once the handler has returned.
+func (b *costBuild) read(t *testing.T, step, issue, at string) {
 	t.Helper()
 	userAgent := fmt.Sprintf("results-rules-cost/%s/%d", strings.ReplaceAll(b.name, " ", "-"), len(b.reads))
 	header := asUser(dispatchTestLogin)
 	header.Set("User-Agent", userAgent)
+	target := "/api/v1/issues/" + issue + "/results"
+	if at != "" {
+		target += "?at=" + at
+	}
 	var answer httpAnswer
 	b.steps.during(step, func() {
-		answer = b.server.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", header)
+		answer = b.server.process.send(t, http.MethodGet, target, "", header)
 	})
 	if answer.status != http.StatusOK {
 		t.Fatalf("%s of the %s answered %s", step, b.name, answer)
@@ -588,24 +601,28 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	}
 
 	// Each head the head's build reads adds one read of its record, costRecordReadStatements
-	// statements, and the base's read sends none of them. The bound is not an equality: the base's
-	// read also sends statements for each head that its build decides, among them a read of the
-	// shared GitHub rate-limit ledger before each GitHub request (githubapp's heldLimit), so the
-	// head's count is the bound less those. The base's whole-read request of the setting heads (one
-	// statement, delivery.RequestCIWholeReads) is code this build deletes, so the setting read's
-	// bound takes it off. Mutants: readCIRecordAt reading each head's record twice (the proved read
-	// sends 24 statements more, past the bound by all but the base's 4 ledger reads; fails); a
-	// statement for each name at each head (8 more; fails).
-	t.Run("the head's db_calls are the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves", func(t *testing.T) {
+	// statements, and the base's read sends none of them. A read at a commit (?at=) reads the
+	// issue's heads as the read that names no commit does, so its bound is the same. The bound is
+	// not an equality: the base's read also sends statements for each head that its build decides,
+	// among them a read of the shared GitHub rate-limit ledger before each GitHub request
+	// (githubapp's heldLimit), so the head's count is the bound less those. The base's whole-read
+	// request of the setting heads (one statement, delivery.RequestCIWholeReads) is code this build
+	// deletes, so the setting read's bound takes it off. Mutants: readCIRecordAt reading each head's
+	// record twice (the proved read sends 24 statements more, past the bound by all but the base's 4
+	// ledger reads; fails); a statement for each name at each head (8 more; fails).
+	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves, also at a commit", func(t *testing.T) {
 		requireRan(t, builds...)
-		if baseCalls, headCalls := base.reads[costStepNone].calls, head.reads[costStepNone].calls; headCalls != baseCalls {
-			t.Errorf("%s: the head's db_calls are %d, want the base's %d", costStepNone, headCalls, baseCalls)
+		for _, step := range []string{costStepNone, costStepNoneAt} {
+			if baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls; headCalls > baseCalls {
+				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d", step, headCalls, baseCalls)
+			}
 		}
 		for _, row := range []struct {
 			step                string
 			heads, wholeRequest int
 		}{
 			{costStepProved, len(costProvedHeads), 0},
+			{costStepProvedAt, len(costProvedHeads), 0},
 			{costStepSetting, len(costSettingHeads), 1},
 		} {
 			baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls
@@ -631,19 +648,28 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 					requireDerived(t, build, costDerived(at.namedBuild()), verdict, rulesActionsAppSlug)
 					requireDerived(t, lint, costDerived(at.laterLint()), "pass", rulesActionsAppSlug)
 				}
-				docs := rulesChecks(t, b.reads[costStepNone].body, "checks", "c-docs")
-				if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
-					t.Errorf("check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", docs.CI, docs.Results)
+				provedAt := b.reads[costStepProvedAt].body
+				buildAt := rulesChecks(t, provedAt, "checks", "c-build")
+				requireCI(t, buildAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.namedBuild()))
+				requireDerived(t, buildAt, costDerived(costReadAt.namedBuild()), "pass", rulesActionsAppSlug)
+				lintAt := rulesChecks(t, provedAt, "checks", "c-lint")
+				requireCI(t, lintAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.laterLint()))
+				requireDerived(t, lintAt, costDerived(costReadAt.laterLint()), "pass", rulesActionsAppSlug)
+				for _, step := range []string{costStepNone, costStepNoneAt} {
+					docs := rulesChecks(t, b.reads[step].body, "checks", "c-docs")
+					if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
+						t.Errorf("%s: check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", step, docs.CI, docs.Results)
+					}
 				}
 			})
 		}
 	})
 
 	// The results read takes each head's CI from Dispatch's record, so it asks GitHub nothing, at
-	// an open head or a merged one, whole or not, with a record row or none; the base's read asks
-	// nothing for the issue with no CI check either. Mutant: the check-run listing of each head put
-	// back in the read (readCIRuns: each read of an issue with a CI check asks for one listing at
-	// each head; fails).
+	// an open head or a merged one, whole or not, with a record row or none, with a commit named or
+	// none; the base's read asks nothing for the issue with no CI check either. Mutant: the
+	// check-run listing of each head put back in the read (readCIRuns: each read of an issue with a
+	// CI check asks for one listing at each head; fails).
 	t.Run("during each marked read the head's loopback GitHub answers nothing, for CI or anything else, and the base's answers nothing for the issue with no CI check", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, step := range costHeadReads {
@@ -651,8 +677,10 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
 			}
 		}
-		if requests := base.steps.of(costStepNone); len(requests) != 0 {
-			t.Errorf("%s: the base's loopback GitHub answered %v, want nothing", costStepNone, requests)
+		for _, step := range []string{costStepNone, costStepNoneAt} {
+			if requests := base.steps.of(step); len(requests) != 0 {
+				t.Errorf("%s: the base's loopback GitHub answered %v, want nothing", step, requests)
+			}
 		}
 	})
 
@@ -748,7 +776,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {

@@ -102,6 +102,24 @@ func TestTheSettlerReadsUnreadWhereTheRunsAreNotWhole(t *testing.T) {
 	}
 }
 
+// TestTheSettlerNamesEachRunsWorkflowRunWhereNoneDecides: #70 is open at H1, and Dispatch's CI
+// record holds two runs of k3's job, each a pull_request run of a workflow file of its own with its
+// suite's workflow_run and check_suite deliveries: a success in suite 501 of workflow run 7501 and a
+// failure in suite 502 of workflow run 7502. No run decides, and the settler's detail names each run
+// with its workflow run.
+func TestTheSettlerNamesEachRunsWorkflowRunWhereNoneDecides(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithCI)
+	rig.ci.actionsRun(ciJobRepository, eachHeadH1, checkStatesJob, 901, 501, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
+	rig.ci.workflowRun(ciJobRepository, eachHeadH1, 501, ciWorkflowPath, "pull_request", 7501, 1, ciAttemptStartedAt)
+	rig.ci.actionsRun(ciJobRepository, eachHeadH1, checkStatesJob, 902, 502, "completed", "failure", ciRunStartedAt, ciRunCompletedAt)
+	rig.ci.workflowRun(ciJobRepository, eachHeadH1, 502, ".github/workflows/nightly.yaml", "pull_request", 7502, 1, ciAttemptStartedAt)
+	ci := settlerCIOf(t, rig, 70, eachHeadH1)
+	if !strings.Contains(ci.Detail, "(workflow run 7501, success,") || !strings.Contains(ci.Detail, "(workflow run 7502, failure,") {
+		t.Fatalf("k3 reads %s/%s %q, want a detail naming workflow run 7501's success and workflow run 7502's failure", ci.State, ci.Case, ci.Detail)
+	}
+}
+
 // TestTheSettlerSendsGitHubNoRequest: the settler's process holds a GitHub App key, and its GitHub
 // answers every request 500 and logs it (gitHubTrap). One settle reads three open heads: #70 at
 // H1, whose record lacks the completion of k3's suite; #71 at H2, whose record holds a suite that
@@ -131,9 +149,10 @@ func TestTheSettlerSendsGitHubNoRequest(t *testing.T) {
 // through its head row, gives k3's acme-unit the names acme-unit / a and acme-unit / b in its
 // place. #70 is open at H1, whose record holds a success of each of the two in a suite of its own,
 // with its delivery, and no run of acme-unit: the settle publishes k3 yes, through the map, as the
-// results read decides it. Once the version in force is one whose entries do not decode, the read
-// of the settle's maps fails, and the next settle publishes k3 unknown for read_failed and leaves a
-// mark to read again. It fails at a settler that reads no map.
+// results read decides it, and a settle reads the maps in one statement. Once the version in force
+// is one whose entries do not decode, the read of the settle's maps fails, and the next settle
+// publishes k3 unknown for read_failed and leaves a mark to read again. It fails at a settler that
+// reads no map.
 func TestTheSettlerReadsTheMapItsHeadsRepositoryNames(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -142,6 +161,13 @@ func TestTheSettlerReadsTheMapItsHeadsRepositoryNames(t *testing.T) {
 	rig.ci.webhook(ciJobRepository, eachHeadH1, "acme-unit / b", 902, "completed", "success", ciRunCompletedAt)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantCISuccess(t, "the mapped runs passed", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
+	counted, statements := rig.countedSettler(t, "a counted settle")
+	rig.owe(t, rig.issue)
+	since := statements.mark()
+	settleBy(t, rig, counted)
+	if reads := ciMapReads(statements, since); reads != 1 {
+		t.Fatalf("a settle sent %d statements that read the CI checks maps, want 1", reads)
+	}
 
 	rig.exec(t, `update ci_check_maps set entries = jsonb_build_object($2::text, jsonb_build_array(5)) where repo = $1`, ciJobRepository, checkStatesJob)
 	rig.owe(t, rig.issue)

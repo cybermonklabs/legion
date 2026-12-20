@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -174,11 +175,27 @@ const ciJobProject = "ACME"
 // process's settler holds a lease connection of its own.
 func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSettler {
 	t.Helper()
+	return r.settlerOf(t, r.served.deps, caller, checkStatesHooks{})
+}
+
+// settlerOf is a settler of deps with hooks, on a reservation of the rig's lease pool for caller.
+func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks checkStatesHooks) *checkStatesSettler {
+	t.Helper()
 	leases, err := r.callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
+}
+
+// countedSettler is a settler as newSettler's, of a settler server of its own on a store of the
+// rig's database whose pool records each statement it sends (statementCounter,
+// storetest.TracedStore), so a test counts the statements of a settle.
+func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {
+	t.Helper()
+	counter := &statementCounter{}
+	served, _ := newSettlerServer(t, storetest.TracedStore(t, r.database, counter))
+	return r.settlerOf(t, served.deps, caller, checkStatesHooks{}), counter
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.

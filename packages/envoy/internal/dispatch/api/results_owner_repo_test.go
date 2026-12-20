@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -132,5 +133,47 @@ func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 	}
 	if !namedAbsent(absentPointers(absent), k1.place+"/repo") {
 		t.Errorf("the read at the cut names %s %q, which does not name %s/repo", contracts.DispatchAsOfAbsentHeader, absent, k1.place)
+	}
+}
+
+// TestAReadAtACommitTakesTheRepositoryFromItsReadOfTheVerificationDocument: R4 within R5's bound.
+// A read at a commit (?at=) of an issue whose check is no check CI proves compares the check with
+// that commit alone, so nothing in it but repo needs the issue's repository, and a read without
+// repo resolves none. The read takes repo from its read of the issue's Verification document, a
+// statement it makes for the checks in any case, so repo costs no statement: of the statements the
+// request sends (requestStatements), one walks the issue's parent chain for its repository
+// (refs.IssueRepoTerms' repo_chain), and that one reads the Verification document. A resolve of the
+// repository in a statement of its own, as refs.IssueRepository makes one, fails it. The check
+// still carries repo, in both answers.
+func TestAReadAtACommitTakesTheRepositoryFromItsReadOfTheVerificationDocument(t *testing.T) {
+	t.Parallel()
+	statements := &requestStatements{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: statements})
+	issue := issueInRepository(t, handler, "ROWA", "acme/widgets", "A check read at a commit").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", ownerRepoParentChecks)
+
+	for _, read := range ownerRepoReads {
+		t.Run(read.name, func(t *testing.T) {
+			since := statements.mark()
+			check, held := checksByBlockID(t, handler, fmt.Sprintf(read.target, issue)+"?at="+headCommit, read.list)["k1"]
+			if !held {
+				t.Fatalf("the read of %s at %s holds no check k1", issue, headCommit)
+			}
+			if repo := check["repo"]; repo != "acme/widgets" {
+				t.Errorf("check k1 of %s read at %s carries repo %v, want acme/widgets", issue, headCommit, repo)
+			}
+			statements.mu.Lock()
+			var walks []string
+			for _, sent := range statements.sent[since:] {
+				if strings.Contains(sent.sql, "repo_chain") {
+					walks = append(walks, sent.sql)
+				}
+			}
+			statements.mu.Unlock()
+			if len(walks) != 1 || !strings.Contains(walks[0], "from artifacts") {
+				t.Errorf("the read of %s at %s sent %d statements that walk its parent chain for its repository, want one, its read of the Verification document:\n%s",
+					issue, headCommit, len(walks), strings.Join(walks, "\n----\n"))
+			}
+		})
 	}
 }

@@ -117,18 +117,19 @@ func fixtureCheckRuns(t *testing.T) map[int64]map[string]any {
 // there, read through the settler's one read of CI (checkStatesCIAt) and the reader of the record
 // in its database (cievents.StoreReader), each record written as the CI-lane intake writes it, by
 // the build's handlers (ciRecordRig): a read that fails is unknown for read_failed and answers the
-// read's error; a head the record holds no row of, current or former, is unknown for read_failed
-// and answers no error, since no read failed; a record without the job's run is no for absent; a
-// run queued or in progress, and a rerun in progress after a success, no for not_completed;
-// success yes of the role ci, at a current head, at a former one, and where the run's rows stand
-// under another spelling of the repository's name; neutral, skipped and cancelled no for
-// no_result; each failing conclusion no for fail, under its own word, and a conclusion the event's
-// cases do not list under failure. Then: one run with no time at a commit two pull requests share,
-// delivered completed and in progress, in either order, and read with either pull request first,
-// is yes once; the two names of the listener's rules fixture past 2,048 runes are two names; a
-// `ci_check` padded with blanks is the run it names, and one of blanks alone is no check of CI's;
-// of two blocks that name one job, the one holding a recorded result is an ordinary check, decided
-// by that result, while the other is CI's; and a `ci_check` naming the merge bot's run or the merge
+// read's error; a head the record holds no row of, current or former, is unknown for read_failed,
+// its detail saying the record holds no row of the head, and answers no error, since no read
+// failed; a record without the job's run is no for absent; a run queued or in progress, and a
+// rerun in progress after a success, no for not_completed; success yes of the role ci, at a
+// current head, at a former one, and where the run's rows stand under another spelling of the
+// repository's name; neutral, skipped and cancelled no for no_result; each failing conclusion no
+// for fail, under its own word, and a conclusion the event's cases do not list under failure.
+// Then: one run with no time at a commit two pull requests share, delivered completed and in
+// progress, in either order, and read with either pull request first, is yes once; the two names
+// of the listener's rules fixture past 2,048 runes are two names; a `ci_check` padded with blanks
+// is the run it names, and one of blanks alone is no check of CI's; of two blocks that name one
+// job, the one holding a recorded result is an ordinary check, decided by that result, while the
+// other is CI's; and a `ci_check` naming the merge bot's run or the merge
 // window's is an ordinary check, never proved by that run, beside a check of the same head that is.
 //
 // What a settle does with the marks it read where its read fails (it deletes them and inserts a
@@ -166,6 +167,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		reader cievents.Reader
 		want   map[string]ciStateWant
 		failed bool
+		// detail, where not empty, is words k3's detail holds.
+		detail string
 	}
 	rows := []row{
 		{name: "a read that fails", prs: current(1), write: func(string) {},
@@ -175,9 +178,9 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			r.webhook("Acme/Widgets", sha, "acme-unit", 60, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": yes}},
 		{name: "no row at a current head", prs: current(7), write: func(string) {},
-			want: map[string]ciStateWant{"k3": readFailed}},
+			want: map[string]ciStateWant{"k3": readFailed}, detail: "the record holds no row of the head"},
 		{name: "no row at a former head", prs: []checkStatePullRequest{{number: 8, isFormer: true}}, write: func(string) {},
-			want: map[string]ciStateWant{"k3": readFailed}},
+			want: map[string]ciStateWant{"k3": readFailed}, detail: "the record holds no row of the head"},
 		{name: "a success at a former head", prs: []checkStatePullRequest{{number: 9, isFormer: true}}, write: func(sha string) {
 			r.webhook(repo, sha, "acme-unit", 90, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": yes}},
@@ -299,6 +302,11 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			want := row.want[check.BlockID]
 			if got.state != want.state || got.reason != want.reason || got.ciCase != want.ciCase || got.proved != want.proved || !slices.Equal(got.roles, want.roles) {
 				t.Fatalf("%s: %s is %+v, want %+v (the read: %+v)", row.name, check.BlockID, got, want, answer.ci)
+			}
+		}
+		if row.detail != "" {
+			if answer := answers["k3"]; answer.ci == nil || !strings.Contains(answer.ci.Detail, row.detail) {
+				t.Fatalf("%s: k3 reads %+v, want a detail holding %q", row.name, answer.ci, row.detail)
 			}
 		}
 		if len(answers) != countProved(row.want) {

@@ -30,7 +30,9 @@ func Ended(ciCase string) bool {
 // could not be read: its run has not concluded, no run of its name that can prove the check is on
 // the head (a run of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none), no
 // head is held to read at, GitHub did not answer, a result of the job named no repository that
-// could be resolved, or the read had not started when its batch's bound ended.
+// could be resolved, the read had not started when its batch's bound ended, or the runs of its name
+// are of two or more workflow files, or stand in one suite where no recorded attempt tells them
+// apart (ambiguous).
 func NotEnded(ciCase string) bool {
 	return slices.Contains(contracts.CheckCICasesNotEnded, ciCase)
 }

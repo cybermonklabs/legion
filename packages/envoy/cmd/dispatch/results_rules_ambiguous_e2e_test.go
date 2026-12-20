@@ -739,14 +739,64 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireNone(t, check)
 	})
 
-	t.Run("dispatch results reads two suites of one workflow file by the run of the higher id, which stands in the older suite", func(t *testing.T) {
+	t.Run("dispatch results reads ambiguous two suites of one workflow file whose older suite holds the run of the higher id with another outcome", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 19)
 		older := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "success")
 		newer := scene.attempt(2, ambiguousCIYAML, "pull_request", 1, scene.at(5, 0), "failure")
-		latest := scene.run(2, older, "same-file / test", "success", scene.at(6, 10))
+		runs := []map[string]any{
+			scene.run(1, newer, "same-file / test", "failure", scene.at(5, 10)),
+			scene.run(2, older, "same-file / test", "success", scene.at(6, 10)),
+		}
 		scene.open(t, "RAW", "The older suite holds the higher run id", "same-file / test")
-		scene.post(t, []map[string]any{scene.run(1, newer, "same-file / test", "failure", scene.at(5, 10)), latest}, older, newer)
+		scene.post(t, runs, older, newer)
+		check := scene.read(t)
+		requireCI(t, check, "no_result", "ambiguous", scene.head, "")
+		requireDetail(t, check, append(ambiguousURLs(runs...), strconv.FormatInt(older.ID, 10), strconv.FormatInt(newer.ID, 10),
+			"Re-run the job in the newest workflow run, or push a new head.")...)
+		ambiguousRequireOffer(t, check, false)
+		ambiguousRequireNone(t, check)
+	})
+
+	t.Run("dispatch results reads the pass of two suites of one workflow file whose older suite holds the run of the higher id with the same outcome", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 44)
+		older := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "success")
+		newer := scene.attempt(2, ambiguousCIYAML, "pull_request", 1, scene.at(5, 0), "success")
+		latest := scene.run(2, older, "same-file / test", "success", scene.at(6, 10))
+		scene.open(t, "RAW", "Two suites of one file agree", "same-file / test")
+		scene.post(t, []map[string]any{scene.run(1, newer, "same-file / test", "success", scene.at(5, 10)), latest}, older, newer)
 		requireCI(t, scene.read(t), "pass", "success", scene.head, ambiguousResultOf(latest))
+	})
+
+	t.Run("dispatch results reads ambiguous a suite whose copy of its fail, made by a partial re-run of another job, is the latest run of the name, beside a newer suite's pass", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 43)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		other := scene.attempt(2, ambiguousCIYAML, "pull_request", 1, scene.at(5, 0), "success")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		runs := []map[string]any{
+			scene.run(1, first, "rank / test", "failure", scene.at(0, 10)),
+			scene.run(2, other, "rank / test", "success", scene.at(5, 10)),
+		}
+		scene.open(t, "RAW", "A copy is the latest run", "rank / test")
+		scene.post(t, append(slices.Clone(runs), scene.run(3, second, "rank / test", "failure", scene.at(0, 10)),
+			scene.run(4, second, "another / test", "success", scene.at(30, 10))), first, other, second)
+		check := scene.read(t)
+		requireCI(t, check, "no_result", "ambiguous", scene.head, "")
+		requireDetail(t, check, append(ambiguousURLs(runs...), strconv.FormatInt(first.ID, 10), strconv.FormatInt(other.ID, 10),
+			"Re-run the job in the newest workflow run, or push a new head.")...)
+		ambiguousRequireNone(t, check)
+	})
+
+	t.Run("dispatch results reads the fail of a suite whose copy of its fail, made by a partial re-run of another job, is the latest run of the name, beside a newer suite's fail", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 45)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		other := scene.attempt(2, ambiguousCIYAML, "pull_request", 1, scene.at(5, 0), "failure")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		failed := scene.run(1, first, "rank / test", "failure", scene.at(0, 10))
+		scene.open(t, "RAW", "A copy is the latest run of an agreeing suite", "rank / test")
+		scene.post(t, []map[string]any{failed, scene.run(2, other, "rank / test", "failure", scene.at(5, 10)),
+			scene.run(3, second, "rank / test", "failure", scene.at(0, 10)),
+			scene.run(4, second, "another / test", "success", scene.at(30, 10))}, first, other, second)
+		requireCI(t, scene.read(t), "fail", "failure", scene.head, ambiguousResultOf(failed))
 	})
 
 	t.Run("dispatch results reads a pass from a passing suite of the named workflow that followed a failed one", func(t *testing.T) {
@@ -780,6 +830,39 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 			scene.run(3, third, "copy / test", "success", scene.at(30, 10)),
 			scene.run(4, third, "another / test", "success", scene.at(60, 10))}, first, second, third)
 		requireCI(t, scene.read(t), "pass", "success", scene.head, ambiguousResultOf(passed))
+	})
+
+	t.Run("dispatch results reads ambiguous two jobs that failed in one second, where attempt 2 re-runs one to a pass and copies the other", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 46)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		runs := []map[string]any{
+			scene.run(1, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(2, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(3, second, "twins / test", "success", scene.at(30, 10)),
+			scene.run(4, second, "twins / test", "failure", scene.at(0, 10)),
+		}
+		scene.open(t, "RAW", "Two jobs failed in one second, one re-run to a pass", "twins / test")
+		scene.post(t, runs, first, second)
+		ambiguousRequireTwoJobs(t, scene.read(t), scene.head, []int{1, 2}, runs...)
+	})
+
+	t.Run("dispatch results reads ambiguous two jobs that failed in one second, where attempt 2 re-runs the first to a fail and attempt 3 the second to a pass", func(t *testing.T) {
+		scene := ambiguousSceneOf(rows, rulesRepo, 42)
+		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
+		second := scene.attempt(1, ambiguousCIYAML, "pull_request", 2, scene.at(30, 0), "failure")
+		third := scene.attempt(1, ambiguousCIYAML, "pull_request", 3, scene.at(60, 0), "failure")
+		runs := []map[string]any{
+			scene.run(1, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(2, first, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(3, second, "twins / test", "failure", scene.at(30, 10)),
+			scene.run(4, second, "twins / test", "failure", scene.at(0, 10)),
+			scene.run(5, third, "twins / test", "success", scene.at(60, 10)),
+			scene.run(6, third, "twins / test", "failure", scene.at(30, 10)),
+		}
+		scene.open(t, "RAW", "Two jobs failed in one second, each re-run in turn", "twins / test")
+		scene.post(t, runs, first, second, third)
+		ambiguousRequireTwoJobs(t, scene.read(t), scene.head, []int{1, 2, 3}, runs...)
 	})
 
 	t.Run("dispatch results reads the pass that follows a fail of the name in a suite of another App", func(t *testing.T) {

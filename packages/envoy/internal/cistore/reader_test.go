@@ -483,6 +483,28 @@ func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
 // every record in Runs, sorted by id, each run once; it keeps the facts of each suite any record
 // holds, attempts merged by number, a start one record lacks taken from the other; and its runs are
 // whole only where each record's are, whichever record comes first (cistore.MergeStates).
+// The fold of two records of one head keeps the newest 100 attempts of a suite that their attempts
+// together outnumber.
+func TestTheFoldKeepsTheNewestHundredAttemptsOfTwoRecords(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	attempts := func(from, to int) []cistore.Attempt {
+		var out []cistore.Attempt
+		for number := from; number <= to; number++ {
+			out = append(out, cistore.Attempt{Number: number, StartedAt: fmt.Sprintf("2026-12-01T%02d:%02d:00Z", number/60, number%60)})
+		}
+		return out
+	}
+	lower := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1", Attempts: attempts(1, 60)}}}
+	upper := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: sha,
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1", Attempts: attempts(61, 120)}}}
+	for _, order := range [][]cistore.State{{lower, upper}, {upper, lower}} {
+		if got, want := cistore.MergeStates(order...).SuiteFacts["100"].Attempts, attempts(21, 120); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the fold of %s/%s then %s/%s holds %d attempts from %+v, want the 100 from attempt 21", order[0].Owner, order[0].Repo, order[1].Owner, order[1].Repo, len(got), got[:1])
+		}
+	}
+}
+
 func TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	r10 := cistore.Check{Name: "unit", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
@@ -493,17 +515,21 @@ func TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs(t 
 		Checks: map[string]cistore.Check{"unit": r30},
 		Runs:   map[string][]cistore.Check{"unit": {r10}},
 		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1",
-			Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:00:00Z"}, {Number: 2}}}}}
+			Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:00:00Z"}, {Number: 2}}},
+			"300": {Listed: true}}}
 	upper := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: sha,
 		Checks: map[string]cistore.Check{"unit": r20},
 		Runs:   map[string][]cistore.Check{"unit": {r10}},
 		SuiteFacts: map[string]cistore.SuiteFacts{
-			"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-01T08:30:00Z"}}},
-			"200": {Listed: true}}}
+			"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1",
+				Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:10:00Z"}, {Number: 2, StartedAt: "2026-12-01T08:30:00Z"}}},
+			"200": {Listed: true},
+			"300": {Event: "push", Path: ".github/workflows/push.yaml", RunID: "3"}}}
 	wantFacts := map[string]cistore.SuiteFacts{
 		"100": {Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "1",
 			Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-12-01T08:00:00Z"}, {Number: 2, StartedAt: "2026-12-01T08:30:00Z"}}},
-		"200": {Listed: true}}
+		"200": {Listed: true},
+		"300": {Event: "push", Path: ".github/workflows/push.yaml", RunID: "3"}}
 	for _, order := range [][]cistore.State{{lower, upper}, {upper, lower}} {
 		folded := cistore.MergeStates(order...)
 		if got := folded.Checks["unit"].CheckRunID; got != 30 {

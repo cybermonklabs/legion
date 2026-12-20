@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -91,6 +92,97 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(inTx, want) {
 		t.Fatalf("ReadHeads in a transaction = %#v, want %#v", inTx, want)
+	}
+}
+
+// scriptedRows is pgx.Rows over rows of ReadHeads' columns: Scan fails with scanErr where it is
+// set, and Err answers err once the rows are read.
+type scriptedRows struct {
+	pgx.Rows
+	rows    [][]any
+	next    int
+	scanErr error
+	err     error
+}
+
+func (r *scriptedRows) Next() bool { r.next++; return r.next <= len(r.rows) }
+func (r *scriptedRows) Close()     {}
+func (r *scriptedRows) Err() error { return r.err }
+
+func (r *scriptedRows) Scan(dest ...any) error {
+	if r.scanErr != nil {
+		return r.scanErr
+	}
+	for index, value := range r.rows[r.next-1] {
+		reflect.ValueOf(dest[index]).Elem().Set(reflect.ValueOf(value))
+	}
+	return nil
+}
+
+// scriptedQuerier answers its statement with rows, or fails it with err.
+type scriptedQuerier struct {
+	rows *scriptedRows
+	err  error
+}
+
+func (q scriptedQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	return q.rows, nil
+}
+
+// A read whose statement, scan, decode of a stored map or rows fail answers that failure and no
+// map, and a row that holds only one of a status creator's login and id names no status creator.
+func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("the database failed")
+	login, id := "ci-bot", int64(4242)
+	row := func(apps string, login *string, id *int64) []any {
+		return []any{"acme/widgets", (*int64)(nil), []byte(apps), []byte("{}"), []byte("{}"), login, id}
+	}
+	for _, read := range []struct {
+		name string
+		q    scriptedQuerier
+		is   error
+	}{
+		{name: "the statement fails", q: scriptedQuerier{err: failed}, is: failed},
+		{name: "a scan fails", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, scanErr: failed}}, is: failed},
+		{name: "a stored map does not decode", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("1", nil, nil)}}}},
+		{name: "the rows fail once read", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, err: failed}}, is: failed},
+	} {
+		got, err := ReadHeads(context.Background(), read.q, []string{"acme/widgets"})
+		if err == nil || got != nil || (read.is != nil && !errors.Is(err, read.is)) {
+			t.Errorf("%s: ReadHeads = %#v, %v; want no map and the failure", read.name, got, err)
+		}
+	}
+	for _, half := range [][]any{row("{}", &login, nil), row("{}", nil, &id)} {
+		got, err := ReadHeads(context.Background(), scriptedQuerier{rows: &scriptedRows{rows: [][]any{half}}}, []string{"acme/widgets"})
+		if err != nil || got["acme/widgets"].StatusCreator != nil {
+			t.Errorf("a row with login %v and id %v reads %#v, %v; want a map with no status creator", half[5], half[6], got, err)
+		}
+	}
+}
+
+// Stored columns that are empty decode as the empty map, and a column whose JSON is no object of
+// its kind is an error naming the column.
+func TestDecodeReadsEmptyColumnsAsEmptyAndRefusesOnesThatDoNotDecode(t *testing.T) {
+	t.Parallel()
+	got, err := Decode(nil, nil, nil, nil)
+	if err != nil || !reflect.DeepEqual(got, emptyMap()) {
+		t.Fatalf("Decode of empty columns = %#v, %v; want the empty map", got, err)
+	}
+	for _, column := range []struct {
+		name                     string
+		apps, entries, workflows []byte
+	}{
+		{name: "apps", apps: []byte("1")},
+		{name: "entries", entries: []byte("1")},
+		{name: "workflows", workflows: []byte("1")},
+	} {
+		if _, err := Decode(nil, column.apps, column.entries, column.workflows); err == nil || !strings.Contains(err.Error(), column.name) {
+			t.Errorf("Decode of %s that is a number answers %v, want an error naming %s", column.name, err, column.name)
+		}
 	}
 }
 
