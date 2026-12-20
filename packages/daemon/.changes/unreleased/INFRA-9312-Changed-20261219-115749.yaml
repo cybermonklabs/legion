@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+    The memory guard ranks the processes new to the stay and the processes that grew since the
+    stay's first kill together, by the memory each added during the stay, the larger first: a
+    process new to the stay counts its own size, a fork its size less its parent's, and a process
+    the stay read before counts its growth since the stay's first kill. Until now every process new
+    to the stay ranked before every grower, whatever their sizes, so a role that kept starting small
+    commands held a large grower back: in LINUX-3929's issue pod the guard ended 24 small new
+    commands over 21 seconds while a python3.14 that grew in steps wider than the 300 ms window
+    reached 10.65 GB, and the kernel's out-of-memory kill came 1.6 seconds after the guard ended it.
+    A runaway new to the stay still ends before a process that grew a little, growth over the window
+    still comes first, and the ended line still names `new` or `grew-since-kill` by the measure that
+    ranked the process. This changes INFRA-3531's R1, by the owner's proxy's decision on INFRA-9312.
+time: 2026-12-19T11:57:49Z
+custom:
+    Issue: INFRA-9312

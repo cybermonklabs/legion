@@ -59,21 +59,18 @@ func query(srv *httptest.Server, runner string) Query {
 	return Query{API: srv.URL, Token: "secret", Repo: "acme/repo", RunID: "77", Attempt: "2", Runner: runner}
 }
 
-func TestBusyReadsThisRunnersJobWait(t *testing.T) {
+func TestBusyReadsThisRunnersJobStart(t *testing.T) {
 	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{
 		{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}},
 		{{Name: "lint / lint", RunnerName: "GitHub Actions 9", CreatedAt: "2026-11-29T10:01:00Z", StartedAt: "2026-11-29T10:08:12Z"}},
 	}, &asked)
-	job, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
+	started, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if job.Wait() != 7*time.Minute+12*time.Second {
-		t.Fatalf("Wait = %v, want 7m12s", job.Wait())
-	}
-	if want := time.Date(2026, 11, 29, 10, 8, 12, 0, time.UTC); !job.Started.Equal(want) {
-		t.Fatalf("Started = %v, want %v", job.Started, want)
+	if want := time.Date(2026, 11, 29, 10, 8, 12, 0, time.UTC); !started.Equal(want) {
+		t.Fatalf("started = %v, want %v", started, want)
 	}
 	if len(asked) != 2 || !strings.Contains(asked[0], "per_page=100") {
 		t.Fatalf("asked %v, want two pages of per_page=100", asked)
@@ -111,7 +108,7 @@ func TestFromEnvNeedsEveryValue(t *testing.T) {
 	}
 	delete(env, "RUNNER_NAME")
 	if _, ok := FromEnv(func(k string) string { return env[k] }); ok {
-		t.Fatal("FromEnv without RUNNER_NAME says it can read the wait")
+		t.Fatal("FromEnv without RUNNER_NAME says it can read the job's record")
 	}
 	env["RUNNER_NAME"] = "r"
 	delete(env, "GITHUB_API_URL")

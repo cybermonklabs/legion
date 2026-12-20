@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A search that names a project, or several, gives 16 MB of `work_mem` to its capped count alone,
+  not to its whole transaction. The count is now a statement of its own, between a setting of
+  16 MB and a setting back to the server's default, and the page statement binds its answer, so
+  every other statement of the search, the bm25 read and the page statement among them, runs at
+  the default and each of their sorts, hashes and HNSW walks keeps the default's limit. The
+  search's transaction is REPEATABLE READ and now READ ONLY, so the count and the page statement
+  read one snapshot and answer the same totals. While the count's index builds, the page statement
+  still counts inside itself.
+time: 2026-12-17T22:31:10Z
+custom:
+  Issue: INFRA-8556

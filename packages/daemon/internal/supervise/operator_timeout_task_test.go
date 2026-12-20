@@ -21,8 +21,8 @@ func TestAnOperatorStopTimeoutTakesBackTheConfirmedPhaseTask(t *testing.T) {
 	h.advance(testStop)
 	h.wantState(StateSuspended)
 	pending := h.pending()
-	if !pending.Interrupted || !pending.ConfirmedAt.IsZero() || pending.ID == "outbox:7" {
-		t.Fatalf("after the forced stop pending %+v, want an interrupted, unconfirmed replacement", pending)
+	if !pending.Interrupted || !pending.ConfirmedAt.IsZero() || pending.ID != "outbox:7" {
+		t.Fatalf("after the forced stop pending %+v, want outbox:7 interrupted and unconfirmed", pending)
 	}
 	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 	h.reach(StateReady)

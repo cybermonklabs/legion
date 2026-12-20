@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -746,7 +747,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 func cookieServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: database, parentStatusRule: on, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
@@ -2008,30 +2009,13 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true, "dry_run": true})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-	testwait.Eventually(t, write.String()+" to wait on the writer's lock", func() bool {
-		select {
-		case response := <-answered:
-			t.Fatalf("%s answered %d before it waited on the writer: %s", write, response.Code, response.Body.String())
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, hold, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return queued
-	})
+	if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+		t.Fatalf("%s answered %d before it waited on the writer: %s", write, response.Code, response.Body.String())
+	}
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	var response *httptest.ResponseRecorder
-	testwait.Eventually(t, write.String()+" to answer", func() bool {
-		select {
-		case response = <-answered:
-			return true
-		default:
-			return false
-		}
-	})
+	response := testwait.Receive(t, write.String()+" to answer", answered)
 	seq := map[string]int{
 		named: issueLastSeq(t, rig.database, named), child: issueLastSeq(t, rig.database, child), late: issueLastSeq(t, rig.database, late),
 	}
