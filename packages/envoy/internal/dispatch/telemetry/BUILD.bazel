@@ -41,6 +41,7 @@ CONTAINER_PARTS = {
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
+        "TestTheHoldRefusesASecondIdenticalMessage",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
