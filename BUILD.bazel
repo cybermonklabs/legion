@@ -449,10 +449,12 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test: among them the image
 # targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
-# worker image copies), and actionlint's configuration (//.github/scripts:actionlint).
+# worker image copies), the Claude Code release (.claude-code-pin, which the capabilities test
+# holds the worker image's pin to), and actionlint's configuration (//.github/scripts:actionlint).
 # keep
 exports_files(
     [
+        ".claude-code-pin",
         ".dockerignore",
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
@@ -463,6 +465,7 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )
