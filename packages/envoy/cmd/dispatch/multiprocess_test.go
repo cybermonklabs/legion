@@ -6834,6 +6834,8 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 // typed before it, and its lost-edit check judges against every process. Bob's tab is on B, with a
 // second tab of his there that shows when B's room has applied his delete; A holds no room of
 // the document, so the agent's write forks it from the store. Each case has its own document.
+// The second tab receives the delete only once the store holds it (INFRA-9179's R4), so a barrier
+// bob's tab announces after the delete, which the room relays at once, shows the room applied it.
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -6855,11 +6857,24 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		}
 		return artifactID, bob, bobsOtherTab
 	}
-	// deleteP deletes P in bob's tab and waits for B's room to show his other tab the delete,
-	// leaving want.
-	deleteP := func(t *testing.T, artifactID string, bob, bobsOtherTab *docstest.Peer, want string) {
+	// deleteP deletes P in bob's tab and returns once B's room has applied the delete: bob's tab
+	// then announces a barrier, which the room reads after the delete and relays to his other tab
+	// at once, as it holds no awareness for a store.
+	deleteP := func(t *testing.T, artifactID string, bob, bobsOtherTab *docstest.Peer) {
 		t.Helper()
 		deleteParagraph(t, bob, "pear")
+		barrier := map[string]any{"barrier": "bob's delete of P"}
+		if err := bob.SetAwareness(bobAwarenessClient, barrier); err != nil {
+			t.Fatalf("announce bob's barrier after his delete of P: %v", err)
+		}
+		if err := bobsOtherTab.AwaitAwareness(t, holdsState(bobAwarenessClient, barrier)); err != nil {
+			t.Fatalf("B's room never relayed bob's barrier after his delete of P to his other tab: %v; %s", err, pair.roomCloses(t, artifactID))
+		}
+	}
+	// deleteShown waits for B's room to show his other tab the delete, leaving want, once the
+	// store holds it.
+	deleteShown := func(t *testing.T, artifactID string, bobsOtherTab *docstest.Peer, want string) {
+		t.Helper()
 		if err := bobsOtherTab.WaitForText(markdown, want, liveWithin); err != nil {
 			t.Fatalf("B's room never showed bob's delete of P to his other tab: %v; %s", err, pair.roomCloses(t, artifactID))
 		}
@@ -6867,10 +6882,10 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		// B applies and broadcasts bob's delete at once and stores it 300 ms later.
+		// B applies bob's delete at once and stores it, and only then sends it on, 300 ms later.
 		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
 		deleted := time.Now()
-		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
+		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
 		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
 		if answer.status == http.StatusOK {
@@ -6879,20 +6894,32 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
 			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
 	t.Run("while the write is open: a delete on the other process refuses it with its participants", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted while the agent writes")
 		head := storedHead(t, pair, artifactID)
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend)
+		released := false
+		// A write left parked holds the document's lock until A stops: let it go if the row fails.
+		t.Cleanup(func() {
+			if !released {
+				_, _ = pair.a.tryCall(http.MethodDelete, liveWritePausePath(artifactID, docs.PauseAfterFirstAppend), "", http.StatusOK)
+			}
+		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		// Parked after its first append, the write holds the document's advisory lock, so B's
 		// append of bob's delete waits on it: the delete is in B's room and not stored.
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterFirstAppend)
-		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
+		deleteP(t, artifactID, bob, bobsOtherTab)
+		if shown := markdown(bobsOtherTab); !strings.Contains(shown, "The pear is ripe.") {
+			t.Fatalf("bob's other tab renders %q while the agent's write holds the store of his delete of P, want P still there: B sent it the unstored delete", shown)
+		}
 		if moved := storedHead(t, pair, artifactID); moved != head {
 			t.Fatalf("the document moved from update %d to %d while the agent's write held its lock, so bob's delete is not the update in flight this case is about", head, moved)
 		}
+		released = true
 		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend) {
 			t.Fatalf("the release found no write parked")
 		}
@@ -6911,6 +6938,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
 	// The write that is judged here first commits and then publishes, so B learns of its commit
@@ -6949,7 +6977,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
 		// The write is committed; bob's delete reaches B's room now, and B stores it 300 ms on.
 		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
-		deleteP(t, artifactID, bob, bobsOtherTab, "Intro, first.\n\nOutro.\n")
+		deleteP(t, artifactID, bob, bobsOtherTab)
 		if !evicted.IsZero() {
 			if spent := time.Since(evicted); spent >= 1500*time.Millisecond {
 				t.Fatalf("the judged write and bob's delete took %v of B's two-second eviction window, so B's room may close before the write is judged; this case measured nothing", spent)
@@ -6970,6 +6998,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			}
 			t.Fatalf("the agent's write into P, which bob deleted on B after it committed and before it published, answered 200 with lost_ops %s; want [0], its one operation: the loss was judged on A's room alone, which never receives B's delete. Answer: %v", got, answer)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, "Intro, first.\n\nOutro.\n")
 	})
 }
 

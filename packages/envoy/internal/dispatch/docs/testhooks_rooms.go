@@ -358,7 +358,7 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 
 // HoldRoomPersistence makes every append of a browser update from this process's rooms of
 // artifactID that starts within duration from now wait until duration has passed. The room
-// applies and broadcasts each such update meanwhile; only its store waits.
+// applies each such update meanwhile, and sends it to no socket before its store (send_hold.go).
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {

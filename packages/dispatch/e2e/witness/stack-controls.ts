@@ -2,10 +2,17 @@
  *  settlement delay, real signed-in editors, raw authenticated observers, the stored Yjs history
  *  and fresh reader contexts. No test hook shortens or suspends settlement. Every observation is
  *  attached even if a control fails. The baseline Job runs these named rows first and starts
- *  witness collection only after both pass. */
+ *  witness collection only after both pass.
+ *
+ *  The store-gate control holds the document's lock (`store-gate.ts`) while each page types. Each
+ *  page's word reaches its process's room, whose append then waits on the lock, and no observer
+ *  receives the word while the store lacks it: Dispatch sends an edit to no socket before
+ *  Postgres stores it (INFRA-9179's R4). Once the lock goes, every word reaches every observer,
+ *  storage and fresh readers. */
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -20,7 +27,12 @@ import { expectationOf, holdsWord } from "./judge";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { writerLogins } from "./run-plan";
 import { readStored, sameStored, storedForRecord } from "./shadow";
-import { holdDocumentLock, type StoreGate } from "./store-gate";
+import {
+  holdDocumentLock,
+  roomAppendsWaiting,
+  type StoreGate,
+  UNSTORED_WATCH_MS,
+} from "./store-gate";
 import {
   awaitAdmission,
   type DocumentPage,
@@ -155,6 +167,8 @@ export async function runStackControl(
       if (page === undefined) throw new Error(`no page stands for ${writer}`);
       await placeCaret(page.page, "after", after);
       await page.page.keyboard.type(word);
+      // Under the lock no observer receives the word (below), so only the observer control waits.
+      if (gate !== undefined) continue;
       const ownProbe = probes.find((probe) => probe.process === page.process);
       if (ownProbe === undefined) throw new Error(`no observer stands on ${page.process}`);
       await expect
@@ -165,15 +179,34 @@ export async function runStackControl(
         .toEqual([]);
     }
     if (gate !== undefined) {
+      // Each process a page typed on holds a room append of the document waiting on the lock: the
+      // room took the word and cannot store it. No observer may receive a word meanwhile.
+      const typed = control.typed.map((entry) => entry.word);
+      const rooms = new Set(control.typed.map(({ writer }) => pages.get(writer)?.process)).size;
+      await expect
+        .poll(() => roomAppendsWaiting(artifactId), {
+          message: "a room append of each process a page typed on waits on the held lock",
+          timeout: within(),
+        })
+        .toBeGreaterThanOrEqual(rooms);
+      await sleep(UNSTORED_WATCH_MS);
+      const received = probes.flatMap((probe) =>
+        typed
+          .filter((word) => missingWords(probe.tree(), [word]).length === 0)
+          .map((word) => `${word} on ${probe.process}`)
+      );
       const locked = await readStored(artifactId);
       const storedAtSeed = sameStored(seed, locked);
       observations.underLock = {
         apiAnswered,
+        appendsWaiting: await roomAppendsWaiting(artifactId),
+        received,
         rooms: probes.map((probe) => ({ process: probe.process, tree: probe.tree() })),
         stored: storedForRecord(locked),
         storedAtSeed,
       };
       locked.doc.destroy();
+      expect(received, "words an observer received while the lock held their store").toEqual([]);
       expect(apiAnswered, "the API write must not answer while the document lock is held").toBe(
         false
       );
