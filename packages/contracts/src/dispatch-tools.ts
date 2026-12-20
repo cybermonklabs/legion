@@ -3284,8 +3284,8 @@ export const dispatchToolSpecs = [
       "skipped or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is " +
       "dropped; runs that all concluded alike decide; else, where the suite holds one " +
       "job of the name, its newest recorded attempt decides. Runs of an App other than GitHub " +
-      "Actions, which has no workflow run, are decided by the name's latest counting run across " +
-      "its suites. Where the counting runs stand in " +
+      "Actions have no workflow run, so the name's latest counting run across its suites decides " +
+      "them. Where the counting runs stand in " +
       "suites of one workflow file, the newest suite by id and the suite of the name's latest run " +
       "that did not conclude skipped, a copy included, are read, and one outcome of the two decides. " +
       "Else the " +

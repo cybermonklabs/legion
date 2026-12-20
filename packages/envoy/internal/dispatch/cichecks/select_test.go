@@ -654,8 +654,8 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 			name: "an older suite whose re-run holds the run of the higher id and another outcome",
 			head: openHead(t, "", suites, ran(10, selectName, 100, "failure", 1), ran(20, selectName, 200, "failure", 6), ran(40, selectName, 100, "success", 11)),
 			want: answerWant{ciCase: CaseAmbiguous, says: []string{
-				"the newest suite is workflow run 2002 (check suite 200), which gives check run 20 (failure",
-				"the suite of the latest run is workflow run 1001 (check suite 100), which gives check run 40 (success",
+				"The newest suite is workflow run 2002 (check suite 200), which gives check run 20 (failure",
+				"The suite of the latest run is workflow run 1001 (check suite 100), which gives check run 40 (success",
 				ciWorkflow, recovery,
 			}},
 		},
@@ -663,8 +663,8 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 			name: "an older suite whose copy of its fail, from a partial re-run of another job, is the latest run",
 			head: openHead(t, "", suites, ranUntil(10, selectName, 100, "failure", 1, 5), ran(20, selectName, 200, "success", 6), ranUntil(30, selectName, 100, "failure", 1, 5)),
 			want: answerWant{ciCase: CaseAmbiguous, says: []string{
-				"the newest suite is workflow run 2002 (check suite 200), which gives check run 20 (success",
-				"the suite of the latest run is workflow run 1001 (check suite 100), which gives check run 10 (failure",
+				"The newest suite is workflow run 2002 (check suite 200), which gives check run 20 (success",
+				"The suite of the latest run is workflow run 1001 (check suite 100), which gives check run 10 (failure",
 				recovery,
 			}},
 		},
@@ -698,7 +698,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "failure", 1), ran(31, selectName, 100, "success", 2)),
-			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{"two outcomes", recovery}},
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{"two outcomes", recovery, "..", ".;"}},
 		},
 	})
 }

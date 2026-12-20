@@ -27,8 +27,8 @@ body: |-
     nothing, where the suite's recorded attempts allow it: c runs that share a start, end and
     conclusion, the first in attempt s, are one job's run and its copies only where no other run
     of the name, skipped or not, starts in attempts s+1 to s+c-1; else they are two jobs, and none
-    is dropped. Runs of an App other than GitHub Actions, which has no workflow run, are decided by
-    the name's latest counting run across its suites. Where the counting runs are of one workflow
+    is dropped. Runs of an App other than GitHub Actions have no workflow run, so the name's latest
+    counting run across its suites decides them. Where the counting runs are of one workflow
     file, the newest suite and the suite of the latest run, a copy included, are read, and one
     outcome of the two decides. Within a suite, runs that concluded alike decide, and a re-run
     decides by the attempt it belongs to.

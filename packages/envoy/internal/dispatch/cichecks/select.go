@@ -339,28 +339,31 @@ func (s *selection) decide(name string, counted []Run) Answer {
 }
 
 // readingsDetail is the ambiguous detail of name where the newest suite of its workflow, newest's,
-// and the suite of its latest run, latest's, give no one outcome: it names each suite with its
-// workflow run and the run it gives, or its own ambiguity, whose detail carries its recovery.
-// Where both decided, the two outcomes' recovery follows.
+// and the suite of its latest run, latest's, give no one outcome: it names each suite, in a sentence
+// of its own, with its workflow run and the run it gives, or its own ambiguity, whose detail carries
+// its recovery. Where both decided, the two outcomes' recovery follows.
 func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, latest Run, byLatest Answer) string {
 	reading := func(of Run, answer Answer) string {
 		where := fmt.Sprintf("check suite %d", of.SuiteID)
 		if suite, known := s.factsOf(of); known {
 			where = fmt.Sprintf("workflow run %d (check suite %d)", suite.WorkflowRunID, of.SuiteID)
 		}
-		if answer.Case != "" {
-			return fmt.Sprintf("%s, which reads %s: %s", where, answer.Case, answer.Detail)
+		if answer.Case == "" {
+			run := answer.Runs[0]
+			return fmt.Sprintf("%s, which gives check run %d (%s, %s).", where, run.ID, answer.Conclusion, run.URL)
 		}
-		run := answer.Runs[0]
-		return fmt.Sprintf("%s, which gives check run %d (%s, %s)", where, run.ID, answer.Conclusion, run.URL)
+		read := fmt.Sprintf("%s, which reads %s: %s", where, answer.Case, answer.Detail)
+		if !strings.HasSuffix(read, ".") {
+			read += "."
+		}
+		return read
 	}
-	readings := fmt.Sprintf("the newest suite is %s; the suite of the latest run is %s.", reading(newest, byNewest), reading(latest, byLatest))
+	outcome, recovery := "do not give one outcome", ""
 	if byNewest.Case == "" && byLatest.Case == "" {
-		return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, give two outcomes: %s Re-run the job in the newest workflow run, or push a new head.",
-			name, s.head.Place, s.workflowWords(latest), readings)
+		outcome, recovery = "give two outcomes", " Re-run the job in the newest workflow run, or push a new head."
 	}
-	return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, do not give one outcome: %s",
-		name, s.head.Place, s.workflowWords(latest), readings)
+	return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, %s. The newest suite is %s The suite of the latest run is %s%s",
+		name, s.head.Place, s.workflowWords(latest), outcome, reading(newest, byNewest), reading(latest, byLatest), recovery)
 }
 
 // suiteOutcome is the outcome of one GitHub Actions suite whose runs of name, copies left out and
