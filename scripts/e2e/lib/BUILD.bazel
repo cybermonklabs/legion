@@ -194,15 +194,12 @@ exports_files(
     ],
 )
 
-# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper, its readiness
-# script and its lifecycle harness.
+# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper and its readiness
+# script.
 # keep
 exports_files(
     ["process-tree.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

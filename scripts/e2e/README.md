@@ -121,6 +121,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
 
+## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
+
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
 ## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
@@ -259,6 +261,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
+## [pod-airlock.sh](docs/pod-airlock.md)
+
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
@@ -382,6 +386,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
+
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
