@@ -997,7 +997,14 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// PostBodiesSince reads the issue's events newest first, back to since, and answers the body of
+// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
+// it: comment.created, or message.created for a notice a daemon before comments posted.
+type NoticeBody struct {
+	Event string
+	Body  string
+}
+
+// NoticeBodiesSince reads the issue's events newest first, back to since, and answers the body of
 // each post they create: each comment (comment.created) and each message (message.created), where
 // a daemon before comments posted its notices. An event carries at most the first part of a long
 // body (contracts.DispatchEventBodyMax) and says so with body_truncated; the whole of such a body
@@ -1006,9 +1013,9 @@ const eventPageLimit = 200
 // deleted_at and no body, and a suggestion on a document of the issue is a comment.created that may
 // carry no body: neither is a notice the outbox posted, so the read passes over both, and any other
 // created event with no body is still refused.
-func (c *HTTPClient) PostBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
+func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
 	before := int64(0)
-	bodies := []string{}
+	bodies := []NoticeBody{}
 	for {
 		query := url.Values{}
 		query.Set("order", "desc")
@@ -1061,7 +1068,7 @@ func (c *HTTPClient) PostBodiesSince(ctx context.Context, key string, since time
 				}
 				body = read
 			}
-			bodies = append(bodies, body)
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil

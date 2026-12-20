@@ -261,7 +261,7 @@ func TestEachReadAndEachWriteRuns(t *testing.T) {
 // A command outside the tool's lists is refused before dispatch starts, with the reason the model
 // reads: the daemon runs only those for a stopped agent, whose session holds no claim. One the
 // dispatch command adds later is refused as well, since the tool keeps a list of what it runs and
-// none of what it refuses, and so are `message` and `send-to-agent`, which the CLI offers.
+// none of what it refuses.
 func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
@@ -270,8 +270,6 @@ func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 		{"ask", "--issue", "LEGION-9", "--question", "Which?"},
 		{"doc-edit", "--issue", "LEGION-9", "--edits-json", "[]"},
 		{"issue-archive-everything", "--issue", "LEGION-9"},
-		{"message", "--issue", "LEGION-9", "--body", "Plum."},
-		{"send-to-agent", "--session", "ses_asker", "--body", "Plum.", "--delivery", "btw"},
 		{"--help"},
 		{},
 	} {
@@ -289,6 +287,38 @@ func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 		}
 		if lines := f.logLines("answers: dispatch"); len(lines) != seq || lines[seq-1]["refused"] != got.Output {
 			t.Errorf("dispatch %q logged %v; want one line naming its refusal", argv, lines)
+		}
+	}
+}
+
+// `dispatch message` and `dispatch send-to-agent`, which the CLI offers, are refused before
+// dispatch starts, as every command outside the tool's lists is, whatever they name and wherever
+// their values come from: the refusal names the writes the tool runs, a comment among them, and is
+// recorded and logged as no write.
+func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
+	f := newFixture(t, "")
+	for i, c := range []struct {
+		stdin string
+		argv  []string
+	}{
+		{"", []string{"message", "--issue", "LEGION-9", "--body", "Plum."}},
+		{"", []string{"message", "--in-reply-to", "d0000000-0000-4000-8000-000000000001", "--body=Plum."}},
+		{"", []string{"send-to-agent", "--session", "ses_asker", "--body", "Plum.", "--delivery", "btw"}},
+		{"ses_asker", []string{"send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "aside"}},
+	} {
+		seq := i + 1
+		got := f.run(seq, c.stdin, c.argv...)
+		refused := "refused: `dispatch " + c.argv[0] + "` is none of the commands this tool runs. "
+		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "the writes comment, resolve-comment") {
+			t.Errorf("dispatch %q = %+v, ran %t; want it refused before it ran, naming the writes the tool runs", c.argv, got, f.ran())
+			continue
+		}
+		row, ok := f.calls.row(seq)
+		if !ok || !row.RefusedBeforeRun() || len(Writes([]store.AnswerToolCall{row})) != 0 {
+			t.Errorf("dispatch %q is recorded as %+v (%t); want its refusal, no exit, no write", c.argv, row, ok)
+		}
+		if lines := f.logLines("answers: dispatch"); len(lines) != seq || lines[seq-1]["ran"] != false || lines[seq-1]["refused"] != got.Output {
+			t.Errorf("dispatch %q logged %v; want a line reading ran false with its refusal", c.argv, lines)
 		}
 	}
 }
@@ -673,6 +703,8 @@ const (
 	theMention     = "c0000000-0000-4000-8000-000000000003"
 	anotherAsk     = "e10f5bb9-0000-4000-8000-000000000002"
 	anotherComment = "c0000000-0000-4000-8000-000000000009"
+	theMessage     = "d0000000-0000-4000-8000-000000000001"
+	theAsker       = "ses_asker"
 )
 
 // A write aimed where the loop posts the answer itself is a second reply there, and is refused
@@ -777,6 +809,41 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 			elsewhere: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", anotherAsk, "--body", "Plum."),
+			},
+		},
+		{
+			// A Dispatch message: the loop replies to it (its delivery's reply route), and Dispatch
+			// holds the message as a comment of the same id, so a comment replying to it lands where
+			// the loop's reply does.
+			kind: "a message", place: Place{Comments: []string{theMessage}},
+			refused: []aimed{
+				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
+				at("comment", "--reply-to="+theMessage, "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file=-", "--body", "Plum."),
+				at("comment", "--reply-to", "dispatch://ALP-8/comment/"+theMessage+"#b-b1", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
+			},
+			elsewhere: []aimed{
+				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--reply-to", theMessage, "--body", "Plum.", "--dry-run"),
+			},
+		},
+		{
+			// Another agent's Envoy message: the loop sends its reply to that session, where a
+			// comment to the session lands too.
+			kind: "an Envoy message", place: Place{Session: theAsker},
+			refused: []aimed{
+				at("comment", "--session", theAsker, "--body", "Plum."),
+				at("comment", "--session="+theAsker, "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file", "-", "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file=-", "--body", "Plum."),
+			},
+			elsewhere: []aimed{
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--session", theAsker, "--body", "Plum.", "--help"),
 			},
 		},
 	} {

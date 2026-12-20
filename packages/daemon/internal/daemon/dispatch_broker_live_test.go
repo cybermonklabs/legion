@@ -1307,7 +1307,7 @@ func decodedFact(fact intake.Fact, err error) string {
 // check, whose rule held a token that names a project to the writes of that project; it is no
 // longer the rule (dispatch://INFRA-4799's R8), and the name stays because C3's run names it.
 // Under dispatch_token_broker the daemon's own client, with the identity of P's daemon account,
-// posts an issue message (PostComment, its one conversation write) on an issue of P and on an issue
+// posts a comment (PostComment, its one conversation write) on an issue of P and on an issue
 // of Q; on that issue of Q it also sets a status and writes a step record, its rating, a plan and
 // the role holders, the writes of a daemon that runs a claim on another project's issue (legion
 // claims spawn); it sets a status on its own issue of P; and the daemon's intake decodes the status
@@ -1514,8 +1514,8 @@ var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * tim
 
 // TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
 // three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
-// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing an
-// issue message - each write at their start, after 60 s, after 200 s and after 450 s; the result
+// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing a
+// comment - each write at their start, after 60 s, after 200 s and after 450 s; the result
 // holds each write's time, status and the expiry of the token it carried. Then each subject token
 // file is rewritten with a token for an account the rig does not list, so the exchange is refused
 // for good; each client tries one more write once the token it holds has expired, and the
@@ -1560,7 +1560,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		{"the dispatch command's client", comment("cli")},
 		{"the pi-envoy plugin's client", comment("plugin")},
 		{"the daemon's client", func() (bool, string, error) {
-			err := daemonClient.PostComment(ctx, r.pIssue, "An issue message of the daemon's, made as long after its start as the rig asked.", "")
+			err := daemonClient.PostComment(ctx, r.pIssue, "A comment of the daemon's, made as long after its start as the rig asked.", "")
 			if err != nil {
 				return false, "failed: " + err.Error(), err
 			}
@@ -1991,7 +1991,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("PostBodiesSince", true, func() error { _, err := client.PostBodiesSince(ctx, issueKey, since); return err })
+	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })

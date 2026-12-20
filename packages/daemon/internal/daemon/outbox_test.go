@@ -284,8 +284,12 @@ func (d *outboxDispatch) PostComment(_ context.Context, _ string, body, _ string
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
-func (d *outboxDispatch) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return d.bodies, d.messageReadErr
+func (d *outboxDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+	posts := make([]dispatch.NoticeBody, 0, len(d.bodies))
+	for _, body := range d.bodies {
+		posts = append(posts, dispatch.NoticeBody{Event: "comment.created", Body: body})
+	}
+	return posts, d.messageReadErr
 }
 func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
 	d.afters = append(d.afters, after)

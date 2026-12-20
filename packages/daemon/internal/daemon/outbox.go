@@ -1049,21 +1049,22 @@ func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id 
 	}
 }
 
-// messageRefusedPreview is how much of a refused message's first line its notice quotes: enough to
-// know which message it was, short enough that the notice is one readable paragraph whatever the
-// message was.
+// messageRefusedPreview is how much of a refused notice's first line its architect notice quotes:
+// enough to know which notice it was, short enough that the architect notice is one readable
+// paragraph whatever the notice was.
 const messageRefusedPreview = 200
 
-// messagePostRefused is the architect's notice of a Dispatch message the daemon could not post:
-// Dispatch refused the body the way it would refuse every attempt (dispatch.PermanentRefusal), a
-// block over its own bound among them, so the row is finished and the message is on no issue.
-// Nothing else would tell anyone, since the message is the daemon's only word on the issue for
-// what it carries. The reason names the issue, how long the message is, its first line (a READY
-// packet opens with its own `READY #<n> at <sha>` line) and Dispatch's own refusal, bounded as a
-// far side's error text is (storetext.FarSideError).
+// messagePostRefused is the architect's notice of a comment the daemon could not post: Dispatch
+// refused the body the way it would refuse every attempt (dispatch.PermanentRefusal), a block over
+// its own bound among them, so the row is finished and the comment is on no issue. Nothing else
+// would tell anyone, since the comment is the daemon's only word on the issue for what it carries.
+// The reason names the issue, how long the comment is, its first line (a READY packet opens with
+// its own `READY #<n> at <sha>` line) and Dispatch's own refusal, bounded as a far side's error
+// text is (storetext.FarSideError). Its kind keeps the name message-refused, which its readers
+// match.
 func messagePostRefused(issue string, payload record.MessagePost, cause error) record.Notice {
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Dispatch refused the message Legion was posting on %s, so it is on no issue and the daemon will not post it again. The message is %d characters and begins %q. Dispatch answered: %s",
+		Reason: fmt.Sprintf("Dispatch refused the comment Legion was posting on %s, so it is on no issue and the daemon will not post it again. The comment is %d characters and begins %q. Dispatch answered: %s",
 			issue, utf8.RuneCountInString(payload.Body), refusedPreview(payload.Body), storetext.FarSideError(cause.Error()))}
 }
 
@@ -2368,7 +2369,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // landed by this read, and after an answer the act did not settle, or a daemon that stopped
 // mid-write, it may still be in flight in front of Dispatch, where a later commit would stand with
 // nothing left to undo it. Dispatch refuses a request fenced on a sequence after which any event
-// came (expected_sequence), so the row posts a fence, a message, as its own message (posted once
+// came (expected_sequence), so the row posts a fence, a comment, as its own notice (posted once
 // whatever its retries), and answers the read made after it: the request's status where it
 // landed first, which the row then sets back; the status before it otherwise, off which no request
 // fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
@@ -2379,8 +2380,8 @@ func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payloa
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
 		return issue, nil
 	}
-	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
-		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
+	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this comment ends any chance that it lands later. "+
+		"If it landed before this comment, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
 	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
 		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
@@ -2849,12 +2850,14 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.PostBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
 		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
-	for _, body := range bodies {
-		if strings.Contains(body, marker) {
+	for _, post := range posts {
+		if strings.Contains(post.Body, marker) {
+			r.log.Info("outbox notice found posted already, so it is not posted again",
+				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return nil
 		}
 	}

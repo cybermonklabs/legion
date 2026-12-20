@@ -70,10 +70,11 @@ The first is each spec-approval ask on a root whose chain, read up to its first 
 project, reaches an issue whose spec held a person's approval of its latest version when the ask
 opened: a person was asked to approve a design that an approved issue of another project already
 held. The second is each design gate step that an ancestor of another project opened: each
-message whose first line is exactly `Design gate opened on an ancestor's approval.` and whose line
-`- The ancestor is KEY.` names an issue of another project than the one the message is on. That
-message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
-and its first spec reference is the root's own, so the census reads the ancestor from that line.
+comment or message whose first line is exactly `Design gate opened on an ancestor's approval.` and
+whose line `- The ancestor is KEY.` names an issue of another project than the one the post is on.
+That post is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+a comment, or a message from a daemon before comments, and its first spec reference is the root's
+own, so the census reads the ancestor from that line.
 
 ```bash
 bun scripts/dispatch/cross-project-basis-census.ts \
@@ -138,6 +139,8 @@ none of which is listed; and a message in `basisOpenedMessage`'s format whose an
 another project, which is listed, beside one whose ancestor is of the same project, which is not.
 That Dispatch refused a parent of another project, so the fixture's links across projects were
 written in its database and reach the log in the `issue.updated` of a label write.
+`__fixtures__/cross-project-basis-census-comment.json` holds the listed message's notice posted as
+a root comment, which the census lists as it lists the message.
 
 ## Display read census
 

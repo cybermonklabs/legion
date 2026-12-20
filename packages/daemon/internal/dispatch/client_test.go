@@ -1762,7 +1762,7 @@ func mustJSON(t *testing.T, body any) string {
 	return string(encoded)
 }
 
-func TestPostBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
+func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1796,13 +1796,16 @@ func TestPostBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).PostBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list posts: %v", err)
 	}
-	want := []string{"A daemon notice posted as a comment.", "A daemon notice posted as a message before the upgrade."}
+	want := []NoticeBody{
+		{Event: "comment.created", Body: "A daemon notice posted as a comment."},
+		{Event: "message.created", Body: "A daemon notice posted as a message before the upgrade."},
+	}
 	if requests != 2 || !slices.Equal(bodies, want) {
-		t.Fatalf("requests=%d bodies=%#v, want the comment and the message inside the window", requests, bodies)
+		t.Fatalf("requests=%d bodies=%#v, want the comment and the message inside the window, each with its event", requests, bodies)
 	}
 }
 
@@ -1810,7 +1813,7 @@ func TestPostBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 // marker at its end included, is read from the post itself: a comment from the comment's read, a
 // message from the message's. A body the event carries whole is read from the event alone, so the
 // common post costs no second request.
-func TestPostBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
+func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	comment := strings.Repeat("c", 40000) + "\n\n<!-- legion-outbox:8 -->"
 	message := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
@@ -1839,12 +1842,12 @@ func TestPostBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).PostBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list posts: %v", err)
 	}
-	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 ||
-		!slices.Equal(bodies, []string{comment, message, "A short daemon notice."}) {
+	want := []NoticeBody{{"comment.created", comment}, {"message.created", message}, {"comment.created", "A short daemon notice."}}
+	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
 		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}
 }
@@ -1854,7 +1857,7 @@ func TestPostBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 // document of the issue is a comment.created that may carry no body. Neither is a notice the outbox
 // already posted, so the read passes over each and goes on; it must not refuse the whole read,
 // which would leave the outbox row retrying for as long as the post stands inside its window.
-func TestPostBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
+func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1877,11 +1880,11 @@ func TestPostBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).PostBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list posts beside a deleted one and a suggestion: %v", err)
 	}
-	if len(bodies) != 1 || bodies[0] != "A short daemon notice." {
+	if len(bodies) != 1 || bodies[0].Body != "A short daemon notice." {
 		t.Fatalf("bodies = %#v, want the one notice that still stands", bodies)
 	}
 }
@@ -1889,7 +1892,7 @@ func TestPostBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 // The pass over a deleted post or a suggestion is for that post alone: a created event of a
 // comment or a message with no body, no deleted_at and no suggestion is a payload the daemon cannot
 // read, and the read still refuses it rather than pass a notice the outbox may have posted.
-func TestPostBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
+func TestNoticeBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
 	for _, kind := range []string{"comment.created", "message.created"} {
 		t.Run(kind, func(t *testing.T) {
 			since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
@@ -1902,7 +1905,7 @@ func TestPostBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).PostBodiesSince(context.Background(), "LEGION-5", since)
+			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 			if err == nil || !strings.Contains(err.Error(), "payload body is required") {
 				t.Fatalf("err = %v, want the refusal of a %s event with no body", err, kind)
 			}
@@ -2231,7 +2234,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
-		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "PostBodiesSince", "Approval",
+		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "NoticeBodiesSince", "Approval",
 		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}
 	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}

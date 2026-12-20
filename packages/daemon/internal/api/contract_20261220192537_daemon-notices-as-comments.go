@@ -9,9 +9,11 @@ package api
 // a basis's registration and a worker's backward move are posted as comments, and the `502
 // DISPATCH_FAILED` of `sign_off` and `close_root` whose fence cannot be posted names the comment
 // that fences that write. The refusals `CLOSE_REASON_DECISION_BLOCK`, `CLOSE_REASON_TOO_LONG`,
-// `REASON_HOLDS_DECISION_BLOCK`, `BACKWARD_REASON_DECISION_BLOCK` and `BACKWARD_REASON_TOO_LONG`
-// say comment where they said message, and each still measures the post the daemon makes, which
-// Dispatch bounds as a comment as it bounded it as a message. A party address in a post
+// `REASON_HOLDS_DECISION_BLOCK`, `BACKWARD_REASON_DECISION_BLOCK`, `BACKWARD_REASON_TOO_LONG`,
+// and `DEFECT_TEXT_TOO_LONG` and `DEFECT_REASON_TOO_LONG` of entry 20261203053525 defect-calls,
+// whose words name Dispatch's bounds of a message, say comment where they said message, and each
+// still measures the post the daemon makes, which Dispatch bounds as a comment as it bounded it as
+// a message. A party address in a post
 // (`dispatch://agent/<session>`, `dispatch://role/…`, `dispatch://person/…`) is written
 // `dispatch\://…`, so Dispatch reads no mention in it and the post delivers to nobody; a reference
 // to an agent's document is written as it stands. Before each notice the daemon reads the issue's

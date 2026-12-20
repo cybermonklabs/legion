@@ -1664,7 +1664,7 @@ async function lineOf(input: {
 
   // With `--reasons none` the program reads no reason at all, so the return rests on no claim
   // about any cause and resolves `pending`, whatever the readings say: that is what the first
-  // control of `v-forward-count` asks of this run. A read that answered no message of the move
+  // control of `v-forward-count` asks of this run. A read that answered no post of the move
   // is no reason read either: the reason is what the causes are read from, and a return with
   // none rests on nothing, so `reasonRead` follows the reason itself, never the call's success.
   let reason: string | null = null;
@@ -1672,9 +1672,9 @@ async function lineOf(input: {
     try {
       reason = await reasonOf(dispatch, row.issue, record, at);
       if (reason === null)
-        process.stderr.write(`${row.issue}: no message of the move stands near ${at}\n`);
+        process.stderr.write(`${row.issue}: no post of the move stands near ${at}\n`);
     } catch (error) {
-      process.stderr.write(`${row.issue}: the messages did not answer: ${messageOf(error)}\n`);
+      process.stderr.write(`${row.issue}: the posts did not answer: ${messageOf(error)}\n`);
     }
   }
   const reasonRead = reason !== null;

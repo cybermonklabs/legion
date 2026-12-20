@@ -52,7 +52,11 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
-  readonly comments: { readonly created_at: string; readonly body: string }[];
+  readonly comments: {
+    readonly created_at: string;
+    readonly body: string;
+    readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
+  }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
 }
@@ -381,7 +385,7 @@ describe("a read of the open records", () => {
     expect(text).not.toContain("a-3");
   });
 
-  test("takes a close reason posted as a comment, and one posted as a message, whichever is the last before the close", async () => {
+  test("a closed request issue takes the last comment or message before its close as its outcome", async () => {
     const closedAt = iso(START - 10 * 60 * 1_000);
     const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
     commented.status = "done";
@@ -399,20 +403,31 @@ describe("a read of the open records", () => {
       created_at: iso(START - 11 * 60 * 1_000),
       body: "done: the flag is gone.",
     });
-    const dispatch = fakeDispatch([commented, messaged]);
+    // The last post before this close is a suggestion with no text, which is no outcome.
+    const suggested = issue("ACME-9", "Rename the flag", "ses_old");
+    suggested.status = "done";
+    suggested.closed_at = closedAt;
+    suggested.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    suggested.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the flag is renamed." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "",
+        suggestion: { replace_with: "--cache-dir", accepted: null },
+      }
+    );
+    const dispatch = fakeDispatch([commented, messaged, suggested]);
     const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
       now: () => START,
     });
     if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
     const outcomes = Object.fromEntries(
-      read.closed.map((record) => [
-        record.kind === "ask" ? record.id : record.key,
-        record.outcome,
-      ])
+      read.closed.map((record) => [record.kind === "ask" ? record.id : record.key, record.outcome])
     );
     expect(outcomes).toEqual({
       "ACME-1": "done: ACME-7 is P1.",
       "ACME-4": "done: the flag is gone.",
+      "ACME-9": "done: the flag is renamed.",
     });
   });
 

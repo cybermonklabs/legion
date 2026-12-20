@@ -157,7 +157,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
 	PostComment(ctx context.Context, key, body, idempotencyKey string) error
-	PostBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
+	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]dispatch.NoticeBody, error)
 }
 
 // statusOverHTTP is the Dispatch an outbox status write reads and writes: the daemon's own client
@@ -179,8 +179,8 @@ func (d *statusOverHTTP) PostComment(ctx context.Context, key, body, idempotency
 	return d.fake.PostComment(ctx, key, body, idempotencyKey)
 }
 
-func (d *statusOverHTTP) PostBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
-	return d.fake.PostBodiesSince(ctx, key, since)
+func (d *statusOverHTTP) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]dispatch.NoticeBody, error) {
+	return d.fake.NoticeBodiesSince(ctx, key, since)
 }
 
 // An outbox status write reads its issue from the issue's row alone, before its write, after the

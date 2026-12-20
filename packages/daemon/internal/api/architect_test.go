@@ -527,7 +527,7 @@ func (r *statusRecorder) PostComment(_ context.Context, key, _, _ string) error 
 	r.taken = append(r.taken, "PostComment "+key)
 	return nil
 }
-func (r *statusRecorder) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (r *statusRecorder) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 

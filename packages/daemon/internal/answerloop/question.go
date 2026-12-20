@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -702,8 +701,8 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		wake := l.wakes(q)
 		if dispatch.NoRoute(err) {
 			reason = ReasonPostNoRoute
-			l.cfg.Log.Warn("answers: the reply met no route at Dispatch at every send; it is not posted, and the question is passed on", "question", q.ID,
-				"session", q.Session, "released", wake, "sends", len(noRouteRetryDelays)+1, "error", err)
+			l.cfg.Log.Warn("answers: the reply met no route at Dispatch at every send; it is not posted, and the question goes on as post_no_route",
+				"question", q.ID, "session", q.Session, "released", wake, "sends", len(noRouteRetryDelays)+1, "error", err)
 		} else {
 			l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
 		}
@@ -753,22 +752,22 @@ func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origi
 // noRouteRetryDelays are the waits before each send again of a post that met a Dispatch process
 // serving no route for it: the schedule of Dispatch's own clients (NO_ROUTE_RETRY_DELAYS_MS in
 // packages/contracts/src/dispatch-api-constants.ts), which no package this module may import
-// exports, so the two change together.
+// exports, so it is written here and held to that source by a test.
 var noRouteRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // sendThroughNoRoute is send's answer, the post of q's reply, made again after each wait of
-// noRouteRetryDelays, each jittered by a quarter and logged, while it is the answer of a Dispatch
-// process that serves no route for the request (dispatch.NoRoute): while a release of Dispatch
-// rolls out, an older build answers too, and the next send may reach the build that serves the
-// route. No handler ran, so the send is the same request each time. After the last wait it answers
-// the last send's answer, and an end of ctx during a wait answers that end.
+// noRouteRetryDelays, each jittered by a quarter (Config.Rand) and logged, while it is the answer
+// of a Dispatch process that serves no route for the request (dispatch.NoRoute): while a release of
+// Dispatch rolls out, an older build answers too, and the next send may reach the build that serves
+// the route. No handler ran, so the send is the same request each time. After the last wait it
+// answers the last send's answer, and an end of ctx during a wait answers that end.
 func (l *Loop) sendThroughNoRoute(ctx context.Context, q store.AnswerQuestion, send func() error) error {
 	err := send()
 	for i, delay := range noRouteRetryDelays {
 		if !dispatch.NoRoute(err) {
 			return err
 		}
-		wait := time.Duration(float64(delay) * (0.75 + rand.Float64()/2))
+		wait := time.Duration(float64(delay) * (0.75 + l.cfg.Rand()/2))
 		l.cfg.Log.Info("answers: Dispatch served no route for the reply; it is sent again after a wait", "question", q.ID, "session", q.Session,
 			"send", i+1, "wait", wait, "error", err)
 		if err := l.cfg.Sleep(ctx, wait); err != nil {
@@ -804,7 +803,8 @@ func withinEvent(text, mark string) string {
 // toolPlace is where post posts the reply to q, whose hand-off is o, as the answer's dispatch tool
 // is handed it (dispatchtool.Place), so the tool refuses a write the model aims there, a second
 // reply: a message (ReplyToMessage), whose id a Dispatch that holds each message as a comment gives
-// that comment, so a comment replying to it lands where the reply does; and for a reply on an ask
+// that comment, so a comment replying to it lands where the reply does; an Envoy message's sender
+// (Envoy.Send), which a comment to that session reaches too; and for a reply on an ask
 // (postOnAsk), a reply in a comment thread (postInThread) and a mention (ReplyToComment, which
 // Dispatch puts in the mention's thread, or on the ask that thread hangs under), the ask and every
 // comment of the thread, a reply naming any of which Dispatch puts in that thread
@@ -812,12 +812,13 @@ func withinEvent(text, mark string) string {
 // and every comment the thread holds when the answer starts, read once (threadComments). A read
 // that fails costs the answer nothing: the tool is handed the hand-off's comments alone, and the
 // loop logs one warning naming the question and the error. A comment that arrives in the thread
-// while the answer runs is in no list, the one reply there the tool does not refuse. The tool
-// writes nothing to an Envoy session, so an Envoy message's place is none.
+// while the answer runs is in no list, the one reply there the tool does not refuse.
 func (l *Loop) toolPlace(ctx context.Context, q store.AnswerQuestion, o Origin) dispatchtool.Place {
 	switch o.Kind {
 	case KindMessage:
 		return dispatchtool.Place{Comments: []string{o.MessageID}}
+	case KindEnvoy:
+		return dispatchtool.Place{Session: o.Sender}
 	case KindMention, KindAskReply, KindThreadReply:
 	default:
 		return dispatchtool.Place{}

@@ -58,6 +58,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -366,7 +367,10 @@ type Config struct {
 	// met a Dispatch process serving no route for it is sent again (noRouteRetryDelays). Nil waits
 	// on a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
-	Log   *slog.Logger
+	// Rand answers a random number from 0 up to 1, the jitter of each wait Sleep makes. Nil is
+	// math/rand/v2's Float64.
+	Rand func() float64
+	Log  *slog.Logger
 	// Sweep is how often the loop looks again at the questions it holds: a held forward, and a
 	// question an error left (30 s when zero).
 	Sweep time.Duration
@@ -429,6 +433,9 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.Sleep == nil {
 		cfg.Sleep = sleep
+	}
+	if cfg.Rand == nil {
+		cfg.Rand = rand.Float64
 	}
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }

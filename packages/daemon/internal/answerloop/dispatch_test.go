@@ -109,9 +109,9 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 // the comments the hand-off names, and every comment the thread held when the answer started,
 // read once, the agent's own earlier comment among them: a mention under an ask is handed that ask
 // and its replies, and a mention that is a thread's root the thread read by its own id; for a
-// message, the comment of the message's id; and for an Envoy message, no place, since the tool
-// writes nothing to a session. A thread read that fails costs the answer nothing: the tool is
-// handed the hand-off's comments, and one warning names the question and the error.
+// message, the comment of the message's id; and for an Envoy message, the session that sent it,
+// which a comment to that session reaches. A thread read that fails costs the answer nothing: the
+// tool is handed the hand-off's comments, and one warning names the question and the error.
 func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	const unreadRoot = "c0000000-0000-4000-8000-000000000006"
 	r := newRig(t)
@@ -158,7 +158,7 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 		"dispatch:c-7":        {Ask: askID, Comments: []string{"c-7", "c-ask-own", "c-2"}},
 		"dispatch:c-8":        {Comments: []string{"c-8", threadRoot, "c-own", "c-3"}},
 		"dispatch:m-1":        {Comments: []string{"m-1"}},
-		"agent.ses_tester.k9": {},
+		"agent.ses_tester.k9": {Session: "ses_asker"},
 	}
 	tools.mu.Lock()
 	defer tools.mu.Unlock()

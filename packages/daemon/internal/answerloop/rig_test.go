@@ -310,9 +310,10 @@ type rig struct {
 	// ask is what GET /api/v1/asks/{id} answers, thread what GET /api/v1/comments/{id} does, and
 	// unreadable the paths whose GET answers 503 instead; noRoute the paths whose next POSTs, as
 	// many as each counts or every one for a count below zero, answer the router's 404 of a
-	// Dispatch that serves no such route; held makes a role publish 404 unclaimed, and unknown are
-	// the sessions a direct send to which the listener refuses 404, as it does a session it knows
-	// nothing of. waits are the waits the loop asked of Config.Sleep, which waits none.
+	// Dispatch that serves no such route (dispatch.NoRoute: NOT_FOUND under /api/v1, NO_ROUTE under
+	// /api/v2); held makes a role publish 404 unclaimed, and unknown are the sessions a direct send
+	// to which the listener refuses 404, as it does a session it knows nothing of. waits are the
+	// waits the loop asked of Config.Sleep, which waits none, and factor what Config.Rand answers.
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
@@ -320,6 +321,7 @@ type rig struct {
 	held       bool
 	unknown    map[string]bool
 	waits      []time.Duration
+	factor     float64
 	// tick moves the clock a millisecond each time it is read, so questions are received in order.
 	tick atomic.Int64
 }
@@ -361,9 +363,13 @@ func newRig(t *testing.T) *rig {
 				r.noRoute[req.Path]--
 			}
 			r.mu.Unlock()
+			code := "NOT_FOUND"
+			if strings.HasPrefix(req.Path, "/api/v2/") {
+				code = "NO_ROUTE"
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":"NOT_FOUND","error":"no route for POST ` + req.Path + `"}`))
+			_, _ = w.Write([]byte(`{"code":"` + code + `","error":"no route for POST ` + req.Path + `"}`))
 			return
 		case req.Method == http.MethodGet && r.unreadable[req.Path]:
 			r.mu.Unlock()
@@ -438,6 +444,11 @@ func newRig(t *testing.T) *rig {
 			defer r.mu.Unlock()
 			r.waits = append(r.waits, d)
 			return nil
+		},
+		Rand: func() float64 {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.factor
 		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

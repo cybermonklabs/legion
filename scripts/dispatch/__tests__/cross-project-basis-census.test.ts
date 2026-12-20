@@ -6,6 +6,9 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import fixture from "../__fixtures__/cross-project-basis-census.json" with { type: "json" };
+import commentFixture from "../__fixtures__/cross-project-basis-census-comment.json" with {
+  type: "json",
+};
 import {
   type CensusReport,
   censusReport,
@@ -47,6 +50,9 @@ const ASK_UNDER_OLDER_VERSION = { event: 32, id: "810694b8-d5da-4d0f-b42e-f8f35d
  * naming LEGION-1. */
 const OPENING_ACROSS = { event: 33, id: "e521aec5-6cf1-48c4-9584-15aaa5c294ac" };
 const OPENING_WITHIN = { event: 34, id: "481c08b7-5c28-48cd-833a-5d08b2165c71" };
+
+/** The opening on LEGION-2 posted as a root comment, as the daemon posts its notices. */
+const OPENING_AS_COMMENT = commentFixture.event as unknown as LogEvent;
 
 /** The census's whole answer on the fixture: the first ask and the first message, and nothing
  * else. */
@@ -95,6 +101,11 @@ const restoredInWindow: CensusReport = {
   pairs: [{ ...restoredPair, asks: [], openings: expected.openings }],
 };
 
+/** The fixture's log with its opening on LEGION-2 posted as a comment in place of the message. */
+const commentLog: readonly LogEvent[] = events.map((each) =>
+  each.id === OPENING_ACROSS.event ? OPENING_AS_COMMENT : each
+);
+
 describe("the census of gates opened across projects", () => {
   test("lists the ask under an approved issue of another project and the opening that names one, and nothing else", () => {
     expect(censusReport(events, { projects, pairs: [] })).toEqual(expected);
@@ -106,6 +117,20 @@ describe("the census of gates opened across projects", () => {
     );
     expect(crossProjectAsks(named, eventLookups(events))).toEqual([...expected.asks]);
     expect(gateOpenings(named)).toEqual([...expected.openings]);
+  });
+
+  test("lists the opening the daemon posted as a comment, as it lists one posted as a message", () => {
+    expect(censusReport(commentLog, { projects, pairs: [] })).toEqual({
+      ...expected,
+      openings: [
+        {
+          issue: "LEGION-2",
+          message: commentFixture.event.payload.id,
+          createdAt: OPENING_AS_COMMENT.created_at,
+          ancestor: "OTHR-1",
+        },
+      ],
+    });
   });
 
   test("the fixture holds each case the census tells apart, and each pair says why its ask is not listed", () => {

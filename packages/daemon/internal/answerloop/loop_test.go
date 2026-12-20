@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1455,74 +1458,160 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	}
 }
 
-// A reply that meets a Dispatch process serving no route for it (dispatch.NoRoute: the router's
-// 404) is a wait, not a refusal: while a release of Dispatch rolls out, an older build answers too.
-// The loop sends it again after 1, 2 and 4 seconds, each jittered by a quarter. Met with no route
-// once and served the next time, the reply is posted once and nothing is passed on. Met with no
-// route at every send, the question is passed on to the controller as post_no_route with its reply
-// unposted, and ends, so the next question of the same conversation is answered and posted.
-func TestAReplyThatMeetsNoRouteIsSentAgainAndThenPassedOnUnposted(t *testing.T) {
-	mention := func(id string) intake.Handoff {
-		return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
-			map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
-			map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)}))
+// issueMention is a person's comment id on LEGION-9 mentioning the tester, delivered to its stopped
+// session, and the path the loop posts its answer at (ReplyToComment).
+func issueMention(id string) (intake.Handoff, string) {
+	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
+		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
+		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
+}
+
+// noRouteAsked is the question, id its comment, whose answer the no-route tests post to a Dispatch
+// process that serves no route for it, and the path the loop posts that answer at.
+var noRouteAsked = issueMention
+
+// jitterEnds are the random factors (Config.Rand) the no-route tests pin, the two ends of its range,
+// with the wait each makes of a delay of the schedule: three quarters of it at 0, and five quarters
+// at the largest float64 below 1, to float64's precision.
+var jitterEnds = []struct {
+	name   string
+	factor float64
+	wait   func(delay time.Duration) time.Duration
+}{
+	{"the factor at 0", 0, func(delay time.Duration) time.Duration { return delay * 3 / 4 }},
+	{"the factor just under 1", math.Nextafter(1, 0), func(delay time.Duration) time.Duration { return delay * 5 / 4 }},
+}
+
+// postsTo is how many times the rig's Dispatch was posted to at path.
+func postsTo(r *rig, path string) int {
+	n := 0
+	for _, post := range r.dispatch.posts() {
+		if post.Path == path {
+			n++
+		}
 	}
-	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-	for _, tc := range []struct {
-		name     string
-		noRoutes int
-		sends    int
-	}{
-		{name: "served on the second send", noRoutes: 1, sends: 2},
-		{name: "no route at every send", noRoutes: -1, sends: len(schedule) + 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	return n
+}
+
+// waited are the waits the loop asked of the rig's clock (Config.Sleep).
+func waited(r *rig) []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.waits)
+}
+
+// An answer that meets a Dispatch process serving no route for it (dispatch.NoRoute: the router's
+// 404) is a wait, not a refusal: while a release of Dispatch rolls out, an older build answers too.
+// Met with no route once, the answer is sent again after one wait and stored by the process that
+// serves the route: two sends, the question posted and nothing passed on. The wait is the first of
+// the schedule, 1 second jittered by a quarter at most, on the rig's clock and random source, whose
+// factor is pinned at each end of its range.
+func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
+	for _, end := range jitterEnds {
+		t.Run(end.name, func(t *testing.T) {
 			r := newRig(t)
 			r.conversation("ses_tester", testerToken, 0)
-			const first, later = "/api/v1/comments/c-1/reply", "/api/v1/comments/c-2/reply"
-			r.noRoute = map[string]int{first: tc.noRoutes}
-			r.receive(mention("c-1"))
-			r.receive(mention("c-2"))
+			r.factor = end.factor
+			asked, route := noRouteAsked("c-1")
+			r.noRoute = map[string]int{route: 1}
+			r.receive(asked)
 			r.drain()
-			sent := map[string]int{}
-			for _, post := range r.dispatch.posts() {
-				sent[post.Path]++
-			}
-			if sent[first] != tc.sends || sent[later] != 1 {
-				t.Fatalf("sends = %v; want %d of the first reply and one of the later", sent, tc.sends)
-			}
-			r.mu.Lock()
-			waits := slices.Clone(r.waits)
-			r.mu.Unlock()
-			if len(waits) != tc.sends-1 {
-				t.Fatalf("waits = %v; want one before each send again", waits)
-			}
-			for i, wait := range waits {
-				if wait < schedule[i]*3/4 || wait > schedule[i]*5/4 {
-					t.Errorf("wait %d = %v; want %v jittered by at most a quarter", i+1, wait, schedule[i])
-				}
-			}
-			byIdentity := map[string]store.AnswerQuestion{}
-			for _, q := range r.questions() {
-				byIdentity[q.Identity] = q
-			}
-			early, next := byIdentity["dispatch:c-1"], byIdentity["dispatch:c-2"]
-			if next.State != store.QuestionPosted {
-				t.Errorf("the later question = %s; want it answered and posted", next.State)
-			}
-			if tc.noRoutes > 0 {
-				if early.State != store.QuestionPosted || len(r.rec.passed) != 0 {
-					t.Errorf("the first question = %s, passed on %+v; want it posted and nothing passed on", early.State, r.rec.passed)
-				}
-				return
-			}
-			switch {
-			case early.State != store.QuestionDropped || early.PassReason != string(ReasonPostNoRoute):
-				t.Errorf("the first question = %s, pass_reason %q; want it ended as post_no_route", early.State, early.PassReason)
-			case len(r.rec.passed) != 1 || r.rec.passed[0].ID != early.ID || r.rec.passed[0].Reason != string(ReasonPostNoRoute):
-				t.Errorf("passed on = %+v; want the first question passed on once as post_no_route", r.rec.passed)
+			q := r.only()
+			switch waits := waited(r); {
+			case postsTo(r, route) != 2:
+				t.Errorf("posts = %s; want the send that met no route and the one stored", describe(r.dispatch.posts()))
+			case q.State != store.QuestionPosted || q.PassReason != "" || len(r.rec.passed) != 0:
+				t.Errorf("question = %s, pass_reason %q, passed on %+v; want it posted and nothing passed on", q.State, q.PassReason, r.rec.passed)
+			case len(waits) != 1 || waits[0] < 750*time.Millisecond || waits[0] > 1250*time.Millisecond || waits[0] != end.wait(time.Second):
+				t.Errorf("waits = %v; want one from 0.75 to 1.25 seconds, %v at this factor", waits, end.wait(time.Second))
 			}
 		})
+	}
+}
+
+// An answer that meets a Dispatch process serving no route for it at every send is sent four times,
+// after waits of 1, 2 and 4 seconds each jittered by a quarter at most (the factor pinned at each
+// end of its range), and is then not posted: the question is passed on to the controller as
+// post_no_route and ends. For an agent whose claim the daemon released, the same answer gives the
+// question to the agent through its wake, and nothing reaches the controller. In both claim states
+// the question holds no later question of its conversation: a comment mentioning the agent on its
+// issue, asked after it, is answered and stored.
+func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
+	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	for _, released := range []bool{false, true} {
+		for _, end := range jitterEnds {
+			t.Run(fmt.Sprintf("released %t, %s", released, end.name), func(t *testing.T) {
+				r := newRig(t)
+				r.conversation("ses_tester", testerToken, 0)
+				r.gate.set(r.gate.released, "ses_tester", released)
+				r.factor = end.factor
+				asked, route := noRouteAsked("c-1")
+				later, laterRoute := issueMention("c-2")
+				r.noRoute = map[string]int{route: -1}
+				r.receive(asked)
+				r.receive(later)
+				r.drain()
+				if sends, laterSends := postsTo(r, route), postsTo(r, laterRoute); sends != 4 || laterSends != 1 {
+					t.Fatalf("posts = %s; want 4 sends of the first answer and the later one stored", describe(r.dispatch.posts()))
+				}
+				waits := waited(r)
+				if len(waits) != len(schedule) {
+					t.Fatalf("waits = %v; want one before each of the 3 sends again", waits)
+				}
+				for i, delay := range schedule {
+					if waits[i] < delay*3/4 || waits[i] > delay*5/4 || waits[i] != end.wait(delay) {
+						t.Errorf("wait %d = %v; want from %v to %v, %v at this factor", i+1, waits[i], delay*3/4, delay*5/4, end.wait(delay))
+					}
+				}
+				byIdentity := map[string]store.AnswerQuestion{}
+				for _, q := range r.questions() {
+					byIdentity[q.Identity] = q
+				}
+				first, next := byIdentity["dispatch:c-1"], byIdentity["dispatch:c-2"]
+				if next.State != store.QuestionPosted {
+					t.Errorf("the later question = %s; want it answered and stored", next.State)
+				}
+				if first.PassReason != string(ReasonPostNoRoute) {
+					t.Errorf("the first question's pass_reason = %q; want post_no_route", first.PassReason)
+				}
+				if released {
+					if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 || r.rec.wakes[0].Key != first.ID ||
+						!strings.Contains(r.rec.wakes[0].Text, "@tester why c-1?") {
+						t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it given to the agent through one wake and nothing passed on", first.State, r.rec.passed, r.rec.wakes)
+					}
+					return
+				}
+				if first.State != store.QuestionDropped || len(r.rec.wakes) != 0 || len(r.rec.passed) != 1 || r.rec.passed[0].ID != first.ID ||
+					r.rec.passed[0].Reason != string(ReasonPostNoRoute) {
+					t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it ended and passed on to the controller once as post_no_route", first.State, r.rec.passed, r.rec.wakes)
+				}
+			})
+		}
+	}
+}
+
+// The loop waits on Dispatch's clients' own schedule for a request a process served no route for:
+// noRouteRetryDelays is NO_ROUTE_RETRY_DELAYS_MS as packages/contracts declares it, which no
+// package the daemon may import exports.
+func TestTheNoRouteScheduleIsTheClientsSchedule(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-api-constants.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`export const NO_ROUTE_RETRY_DELAYS_MS\b[^=]*=\s*\[([^\]]*)\]`).FindSubmatch(source)
+	if declared == nil {
+		t.Fatal("packages/contracts/src/dispatch-api-constants.ts declares no NO_ROUTE_RETRY_DELAYS_MS array")
+	}
+	var schedule []time.Duration
+	for _, ms := range strings.Split(string(declared[1]), ",") {
+		n, err := strconv.Atoi(strings.ReplaceAll(strings.TrimSpace(ms), "_", ""))
+		if err != nil {
+			t.Fatalf("NO_ROUTE_RETRY_DELAYS_MS holds %q, no whole number of milliseconds: %v", ms, err)
+		}
+		schedule = append(schedule, time.Duration(n)*time.Millisecond)
+	}
+	if !slices.Equal(noRouteRetryDelays, schedule) {
+		t.Fatalf("noRouteRetryDelays = %v; want NO_ROUTE_RETRY_DELAYS_MS, %v", noRouteRetryDelays, schedule)
 	}
 }
 

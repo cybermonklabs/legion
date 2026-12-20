@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -91,25 +92,124 @@ func (m MessagePost) Posted(id int64) string {
 	return escapeParties(m.Body) + messageSeparator + MessageMarker(id)
 }
 
-// partyAddress is the start of each address by which a Dispatch comment mentions a party, an
-// agent's, a role's or a person's (the party kinds of packages/envoy/internal/dispatch/text's
-// references). An agent's runs on through its session, the characters Dispatch reads as one
-// (text.IsSessionID), and takes the slash after it, which makes the address a reference to one
-// of the agent's documents rather than to the agent.
-var partyAddress = regexp.MustCompile(`dispatch://(?:role/|person/|agent/[^/?#<>"'\x60\[\]|\s\pZ\pC]*/?)`)
+// referenceSpan is a reference span as Dispatch's text reader finds one (referencePattern and
+// referenceEnd in packages/envoy/internal/dispatch/text/refs.go, which this module cannot import):
+// a `dispatch://` or `http(s)://` address up to the first whitespace, angle or square bracket,
+// quote, backtick or pipe. A `dispatch://` inside an `http(s)://` span is part of that URL.
+var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f:.]+\\])?)[^\t\n\f\r \\p{Z}<>\"'`\\[\\]|]+")
 
-// escapeParties writes `dispatch\://` for the scheme of each party address in body
-// (partyAddress): Dispatch reads a mention in a comment's body as a delivery to that party, and
-// an address it cannot route as a refusal of the whole post, and a notice names a party only to
-// say who acted. A reference to an agent's document names no party, and stays a link. A reader
-// of the rendered comment sees the address, since markdown drops a backslash before punctuation.
+// escapeParties writes `dispatch\://` for the scheme of each party address in body: an agent's
+// with nothing under its session, a role's and a person's (the party kinds of Dispatch's
+// references, text.Ref.IsParty), each read as Dispatch reads a reference (partyAddress). Dispatch
+// reads a party in a comment's body as a delivery to it, and an address it cannot route as a
+// refusal of the whole post, and a notice names a party only to say who acted. A reference to an
+// agent's document names no party, and stays a link. A reader of the rendered comment sees the
+// address, since markdown drops a backslash before punctuation.
 func escapeParties(body string) string {
-	return partyAddress.ReplaceAllStringFunc(body, func(address string) string {
-		if session, agent := strings.CutPrefix(address, "dispatch://agent/"); agent && strings.HasSuffix(session, "/") {
-			return address
+	var escaped strings.Builder
+	last := 0
+	for _, span := range referenceSpan.FindAllStringIndex(body, -1) {
+		if !partyAddress(body, span[0], span[1]) {
+			continue
 		}
-		return `dispatch\://` + strings.TrimPrefix(address, "dispatch://")
+		escaped.WriteString(body[last:span[0]])
+		escaped.WriteString(`dispatch\://`)
+		last = span[0] + len("dispatch://")
+	}
+	if last == 0 {
+		return body
+	}
+	escaped.WriteString(body[last:])
+	return escaped.String()
+}
+
+// partyAddress is whether the reference span [start, end) of body names a party, read as
+// Dispatch's SpanReference reads it: a span that is an inline link's address ends at the link's
+// own `)` (linkAddress), and what is left drops the punctuation that trails it in prose
+// (trimReference). What is left names a party as Dispatch's parseDispatch reads one: an agent by
+// its session with nothing after it, a role by its token or a person by their login.
+func partyAddress(body string, start, end int) bool {
+	raw, dispatch := strings.CutPrefix(body[start:end], "dispatch://")
+	if !dispatch {
+		return false
+	}
+	if strings.HasSuffix(body[:start], "](") {
+		raw = linkAddress(raw)
+	}
+	raw = trimReference(raw)
+	kind, id, _ := strings.Cut(raw, "/")
+	if len(id) > maxTargetBytes {
+		return false
+	}
+	switch kind {
+	case "agent":
+		return sessionID(id)
+	case "role":
+		return roleToken.MatchString(id)
+	case "person":
+		return personLogin.MatchString(id)
+	}
+	return false
+}
+
+// maxTargetBytes, roleToken and personLogin are the bound of a reference's target and the forms a
+// role and a person take in one, as Dispatch reads them (MaxTargetBytes, roleTokenPattern and
+// personLoginPattern in packages/envoy/internal/dispatch/text/refs.go): an address past the bound
+// or of another form names nobody to Dispatch, and stays as written.
+const maxTargetBytes = 2048
+
+var (
+	roleToken   = regexp.MustCompile(`^[a-z0-9-]+$`)
+	personLogin = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+)
+
+// sessionID is whether value names an agent, as Dispatch's text.IsSessionID reads one: not empty,
+// with no `/`, `?` or `#`, no character that ends a reference in text, no whitespace and no
+// control character. One with a `/` is a reference to what the agent's conversation owns.
+func sessionID(value string) bool {
+	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
+		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
+			unicode.IsSpace(r) || unicode.Is(unicode.Z, r) || unicode.IsControl(r)
 	})
+}
+
+// linkAddress is raw cut at the first `)` that no `(` in it opened, where CommonMark ends a link's
+// address (Dispatch's text.linkAddress).
+func linkAddress(raw string) string {
+	depth := 0
+	for at := range len(raw) {
+		switch raw[at] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return raw[:at]
+			}
+			depth--
+		}
+	}
+	return raw
+}
+
+// trimReference is raw without the sentence punctuation, emphasis closers and unopened `)` that
+// trail it (Dispatch's text.trimReference).
+func trimReference(raw string) string {
+	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
+	end := len(raw)
+walk:
+	for ; end > 0; end-- {
+		switch raw[end-1] {
+		case '.', ',', ';', ':', '!', '?', '*', '_', '~':
+		case ')':
+			if opened >= closed {
+				break walk
+			}
+			closed--
+		default:
+			break walk
+		}
+	}
+	return raw[:end]
 }
 
 // LongestPost is the longest text the runner could ever post for body: the post Posted composes,

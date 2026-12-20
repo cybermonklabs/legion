@@ -199,7 +199,7 @@ func (d *postingDispatch) PostComment(_ context.Context, key, body, _ string) er
 	d.posted[key] = append(d.posted[key], body)
 	return nil
 }
-func (d *postingDispatch) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *postingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -304,7 +304,7 @@ func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
 func (d *laneBoard) PostComment(context.Context, string, string, string) error { return nil }
-func (d *laneBoard) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *laneBoard) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {

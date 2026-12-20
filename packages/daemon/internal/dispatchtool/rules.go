@@ -32,14 +32,16 @@ var ReadCommands = []string{
 var WriteCommands = []string{"comment", "resolve-comment"}
 
 // Place is where the answer loop posts the reply of the question an answer runs for (Open), as a
-// write of the tool names it: the ask on whose thread the reply is posted, and the comments of the
+// write of the tool names it: the ask on whose thread the reply is posted; the comments of the
 // comment thread it is posted in, the ones the question names and every comment that thread held
 // when the answer started, a reply to any of which Dispatch puts in that thread (or on the ask the
-// thread hangs under). A write aimed there would be a second reply, and the tool refuses it
+// thread hangs under); and the session an Envoy message's reply is sent to, which a comment to that
+// session reaches as well. A write aimed there would be a second reply, and the tool refuses it
 // (aimRefusal). The zero Place names none, and the tool refuses nothing for it.
 type Place struct {
 	Ask      string
 	Comments []string
+	Session  string
 }
 
 // commandRefusal is the reason a command outside ReadCommands and WriteCommands is refused, which
@@ -127,10 +129,11 @@ func refusal(argv []string) string {
 
 // aimRefusal is the reason argv, a call refusal lets run with stdin its standard input, is refused
 // for aiming a write at place, "" for none: a comment replying on place's ask (`--reply-to-ask`)
-// or to one of its comments (`--reply-to`). Each option is read in every form the CLI reads it in:
-// `--x v`, `--x=v`, and `--x-file -` (or `--x-file=-`), whose value is stdin, as the CLI reads it,
-// whole; any other `--x-file` is refusal's. A call asking for help or a dry run posts nothing
-// (asksNoWrite), and neither it, a resolution nor a read is refused here.
+// or to one of its comments (`--reply-to`), and a comment to its session (`--session`). Each
+// option is read in every form the CLI reads it in: `--x v`, `--x=v`, and `--x-file -` (or
+// `--x-file=-`), whose value is stdin, as the CLI reads it, whole; any other `--x-file` is
+// refusal's. A call asking for help or a dry run posts nothing (asksNoWrite), and neither it, a
+// resolution nor a read is refused here.
 func aimRefusal(argv []string, stdin string, place Place) string {
 	if asksNoWrite(argv) {
 		return ""
@@ -162,8 +165,8 @@ func aimRefusal(argv []string, stdin string, place Place) string {
 
 // aimedBy is where p's reply is posted that command's option field, whose value is value, aims a
 // write at, "" for none: `--reply-to-ask` of a comment naming p's ask (itemID, namesID: a whole id
-// or a prefix of it), and `--reply-to` of a comment naming one of p's comments, which Dispatch
-// climbs to the head of their thread.
+// or a prefix of it); `--reply-to` of a comment naming one of p's comments, which Dispatch climbs
+// to the head of their thread; and `--session` of a comment naming p's session, as written.
 func (p Place) aimedBy(command, field, value string) string {
 	switch {
 	case command == "comment" && field == "--reply-to-ask" && namesID(itemID(value, "ask"), p.Ask, true):
@@ -175,6 +178,8 @@ func (p Place) aimedBy(command, field, value string) string {
 				return "in the thread of comment " + comment
 			}
 		}
+	case command == "comment" && field == "--session" && p.Session != "" && value == p.Session:
+		return "to session " + p.Session
 	}
 	return ""
 }

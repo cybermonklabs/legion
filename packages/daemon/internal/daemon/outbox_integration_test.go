@@ -292,7 +292,7 @@ func (d *blockingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("blockingDispatch releases no claim")
 }
 func (d *blockingDispatch) PostComment(context.Context, string, string, string) error { return nil }
-func (d *blockingDispatch) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *blockingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *blockingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -515,7 +515,7 @@ func (d *refusingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("refusingDispatch releases no claim")
 }
 func (d *refusingDispatch) PostComment(context.Context, string, string, string) error { return nil }
-func (d *refusingDispatch) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *refusingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *refusingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -609,7 +609,7 @@ func (d *boardDispatch) PostComment(_ context.Context, _ string, body, _ string)
 	d.posted = append(d.posted, body)
 	return nil
 }
-func (d *boardDispatch) PostBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *boardDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *boardDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
